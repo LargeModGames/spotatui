@@ -43,13 +43,12 @@ fixtures are `pub(super) fn`s in `test_support.rs`, imported as
   device answers "Press play to resume Spotify", or "Reconnecting native
   streaming…" once its rebuild is pending.
 - A decoded start claims the sink (`App::claim_decoded_sink`) before it pauses
-  librespot, and `active_decoded_source()` reads the claim: the owner is
-  `Decoded` from the first line of the start, through a failed start or a lost
-  output device, until the source's queue runs out (the driver's teardown, the
-  queue's exhausted-context resume) or an explicit Spotify start (a URI or a
-  context) reaches `Network::start_playback`, which releases it. A bare resume
-  never releases it, so a media key or Space during a download cannot resume
-  librespot.
+  librespot, and `active_decoded_source()` reads the claim. Local file and
+  radio starts keep the current decoded owner while they prepare the new
+  decoder. Once set, the claim survives a lost output device until the
+  source's queue runs out (the driver's teardown, the queue's exhausted-context
+  resume) or an explicit Spotify start reaches `Network::start_playback`.
+  A bare resume leaves the claim in place.
 - Every hand-over of the sink away from librespot goes through
   `App::pause_native_playback` (the park calls it too), never a bare
   `player.pause()`: it clears the native play intent with the pause, so a

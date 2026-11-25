@@ -227,6 +227,8 @@ impl Default for App {
       youtube_playback: None,
       #[cfg(any(test, feature = "audio-decode"))]
       decoded_sink_claim: None,
+      #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+      decoded_start_generation: 0,
       #[cfg(feature = "streaming")]
       streaming_recovery_tx: None,
       #[cfg(feature = "streaming")]

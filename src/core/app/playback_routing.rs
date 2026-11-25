@@ -240,13 +240,13 @@ impl App {
     }
   }
 
-  /// Mark the radio session as being replaced on its own player, or done.
+  /// Keep the old radio session published while a replacement is staged.
   #[cfg(feature = "internet-radio")]
   pub(crate) fn set_radio_retuning(&mut self, retuning: bool) {
     self.radio_retuning = retuning;
   }
 
-  /// Whether the radio sink is empty only because a new station is loading.
+  /// Whether the pump is preparing a player to replace the current station.
   #[cfg(feature = "internet-radio")]
   pub(crate) fn radio_retuning(&self) -> bool {
     self.radio_retuning
@@ -257,6 +257,17 @@ impl App {
   #[cfg(any(test, feature = "audio-decode"))]
   pub(crate) fn claim_decoded_sink(&mut self, source: Source) {
     self.decoded_sink_claim = Some(source);
+  }
+
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  pub(crate) fn begin_decoded_start(&mut self) -> u64 {
+    self.decoded_start_generation = self.decoded_start_generation.wrapping_add(1);
+    self.decoded_start_generation
+  }
+
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  pub(crate) fn decoded_start_is_current(&self, generation: u64) -> bool {
+    self.decoded_start_generation == generation && !self.apple_music_owns_playback()
   }
 
   /// Spotify takes the sink back: an explicit Spotify start reached the
@@ -728,38 +739,68 @@ impl App {
     false
   }
 
-  /// Take every decoded session except `keep`'s, so one backend can own the
+  /// Take every decoded session except the optional `keep` source, so one backend can own the
   /// output device, and return their players. Stop them off the `App` lock: a
   /// sink clear waits for the audio thread.
   #[cfg(feature = "audio-decode")]
   pub(crate) fn take_decoded_sessions_except(
     &mut self,
-    keep: crate::core::source::Source,
+    keep: Option<Source>,
   ) -> Vec<std::sync::Arc<crate::infra::audio::LocalPlayer>> {
-    use crate::core::source::Source;
     use std::sync::Arc;
     let mut players = Vec::new();
     #[cfg(feature = "local-files")]
-    if keep != Source::Local {
+    if keep != Some(Source::Local) {
       players.extend(self.local_playback.take().map(|s| Arc::clone(&s.player)));
     }
     #[cfg(feature = "subsonic")]
-    if keep != Source::Subsonic {
+    if keep != Some(Source::Subsonic) {
       players.extend(self.subsonic_playback.take().map(|s| Arc::clone(&s.player)));
     }
     #[cfg(feature = "qobuz")]
-    if keep != Source::Qobuz {
+    if keep != Some(Source::Qobuz) {
       players.extend(self.qobuz_playback.take().map(|s| Arc::clone(&s.player)));
     }
     #[cfg(feature = "internet-radio")]
-    if keep != Source::Radio {
+    if keep != Some(Source::Radio) {
       players.extend(self.radio_playback.take().map(|s| Arc::clone(&s.player)));
     }
     #[cfg(feature = "youtube")]
-    if keep != Source::YouTube {
+    if keep != Some(Source::YouTube) {
       players.extend(self.youtube_playback.take().map(|s| Arc::clone(&s.player)));
     }
     players
+  }
+
+  /// Retire the outgoing decoded handles once their replacement is ready.
+  /// The queue slot may share its player with the context it suspended.
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  pub(crate) fn retire_decoded_playback(&mut self) {
+    #[allow(unused_mut)]
+    let mut players = self.take_decoded_sessions_except(None);
+    #[cfg(feature = "audio-decode-queue")]
+    players.extend(self.take_queue_now_decoded_player());
+    #[cfg(feature = "queue")]
+    {
+      self.queue_now = None;
+      self.queue_suspended = None;
+      self.queue_slot_desired_playing = true;
+    }
+    for player in players {
+      player.retire();
+    }
+  }
+
+  /// Carry the current player identity on an automatic advance or recovery.
+  /// The pump may have already started preparing its successor.
+  #[cfg(feature = "audio-decode-queue")]
+  pub(crate) fn dispatch_decoded_followup(&mut self, event: IoEvent) {
+    if let Some(player) = self.active_decoded_player() {
+      self.dispatch(IoEvent::DecodedFollowup(
+        Arc::downgrade(player),
+        Box::new(event),
+      ));
+    }
   }
 
   /// Whether the decoded source that owns the sink is between tracks: its
@@ -814,6 +855,14 @@ impl App {
     if self.queue_now_is_spotify() {
       return None;
     }
+    self.decoded_context_player()
+  }
+
+  /// The decoded context's player, including when a Spotify queue slot suspended it.
+  #[cfg(feature = "audio-decode")]
+  pub(crate) fn decoded_context_player(
+    &self,
+  ) -> Option<&std::sync::Arc<crate::infra::audio::LocalPlayer>> {
     #[cfg(feature = "local-files")]
     if let Some(s) = &self.local_playback {
       return Some(&s.player);

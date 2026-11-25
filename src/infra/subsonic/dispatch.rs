@@ -313,7 +313,7 @@ async fn release_other_backends(app: &Arc<Mutex<App>>) {
   let players = app
     .lock()
     .await
-    .take_decoded_sessions_except(Source::Subsonic);
+    .take_decoded_sessions_except(Some(Source::Subsonic));
   for player in players {
     player.stop_detached();
   }
