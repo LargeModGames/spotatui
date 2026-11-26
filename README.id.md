@@ -7,7 +7,7 @@
   Spotify melalui klien sendiri, ditambah file lokal, Subsonic/Navidrome, radio internet, YouTube dan Qobuz, dan Apple Music di macOS.
 </p>
 <p align="center">
-  <a href="https://spotatui.com/download"><strong>Download</strong></a> · <a href="#installation">Install</a> · <a href="docs/README.md">Docs</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="https://spotatui.com/discord">Discord</a>
+  <a href="https://spotatui.com/download"><strong>Download</strong></a> · <a href="#instalasi">Install</a> · <a href="docs/README.md">Docs</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="https://spotatui.com/discord">Discord</a>
 </p>
 <p align="center">
   <sub><a href="README.md">English</a> | <a href="README.zh-Hans.md">简体中文</a> | <a href="README.zh-Hant.md">繁體中文</a> | <a href="README.fr.md">Français</a> | <a href="README.de.md">Deutsch</a> | <b>Bahasa Indonesia</b></sub>
@@ -16,8 +16,8 @@
 [![Crates.io](https://img.shields.io/crates/v/spotatui.svg)](https://crates.io/crates/spotatui)
 [![Discord](https://img.shields.io/discord/1534820237122207815?logo=discord&logoColor=white&label=Discord&color=5865F2)](https://spotatui.com/discord)
 [![Unduh dari GitHub](https://img.shields.io/github/downloads/LargeModGames/spotatui/total?logo=github&label=GitHub%20downloads&color=1ed760&style=flat-square)](https://github.com/LargeModGames/spotatui/releases)
-[![Lagu-lagu yang dimainkan dengan spotatui](https://img.shields.io/badge/dynamic/json?url=https://spotatui-counter.spotatui.workers.dev&query=count&label=Songs%20played%20using%20spotatui&labelColor=0b0f14&color=1ed760&style=flat-square&cacheSeconds=600)](#song-history)
-[![Kontributor spotatui](https://img.shields.io/badge/dynamic/json?url=https://raw.githubusercontent.com/LargeModGames/spotatui/main/.all-contributorsrc&query=%24.contributors.length&label=spotatui%20contributors&color=1ed760&style=flat-square)](#spotatui-contributors)
+[![Lagu-lagu yang dimainkan dengan spotatui](https://img.shields.io/badge/dynamic/json?url=https://spotatui-counter.spotatui.workers.dev&query=count&label=Songs%20played%20using%20spotatui&labelColor=0b0f14&color=1ed760&style=flat-square&cacheSeconds=600)](#riwayat-lagu)
+[![Kontributor spotatui](https://img.shields.io/badge/dynamic/json?url=https://raw.githubusercontent.com/LargeModGames/spotatui/main/.all-contributorsrc&query=%24.contributors.length&label=spotatui%20contributors&color=1ed760&style=flat-square)](#kontributor-spotatui)
 
 **Aplikasi desktop**
 ![Aplikasi desktop spotatui: halaman album, lalu visualizer, lirik tersinkronisasi, dan cover art di panel](.github/demo-desktop.gif)
@@ -46,7 +46,7 @@ spotatui memulai sebagai sebuah fork dari [spotify-tui](https://github.com/Rigel
 
 ## Instalasi
 
-Anda tidak perlu Spotify untuk install: setiap sumber lainnya dapat digunakan tanpa akun.
+Spotify bersifat opsional: file lokal, radio internet, dan YouTube dapat digunakan tanpa akun, sementara Subsonic/Navidrome memerlukan akun server dan Qobuz memerlukan akun berbayar.
 
 **Aplikasi desktop**
 
@@ -101,7 +101,11 @@ Spotify dapat diputar di dalam aplikasi spotatui, maupun di perangkat apa saja m
 
 ## Kontribusi
 
-spotatui dibangun oleh tim kecil dan komunitas kontributor yang terus berkembang, dan Anda tidak perlu menulis kode apapun untuk membantu mengembangkan spotatui. Mulai dengan [CONTRIBUTING.md](CONTRIBUTING.MD), atau pilih salah satu tugas berlabel [*good first issue*](https://github.com/LargeModGames/spotatui/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22).
+spotatui dibangun oleh tim kecil dan komunitas kontributor yang terus berkembang, dan Anda tidak perlu menulis kode apapun untuk membantu mengembangkan spotatui. Mulai dengan [CONTRIBUTING.md](CONTRIBUTING.md), atau pilih salah satu tugas berlabel [*good first issue*](https://github.com/LargeModGames/spotatui/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22).
+
+## Riwayat Lagu
+
+![Riwayat Lagu](https://spotatui-counter.spotatui.workers.dev/chart.svg)
 
 ## Riwayat Bintang
 
