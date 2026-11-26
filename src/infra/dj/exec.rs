@@ -2,9 +2,9 @@
 //!
 //! Shared by both front doors, which is why it lives here rather than under
 //! `infra::mcp`: the MCP server drives it for a remote agent, and the in-TUI DJ's
-//! agent loop drives it for the local brain. Anything that needs no Spotify
-//! client is answered inline; the rest goes down the Spotify lane and waits on a
-//! `oneshot`, because only the pump's `Network` has the real Spotify client.
+//! agent loop drives it for the local brain. Tools with catalogue work go to
+//! the pump and wait on a `oneshot`; the pump chooses the route with the current
+//! login. Other tools can answer inline.
 
 use super::tools::{self, DjToolCall, ToolOutcome};
 use super::DjTurn;
@@ -13,12 +13,35 @@ use crate::infra::network::{IoEvent, Network};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use tokio::sync::{oneshot, Mutex};
+use tokio::time::Instant;
 
-/// How long to wait for the Spotify lane to answer a network-backed tool call.
+/// How long to wait for a network-backed tool call, including queue time.
 ///
 /// The lane can be busy behind a library crawl, but a caller is waiting
 /// on the other end, so this bounds it rather than hanging them.
 const TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
+pub(crate) struct ToolRequest {
+  pub call: DjToolCall,
+  pub responder: oneshot::Sender<ToolOutcome>,
+  pub turn: Option<DjTurn>,
+  pub deadline: Instant,
+}
+
+impl ToolRequest {
+  pub(crate) fn new(
+    call: DjToolCall,
+    responder: oneshot::Sender<ToolOutcome>,
+    turn: Option<DjTurn>,
+  ) -> Self {
+    Self {
+      call,
+      responder,
+      turn,
+      deadline: Instant::now() + TOOL_TIMEOUT,
+    }
+  }
+}
 
 pub trait ToolExecutor {
   async fn call(&self, call: DjToolCall) -> ToolOutcome;
@@ -92,23 +115,24 @@ impl AppExecutor {
       return outcome;
     }
 
-    // The rest need the real Spotify client, which only exists on the Spotify
-    // lane — the service lane builds a `Network` with `None` for it.
+    // The pump checks the current login before routing catalogue work.
     let (tx, rx) = oneshot::channel();
+    let request = ToolRequest::new(call, tx, turn);
+    let deadline = request.deadline;
     // Sent straight down the channel rather than through `App::dispatch`, which
     // would set the global `is_loading` spinner for the duration of the call.
     if self
       .io_tx
-      .send(IoEvent::DjToolCall(Box::new((call, tx, turn))))
+      .send(IoEvent::DjToolCall(Box::new(request)))
       .is_err()
     {
       return ToolOutcome::error_localized(|strings| strings.status.tools.shutting_down);
     }
 
-    let outcome = match tokio::time::timeout(TOOL_TIMEOUT, rx).await {
+    let outcome = match tokio::time::timeout_at(deadline, rx).await {
       Ok(Ok(outcome)) => outcome,
       Ok(Err(_)) => ToolOutcome::dropped(),
-      Err(_) => ToolOutcome::error_localized(|strings| strings.status.tools.timed_out),
+      Err(_) => ToolOutcome::timed_out(),
     };
     if announce && !outcome.is_error {
       self.announce(&outcome).await;
