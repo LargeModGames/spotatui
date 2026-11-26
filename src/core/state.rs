@@ -37,6 +37,18 @@ impl std::fmt::Display for PlaylistPinLimitReached {
 
 impl std::error::Error for PlaylistPinLimitReached {}
 
+/// A scheduled save should retry because another writer holds the state lock.
+#[derive(Debug)]
+pub(crate) struct StateLockBusy;
+
+impl std::fmt::Display for StateLockBusy {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    formatter.write_str("runtime state is being saved by another writer")
+  }
+}
+
+impl std::error::Error for StateLockBusy {}
+
 /// One saved internet-radio station: a display name plus the direct stream URL.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RadioStationConfig {
@@ -498,9 +510,8 @@ pub fn default_state_path() -> Result<PathBuf> {
 enum StateRead {
   /// The file is absent or blank; treat as empty state.
   Empty,
-  /// The file parsed cleanly. Boxed: it dwarfs the other variants
-  /// (`clippy::large_enum_variant`), and a state read is not a hot loop.
-  Parsed(Box<PersistedRuntimeState>),
+  /// The typed state and the original bytes for preserving an unreadable layout.
+  Parsed(Box<PersistedRuntimeState>, Vec<u8>),
   /// The file was readable but its contents did not parse.
   Malformed(anyhow::Error),
   /// The file could not be read (permissions, other I/O error).
@@ -537,7 +548,7 @@ fn read_state(path: &Path) -> StateRead {
   }
 
   match serde_yaml::from_str::<PersistedRuntimeState>(contents) {
-    Ok(state) => StateRead::Parsed(Box::new(sanitized_persisted_state(&state))),
+    Ok(state) => StateRead::Parsed(Box::new(sanitized_persisted_state(&state)), bytes),
     Err(error) => StateRead::Malformed(
       anyhow::Error::new(error)
         .context(format!("malformed runtime state file: {}", path.display())),
@@ -550,7 +561,7 @@ fn read_state(path: &Path) -> StateRead {
 pub fn load(path: &Path) -> Result<PersistedRuntimeState> {
   match read_state(path) {
     StateRead::Empty => Ok(PersistedRuntimeState::default()),
-    StateRead::Parsed(state) => Ok(*state),
+    StateRead::Parsed(state, _) => Ok(*state),
     StateRead::Malformed(error) | StateRead::Unreadable(error) => Err(error),
   }
 }
@@ -564,10 +575,10 @@ pub fn load(path: &Path) -> Result<PersistedRuntimeState> {
 /// warn, and continue from empty state. A genuine read failure is still
 /// propagated so a transient error never discards good data by overwriting it
 /// with defaults.
-fn load_for_save(path: &Path) -> Result<PersistedRuntimeState> {
+fn load_for_save(path: &Path) -> Result<(PersistedRuntimeState, Vec<u8>)> {
   match read_state(path) {
-    StateRead::Empty => Ok(PersistedRuntimeState::default()),
-    StateRead::Parsed(state) => Ok(*state),
+    StateRead::Empty => Ok(Default::default()),
+    StateRead::Parsed(state, contents) => Ok((*state, contents)),
     StateRead::Malformed(error) => {
       let backup = path.with_extension("yml.bak");
       match std::fs::rename(path, &backup) {
@@ -580,7 +591,7 @@ fn load_for_save(path: &Path) -> Result<PersistedRuntimeState> {
           backup.display()
         ),
       }
-      Ok(PersistedRuntimeState::default())
+      Ok(Default::default())
     }
     StateRead::Unreadable(error) => Err(error),
   }
@@ -592,23 +603,39 @@ fn load_for_save(path: &Path) -> Result<PersistedRuntimeState> {
 /// own one field, so blindly writing a whole in-memory snapshot would clobber
 /// updates made by another running instance.
 pub fn save(path: &Path, state: &PersistedRuntimeState) -> Result<()> {
-  let mut merged = load_for_save(path)?;
-  merge_state_patch(&mut merged, state);
-  if let Some(pins) = &state.pinned_playlists {
-    let accepted = merged.pinned_playlists.as_deref().unwrap_or(&[]);
-    if sanitized_pins(pins)
-      .iter()
-      .any(|uri| !accepted.contains(uri))
-    {
-      return Err(PlaylistPinLimitReached.into());
+  save_with_lock(path, state, true)
+}
+
+pub(crate) fn save_with_lock(
+  path: &Path,
+  state: &PersistedRuntimeState,
+  wait_for_lock: bool,
+) -> Result<()> {
+  update_state(path, wait_for_lock, |merged| {
+    merge_state_patch(merged, state);
+    if let Some(pins) = &state.pinned_playlists {
+      let accepted = merged.pinned_playlists.as_deref().unwrap_or(&[]);
+      if sanitized_pins(pins)
+        .iter()
+        .any(|uri| !accepted.contains(uri))
+      {
+        return Err(PlaylistPinLimitReached.into());
+      }
     }
-  }
-  write_state(path, &merged, crate::core::auth::write_private_file_atomic)
+    Ok(())
+  })
 }
 
 /// Create the initial state without replacing state another launch saved first.
 pub(crate) fn save_initial(path: &Path, state: &PersistedRuntimeState) -> Result<()> {
-  write_state(path, state, crate::core::auth::write_private_file_if_absent)
+  with_state_lock(path, true, |target| {
+    write_state(
+      target,
+      state,
+      &[],
+      crate::core::auth::write_private_file_if_absent,
+    )
+  })
 }
 
 /// Remove one pin from the latest saved list.
@@ -622,57 +649,132 @@ pub fn save_removing_pinned_playlists(
   uris: &[String],
   account: Option<&str>,
 ) -> Result<()> {
-  let mut merged = load_for_save(path)?;
-  let accounts = merged.playlist_pin_accounts.as_ref();
-  let removed: Vec<_> = uris
-    .iter()
-    .filter(|uri| {
-      account.is_none_or(|account| {
-        accounts
-          .and_then(|accounts| accounts.get(uri.as_str()))
-          .is_some_and(|owner| owner == account)
+  update_state(path, true, |merged| {
+    let accounts = merged.playlist_pin_accounts.as_ref();
+    let removed: Vec<_> = uris
+      .iter()
+      .filter(|uri| {
+        account.is_none_or(|account| {
+          accounts
+            .and_then(|accounts| accounts.get(uri.as_str()))
+            .is_some_and(|owner| owner == account)
+        })
       })
-    })
-    .collect();
-  if let Some(pins) = &mut merged.pinned_playlists {
-    pins.retain(|pin| !removed.iter().any(|uri| pin == uri.trim()));
-    *pins = sanitized_pins(pins);
-  } else {
-    merged.pinned_playlists = Some(Vec::new());
-  }
-  if let Some(accounts) = &mut merged.playlist_pin_accounts {
-    for uri in removed {
-      accounts.remove(uri.trim());
+      .collect();
+    if let Some(pins) = &mut merged.pinned_playlists {
+      pins.retain(|pin| !removed.iter().any(|uri| pin == uri.trim()));
+      *pins = sanitized_pins(pins);
+    } else {
+      merged.pinned_playlists = Some(Vec::new());
     }
-  }
-  write_state(path, &merged, crate::core::auth::write_private_file_atomic)
+    if let Some(accounts) = &mut merged.playlist_pin_accounts {
+      for uri in removed {
+        accounts.remove(uri.trim());
+      }
+    }
+    Ok(())
+  })
 }
 
 /// Remove a radio station without sending a stale full station list.
 pub fn save_removing_radio_station(path: &Path, url: &str) -> Result<()> {
-  let mut merged = load_for_save(path)?;
-  if let Some(stations) = &mut merged.radio_stations {
-    let url = url.trim();
-    stations.retain(|station| station.url.trim() != url);
-    *stations = sanitized_radio_stations(stations);
-  } else {
-    merged.radio_stations = Some(Vec::new());
+  update_state(path, true, |merged| {
+    if let Some(stations) = &mut merged.radio_stations {
+      let url = url.trim();
+      stations.retain(|station| station.url.trim() != url);
+      *stations = sanitized_radio_stations(stations);
+    } else {
+      merged.radio_stations = Some(Vec::new());
+    }
+    Ok(())
+  })
+}
+
+fn update_state(
+  path: &Path,
+  wait_for_lock: bool,
+  update: impl FnOnce(&mut PersistedRuntimeState) -> Result<()>,
+) -> Result<()> {
+  with_state_lock(path, wait_for_lock, |target| {
+    let (mut state, contents) = load_for_save(target)?;
+    update(&mut state)?;
+    write_state(
+      target,
+      &state,
+      &contents,
+      crate::core::auth::write_private_file_atomic,
+    )
+  })
+}
+
+fn with_state_lock(
+  path: &Path,
+  wait_for_lock: bool,
+  write: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+  let target = crate::core::auth::resolve_file_target(path)?;
+  if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+    crate::core::paths::ensure_private_dir(dir)
+      .with_context(|| format!("preparing to write {}", path.display()))?;
   }
-  write_state(path, &merged, crate::core::auth::write_private_file_atomic)
+
+  // The lock stays on a separate file across renames of the state file. Use
+  // the resolved target so writers through symlinks take the same lock.
+  let mut lock_path = target.as_os_str().to_os_string();
+  lock_path.push(".lock");
+  let mut options = std::fs::File::options();
+  options.write(true).create(true).truncate(false);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(0o600);
+  }
+  let lock = options
+    .open(lock_path)
+    .with_context(|| format!("opening state lock for {}", target.display()))?;
+  let acquired = if wait_for_lock {
+    lock.lock()
+  } else {
+    match lock.try_lock() {
+      Ok(()) => Ok(()),
+      Err(std::fs::TryLockError::WouldBlock) => return Err(StateLockBusy.into()),
+      Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+  };
+  acquired.with_context(|| format!("locking {}", target.display()))?;
+
+  write(&target)
 }
 
 fn write_state(
   path: &Path,
   state: &PersistedRuntimeState,
+  contents: &[u8],
   write: impl FnOnce(&Path, &[u8]) -> Result<()>,
 ) -> Result<()> {
   let state = sanitized_persisted_state(state);
-  let yaml = serde_yaml::to_string(&state).context("serializing runtime state")?;
-  path
-    .parent()
-    .map_or(Ok(()), crate::core::paths::ensure_private_dir)
-    .and_then(|()| write(path, yaml.as_bytes()))
-    .with_context(|| format!("writing {}", path.display()))
+  let saved_layout = if state.pane_layout.is_none() && !contents.is_empty() {
+    // A newer layout can be unusable in this build. Keep its YAML until a
+    // layout patch supplies a replacement.
+    #[derive(Deserialize)]
+    struct SavedPaneLayout {
+      pane_layout: Option<serde_yaml::Value>,
+    }
+    serde_yaml::from_slice::<SavedPaneLayout>(contents)
+      .with_context(|| format!("reading the saved pane layout from {}", path.display()))?
+      .pane_layout
+  } else {
+    None
+  };
+  let yaml = if let Some(layout) = saved_layout {
+    let mut values = serde_yaml::to_value(&state).context("serializing runtime state")?;
+    values["pane_layout"] = layout;
+    serde_yaml::to_string(&values)
+  } else {
+    serde_yaml::to_string(&state)
+  }
+  .context("serializing runtime state")?;
+  write(path, yaml.as_bytes()).with_context(|| format!("writing {}", path.display()))
 }
 
 fn sanitized_persisted_state(state: &PersistedRuntimeState) -> PersistedRuntimeState {
@@ -1061,6 +1163,27 @@ mod tests {
 
     assert_eq!(loaded.volume_percent, Some(42));
     assert_eq!(loaded.pane_layout, None);
+  }
+
+  #[test]
+  fn an_unrelated_patch_preserves_an_unrecognized_pane_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.yml");
+    let yaml = "volume_percent: 20\npane_layout:\n  axis: vertical\n  percent: 50\n  first: main\n  second: future_pane\n";
+    std::fs::write(&path, yaml).unwrap();
+    let previous: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+    assert!(load(&path).unwrap().pane_layout.is_none());
+
+    save(&path, &PersistedRuntimeState::volume_percent(30)).unwrap();
+
+    let current: serde_yaml::Value =
+      serde_yaml::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(current["volume_percent"].as_u64(), Some(30));
+    assert_eq!(current["pane_layout"], previous["pane_layout"]);
+
+    let layout = lyrics_beside_main();
+    save(&path, &PersistedRuntimeState::pane_layout(&layout)).unwrap();
+    assert_eq!(load(&path).unwrap().pane_layout, Some(layout));
   }
 
   #[test]
@@ -1983,6 +2106,39 @@ mod tests {
         ..Default::default()
       }
     );
+  }
+
+  #[test]
+  fn concurrent_saves_preserve_both_disjoint_patches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.yml");
+    // A larger state file increases the chance that the two saves overlap.
+    save(
+      &path,
+      &PersistedRuntimeState {
+        seen_announcement_ids: Some((0..16_384).map(|n| format!("notice-{n}")).collect()),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    let start = std::sync::Barrier::new(2);
+
+    std::thread::scope(|scope| {
+      let volume = scope.spawn(|| {
+        start.wait();
+        save(&path, &PersistedRuntimeState::volume_percent(42))
+      });
+      let shuffle = scope.spawn(|| {
+        start.wait();
+        save(&path, &PersistedRuntimeState::shuffle_enabled(true))
+      });
+      volume.join().unwrap().unwrap();
+      shuffle.join().unwrap().unwrap();
+    });
+
+    let saved = load(&path).unwrap();
+    assert_eq!(saved.volume_percent, Some(42));
+    assert_eq!(saved.shuffle_enabled, Some(true));
   }
 
   #[test]
