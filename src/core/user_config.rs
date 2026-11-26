@@ -8,6 +8,14 @@ use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::{fs, path::PathBuf};
+#[cfg(feature = "soloist")]
+use std::{
+  path::Path,
+  sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+  },
+};
 
 const FILE_NAME: &str = "config.yml";
 
@@ -1368,6 +1376,8 @@ pub struct UserConfig {
   pub cover_art_dither_color: Option<crate::core::theme::Color>,
   pub behavior: BehaviorConfig,
   pub path_to_config: Option<UserConfigPaths>,
+  #[cfg(feature = "soloist")]
+  config_save_revision: Arc<AtomicU64>,
   /// Keybindings for plugin commands: key -> command name.
   pub plugin_command_keys: HashMap<Key, String>,
   /// Parsed format templates (Phase 4).
@@ -1609,6 +1619,8 @@ impl UserConfig {
         small_terminal_height: 45,
       },
       path_to_config: None,
+      #[cfg(feature = "soloist")]
+      config_save_revision: Arc::default(),
       // Phase 4 / 5: parsed templates + resolved columns default to today's
       // built-in output (empty TablesConfig == built-in default columns).
       format: FormatConfig::default_templates(),
@@ -2626,6 +2638,21 @@ impl UserConfig {
     self.tables.recently_played = load("recently_played", tables.recently_played);
   }
 
+  /// The path a future launch would read, which can differ after a failed save.
+  #[cfg(feature = "soloist")]
+  pub(crate) fn saved_soloist_path(path: &Path) -> Option<String> {
+    let config: UserConfigString = serde_yaml::from_reader(fs::File::open(path).ok()?).ok()?;
+    let selected_path = config.behavior?.soloist_path?;
+    let selected_path = selected_path.trim();
+    (!selected_path.is_empty()).then(|| selected_path.to_string())
+  }
+
+  /// Invalidates a Soloist cleanup that read the saved selection off the App lock.
+  #[cfg(feature = "soloist")]
+  pub(crate) fn config_save_revision(&self) -> u64 {
+    self.config_save_revision.load(Ordering::Relaxed)
+  }
+
   /// Save the current configuration to the config file
   pub fn save_config(&self) -> Result<()> {
     let paths = match &self.path_to_config {
@@ -2913,6 +2940,8 @@ impl UserConfig {
     }
     let content_yml = serde_yaml::to_string(&content)?;
     crate::core::auth::write_private_file_atomic(&paths.config_file_path, content_yml.as_bytes())?;
+    #[cfg(feature = "soloist")]
+    self.config_save_revision.fetch_add(1, Ordering::Relaxed);
 
     Ok(())
   }

@@ -1,0 +1,1 @@
+- **Soloist updates keep the running build available.** Downloading an update leaves the current binary in place for restarts. Once a selected and saved download completes its local WebSocket handshake, spotatui cleans up older downloads with an ownership marker. Unmarked builds stay available.
