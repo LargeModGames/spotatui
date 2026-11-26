@@ -271,10 +271,11 @@ fn update_plugins(config_dir: &Path, name: Option<&String>) -> Result<()> {
   for target in targets {
     let dir = plugins_dir.join(&target.name);
     if !dir.is_dir() {
-      println!(
-        "  {}: missing on disk, skipping (reinstall with `spotatui plugin add {}`)",
-        target.name, target.repo
-      );
+      let reinstall = format!("reinstall with `spotatui plugin add {}`", target.repo);
+      if name.is_some() {
+        bail!("plugin '{}' is missing on disk ({reinstall})", target.name);
+      }
+      println!("  {}: missing on disk, skipping ({reinstall})", target.name);
       continue;
     }
     match git_update(&dir) {
@@ -1687,5 +1688,28 @@ mod tests {
     save_lock(&lock_path(dir.path()), &lock).unwrap();
 
     assert!(update_plugins(dir.path(), None).is_ok());
+  }
+
+  #[test]
+  fn updating_a_named_plugin_missing_on_disk_reports_how_to_reinstall() {
+    if ensure_git().is_err() {
+      return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let name = "gone".to_string();
+    let mut lock = PluginLock::default();
+    lock.upsert(locked(&name, "abcdef1"));
+    save_lock(&lock_path(dir.path()), &lock).unwrap();
+
+    let error = update_plugins(dir.path(), Some(&name)).unwrap_err();
+    let message = error.to_string();
+    assert!(
+      message.contains("plugin 'gone' is missing on disk"),
+      "{error}"
+    );
+    assert!(
+      message.contains("`spotatui plugin add owner/gone`"),
+      "{error}"
+    );
   }
 }

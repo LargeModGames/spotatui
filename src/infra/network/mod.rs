@@ -794,7 +794,7 @@ impl Network {
         self.get_devices(false).await;
       }
       IoEvent::GetCurrentPlayback => {
-        self.get_current_playback().await;
+        let _ = self.get_current_playback().await;
       }
       IoEvent::GetSearchResults(search_term, country) => {
         self.get_search_results(search_term, country).await;
