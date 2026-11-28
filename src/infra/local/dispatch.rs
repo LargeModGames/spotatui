@@ -611,7 +611,7 @@ async fn teardown_local(app: &Arc<Mutex<App>>) {
 }
 
 async fn set_error(app: &Arc<Mutex<App>>, message: String) {
-  app.lock().await.set_status_message(message, 6);
+  app.lock().await.set_error_status_message(message, 6);
 }
 
 /// The configured music-library root, or `None` (with a status message) if it
@@ -784,5 +784,21 @@ mod tests {
     let app = app.lock().await;
     assert!(app.status_message_is_error());
     assert!(app.status_message().is_some());
+  }
+
+  #[tokio::test]
+  async fn local_playback_failure_replaces_an_active_playlist_error() {
+    let (tx, _rx) = channel();
+    let app = Arc::new(Mutex::new(App::new(tx, UserConfig::new(), None)));
+    app
+      .lock()
+      .await
+      .set_error_status_message("playlist failed", 60);
+
+    set_error(&app, "playback failed".into()).await;
+
+    let app = app.lock().await;
+    assert_eq!(app.status_message(), Some("playback failed"));
+    assert!(app.status_message_is_error());
   }
 }
