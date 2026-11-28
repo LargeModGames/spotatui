@@ -1,4 +1,4 @@
-use super::requests::is_transient_network_error;
+use super::requests::{is_not_found_error, is_transient_network_error};
 use super::{IoEvent, Network};
 use crate::core::app::{
   App, PlaybackOwner, SpotifyControl, SpotifyControlRequest, SpotifySeekCommand, SpotifySeekItem,
@@ -15,7 +15,7 @@ use reqwest::Method;
 #[cfg(feature = "streaming")]
 use rspotify::model::device::DevicePayload;
 use rspotify::model::{
-  context::CurrentUserQueue,
+  context::{CurrentPlaybackContext, CurrentUserQueue},
   enums::RepeatState,
   idtypes::{PlayContextId, PlayableId},
   PlayableItem,
@@ -519,13 +519,16 @@ fn active_device_query(device_id: &str) -> Vec<(&'static str, String)> {
   ]
 }
 
-fn report_bound_player_error(app: &mut App, error: anyhow::Error) {
-  if error
+fn is_playback_target_changed(error: &anyhow::Error) -> bool {
+  error
     .downcast_ref::<super::requests::SpotifyApiError>()
     .is_some_and(|error| {
       error.status == reqwest::StatusCode::CONFLICT && error.body == PLAYBACK_TARGET_CHANGED
     })
-  {
+}
+
+fn report_bound_player_error(app: &mut App, error: anyhow::Error) {
+  if is_playback_target_changed(&error) {
     app.poll_playback_soon();
   } else {
     super::report_request_error(app, error);
@@ -548,15 +551,37 @@ pub(super) async fn apply_spotify_control(network: &Network, request: &Arc<Spoti
   if !network.app.lock().await.spotify_control_is_current(request) {
     return;
   }
-  // The internal adapter checks the active device again. A bound gesture
-  // never retries against the saved device and a resume keeps Spotify's shuffle.
+  // The internal adapter checks the active device again.
   let result = network
     .spotify_api_request_json(Method::PUT, path, &query, None)
     .await;
+  let retry_unbound =
+    if path == "me/player/play" && result.as_ref().is_err_and(is_playback_target_changed) {
+      // A 409 can also mean another device took over. Check the current player
+      // before replaying a resume through the normal, unbound start path.
+      let current = network.app.lock().await.spotify_control_is_current(request);
+      current
+        && network
+          .spotify_get_typed::<Option<CurrentPlaybackContext>>(
+            "me/player",
+            &[("additional_types", "episode,track".to_string())],
+          )
+          .await
+          .map_or_else(
+            |error| is_not_found_error(&error) && is_no_active_device_error(&error),
+            |context| context.is_none_or(|context| !context.device.is_active),
+          )
+    } else {
+      false
+    };
   let mut app = network.app.lock().await;
   if app.spotify_control_is_current(request) {
     match result {
       Ok(_) => app.apply_spotify_control_result(request),
+      Err(_) if retry_unbound => {
+        app.clear_idle_spotify_playback();
+        app.poll_playback_soon();
+      }
       Err(error) if path == "me/player/pause" && is_no_active_device_error(&error) => {
         app.poll_playback_soon();
       }
@@ -1266,9 +1291,10 @@ impl PlaybackNetwork for Network {
     let context_name = response.as_ref().ok().and_then(player_context_name);
     let context = response.and_then(|mut value| {
       super::requests::normalize_spotify_payload(&mut value);
-      Ok(serde_json::from_value::<
-        Option<rspotify::model::CurrentPlaybackContext>,
-      >(value)?)
+      Ok(
+        serde_json::from_value::<Option<CurrentPlaybackContext>>(value)?
+          .filter(|context| context.device.is_active),
+      )
     });
 
     let mut app = self.app.lock().await;
@@ -1547,9 +1573,14 @@ impl PlaybackNetwork for Network {
           self.consecutive_playback_auth_failures = 0;
         }
 
-        // 404 = no active device/player; treat as idle, not an error
+        // Treat 404 as idle. Only an explicit no-device reply can replay an
+        // already queued resume.
         if err.to_string().contains("404") || err.to_string().contains("Not Found") {
-          app.current_playback_context = None;
+          if is_not_found_error(&err) && is_no_active_device_error(&err) {
+            app.clear_idle_spotify_playback();
+          } else {
+            app.current_playback_context = None;
+          }
           // The API answered, so the token is good.
           self.consecutive_playback_auth_failures = 0;
           #[cfg(feature = "streaming")]

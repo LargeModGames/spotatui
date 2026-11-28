@@ -654,12 +654,23 @@ impl App {
         return;
       }
     }
+
+    let resume_pending = self
+      .pending_spotify_playing
+      .as_ref()
+      .is_some_and(|request| request.enabled && self.spotify_control_is_current(request));
+
     self.current_playback_context = None;
     self.spotify_context_name = None;
     self.polled_progress_at = None;
     self.pending_spotify_playing = None;
     self.pending_spotify_shuffle = None;
     self.discard_stale_api_seek();
+
+    // The resume can already be in the pump's queue when the poll completes.
+    if resume_pending {
+      self.dispatch_spotify_fallback(IoEvent::StartPlayback(None, None, None));
+    }
   }
 
   /// Whether Spotify transport would land on the parked native backend.
