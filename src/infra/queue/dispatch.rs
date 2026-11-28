@@ -173,7 +173,11 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
         return Some(true);
       }
       player.resume();
-      app.lock().await.queue_slot_desired_playing = true;
+      // The press is delivered; a lingering request would block native
+      // restore and startup behavior and re-dispatch on the next rebuild.
+      let mut guard = app.lock().await;
+      guard.pending_start_playback = None;
+      guard.queue_slot_desired_playing = true;
       Some(true)
     }
     IoEvent::Seek(position_ms) => {
@@ -250,14 +254,22 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
       if app.lock().await.retire_expired_replay(request) {
         return Some(true);
       }
+      let mut resumed = false;
       if let Some(player) = app.lock().await.streaming_player.clone() {
         player.play();
+        resumed = true;
       }
       let mut guard = app.lock().await;
       guard.native_is_playing = Some(true);
       guard.queue_slot_desired_playing = true;
       guard.set_native_playback_intent(true);
       guard.reacquire_parked_backend_for_queue_slot();
+      // With a player the press is delivered; clear it so it cannot re-dispatch
+      // or block native restore. Without one, the request is the only thing
+      // that starts the slot after the parked rebuild, so it stays parked.
+      if resumed {
+        guard.pending_start_playback = None;
+      }
       Some(true)
     }
     // A skip while paused plays the next item, decoded or not.
@@ -1886,6 +1898,8 @@ mod tests {
 
   /// A replayed bare resume is the same press: on a Spotify queue slot it
   /// resumes the slot instead of falling through to the suspended context.
+  /// With no player installed (a parked slot), the request stays parked —
+  /// `replay_pending_start_playback` from the rebuild is what then starts it.
   #[cfg(feature = "streaming")]
   #[tokio::test]
   async fn a_replayed_bare_resume_resumes_the_spotify_queue_slot() {
@@ -1906,6 +1920,10 @@ mod tests {
     let guard = app.lock().await;
     assert!(guard.queue_slot_desired_playing);
     assert_eq!(guard.native_is_playing, Some(true));
+    assert!(
+      guard.pending_start_playback.is_some(),
+      "without a player, the request waits for the parked rebuild"
+    );
   }
 
   /// A bare replay that died in flight (a rate window held it past its
