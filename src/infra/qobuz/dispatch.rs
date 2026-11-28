@@ -317,6 +317,15 @@ async fn set_error(app: &Arc<Mutex<App>>, message: String) {
 
 static LOGIN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
+fn report_login_failed_locked(app: &mut App, err: &anyhow::Error) {
+  let message = app
+    .strings()
+    .status
+    .infra
+    .qobuz_login_failed(&format!("{err:#}"));
+  app.set_error_status_message(message, 8);
+}
+
 /// Start the in-TUI browser login on a detached task so the pump keeps running.
 async fn begin_login(app: &Arc<Mutex<App>>) {
   if LOGIN_IN_PROGRESS.swap(true, Ordering::SeqCst) {
@@ -384,12 +393,7 @@ async fn begin_login(app: &Arc<Mutex<App>>) {
       Err(e) => {
         log::warn!("[qobuz] login failed: {e:#}");
         let mut guard = app.lock().await;
-        let message = guard
-          .strings()
-          .status
-          .infra
-          .qobuz_login_failed(&format!("{e:#}"));
-        guard.set_status_message(message, 8);
+        report_login_failed_locked(&mut guard, &e);
       }
     }
     LOGIN_IN_PROGRESS.store(false, Ordering::SeqCst);
@@ -1127,6 +1131,19 @@ mod tests {
 
     assert!(app.track_table.tracks.is_empty());
     assert!(app.status_message().is_some());
+    assert!(app.status_message_is_error());
+  }
+
+  #[test]
+  fn qobuz_login_failure_marks_status_as_error() {
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    report_login_failed_locked(&mut app, &anyhow::anyhow!("timed out"));
+    let expected = crate::core::i18n::EN
+      .status
+      .infra
+      .qobuz_login_failed("timed out");
+    assert_eq!(app.status_message(), Some(expected.as_str()));
     assert!(app.status_message_is_error());
   }
 
