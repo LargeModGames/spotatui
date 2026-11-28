@@ -802,6 +802,10 @@ impl App {
 
   /// Replace every search page, keeping each cursor inside its new page.
   pub(crate) fn set_search_results(&mut self, results: SearchResult) {
+    #[cfg(feature = "cover-art")]
+    {
+      self.view.hovered_preview_item = None;
+    }
     self.search_results = results;
     self.clamp_search_cursors();
     self.display_revisions.bump(DisplayDomain::Search);
@@ -981,31 +985,56 @@ mod tests {
 
   #[cfg(feature = "cover-art")]
   #[test]
-  fn simplified_album_preview_uses_the_simplified_selection() {
+  fn album_preview_uses_its_own_selection_and_falls_back_to_album_art() {
     use crate::core::plugin_api::AlbumInfo;
     use crate::core::test_helpers::full_track;
 
+    let album_art = "https://example.com/album";
+    let track_art = "https://example.com/track";
+    let mut first = TrackInfo::from(&full_track("0000000000000000000001", "First"));
+    first.image_url = Some(track_art.to_string());
+    let mut second = TrackInfo::from(&full_track("0000000000000000000002", "Second"));
+    second.image_url = None;
+    let album = AlbumInfo {
+      image_url: Some(album_art.to_string()),
+      ..Default::default()
+    };
     let mut app = App::default();
     app.push_navigation_stack(RouteId::AlbumTracks, ActiveBlock::AlbumTracks);
-    app.album_table_context = AlbumTableContext::Simplified;
+    app.selected_album_full = Some(SelectedFullAlbum {
+      album: AlbumInfo {
+        tracks: vec![first.clone(), second.clone()],
+        ..album.clone()
+      },
+      selected_index: 0,
+    });
     app.selected_album_simplified = Some(SelectedAlbum {
-      album: AlbumInfo::default(),
+      album,
       tracks: Paged {
-        items: vec![
-          TrackInfo::from(&full_track("0000000000000000000001", "First")),
-          TrackInfo::from(&full_track("0000000000000000000002", "Second")),
-        ],
+        items: vec![first, second],
         total: 2,
         ..Default::default()
       },
       selected_index: 1,
     });
-    app.view.saved_album_tracks_index = 0;
 
-    assert_eq!(
-      app.selected_preview_track().map(|track| track.name),
-      Some("Second".to_string())
-    );
+    for (context, name, art) in [
+      (AlbumTableContext::Full, "First", track_art),
+      (AlbumTableContext::Simplified, "Second", album_art),
+    ] {
+      app.album_table_context = context;
+      let track = app.selected_preview_track().unwrap();
+      assert_eq!(track.name, name);
+      assert_eq!(track.image_url.as_deref(), Some(art));
+      let requests = app.browse_preview_panel_art_requests(10);
+      assert_eq!(
+        requests
+          .iter()
+          .map(|request| request.key())
+          .collect::<Vec<_>>(),
+        [track_art, album_art]
+      );
+    }
   }
 
   #[cfg(feature = "cover-art")]
@@ -1033,16 +1062,21 @@ mod tests {
 
   #[cfg(feature = "cover-art")]
   #[test]
-  fn every_search_result_type_provides_a_preview_item() {
+  fn every_search_result_type_provides_a_preview_and_prefetches_its_art() {
     use crate::core::plugin_api::{AlbumInfo, ArtistInfo, ShowInfo};
     use crate::core::test_helpers::{full_track, playlist_info};
 
+    let mut song = TrackInfo::from(&full_track("0000000000000000000001", "Song Name"));
+    song.image_url = Some("https://example.com/song".to_string());
+    let mut playlist = playlist_info("playlist", "Playlist Name", "Owner", false);
+    playlist.image_url = Some("https://example.com/playlist".to_string());
     let mut app = App::default();
     app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
     app.set_search_results(SearchResult {
       albums: Some(Paged {
         items: vec![AlbumInfo {
           name: "Album Name".to_string(),
+          image_url: Some("https://example.com/album".to_string()),
           ..Default::default()
         }],
         total: 1,
@@ -1051,50 +1085,172 @@ mod tests {
       artists: Some(Paged {
         items: vec![ArtistInfo {
           name: "Artist Name".to_string(),
+          image_url: Some("https://example.com/artist".to_string()),
           ..Default::default()
         }],
         total: 1,
         ..Default::default()
       }),
       playlists: Some(Paged {
-        items: vec![playlist_info("playlist", "Playlist Name", "Owner", false)],
+        items: vec![playlist],
         total: 1,
         ..Default::default()
       }),
       shows: Some(Paged {
         items: vec![ShowInfo {
           name: "Show Name".to_string(),
+          image_url: Some("https://example.com/show".to_string()),
           ..Default::default()
         }],
         total: 1,
         ..Default::default()
       }),
       tracks: Some(Paged {
-        items: vec![TrackInfo::from(&full_track(
-          "0000000000000000000001",
-          "Song Name",
-        ))],
+        items: vec![song],
         total: 1,
         ..Default::default()
       }),
       ..Default::default()
     });
 
-    for (block, expected) in [
-      (SearchResultBlock::AlbumSearch, "Album Name"),
-      (SearchResultBlock::ArtistSearch, "Artist Name"),
-      (SearchResultBlock::PlaylistSearch, "Playlist Name"),
-      (SearchResultBlock::ShowSearch, "Show Name"),
-      (SearchResultBlock::SongSearch, "Song Name"),
+    for (block, title, art) in [
+      (SearchResultBlock::AlbumSearch, "Album Name", "album"),
+      (SearchResultBlock::ArtistSearch, "Artist Name", "artist"),
+      (
+        SearchResultBlock::PlaylistSearch,
+        "Playlist Name",
+        "playlist",
+      ),
+      (SearchResultBlock::ShowSearch, "Show Name", "show"),
+      (SearchResultBlock::SongSearch, "Song Name", "song"),
     ] {
       app.select_search_result_row(block, Some(0));
       assert_eq!(
-        app
-          .selected_preview_item()
-          .map(|item| item.title(app.strings())),
-        Some(expected.to_string())
+        app.selected_preview_item().unwrap().title(app.strings()),
+        title
+      );
+      let requests = app.browse_preview_panel_art_requests(10);
+      assert_eq!(requests.len(), 1, "{block:?}");
+      assert_eq!(requests[0].key(), format!("https://example.com/{art}"));
+      assert!(app.search_preview_item_at_index(block, 1).is_none());
+    }
+
+    app.select_search_result_row(SearchResultBlock::Empty, None);
+    assert!(app.selected_preview_item().is_none());
+    assert!(app.browse_preview_panel_art_requests(10).is_empty());
+  }
+
+  #[cfg(feature = "cover-art")]
+  #[test]
+  fn track_table_prefetch_skips_missing_and_duplicate_art_and_limits_requests() {
+    use crate::core::test_helpers::full_track;
+
+    let urls = [
+      "https://example.com/first",
+      "https://example.com/second",
+      "https://example.com/third",
+    ];
+    let template = TrackInfo::from(&full_track("0000000000000000000001", "Song"));
+    let tracks = [
+      None,
+      Some(urls[0]),
+      Some(urls[0]),
+      Some(urls[1]),
+      Some(urls[2]),
+    ]
+    .map(|url| TrackInfo {
+      image_url: url.map(str::to_string),
+      ..template.clone()
+    });
+    let mut app = App::default();
+    app.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
+    app.set_track_table(tracks.into(), TrackTableContext::SavedTracks);
+
+    for max in [0, 2, 10] {
+      let requests = app.browse_preview_panel_art_requests(max);
+      assert_eq!(
+        requests
+          .iter()
+          .map(|request| request.key())
+          .collect::<Vec<_>>(),
+        urls[..max.min(urls.len())]
       );
     }
+  }
+
+  #[cfg(feature = "cover-art")]
+  #[test]
+  fn prefetch_and_highlighted_track_follow_the_active_browse_panel() {
+    use crate::core::pagination::CursorPaged;
+    use crate::core::test_helpers::full_track;
+
+    let mut track = TrackInfo::from(&full_track("0000000000000000000001", "Song"));
+    let url = "https://example.com/cover";
+    track.image_url = Some(url.to_string());
+    let mut app = App::default();
+    app.recently_played = Some(CursorPaged {
+      items: vec![track.clone()],
+      ..Default::default()
+    });
+    app.artist = Some(Artist {
+      artist_id: "artist".to_string(),
+      artist_name: "Artist".to_string(),
+      image_url: None,
+      albums: Paged::default(),
+      related_artists: Vec::new(),
+      top_tracks: vec![track.clone()],
+      selected_album_index: 0,
+      selected_related_artist_index: 0,
+      selected_top_track_index: 0,
+      artist_hovered_block: ArtistBlock::TopTracks,
+      artist_selected_block: ArtistBlock::TopTracks,
+    });
+    app.native_queue.push(track.clone());
+
+    for (route, block) in [
+      (RouteId::RecentlyPlayed, ActiveBlock::RecentlyPlayed),
+      (RouteId::Artist, ActiveBlock::ArtistBlock),
+      (RouteId::Queue, ActiveBlock::Queue),
+    ] {
+      app.push_navigation_stack(route, block);
+      assert_eq!(app.hover_preview_track_at_index(0), Some(track.clone()));
+      assert!(app.hover_preview_track_at_index(1).is_none());
+      let requests = app.browse_preview_panel_art_requests(10);
+      assert_eq!(requests.len(), 1);
+      assert_eq!(requests[0].key(), url);
+    }
+    // Queue row zero is Now Playing, not the first upcoming song.
+    assert!(app.selected_preview_track().is_none());
+
+    app.pop_navigation_stack();
+    app.artist.as_mut().unwrap().artist_selected_block = ArtistBlock::Albums;
+    assert!(app.selected_preview_track().is_none());
+    assert!(app.browse_preview_panel_art_requests(10).is_empty());
+  }
+
+  #[cfg(all(feature = "cover-art", feature = "local-files"))]
+  #[test]
+  fn preview_prefetch_reads_local_art_from_the_audio_file() {
+    use crate::core::art::CoverArtRequest;
+    use crate::core::test_helpers::full_track;
+
+    #[cfg(windows)]
+    let path = PathBuf::from(r"C:\Music\A Song.flac");
+    #[cfg(not(windows))]
+    let path = PathBuf::from("/music/A Song.flac");
+    let uri = url::Url::from_file_path(&path).unwrap().to_string();
+    let mut track = TrackInfo::from(&full_track("0000000000000000000001", "Song"));
+    track.uri = Some(uri.clone());
+    track.image_url = Some("https://example.com/fallback".to_string());
+    let mut app = App::default();
+    app.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
+    app.set_track_table(vec![track], TrackTableContext::SavedTracks);
+
+    assert!(matches!(
+      app.browse_preview_panel_art_requests(10).as_slice(),
+      [CoverArtRequest::LocalFile { key, path: requested_path }]
+        if key == &uri && requested_path == &path
+    ));
   }
 
   #[cfg(feature = "cover-art")]

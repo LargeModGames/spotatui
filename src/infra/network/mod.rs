@@ -739,6 +739,12 @@ impl Network {
     let on_spotify_lane = Self::runs_on_spotify_lane(&io_event);
     let source_load_epoch = Self::source_track_table_load_epoch(&io_event);
     let uses_spinner = !on_spotify_lane && source_load_epoch.is_none();
+    #[cfg(feature = "art-decode")]
+    let uses_spinner = uses_spinner
+      && !matches!(
+        &io_event,
+        IoEvent::FetchCoverArt(..) | IoEvent::PrefetchCoverArt(..)
+      );
     // Only the `GetCurrentPlayback` handler releases the tick's poll latch, so
     // a poll dropped at the gate below must release it here (#563).
     let is_playback_poll = matches!(io_event, IoEvent::GetCurrentPlayback);

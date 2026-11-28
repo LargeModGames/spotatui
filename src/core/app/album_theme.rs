@@ -184,14 +184,25 @@ impl App {
           self.desired_browse_preview_cover_art_key = Some(key.clone());
           if !self.user_config.behavior.fade_song_selection_cover_art {
             self.browse_preview_cover_art.snap();
+          } else if self
+            .browse_preview_cover_art
+            .transition()
+            .is_some_and(|(target, _)| target != key)
+          {
+            self.browse_preview_cover_art.snap();
           }
           self.browse_preview_cover_art.store_decoded(key, image);
           self.browse_preview_cover_art.status = CoverArtStatus::Loaded;
         } else {
           self.desired_browse_preview_cover_art_key = Some(key.clone());
-          if self.user_config.behavior.fade_song_selection_cover_art {
+          if self.user_config.behavior.fade_song_selection_cover_art
+            && self
+              .browse_preview_cover_art
+              .transition()
+              .is_none_or(|(target, _)| target != key)
+          {
             self.browse_preview_cover_art.begin_fetch(&key);
-          } else {
+          } else if !self.user_config.behavior.fade_song_selection_cover_art {
             self.browse_preview_cover_art.begin_clear();
             self.browse_preview_cover_art.clear();
           }

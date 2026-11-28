@@ -44,8 +44,8 @@ impl App {
   /// Set one Behavior row and write `config.yml`, past the Settings screen's staged rows.
   pub(crate) fn set_setting(&mut self, id: &str, input: crate::core::action::SettingInput) -> bool {
     use crate::core::action::SettingInput;
-    let Some(mut item) = self
-      .behavior_setting_items()
+    let current = self.settings_items_for_category();
+    let Some(mut item) = current
       .into_iter()
       .find(|item| item.id == id && self.setting_offered(item))
     else {
@@ -93,25 +93,12 @@ impl App {
     }
   }
 
-  /// Cycles through every style in `VisualizerStyle::all()` order (Cava, Bar
-  /// Graph, Head Unit, Analog VU, Winamp, Phosphor Scope, Outrun, Rack EQ,
-  /// Cassette Deck), then the Spotify pitch view while a Spotify track plays.
-  /// Both the style and the pitch view choice are saved.
+  /// Restores the spectrum visualizer and clears any saved pitch-view choice.
   pub(crate) fn cycle_visualizer_style(&mut self) {
-    let style = self.user_config.behavior.visualizer_style;
-    let first = VisualizerStyle::all()[0];
-    let next = if self.pitch_view_shows() {
-      first
-    } else if self.pitch_view_available() && style.next() == first {
-      self.choose_pitch_view(true);
-      return;
-    } else {
-      style.next()
-    };
     self.choose_pitch_view(false);
-    if next != style {
-      self.user_config.behavior.visualizer_style = next;
-      // Save the config so the preference persists
+    let spectrum = VisualizerStyle::Cava;
+    if self.user_config.behavior.visualizer_style != spectrum {
+      self.user_config.behavior.visualizer_style = spectrum;
       let _ = self.user_config.save_config();
     }
   }

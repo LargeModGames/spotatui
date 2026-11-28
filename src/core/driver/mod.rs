@@ -169,7 +169,7 @@ struct BrowsePreviewArtReconcileState {
   applied_key: Option<String>,
   changed_at: Option<Instant>,
   prefetched_key: Option<String>,
-  panel_prefetch_attempted: std::collections::HashSet<String>,
+  panel_prefetch_attempted: std::collections::VecDeque<String>,
   prefetch_slots: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
@@ -182,7 +182,7 @@ impl Default for BrowsePreviewArtReconcileState {
       applied_key: None,
       changed_at: None,
       prefetched_key: None,
-      panel_prefetch_attempted: Default::default(),
+      panel_prefetch_attempted: std::collections::VecDeque::new(),
       prefetch_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
     }
   }
@@ -229,7 +229,7 @@ fn reconcile_browse_preview_art(
       {
         if let Ok(permit) = state.prefetch_slots.clone().try_acquire_owned() {
           state.prefetched_key = Some(key.to_string());
-          app.dispatch(IoEvent::PrefetchCoverArt(request.clone(), permit));
+          app.dispatch_without_spinner(IoEvent::PrefetchCoverArt(request.clone(), permit));
           dispatched_prefetch = true;
         }
       }
@@ -278,7 +278,7 @@ fn reconcile_browse_preview_art(
       let key = request.key().to_string();
       if key == desired_key_str
         || state.prefetched_key.as_deref() == Some(key.as_str())
-        || state.panel_prefetch_attempted.contains(&key)
+        || state.panel_prefetch_attempted.iter().any(|k| k == &key)
         || crate::core::art::cached_decoded_art(&key).is_some()
       {
         continue;
@@ -286,8 +286,13 @@ fn reconcile_browse_preview_art(
       let Ok(permit) = state.prefetch_slots.clone().try_acquire_owned() else {
         break;
       };
-      app.dispatch(IoEvent::PrefetchCoverArt(request, permit));
-      state.panel_prefetch_attempted.insert(key);
+      app.dispatch_without_spinner(IoEvent::PrefetchCoverArt(request, permit));
+      if state.panel_prefetch_attempted.iter().all(|k| k != &key) {
+        state.panel_prefetch_attempted.push_back(key);
+      }
+      while state.panel_prefetch_attempted.len() > 64 {
+        state.panel_prefetch_attempted.pop_front();
+      }
       break;
     }
   }
@@ -306,7 +311,6 @@ fn reconcile_browse_preview_art(
       app.keep_browse_preview_art_request(desired.map(|request| request.key().to_string()));
     }
     plan::CoverArtAction::Drop { status, .. } => {
-      // Keep outstanding prefetches counted across route and visibility changes.
       state.last_fetch = None;
       state.observed_key = None;
       state.applied_key = None;
@@ -660,8 +664,10 @@ impl Driver {
           match status {
             CoverArtStatus::Inactive => {
               log::info!("cover art inactive for the current item");
-              let message = app.strings().screens.cover_cache_inactive;
-              app.set_status_message(message, 8);
+              if !app.cover_art.cache_active() {
+                let message = app.strings().screens.cover_cache_inactive;
+                app.set_status_message(message, 8);
+              }
             }
             CoverArtStatus::Unavailable => {
               log::info!("cover art inactive: current source has no art");

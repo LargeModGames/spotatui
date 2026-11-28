@@ -739,15 +739,41 @@ impl CoverArtRenderer {
         return;
       }
     }
-    let stale = lock
-      .as_ref()
-      .is_some_and(|surface| surface.fade.is_none() && store.key() != Some(surface.key.as_str()));
+    let stale = lock.as_ref().is_some_and(|surface| {
+      store.key() != Some(surface.key.as_str())
+        && match surface.fade.as_ref() {
+          Some(fade) => {
+            store.key() != Some(fade.target.as_str())
+              && !matches!(
+                store.status,
+                crate::core::art::CoverArtStatus::Loading
+                  | crate::core::art::CoverArtStatus::NotStarted
+              )
+          }
+          None => true,
+        }
+    });
     if stale {
       *lock = None;
     }
   }
 
   fn begin_fade(&self, surface: &mut Surface, store: &CoverArtStore, key: &str, started: Instant) {
+    if let Some(fade) = surface.fade.as_ref() {
+      if fade.target == key {
+        return;
+      }
+      let target_ready = store.key() == Some(fade.target.as_str());
+      if !target_ready {
+        surface.fade = Some(FadeState {
+          target: key.to_string(),
+          started: fade.started,
+          duration: fade.duration,
+          step: fade.step,
+        });
+        return;
+      }
+    }
     let duration = store
       .average_load_duration()
       .unwrap_or(DEFAULT_FADE)
@@ -939,22 +965,65 @@ impl CoverArtRenderer {
       }
     }
     if lock.as_ref().is_some_and(|surface| surface.fade.is_some()) {
-      let background = self.background_rgb(style.background);
-      let clear = {
+      let dither_fade = config.behavior.cover_art_dither;
+      if !dither_fade {
+        let background = self.background_rgb(style.background);
+        let clear = {
+          let current = lock.as_mut().expect("surface");
+          self.step_fade(current, store, now, background)
+        };
+        if clear {
+          *lock = None;
+          return;
+        }
         let current = lock.as_mut().expect("surface");
-        self.step_fade(current, store, now, background)
-      };
-      if clear {
-        *lock = None;
+        f.render_stateful_widget(
+          StatefulImage::new().resize(style.resize),
+          area,
+          &mut current.protocol,
+        );
         return;
       }
-      let current = lock.as_mut().expect("surface");
-      f.render_stateful_widget(
-        StatefulImage::new().resize(style.resize),
-        area,
-        &mut current.protocol,
-      );
-      return;
+      // Keep dithered previews on the dither path during fades.
+      let background = self.background_rgb(style.background);
+      let target_ready = {
+        let current = lock.as_ref().expect("surface");
+        let fade = current.fade.as_ref().expect("fade state");
+        fade.target.is_empty() || store.key() == Some(fade.target.as_str())
+      };
+      if target_ready {
+        let clear = {
+          let current = lock.as_mut().expect("surface");
+          current.fade = None;
+          self.install_current(current, store)
+        };
+        if clear {
+          *lock = None;
+          return;
+        }
+      } else {
+        let (started, duration) = {
+          let fade = lock.as_ref().expect("surface").fade.as_ref().expect("fade");
+          (fade.started, fade.duration)
+        };
+        let elapsed = now.saturating_duration_since(started);
+        let hold_level = fade_level(HOLD_OPACITY);
+        let next_step = if elapsed >= duration {
+          hold_level
+        } else {
+          let progress = (elapsed.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
+          fade_level(1.0 - progress).max(hold_level)
+        };
+        let current = lock.as_mut().expect("surface");
+        if current.fade.as_ref().expect("fade").step != next_step {
+          let opacity = f32::from(next_step) / f32::from(FADE_LEVELS);
+          let image = faded_image(&current.source, opacity, background);
+          current.source = Arc::new(image);
+          current.protocol = self.picker.new_resize_protocol((*current.source).clone());
+          current.dither = None;
+          current.fade.as_mut().expect("fade").step = next_step;
+        }
+      }
     }
     if let Some(surface) = lock.as_mut() {
       if config.behavior.cover_art_dither && area.width > 0 && area.height > 0 {
@@ -1870,7 +1939,7 @@ mod tests {
         .as_ref()
         .unwrap()
         .duration,
-      fade_duration
+      fade_duration.min(MAX_FADE)
     );
     assert!(terminal
       .backend()

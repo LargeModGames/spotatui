@@ -89,15 +89,38 @@ impl DecodedArtCache {
       .position(|(entry_key, _)| entry_key == key)
     {
       let previous = self.entries.remove(index).expect("checked position");
-      self.bytes = self.bytes.saturating_sub(Self::image_bytes(&previous.1));
+      let shared_in_cache = self
+        .entries
+        .iter()
+        .any(|(_, image)| Arc::ptr_eq(image, &previous.1));
+      if !shared_in_cache && Arc::strong_count(&previous.1) <= 1 {
+        self.bytes = self.bytes.saturating_sub(Self::image_bytes(&previous.1));
+      }
     }
-    self.entries.push_back((key.to_string(), image));
-    self.bytes = self.bytes.saturating_add(bytes);
+    let already_accounted = self
+      .entries
+      .iter()
+      .any(|(_, entry)| Arc::ptr_eq(entry, &image));
+    self
+      .entries
+      .push_back((key.to_string(), Arc::clone(&image)));
+    if !already_accounted {
+      self.bytes = self.bytes.saturating_add(bytes);
+    }
     while self.bytes > self.budget {
       let Some(evicted) = self.entries.pop_front() else {
         break;
       };
-      self.bytes = self.bytes.saturating_sub(Self::image_bytes(&evicted.1));
+      if self
+        .entries
+        .iter()
+        .any(|(_, image)| Arc::ptr_eq(image, &evicted.1))
+      {
+        continue;
+      }
+      if Arc::strong_count(&evicted.1) <= 1 {
+        self.bytes = self.bytes.saturating_sub(Self::image_bytes(&evicted.1));
+      }
     }
   }
 }
@@ -407,10 +430,16 @@ impl CoverArtStore {
       self.cache_inactive = true;
       return;
     }
-    if self.cached_bytes.saturating_add(bytes) > self.cap_bytes {
+    let previous = self.art.as_ref().filter(|(k, _)| k != &key);
+    let previous_bytes = previous.map_or(0, |(_, img)| DecodedArtCache::image_bytes(img));
+    let required = self
+      .cached_bytes
+      .saturating_sub(previous_bytes)
+      .saturating_add(bytes);
+    if required > self.cap_bytes {
       info!(
         "cover art cache evicting {:?} ({} decoded bytes) to stay within {} bytes",
-        self.key(),
+        self.key().map(redacted_art_key),
         self.cached_bytes,
         self.cap_bytes
       );
@@ -419,7 +448,8 @@ impl CoverArtStore {
     }
     remember_decoded_art(&key, Arc::clone(&image));
     self.art = Some((key, image));
-    self.cached_bytes = bytes;
+    self.cached_bytes =
+      DecodedArtCache::image_bytes(self.art.as_ref().expect("just set").1.as_ref());
     self.cache_inactive = false;
   }
 

@@ -499,9 +499,8 @@ pub async fn start_ui(
         // The visualizer bar count is frontend geometry (terminal width and
         // layout margin), so it is resolved here and injected.
         #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
-        let viz_bars = ui::audio_analysis::visualizer_inner_width(&app).map(|width| {
-          ui::audio_analysis::visualizer_bar_count(app.user_config.behavior.visualizer_style, width)
-        });
+        let viz_bars = ui::audio_analysis::visualizer_inner_width(&app)
+          .map(|width| ui::audio_analysis::visualizer_bar_count(width));
         #[cfg(feature = "cover-art")]
         let browse_preview_area = ui::browse_preview_area(&app);
         driver.tick(

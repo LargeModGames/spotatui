@@ -941,6 +941,10 @@ fn select_clicked_playlist(mouse_row: u16, list_area: Rect, app: &mut App) {
 
   // Open the selected item when clicking it again.
   if was_selected {
+    #[cfg(feature = "cover-art")]
+    {
+      app.view.hovered_playlist_index = None;
+    }
     playlist::activate_selected(app);
   }
 }
@@ -1151,10 +1155,11 @@ fn table_item_index_from_click(
   let offset = anchored_offset.unwrap_or_else(|| table_scroll_offset(selected_index, visible_rows));
 
   let row_index = (mouse_row - first_data_row) as usize;
-  let row_index = row_index.min(visible_rows.saturating_sub(1));
-  let clicked_index = (offset + row_index).min(item_count.saturating_sub(1));
-
-  Some(clicked_index)
+  if row_index >= visible_rows {
+    return None;
+  }
+  let clicked_index = offset + row_index;
+  (clicked_index < item_count).then_some(clicked_index)
 }
 
 fn settings_tab_index_from_click(
