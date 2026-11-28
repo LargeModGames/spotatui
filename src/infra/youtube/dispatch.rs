@@ -278,7 +278,7 @@ async fn load_playlist_tracks(app: &Arc<Mutex<App>>, uri: &str, epoch: u64) {
       .infra
       .youtube_playlists_failed(&e.to_string()),
   };
-  app.set_status_message(message, 6);
+  app.set_error_status_message(message, 6);
 }
 
 /// Create a playlist and refresh the sidebar.
@@ -1341,5 +1341,24 @@ mod tests {
       app.lock().await.youtube_playback.is_none(),
       "a foreign start must tear down the YouTube session (device handoff)"
     );
+  }
+
+  #[tokio::test]
+  async fn a_missing_saved_playlist_marks_the_status_as_an_error() {
+    let (tx, rx) = channel();
+    let app = Arc::new(Mutex::new(App::new(tx, UserConfig::new(), None)));
+    app
+      .lock()
+      .await
+      .open_source_playlist_tracks("youtube:playlist:does-not-exist".into());
+    let Ok(IoEvent::GetYouTubeTracks(_, epoch)) = rx.try_recv() else {
+      panic!("opening the saved playlist dispatches its load");
+    };
+
+    load_playlist_tracks(&app, "youtube:playlist:does-not-exist", epoch).await;
+
+    let app = app.lock().await;
+    assert!(app.status_message_is_error());
+    assert!(app.status_message().is_some());
   }
 }

@@ -1,0 +1,1 @@
+- **Failed Local, YouTube and Qobuz playlist loads now show the error in the browser GUI**: the page no longer stays on "Loading playlist…" when a source reports a failed load ([#1204](https://github.com/LargeModGames/spotatui/issues/1204)).

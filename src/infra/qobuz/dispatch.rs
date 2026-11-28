@@ -286,6 +286,20 @@ async fn report(app: &Arc<Mutex<App>>, step: QobuzStep, err: anyhow::Error) {
 }
 
 fn report_locked(app: &mut App, step: QobuzStep, err: anyhow::Error) {
+  report_locked_with_severity(app, step, err, false);
+}
+
+/// A failed playlist listing must reach the GUI's error state, not a plain status.
+fn report_listing_failure_locked(app: &mut App, step: QobuzStep, err: anyhow::Error) {
+  report_locked_with_severity(app, step, err, true);
+}
+
+fn report_locked_with_severity(
+  app: &mut App,
+  step: QobuzStep,
+  err: anyhow::Error,
+  error_status: bool,
+) {
   if err.downcast_ref::<Unauthorized>().is_some() {
     auth::set_token(None);
     let strings = app.strings();
@@ -296,13 +310,15 @@ fn report_locked(app: &mut App, step: QobuzStep, err: anyhow::Error) {
   } else {
     log::warn!("[qobuz] {step}: {err:#}");
     let strings = app.strings();
-    app.set_status_message(
-      strings
-        .status
-        .infra
-        .qobuz_operation_failed(step.label(&strings.status.infra), &format!("{err:#}")),
-      6,
-    );
+    let message = strings
+      .status
+      .infra
+      .qobuz_operation_failed(step.label(&strings.status.infra), &format!("{err:#}"));
+    if error_status {
+      app.set_error_status_message(message, 8);
+    } else {
+      app.set_status_message(message, 6);
+    }
   }
 }
 
@@ -456,7 +472,7 @@ fn finish_qobuz_tracks(
       };
       app.set_error_status_message(message, 8);
     }
-    Err(e) => report_locked(app, QobuzStep::Tracks, e),
+    Err(e) => report_listing_failure_locked(app, QobuzStep::Tracks, e),
   }
 }
 
@@ -1103,6 +1119,29 @@ mod tests {
       assert_eq!(app.status_message_is_error(), !stale);
       assert!(app.track_table.tracks.is_empty());
     }
+  }
+
+  #[test]
+  fn a_generic_listing_failure_marks_the_status_as_an_error() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+    app.open_source_playlist_tracks("qobuz:playlist:1".into());
+    let Ok(IoEvent::GetQobuzTracks(_, epoch)) = rx.try_recv() else {
+      panic!("opening the playlist dispatches its load");
+    };
+
+    finish_qobuz_tracks(
+      &mut app,
+      "qobuz:playlist:1",
+      epoch,
+      "token",
+      Err(anyhow!("listing failed")),
+    );
+
+    assert!(app.status_message_is_error());
+    assert!(app
+      .status_message()
+      .is_some_and(|m| m.contains("listing failed")));
   }
 
   #[test]
