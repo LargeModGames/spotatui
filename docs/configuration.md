@@ -85,6 +85,7 @@ behavior:
   streaming_device_name: spotatui  # the name in the Connect device list
   streaming_bitrate: 320           # 96, 160, or 320 kbps
   streaming_audio_cache: false     # keep played audio in the streaming cache
+  streaming_audio_cache_limit: 1G  # cap the audio cache; empty or 0 = unlimited
   streaming_autoplay: true         # enable Spotify's related-songs autoplay
   playback_engine: librespot       # or soloist: Spotify's own player (feature `soloist`)
   soloist_path: /path/to/soloist   # the Soloist program; Settings can download it
@@ -188,6 +189,29 @@ The `youtube` feature runs `yt-dlp` for playback. By default it invokes the bare
 behavior:
   ytdlp_path: "/opt/yt-dlp/yt-dlp"
 ```
+
+Search and playback use `--ignore-config` and `--no-download-archive`.
+This prevents personal download settings from skipping a video or changing its audio output.
+
+Set `SPOTATUI_YTDLP_ARGS` to pass required yt-dlp options such as cookies, a proxy, a JS runtime or an ffmpeg path.
+Use a JSON array with each option and value as a separate string. On macOS or Linux, run
+
+```sh
+export SPOTATUI_YTDLP_ARGS='["--cookies-from-browser","firefox","--js-runtimes","node"]'
+spotatui
+```
+
+For a native `yt-dlp.exe` on Windows, run the following in PowerShell.
+
+```powershell
+$env:SPOTATUI_YTDLP_ARGS = ConvertTo-Json -Compress -InputObject @('--cookies-from-browser', 'firefox')
+spotatui.exe
+```
+
+Set the variable in the environment that launches spotatui.
+An executable configured through `ytdlp_path` can also supply options before forwarding spotatui's arguments.
+Both methods accept an explicit `--config-locations PATH`.
+Keep these settings limited to authentication, networking and extraction. Spotatui supplies its own audio format and output arguments.
 
 Local YouTube playlists are stored in `youtube_playlists.yml` in the app config directory. Set `SPOTATUI_YOUTUBE_PLAYLISTS_PATH` to replace that location; its value must be the full path to the `.yml` file, not a directory.
 
