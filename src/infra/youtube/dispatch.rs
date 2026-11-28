@@ -62,8 +62,8 @@ pub async fn route_youtube_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool
       load_playlists(app).await;
       true
     }
-    IoEvent::GetYouTubeTracks(uri) => {
-      load_playlist_tracks(app, uri).await;
+    IoEvent::GetYouTubeTracks(uri, epoch) => {
+      load_playlist_tracks(app, uri, *epoch).await;
       true
     }
     IoEvent::CreateYouTubePlaylist(name) => {
@@ -183,13 +183,10 @@ async fn run_youtube_search(app: &Arc<Mutex<App>>, query: &str) {
       .await
       .show_source_search_tracks(query, results.tracks),
     Err(e) => {
+      let strings = &crate::infra::app_strings(app).await.status.infra;
       set_error(
         app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .youtube_search_failed(&e.to_string()),
+        strings.youtube_search_failed(&super::error_detail(strings, &e)),
       )
       .await
     }
@@ -258,47 +255,41 @@ async fn load_playlists(app: &Arc<Mutex<App>>) {
 }
 
 /// Open a playlist's saved tracks in the shared track table.
-async fn load_playlist_tracks(app: &Arc<Mutex<App>>, uri: &str) {
-  let file = match read_playlists_file().await {
-    Ok(f) => f,
-    Err(e) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .youtube_playlists_failed(&e.to_string()),
-      )
-      .await;
+async fn load_playlist_tracks(app: &Arc<Mutex<App>>, uri: &str, epoch: u64) {
+  if !app.lock().await.is_current_source_track_table_load(epoch) {
+    return;
+  }
+  let result = read_playlists_file().await.map(|file| {
+    super::playlists::find_playlist(&file, uri).map(|playlist| {
+      playlist
+        .tracks
+        .iter()
+        .map(super::playlists::stored_to_track_info)
+        .collect()
+    })
+  });
+  let mut app = app.lock().await;
+  if !app.is_current_source_track_table_load(epoch) {
+    return;
+  }
+  let strings = app.strings();
+  let message = match result {
+    Ok(Some(rows)) => {
+      app.set_source_track_table(
+        uri,
+        rows,
+        crate::core::app::TrackTableContext::YouTubePlaylist,
+      );
+      app.youtube_open_playlist = Some(uri.to_string());
       return;
     }
+    Ok(None) => strings.status.infra.youtube_playlist_missing.to_string(),
+    Err(e) => strings
+      .status
+      .infra
+      .youtube_playlists_failed(&e.to_string()),
   };
-  let Some(playlist) = super::playlists::find_playlist(&file, uri) else {
-    set_error(
-      app,
-      crate::infra::app_strings(app)
-        .await
-        .status
-        .infra
-        .youtube_playlist_missing
-        .to_string(),
-    )
-    .await;
-    return;
-  };
-  let rows: Vec<TrackInfo> = playlist
-    .tracks
-    .iter()
-    .map(super::playlists::stored_to_track_info)
-    .collect();
-  let mut guard = app.lock().await;
-  guard.set_source_track_table(
-    uri,
-    rows,
-    crate::core::app::TrackTableContext::YouTubePlaylist,
-  );
-  guard.youtube_open_playlist = Some(uri.to_string());
+  app.set_status_message(message, 6);
 }
 
 /// Create a playlist and refresh the sidebar.
@@ -591,6 +582,13 @@ async fn download_audio(
   Ok((tmp, resolved))
 }
 
+fn download_error_message(
+  strings: &crate::core::i18n::status_infra::InfraStatusStrings,
+  error: &anyhow::Error,
+) -> String {
+  strings.youtube_download_failed(&super::error_detail(strings, error))
+}
+
 /// Download the audio for `uri` into a tempfile, for the native queue engine's
 /// off-pump fetch (playing is the queue's job — it re-checks that the queue
 /// slot is still current before touching the shared player).
@@ -698,11 +696,7 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
     Err(e) => {
       set_error(
         app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .youtube_download_failed(&e.to_string()),
+        download_error_message(&crate::infra::app_strings(app).await.status.infra, &e),
       )
       .await;
       return;
@@ -919,11 +913,7 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
       teardown_youtube(app).await;
       set_error(
         app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .youtube_download_failed(&e.to_string()),
+        download_error_message(&crate::infra::app_strings(app).await.status.infra, &e),
       )
       .await;
       return;
@@ -1022,6 +1012,28 @@ mod tests {
   use crate::core::user_config::UserConfig;
   use std::sync::mpsc::channel;
   use std::time::SystemTime;
+
+  #[test]
+  fn a_missing_audio_file_reports_the_download_failure_in_each_language() {
+    for strings in [
+      &crate::core::i18n::EN,
+      &crate::core::i18n::ZH_HANS,
+      &crate::core::i18n::ZH_HANT,
+    ] {
+      let strings = &strings.status.infra;
+      let message = download_error_message(strings, &super::super::YtdlpError::NoAudioFile.into());
+      assert_eq!(
+        message,
+        strings.youtube_download_failed(strings.youtube_no_audio_file)
+      );
+      assert!(message.contains("SPOTATUI_YTDLP_ARGS"));
+      let other = anyhow::anyhow!("HTTP Error 403");
+      assert_eq!(
+        download_error_message(strings, &other),
+        strings.youtube_download_failed("HTTP Error 403")
+      );
+    }
+  }
 
   fn test_app() -> App {
     let (tx, _rx) = channel();
@@ -1151,7 +1163,8 @@ mod tests {
   async fn playlist_lifecycle_through_dispatch() {
     let path = super::super::playlists::default_playlists_path().unwrap();
 
-    let app = Arc::new(Mutex::new(test_app()));
+    let (tx, rx) = channel();
+    let app = Arc::new(Mutex::new(App::new(tx, UserConfig::new(), None)));
 
     // Empty file → empty sidebar list.
     assert!(route_youtube_event(&app, &IoEvent::GetYouTubePlaylists).await);
@@ -1206,7 +1219,18 @@ mod tests {
     assert_eq!(app.lock().await.youtube_playlists()[0].track_count, 1);
 
     // Open the playlist into the shared track table.
-    assert!(route_youtube_event(&app, &IoEvent::GetYouTubeTracks(playlist_uri.clone())).await);
+    app
+      .lock()
+      .await
+      .open_source_playlist_tracks(playlist_uri.clone());
+    let older_open = rx.try_recv().unwrap();
+    app
+      .lock()
+      .await
+      .open_source_playlist_tracks(playlist_uri.clone());
+    assert!(route_youtube_event(&app, &older_open).await);
+    assert!(app.lock().await.youtube_open_playlist.is_none());
+    assert!(route_youtube_event(&app, &rx.try_recv().unwrap()).await);
     {
       let guard = app.lock().await;
       assert_eq!(guard.track_table.tracks.len(), 1);

@@ -746,7 +746,9 @@ async fn publish_pending_decoded(
 
 /// Says why a queued item could not be fetched. A Qobuz track the account
 /// may not stream in full gets the subscription message as an error, so the
-/// advance that follows does not replace it with the next item's status.
+/// advance that follows does not replace it with the next item's status. A
+/// yt-dlp failure is an error for the same reason: it carries the
+/// `SPOTATUI_YTDLP_ARGS` hint the user needs to act on.
 #[cfg(feature = "queue-download")]
 fn report_fetch_failure(app: &mut App, track_name: &str, err: &anyhow::Error) {
   let strings = app.strings();
@@ -756,6 +758,14 @@ fn report_fetch_failure(app: &mut App, track_name: &str, err: &anyhow::Error) {
     .is_some()
   {
     app.set_error_status_message(strings.status.infra.qobuz_no_full_stream, 8);
+    return;
+  }
+  #[cfg(feature = "youtube")]
+  if let Some(detail) = crate::infra::youtube::ytdlp_error_detail(&strings.status.infra, err) {
+    app.set_error_status_message(
+      strings.status.infra.queue_play_failed(track_name, &detail),
+      8,
+    );
     return;
   }
   app.set_status_message(
@@ -1516,6 +1526,41 @@ mod tests {
     assert!(!app.status_message_is_error());
   }
 
+  #[cfg(feature = "youtube")]
+  #[test]
+  fn a_queued_youtube_track_without_audio_uses_the_current_language() {
+    use crate::core::i18n::Language;
+    for language in [Language::En, Language::ZhHans, Language::ZhHant] {
+      let mut app = App::default();
+      app.user_config.behavior.language = language;
+      app.refresh_language();
+      let error = anyhow::Error::new(crate::infra::youtube::YtdlpError::NoAudioFile);
+      report_fetch_failure(&mut app, "Song", &error);
+      let strings = &language.strings().status.infra;
+      assert_eq!(
+        app.status_message(),
+        Some(
+          strings
+            .queue_play_failed("Song", strings.youtube_no_audio_file)
+            .as_str()
+        )
+      );
+    }
+  }
+
+  #[cfg(feature = "youtube")]
+  #[test]
+  fn a_queued_youtube_failure_outlasts_the_next_items_status() {
+    let mut app = App::default();
+    let error = anyhow::Error::new(crate::infra::youtube::YtdlpError::NoAudioFile);
+    report_fetch_failure(&mut app, "Song", &error);
+    let reported = app.status_message().unwrap_or_default().to_string();
+    assert!(app.status_message_is_error());
+    // The advance that follows announces the next item.
+    app.set_status_message("Fetching Next Song", 4);
+    assert_eq!(app.status_message(), Some(reported.as_str()));
+  }
+
   fn test_app() -> Arc<Mutex<App>> {
     let (tx, _rx) = channel();
     Arc::new(Mutex::new(App::new(
@@ -2203,13 +2248,13 @@ mod tests {
   async fn live_queue_suspends_and_preserves_subsonic_context() {
     use crate::infra::subsonic::dispatch::route_subsonic_event;
 
-    let app = {
-      let (tx, _rx) = channel();
+    let (app, rx) = {
+      let (tx, rx) = channel();
       let mut a = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
       a.user_config.behavior.subsonic_url = Some("https://demo.navidrome.org".to_string());
       a.user_config.behavior.subsonic_username = Some("demo".to_string());
       a.user_config.behavior.subsonic_password = Some("demo".to_string());
-      Arc::new(Mutex::new(a))
+      (Arc::new(Mutex::new(a)), rx)
     };
 
     assert!(route_subsonic_event(&app, &IoEvent::GetSubsonicPlaylists).await);
@@ -2221,7 +2266,8 @@ mod tests {
       .unwrap()
       .uri
       .clone();
-    assert!(route_subsonic_event(&app, &IoEvent::GetSubsonicTracks(playlist_uri)).await);
+    app.lock().await.open_source_playlist_tracks(playlist_uri);
+    assert!(route_subsonic_event(&app, &rx.try_recv().unwrap()).await);
     let tracks: Vec<TrackInfo> = app.lock().await.track_table.tracks.clone();
     assert!(tracks.len() >= 3, "need a multi-track playlist");
     let uris: Vec<String> = tracks.iter().filter_map(|t| t.uri.clone()).collect();
