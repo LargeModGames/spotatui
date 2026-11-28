@@ -611,7 +611,9 @@ async fn teardown_local(app: &Arc<Mutex<App>>) {
 }
 
 async fn set_error(app: &Arc<Mutex<App>>, message: String) {
-  app.lock().await.set_error_status_message(message, 6);
+  let mut app = app.lock().await;
+  app.clear_status_message();
+  app.set_status_message(message, 6);
 }
 
 /// The configured music-library root, or `None` (with a status message) if it
@@ -799,6 +801,6 @@ mod tests {
 
     let app = app.lock().await;
     assert_eq!(app.status_message(), Some("playback failed"));
-    assert!(app.status_message_is_error());
+    assert!(!app.status_message_is_error());
   }
 }

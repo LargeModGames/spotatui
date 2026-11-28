@@ -991,7 +991,9 @@ pub async fn teardown_youtube(app: &Arc<Mutex<App>>) {
 }
 
 async fn set_error(app: &Arc<Mutex<App>>, message: String) {
-  app.lock().await.set_error_status_message(message, 6);
+  let mut app = app.lock().await;
+  app.clear_status_message();
+  app.set_status_message(message, 6);
 }
 
 #[cfg(test)]
@@ -1375,6 +1377,19 @@ mod tests {
 
     let app = app.lock().await;
     assert_eq!(app.status_message(), Some("playback failed"));
-    assert!(app.status_message_is_error());
+    assert!(!app.status_message_is_error());
+  }
+
+  #[tokio::test]
+  async fn a_retry_can_show_fetching_after_a_download_error() {
+    let (tx, _rx) = channel();
+    let app = Arc::new(Mutex::new(App::new(tx, UserConfig::new(), None)));
+
+    set_error(&app, "download failed".into()).await;
+    app.lock().await.set_status_message("fetching", 30);
+
+    let app = app.lock().await;
+    assert_eq!(app.status_message(), Some("fetching"));
+    assert!(!app.status_message_is_error());
   }
 }
