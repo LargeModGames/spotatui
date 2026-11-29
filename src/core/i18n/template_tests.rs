@@ -1330,6 +1330,14 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
       ["9101"]
     );
     check!(
+      "status_infra.music_launch_failed",
+      strings
+        .status
+        .infra
+        .music_launch_failed("SENTINEL_ERROR_中"),
+      ["SENTINEL_ERROR_中"]
+    );
+    check!(
       "status_infra.music_status_unavailable",
       strings
         .status

@@ -16,7 +16,10 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use std::time::Instant;
 
-use crate::core::plugin_api::{PlaylistInfo, TrackInfo};
+use crate::core::{
+  i18n::{Language, LocalizedMessage},
+  plugin_api::{PlaylistInfo, TrackInfo},
+};
 
 pub(crate) const LIBRARY_URI: &str = "applemusic:library";
 pub(crate) const PAGE_SIZE: usize = 100;
@@ -30,14 +33,37 @@ pub(crate) enum CommandError {
   LaunchFailed(anyhow::Error),
 }
 
-impl std::fmt::Display for CommandError {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl CommandError {
+  fn text(&self, language: Language) -> String {
+    let s = &language.strings().status.infra;
     match self {
-      Self::AutomationDenied => f.write_str("Music automation was denied. Allow your terminal/spotatui to control Music in System Settings > Privacy & Security > Automation"),
-      Self::HelperSpawn(_) => f.write_str("Cannot start Music helper"),
-      Self::LaunchFailed(error) => write!(f, "Cannot launch Music: {error}"),
+      Self::AutomationDenied => s.music_automation_denied.to_string(),
+      Self::HelperSpawn(_) => s.music_helper_spawn_failed.to_string(),
+      Self::LaunchFailed(error) => s.music_launch_failed(&localized_message(error, language)),
     }
   }
+}
+
+impl std::fmt::Display for CommandError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(&self.text(Language::En))
+  }
+}
+
+/// A Music failure for the status line: the user-actionable ones in the UI
+/// language, every other diagnostic in its own English words.
+pub(crate) fn error_text(error: &anyhow::Error, language: Language) -> String {
+  if let Some(command) = error.downcast_ref::<CommandError>() {
+    return command.text(language);
+  }
+  localized_message(error, language)
+}
+
+fn localized_message(error: &anyhow::Error, language: Language) -> String {
+  error.downcast_ref::<LocalizedMessage>().map_or_else(
+    || error.to_string(),
+    |message| message.text(language).to_string(),
+  )
 }
 
 impl std::error::Error for CommandError {
