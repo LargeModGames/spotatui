@@ -4,6 +4,7 @@
 
 ### Changed
 
+- **GUI tooltips for cut-off names**: hover a cut-off song, album, card or page title to read the full name ([#1061](https://github.com/LargeModGames/spotatui/issues/1061)).
 - **Unused GUI strings removed**: removed 11 unused GUI strings left from the old Discover range picker ([#1051](https://github.com/LargeModGames/spotatui/issues/1051)).
 
 ## [v0.49.0] 2026-11-25
