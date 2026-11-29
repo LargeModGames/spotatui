@@ -6766,9 +6766,9 @@ dependencies = [
 
 [[package]]
 name = "tidewarp"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5b5b5ebf7bee80e317efd03f1f822c1f1a186d3b0d4452e4442e6f342aa2cab"
+checksum = "b0c5bee0221e874c236e98e7d5a2d55720003d6a4475ca545c62622210073b26"
 dependencies = [
  "bytemuck",
  "image",
@@ -6780,9 +6780,9 @@ dependencies = [
 
 [[package]]
 name = "tidewarp-term"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18943153afc0bf13d1772eca5ace494644e8cafd52be1bd14ddaefae94103532"
+checksum = "07b61a861fe1372f0a7789cca55046f41b39cc3479e6e585ecdcefc6ce3d72a3"
 
 [[package]]
 name = "tiff"
