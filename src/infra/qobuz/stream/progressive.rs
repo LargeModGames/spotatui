@@ -240,6 +240,16 @@ impl Stream for SegmentStream {
         Poll::Ready(Err(join)) => Err(anyhow!("segment {index} fetch task: {join}")),
       };
       this.in_flight = None;
+      let expected_len = this.starts[this.next + 1] - this.starts[this.next];
+      let outcome = outcome.and_then(|bytes| {
+        // These lengths also define the file offsets used for seeks.
+        anyhow::ensure!(
+          bytes.len() as u64 == expected_len,
+          "segment {index} decoded to {} bytes, expected {expected_len}",
+          bytes.len()
+        );
+        Ok(bytes)
+      });
       match outcome {
         Ok(bytes) => bytes,
         Err(e) => {
@@ -353,6 +363,36 @@ mod tests {
     assert_eq!(s.locate(99), (2, 19));
     assert_eq!(s.locate(100), (3, 0));
     assert_eq!(s.locate(500), (3, 0));
+  }
+
+  #[tokio::test]
+  async fn rejects_audio_segments_that_do_not_match_the_init_lengths() {
+    let init = InitSegment {
+      header: vec![0; 10],
+      segment_lengths: vec![70, 20],
+      sample_rate: 44_100,
+      bits_per_sample: 16,
+    };
+    let mut stream = SegmentStream::new(
+      Client::builder().no_proxy().build().unwrap(),
+      String::new(),
+      KEY,
+      &init,
+    );
+    assert_eq!(stream.next().await.unwrap().unwrap().len(), 10);
+    // This is the result of decrypting segment 1, before it is written to disk.
+    stream.in_flight = Some(tokio::spawn(async { Ok(Bytes::from_static(b"short")) }));
+
+    let segment = stream.next().await.unwrap();
+    assert!(
+      segment.is_err(),
+      "expected 70 bytes for segment 1, got {segment:?}"
+    );
+    assert_eq!(stream.next, 1, "retry must start at the same segment");
+
+    stream.in_flight = Some(tokio::spawn(async { Ok(Bytes::from_static(&[0; 70])) }));
+    assert_eq!(stream.next().await.unwrap().unwrap().len(), 70);
+    assert_eq!(stream.next, 2);
   }
 
   #[tokio::test]
