@@ -321,6 +321,14 @@ impl App {
     self
   }
 
+  /// This app without a system clipboard, for tests; `App::default()` opens
+  /// one wherever the machine has it (macOS, a desktop session).
+  #[cfg(all(test, feature = "tui"))]
+  pub(crate) fn without_clipboard(mut self) -> App {
+    self.clipboard = None;
+    self
+  }
+
   /// This app with song progress seeded, for tests.
   #[cfg(all(test, feature = "tui"))]
   pub(crate) fn with_song_progress(mut self, progress_ms: u128) -> App {
