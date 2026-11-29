@@ -305,15 +305,21 @@ pub fn user_prompt(request: &DjRequest) -> String {
 /// CLI does it differently. Scanning for the JSON is uniform across all of them
 /// and survives version bumps in any of them.
 pub fn parse_step(raw: &str) -> Result<DjStep> {
-  let candidate = extract_json_object(raw)
-    .ok_or_else(|| anyhow!("no JSON object found in the reply: {}", truncate(raw, 200)))?;
-  let value: Value = serde_json::from_str(&candidate).map_err(|e| {
-    anyhow!(
-      "reply was not valid JSON ({e}): {}",
-      truncate(&candidate, 200)
-    )
-  })?;
+  if let Ok(value @ Value::Object(_)) = serde_json::from_str(raw) {
+    return step_from_value(&value);
+  }
+  last_fenced_block(raw)
+    .and_then(last_step)
+    .or_else(|| last_step(raw))
+    .ok_or_else(|| {
+      anyhow!(
+        "no JSON object with a message or tool calls found in the reply: {}",
+        truncate(raw, 200)
+      )
+    })
+}
 
+fn step_from_value(value: &Value) -> Result<DjStep> {
   let say = value
     .get("say")
     .and_then(Value::as_str)
@@ -389,85 +395,46 @@ pub fn parse_step_or_token_limit(
   }
 }
 
-/// Find the JSON object in a blob of text.
-///
-/// Prefers the **last** fenced ```json block, then the last balanced `{…}` run:
-/// a model that reasons out loud before answering tends to put the real answer
-/// last, and an agent CLI may echo the requested shape from the prompt before
-/// producing its own.
-fn extract_json_object(raw: &str) -> Option<String> {
-  if let Some(fenced) = last_fenced_block(raw) {
-    if let Some(object) = last_balanced_object(&fenced) {
-      return Some(object);
-    }
-  }
-  last_balanced_object(raw)
-}
-
-fn last_fenced_block(raw: &str) -> Option<String> {
-  let mut blocks = Vec::new();
-  let mut rest = raw;
-  while let Some(start) = rest.find("```") {
-    let after = &rest[start + 3..];
-    // Skip an optional language tag on the fence line.
-    let body_start = after.find('\n').map(|i| i + 1).unwrap_or(after.len());
-    let body = &after[body_start..];
-    match body.find("```") {
-      Some(end) => {
-        blocks.push(body[..end].to_string());
-        rest = &body[end + 3..];
+/// Find the last standalone JSON fence. A backtick in prose or a JSON
+/// string cannot open or close it.
+fn last_fenced_block(raw: &str) -> Option<&str> {
+  let mut last = None;
+  let mut open = None;
+  let mut offset = 0;
+  for line in raw.split_inclusive('\n') {
+    let next = offset + line.len();
+    match (open, line.trim().strip_prefix("```")) {
+      (Some(start), Some("")) => {
+        last = Some(&raw[start..offset]);
+        open = None;
       }
-      // Unterminated fence: take the remainder, since a truncated reply is
-      // still worth trying to read.
-      None => {
-        blocks.push(body.to_string());
-        break;
-      }
-    }
-  }
-  blocks.pop()
-}
-
-/// The last top-level balanced `{…}` in `raw`, ignoring braces inside strings.
-fn last_balanced_object(raw: &str) -> Option<String> {
-  let bytes = raw.as_bytes();
-  let mut best: Option<(usize, usize)> = None;
-  let mut start: Option<usize> = None;
-  let mut depth = 0usize;
-  let mut in_string = false;
-  let mut escaped = false;
-
-  for (index, &byte) in bytes.iter().enumerate() {
-    if in_string {
-      if escaped {
-        escaped = false;
-      } else if byte == b'\\' {
-        escaped = true;
-      } else if byte == b'"' {
-        in_string = false;
-      }
-      continue;
-    }
-    match byte {
-      b'"' => in_string = true,
-      b'{' => {
-        if depth == 0 {
-          start = Some(index);
-        }
-        depth += 1;
-      }
-      b'}' => {
-        depth = depth.saturating_sub(1);
-        if depth == 0 {
-          if let Some(open) = start.take() {
-            best = Some((open, index + 1));
-          }
-        }
+      (None, Some(tag)) if tag.is_empty() || tag.eq_ignore_ascii_case("json") => {
+        open = Some(next);
       }
       _ => {}
     }
+    offset = next;
   }
-  best.map(|(open, close)| raw[open..close].to_string())
+  open.map(|start| &raw[start..]).or(last)
+}
+
+/// Pick the last complete step. Skip the contents of a valid object as one
+/// unit, and retry at the next brace when a progress fragment fails to parse.
+fn last_step(mut rest: &str) -> Option<DjStep> {
+  let mut last = None;
+  while let Some(start) = rest.find('{') {
+    rest = &rest[start..];
+    let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+    if let Some(Ok(value)) = values.next() {
+      if let Ok(step) = step_from_value(&value) {
+        last = Some(step);
+      }
+      rest = &rest[values.byte_offset()..];
+    } else {
+      rest = &rest[1..];
+    }
+  }
+  last
 }
 
 #[cfg(test)]
@@ -552,6 +519,17 @@ mod tests {
   }
 
   #[test]
+  fn backticks_in_a_json_message_do_not_hide_a_tool_call() {
+    let raw = r#"{
+      "say": "The title contains ``` markers.",
+      "tool_calls": [{"name": "get_queue", "arguments": {}}]
+    }"#;
+    let step = parse_step(raw).expect("a complete JSON step must parse");
+    assert_eq!(step.say.as_deref(), Some("The title contains ``` markers."));
+    assert_eq!(step.calls[0].name, "get_queue");
+  }
+
+  #[test]
   fn a_step_with_words_and_no_calls_is_a_conversational_reply() {
     // The whole point of the loop's terminal case: the DJ is allowed to just talk.
     let step =
@@ -561,6 +539,53 @@ mod tests {
       Some("Instrumental, or are vocals fine?")
     );
     assert!(step.calls.is_empty());
+  }
+
+  #[test]
+  fn an_unmatched_quote_in_progress_output_does_not_hide_json() {
+    let raw = concat!(
+      "Looking up a title containing a double quote: \"\n",
+      r#"{"say":"Found it.","tool_calls":[{"name":"get_queue","arguments":{}}]}"#
+    );
+    let step = parse_step(raw).expect("the final JSON object must parse");
+    assert_eq!(step.say.as_deref(), Some("Found it."));
+    assert_eq!(step.calls[0].name, "get_queue");
+  }
+
+  #[test]
+  fn a_quote_and_unclosed_brace_in_progress_do_not_hide_a_complete_step() {
+    let raw = concat!(
+      "Searching for a title with punctuation: \"{unclosed\n",
+      r#"{"say":"Found it.","tool_calls":[{"name":"get_queue","arguments":{}}]}"#
+    );
+    let step = parse_step(raw).expect("the final complete step must parse");
+    assert_eq!(step.calls[0].name, "get_queue");
+  }
+
+  #[test]
+  fn a_fenced_step_keeps_backticks_inside_its_strings() {
+    let raw = concat!(
+      "Searching for the title with ``` in it\n",
+      "```json\n",
+      r#"{"say":"The title has ``` in it.","tool_calls":[{"name":"get_queue"}]}"#,
+      "\n```\n",
+      r#"{"event":"done"}"#,
+    );
+    let step = parse_step(raw).unwrap();
+    assert_eq!(step.say.as_deref(), Some("The title has ``` in it."));
+    assert_eq!(step.calls[0].name, "get_queue");
+  }
+
+  #[test]
+  fn a_non_step_object_cannot_replace_an_earlier_complete_step() {
+    let raw = concat!(
+      "Found a match\n",
+      r#"{"tool_calls":[{"name":"get_queue"}]}"#,
+      "\n",
+      r#"{"event":"done","details":{"say":"progress text"}}"#,
+    );
+    let step = parse_step(raw).unwrap();
+    assert_eq!(step.calls[0].name, "get_queue");
   }
 
   #[test]
