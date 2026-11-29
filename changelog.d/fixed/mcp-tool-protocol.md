@@ -1,0 +1,1 @@
+- Replay the MCP handshake only after a matching successful initialization. Reject unknown tool arguments, including keys in individual queued-track entries.

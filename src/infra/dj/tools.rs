@@ -609,6 +609,8 @@ pub fn parse_call(name: &str, args: &Value) -> Result<DjToolCall, ToolCallError>
     Value::Object(_) => args,
     _ => return Err(invalid("arguments must be an object")),
   };
+  let schema = spec(name).map_or(Value::Null, |tool| (tool.schema)());
+  reject_extra_properties(obj, &schema)?;
   let get = |key: &str| obj.get(key);
 
   match name {
@@ -659,6 +661,7 @@ pub fn parse_call(name: &str, args: &Value) -> Result<DjToolCall, ToolCallError>
       }
       let mut items = Vec::with_capacity(entries.len());
       for entry in entries {
+        reject_extra_properties(entry, &schema["properties"]["tracks"]["items"])?;
         let uri = entry.get("uri").and_then(Value::as_str);
         let title = entry.get("title").and_then(Value::as_str);
         let artist = entry.get("artist").and_then(Value::as_str);
@@ -791,6 +794,21 @@ pub fn parse_call(name: &str, args: &Value) -> Result<DjToolCall, ToolCallError>
     }),
     other => Err(ToolCallError::UnknownTool(other.to_string())),
   }
+}
+
+fn reject_extra_properties(args: &Value, schema: &Value) -> Result<(), ToolCallError> {
+  if schema["additionalProperties"] == false {
+    if let Some(extra) = args.as_object().and_then(|object| {
+      object
+        .keys()
+        .find(|key| schema["properties"].get(*key).is_none())
+    }) {
+      return Err(ToolCallError::InvalidArguments(format!(
+        "unexpected argument '{extra}'"
+      )));
+    }
+  }
+  Ok(())
 }
 
 /// A Spotify id from a URI or a bare id of `kind`.
@@ -1616,6 +1634,23 @@ mod tests {
     assert!(parse_call("queue_tracks", &json!({"tracks": too_many})).is_err());
   }
 
+  #[test]
+  fn extra_properties_are_rejected_in_empty_arguments_and_nested_tracks() {
+    for (name, args) in [
+      ("get_queue", json!({"typo": true})),
+      (
+        "queue_tracks",
+        json!({"tracks": [{"uri": "spotify:track:abc", "typo": true}]}),
+      ),
+    ] {
+      let error = parse_call(name, &args).unwrap_err();
+      assert_eq!(
+        error,
+        ToolCallError::InvalidArguments("unexpected argument 'typo'".into())
+      );
+    }
+  }
+
   #[tokio::test]
   async fn now_playing_keeps_one_payload_shape_whether_or_not_anything_plays() {
     // A default `App` has no playback context and no native track, so the
@@ -1960,8 +1995,17 @@ mod tests {
         playlist_info("00000000000000000000p3", "Shared", "other", true),
       ]);
     }
-    for tool in ["add_to_playlist", "remove_from_playlist"] {
-      let args = json!({"playlist": "spotify:playlist:00000000000000000000p2", "uris": [TRACK], "uri": TRACK, "position": 0});
+    let theirs = "spotify:playlist:00000000000000000000p2";
+    for (tool, args) in [
+      (
+        "add_to_playlist",
+        json!({"playlist": theirs, "uris": [TRACK]}),
+      ),
+      (
+        "remove_from_playlist",
+        json!({"playlist": theirs, "uri": TRACK, "position": 0}),
+      ),
+    ] {
       let outcome = execute_app_only(&app, &parse_call(tool, &args).unwrap(), None)
         .await
         .unwrap();

@@ -94,7 +94,7 @@ fn control_rejection(line: &str) -> Option<String> {
   }
 }
 
-/// Whether `reply` is the JSON-RPC response to `request`.
+/// Whether `reply` acknowledges a legacy `initialize` request.
 ///
 /// The handshake replay is the one line the relay reads on its own account, so
 /// nothing downstream would notice a socket that answered with something else.
@@ -103,26 +103,22 @@ fn control_rejection(line: &str) -> Option<String> {
 /// reads it the port may belong to anything. Taking that process's first line
 /// for the handshake answer would mark its socket healthy and hand the agent
 /// its next one as a response.
-fn answers_request(reply: &str, request: &str) -> bool {
+fn confirms_initialize(reply: &str, request: &str) -> bool {
   let Ok(reply) = serde_json::from_str::<serde_json::Value>(reply) else {
     return false;
   };
   if reply.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0")
-    || (reply.get("result").is_none() && reply.get("error").is_none())
+    || reply.get("error").is_some()
+    || reply["result"]["protocolVersion"].as_str().is_none()
   {
     return false;
   }
-  // Matched on id whenever the request carries one, which `initialize` always
-  // does. One without an id is a notification the server never answers, so
-  // there would be no reply here to match in the first place.
-  match serde_json::from_str::<serde_json::Value>(request)
-    .ok()
-    .and_then(|request| request.get("id").cloned())
-    .filter(|id| !id.is_null())
-  {
-    Some(id) => reply.get("id") == Some(&id),
-    None => true,
-  }
+  let Ok(request) = serde_json::from_str::<serde_json::Value>(request) else {
+    return false;
+  };
+  request
+    .get("id")
+    .is_some_and(|id| !id.is_null() && reply.get("id") == Some(id))
 }
 
 /// Why a forward failed, which is what decides whether it may be sent again.
@@ -178,7 +174,7 @@ type Locate = Box<dyn Fn() -> Result<Handshake> + Send>;
 struct Relay {
   upstream: Option<Upstream>,
   locate: Locate,
-  /// The client's `initialize` line, replayed on every new connection.
+  /// The client's acknowledged `initialize` request, replayed on every new connection.
   ///
   /// A legacy client handshakes once and its later requests carry no `_meta`.
   /// The TUI latches the era per connection, so a reconnect that skipped the
@@ -239,7 +235,11 @@ impl Relay {
     // Remembered *after* dispatch, never before: on the connection this line is
     // forwarded over, the handshake is this very line, and replaying it as well
     // would hand the TUI two initializes and leave a reply nobody reads.
-    if is_initialize {
+    if is_initialize
+      && response
+        .as_deref()
+        .is_some_and(|reply| confirms_initialize(reply, line))
+    {
       self.handshake = Some(line.to_string());
     }
     response
@@ -330,7 +330,7 @@ impl Relay {
             self.offline_reason = reason;
             return false;
           }
-          if !answers_request(&reply, &handshake) {
+          if !confirms_initialize(&reply, &handshake) {
             self.offline_reason = "the handshake was answered by something that is not spotatui; \
                                    the control file may name a port another process now holds"
               .to_string();
@@ -560,12 +560,20 @@ mod tests {
             "the relay must present the token before any MCP traffic"
           );
           while let Ok(Some(line)) = lines.next_line().await {
-            let id = serde_json::from_str::<serde_json::Value>(&line)
-              .ok()
-              .and_then(|message| message.get("id").cloned())
-              .unwrap_or(serde_json::Value::Null);
+            let message = serde_json::from_str(&line).unwrap_or(serde_json::Value::Null);
+            let method = message["method"].as_str();
+            let id = &message["id"];
             sink.lock().unwrap().push(line);
-            let response = json!({"jsonrpc": "2.0", "id": id, "result": {"echoed": true}});
+            if method.is_some() && id.is_null() {
+              continue;
+            }
+            let result = if method == Some("initialize") {
+              let version = message["params"]["protocolVersion"].as_str();
+              json!({"protocolVersion": proto::negotiate_legacy(version)})
+            } else {
+              json!({"echoed": true})
+            };
+            let response = json!({"jsonrpc": "2.0", "id": id, "result": result});
             if write_half
               .write_all(format!("{response}\n").as_bytes())
               .await
@@ -812,20 +820,17 @@ mod tests {
       1,
       "the first connection must carry initialize exactly once"
     );
+    let notification = json!({"jsonrpc": "2.0", "method": "initialize"}).to_string();
+    assert!(relay.handle(&notification).await.is_none());
+    assert_eq!(wait_for_lines(&seen, 2).await.len(), 2);
 
     // Drop the socket, as a spotatui restart would.
     relay.upstream = None;
     let listed = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).to_string();
     relay.handle(&listed).await.unwrap();
 
-    let lines = wait_for_lines(&seen, 3).await;
-    assert_eq!(lines.len(), 3, "got {lines:?}");
-    assert!(lines[0].contains("initialize"));
-    assert!(
-      lines[1].contains("initialize"),
-      "the handshake must be replayed before the forwarded call: {lines:?}"
-    );
-    assert!(lines[2].contains("tools/list"));
+    let lines = wait_for_lines(&seen, 4).await;
+    assert_eq!(lines, [init.clone(), notification, init, listed]);
   }
 
   #[tokio::test]
@@ -935,7 +940,7 @@ mod tests {
       // Not JSON-RPC at all.
       json!({"hello": "not spotatui"}).to_string(),
       // Well-formed, but answering a request nobody here sent.
-      json!({"jsonrpc": "2.0", "id": 99, "result": {}}).to_string(),
+      json!({"jsonrpc": "2.0", "id": 99, "result": {"protocolVersion": "2025-06-18"}}).to_string(),
     ] {
       let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
       let port = listener.local_addr().unwrap().port();
@@ -1041,6 +1046,44 @@ mod tests {
       json!(1),
       "the response must be this request's, not a stale one: {response}"
     );
+  }
+
+  #[tokio::test]
+  async fn an_initialize_notification_does_not_replace_the_replay_request() {
+    let mut relay = relay_with_no_player();
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+      "protocolVersion": "2025-06-18",
+      "capabilities": {},
+      "clientInfo": {"name": "test", "version": "1"}
+    }})
+    .to_string();
+    let reply: serde_json::Value =
+      serde_json::from_str(&relay.handle(&init).await.unwrap()).unwrap();
+    assert_eq!(reply["result"]["protocolVersion"], "2025-06-18");
+
+    for notification in [
+      json!({"jsonrpc": "2.0", "method": "initialize"}),
+      json!({"jsonrpc": "2.0", "id": null, "method": "initialize"}),
+    ] {
+      assert!(relay.handle(&notification.to_string()).await.is_none());
+      assert_eq!(relay.handshake.as_deref(), Some(init.as_str()));
+    }
+  }
+
+  #[test]
+  fn initialize_replay_requires_a_matching_success_reply() {
+    let request = r#"{"jsonrpc":"2.0","method":"initialize","id":"init"}"#;
+    let reply = json!({"jsonrpc": "2.0", "id": "init", "result": {
+      "protocolVersion": "2025-06-18"
+    }});
+    assert!(confirms_initialize(&reply.to_string(), request));
+    for rejected in [
+      json!({"jsonrpc": "2.0", "id": "init", "error": {"code": -32603, "message": "Internal error"}}),
+      json!({"jsonrpc": "2.0", "id": "init", "result": {}}),
+      json!({"jsonrpc": "2.0", "id": "other", "result": reply["result"]}),
+    ] {
+      assert!(!confirms_initialize(&rejected.to_string(), request));
+    }
   }
 
   #[tokio::test]
