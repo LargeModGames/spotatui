@@ -170,6 +170,15 @@ impl App {
     }
   }
 
+  /// The ID shared by a decoded queue item and its pending transport events.
+  #[cfg(feature = "audio-decode-queue")]
+  pub(crate) fn queue_now_decoded_fetch_id(&self) -> Option<u64> {
+    match self.queue_now.as_ref() {
+      Some(QueueNowPlaying::Decoded(slot)) => Some(slot.fetch_id),
+      _ => None,
+    }
+  }
+
   /// Whether the queue slot is playing a Spotify track via native streaming.
   /// While true, librespot owns the sink and any still-`Some` decoded
   /// `*_playback` struct is a *suspended* context that must stay invisible to

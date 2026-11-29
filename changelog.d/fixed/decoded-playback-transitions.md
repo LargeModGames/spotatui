@@ -1,0 +1,1 @@
+- Fixed playback transitions for alternative sources. End-of-track and Next actions for decoded queue items cannot skip a replacement item. Seeks on an empty player leave the next track at its start, and skips at the ends of Qobuz and Subsonic queues preserve tracks still loading. The queue releases playback controls if its device is lost.
