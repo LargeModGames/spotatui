@@ -286,12 +286,12 @@ async fn report(app: &Arc<Mutex<App>>, step: QobuzStep, err: anyhow::Error) {
 }
 
 fn report_locked(app: &mut App, step: QobuzStep, err: anyhow::Error) {
-  report_locked_with_severity(app, step, err, false);
+  report_locked_with_severity(app, step, err, false, false);
 }
 
 /// A failed playlist listing must reach the GUI's error state, not a plain status.
 fn report_listing_failure_locked(app: &mut App, step: QobuzStep, err: anyhow::Error) {
-  report_locked_with_severity(app, step, err, true);
+  report_locked_with_severity(app, step, err, true, true);
 }
 
 fn report_locked_with_severity(
@@ -299,14 +299,15 @@ fn report_locked_with_severity(
   step: QobuzStep,
   err: anyhow::Error,
   error_status: bool,
+  list_load: bool,
 ) {
   if err.downcast_ref::<Unauthorized>().is_some() {
     auth::set_token(None);
     let strings = app.strings();
-    app.set_error_status_message(strings.status.infra.qobuz_login_expired, 8);
+    set_qobuz_error(app, strings.status.infra.qobuz_login_expired, 8, list_load);
   } else if err.downcast_ref::<NoFullStream>().is_some() {
     let strings = app.strings();
-    app.set_error_status_message(strings.status.infra.qobuz_no_full_stream, 8);
+    set_qobuz_error(app, strings.status.infra.qobuz_no_full_stream, 8, list_load);
   } else {
     log::warn!("[qobuz] {step}: {err:#}");
     let strings = app.strings();
@@ -315,10 +316,20 @@ fn report_locked_with_severity(
       .infra
       .qobuz_operation_failed(step.label(&strings.status.infra), &format!("{err:#}"));
     if error_status {
-      app.set_error_status_message(message, 8);
+      set_qobuz_error(app, message, 8, list_load);
     } else {
       app.set_status_message(message, 6);
     }
+  }
+}
+
+/// A listing failure also has to say it came from a list load, so a successful
+/// retry can clear it; every other report keeps the plain error lifetime.
+fn set_qobuz_error(app: &mut App, message: impl Into<String>, ttl_secs: u64, list_load: bool) {
+  if list_load {
+    app.set_list_load_error(message, ttl_secs);
+  } else {
+    app.set_error_status_message(message, ttl_secs);
   }
 }
 
@@ -471,7 +482,7 @@ fn finish_qobuz_tracks(
       } else {
         strings.qobuz_login_expired.to_string()
       };
-      app.set_error_status_message(message, 8);
+      app.set_list_load_error(message, 8);
     }
     Err(e) => report_listing_failure_locked(app, QobuzStep::Tracks, e),
   }
@@ -1078,6 +1089,16 @@ mod tests {
       Some(crate::core::i18n::EN.status.infra.qobuz_no_full_stream)
     );
     assert!(app.status_message_is_error());
+  }
+
+  #[test]
+  fn a_listing_failure_is_marked_as_a_list_load_error() {
+    let mut app = App::default();
+    report_listing_failure_locked(&mut app, QobuzStep::Tracks, anyhow!("listing failed"));
+
+    assert!(app.status_message_is_error());
+    app.clear_list_load_error();
+    assert_eq!(app.status_message(), None);
   }
 
   #[test]
