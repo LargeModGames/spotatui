@@ -461,7 +461,7 @@ fn finish_qobuz_tracks(
   }
   match result {
     Ok(tracks) => {
-      app.clear_stale_load_error();
+      app.clear_list_load_error();
       app.set_source_track_table(playlist_uri, tracks, TrackTableContext::QobuzPlaylist);
     }
     Err(_) if unauthorized => {

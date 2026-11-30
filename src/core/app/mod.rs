@@ -520,6 +520,9 @@ pub struct App {
   status_message_expires_at: Option<Instant>,
   /// True when the current status message is an error (blocks normal message overwrites)
   status_message_is_error: bool,
+  /// True when that error came from a list load, so a later successful load of
+  /// the same screen may clear it (see [`App::clear_list_load_error`]).
+  status_message_is_list_load_error: bool,
   /// A status message a live error kept off the bar; shown by
   /// [`App::expire_status_message`] once that error clears.
   deferred_status_message: Option<(String, u64)>,

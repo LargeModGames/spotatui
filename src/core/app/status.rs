@@ -215,6 +215,7 @@ impl App {
     }
     self.status_message_expires_at = None;
     self.status_message_is_error = false;
+    self.status_message_is_list_load_error = false;
     // An explicit clear means "show nothing"; a message deferred behind the
     // error must not surface later on its own.
     self.deferred_status_message = None;
@@ -240,6 +241,7 @@ impl App {
     let ttl = self.scaled_status_ttl(ttl_secs);
     self.status_message_expires_at = Some(Instant::now() + Duration::from_secs(ttl));
     self.status_message_is_error = false;
+    self.status_message_is_list_load_error = false;
     self.display_revisions.bump(DisplayDomain::Status);
   }
 
@@ -280,17 +282,37 @@ impl App {
     }
   }
 
-  /// Dismiss the error a previous list-load attempt left on the bar now that
-  /// the same load has succeeded: the message names a load that has since been
-  /// replaced, so keeping it would describe the wrong state.
+  /// Mark the current error as coming from a list load, so a later successful
+  /// load of the same screen may clear it without touching an unrelated error.
   #[cfg_attr(
     not(any(feature = "local-files", feature = "youtube", feature = "qobuz")),
     allow(dead_code)
   )]
-  pub(crate) fn clear_stale_load_error(&mut self) {
-    if self.status_message_is_error {
+  pub(crate) fn set_list_load_error(&mut self, message: impl Into<String>, ttl_secs: u64) {
+    self.set_error_status_message(message, ttl_secs);
+    self.status_message_is_list_load_error = true;
+  }
+
+  /// Dismiss the error a previous list-load attempt left on the bar now that a
+  /// load has succeeded: it names a list that has since been replaced, so
+  /// keeping it would describe the wrong state. An error from anywhere else (a
+  /// failed external link, a plugin) keeps its own lifetime.
+  #[cfg_attr(
+    not(any(feature = "local-files", feature = "youtube", feature = "qobuz")),
+    allow(dead_code)
+  )]
+  pub(crate) fn clear_list_load_error(&mut self) {
+    if self.status_message_is_error && self.status_message_is_list_load_error {
       self.clear_status_message();
     }
+  }
+
+  /// Drop the message a live error held back without touching that error: the
+  /// work it reported has finished, so it must not surface when the error
+  /// expires.
+  #[cfg_attr(not(feature = "youtube"), allow(dead_code))]
+  pub(crate) fn cancel_deferred_status_message(&mut self) {
+    self.deferred_status_message = None;
   }
 
   /// Set an error status message. Errors always replace whatever is currently shown
@@ -576,6 +598,36 @@ mod tests {
     app.set_status_message_after_error("fetching", 30);
 
     app.clear_status_message();
+    app.expire_status_message();
+
+    assert_eq!(app.status_message(), None);
+  }
+
+  #[test]
+  fn a_successful_load_clears_only_a_list_load_error() {
+    let mut app = make_app_simple();
+    app.set_list_load_error("playlist failed", 60);
+
+    app.clear_list_load_error();
+
+    assert_eq!(app.status_message(), None);
+
+    // An error from another path keeps its own lifetime.
+    app.set_error_status_message("link failed", 60);
+    app.clear_list_load_error();
+
+    assert_eq!(app.status_message(), Some("link failed"));
+    assert!(app.status_message_is_error());
+  }
+
+  #[test]
+  fn a_committed_track_drops_the_deferred_progress_text() {
+    let mut app = make_app_simple();
+    app.set_error_status_message("playlist failed", 6);
+    app.set_status_message_after_error("fetching", 30);
+
+    app.cancel_deferred_status_message();
+    app.status_message_expires_at = Some(Instant::now() - Duration::from_secs(1));
     app.expire_status_message();
 
     assert_eq!(app.status_message(), None);

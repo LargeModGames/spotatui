@@ -622,7 +622,7 @@ fn music_root(app: &mut App) -> Option<String> {
   let root = app.user_config.behavior.local_music_path.clone();
   if root.is_none() {
     let message = app.strings().status.infra.local_no_folder;
-    app.set_error_status_message(message, 6);
+    app.set_list_load_error(message, 6);
   }
   root
 }
@@ -695,7 +695,7 @@ async fn load_local_tracks(app: &Arc<Mutex<App>>, playlist_uri: &str, epoch: u64
   let strings = app.strings();
   let message = match result {
     Ok(Ok(tracks)) => {
-      app.clear_stale_load_error();
+      app.clear_list_load_error();
       app.set_source_track_table(playlist_uri, tracks, TrackTableContext::LocalPlaylist);
       return;
     }
@@ -705,7 +705,7 @@ async fn load_local_tracks(app: &Arc<Mutex<App>>, playlist_uri: &str, epoch: u64
       .infra
       .local_tracks_scan_failed(&e.to_string()),
   };
-  app.set_error_status_message(message, 6);
+  app.set_list_load_error(message, 6);
 }
 
 #[cfg(test)]
@@ -780,10 +780,7 @@ mod tests {
     config.behavior.local_music_path = Some(dir.path().to_string_lossy().into_owned());
     let app = Arc::new(Mutex::new(App::new(tx, config, Some(SystemTime::now()))));
     // A failed attempt left its error on the bar; the retry below succeeds.
-    app
-      .lock()
-      .await
-      .set_error_status_message("playlist failed", 60);
+    app.lock().await.set_list_load_error("playlist failed", 60);
 
     let uri = super::super::path_to_file_uri(&album);
     app.lock().await.open_source_playlist_tracks(uri);
@@ -822,10 +819,7 @@ mod tests {
   async fn local_playback_failure_replaces_an_active_playlist_error() {
     let (tx, _rx) = channel();
     let app = Arc::new(Mutex::new(App::new(tx, UserConfig::new(), None)));
-    app
-      .lock()
-      .await
-      .set_error_status_message("playlist failed", 60);
+    app.lock().await.set_list_load_error("playlist failed", 60);
 
     set_error(&app, "playback failed".into()).await;
 

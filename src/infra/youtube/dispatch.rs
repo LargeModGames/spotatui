@@ -264,7 +264,7 @@ async fn load_playlist_tracks(app: &Arc<Mutex<App>>, uri: &str, epoch: u64) {
   let strings = app.strings();
   let message = match result {
     Ok(Some(rows)) => {
-      app.clear_stale_load_error();
+      app.clear_list_load_error();
       app.set_source_track_table(
         uri,
         rows,
@@ -279,7 +279,7 @@ async fn load_playlist_tracks(app: &Arc<Mutex<App>>, uri: &str, epoch: u64) {
       .infra
       .youtube_playlists_failed(&e.to_string()),
   };
-  app.set_error_status_message(message, 6);
+  app.set_list_load_error(message, 6);
 }
 
 /// Create a playlist and refresh the sidebar.
@@ -975,6 +975,9 @@ async fn commit_index(
     None
   };
   if let Some(display) = display {
+    // The download finished: the progress text a live error held back must not
+    // surface once that error expires.
+    guard.cancel_deferred_status_message();
     guard.set_status_message(format!("\u{266a} {display}"), 4);
   }
 }

@@ -171,6 +171,7 @@ impl Default for App {
       status_message: None,
       status_message_expires_at: None,
       status_message_is_error: false,
+      status_message_is_list_load_error: false,
       deferred_status_message: None,
       party_status: PartyStatus::default(),
       party_session: None,
