@@ -215,22 +215,82 @@ impl App {
     }
     self.status_message_expires_at = None;
     self.status_message_is_error = false;
+    // An explicit clear means "show nothing"; a message deferred behind the
+    // error must not surface later on its own.
+    self.deferred_status_message = None;
+  }
+
+  /// Whether a live error keeps normal messages off the bar.
+  fn live_error_blocks_status_writes(&self) -> bool {
+    self.status_message_is_error
+      && self.status_message.is_some()
+      && self
+        .status_message_expires_at
+        .is_some_and(|expires_at| Instant::now() < expires_at)
   }
 
   pub fn set_status_message(&mut self, message: impl Into<String>, ttl_secs: u64) {
     // A live error message blocks normal messages from overwriting it.
-    if self.status_message_is_error {
-      if let (Some(_), Some(expires_at)) = (&self.status_message, self.status_message_expires_at) {
-        if Instant::now() < expires_at {
-          return;
-        }
-      }
+    if self.live_error_blocks_status_writes() {
+      return;
     }
+    // Whatever was waiting behind an error is older than this message.
+    self.deferred_status_message = None;
     self.status_message = Some(message.into());
     let ttl = self.scaled_status_ttl(ttl_secs);
     self.status_message_expires_at = Some(Instant::now() + Duration::from_secs(ttl));
     self.status_message_is_error = false;
     self.display_revisions.bump(DisplayDomain::Status);
+  }
+
+  /// Set a status message that a live error would otherwise discard.
+  ///
+  /// The error keeps the bar for its TTL, but a long task outlives it: a
+  /// `yt-dlp` download can run for a minute after a playlist failure, and its
+  /// only progress update would be lost. Hold the message instead and let
+  /// [`Self::expire_status_message`] show it when the error clears. A message
+  /// that lands normally in the meantime supersedes it.
+  #[cfg_attr(not(feature = "youtube"), allow(dead_code))]
+  pub(crate) fn set_status_message_after_error(
+    &mut self,
+    message: impl Into<String>,
+    ttl_secs: u64,
+  ) {
+    if self.live_error_blocks_status_writes() {
+      self.deferred_status_message = Some((message.into(), ttl_secs));
+      return;
+    }
+    self.set_status_message(message, ttl_secs);
+  }
+
+  /// Clear the status bar once the live message's TTL is up, then show the
+  /// message a live error deferred. The tick calls this.
+  pub(crate) fn expire_status_message(&mut self) {
+    let expired = match self.status_message_expires_at {
+      Some(expires_at) => Instant::now() >= expires_at,
+      None => false,
+    };
+    if !expired {
+      return;
+    }
+    let deferred = self.deferred_status_message.take();
+    self.clear_status_message();
+    if let Some((message, ttl_secs)) = deferred {
+      self.set_status_message(message, ttl_secs);
+    }
+  }
+
+  /// Dismiss the error a previous list-load attempt left on the bar now that
+  /// the same load has succeeded: the message names a load that has since been
+  /// replaced, so keeping it would describe the wrong state.
+  #[cfg_attr(
+    not(any(feature = "local-files", feature = "youtube", feature = "qobuz")),
+    allow(dead_code)
+  )]
+  pub(crate) fn clear_stale_load_error(&mut self) {
+    if self.status_message_is_error {
+      self.clear_status_message();
+    }
   }
 
   /// Set an error status message. Errors always replace whatever is currently shown
@@ -488,6 +548,37 @@ mod tests {
 
     assert_eq!(app.status_message.as_deref(), Some("now playing"));
     assert!(!app.status_message_is_error);
+  }
+
+  #[test]
+  fn a_message_blocked_by_a_live_error_surfaces_when_it_expires() {
+    let mut app = make_app_simple();
+    app.set_error_status_message("playlist failed", 6);
+
+    app.set_status_message_after_error("fetching", 30);
+
+    // The error keeps the bar for its TTL.
+    assert_eq!(app.status_message(), Some("playlist failed"));
+    assert!(app.status_message_is_error());
+
+    // The tick clears it and hands the bar to the message it held back.
+    app.status_message_expires_at = Some(Instant::now() - Duration::from_secs(1));
+    app.expire_status_message();
+
+    assert_eq!(app.status_message(), Some("fetching"));
+    assert!(!app.status_message_is_error());
+  }
+
+  #[test]
+  fn an_explicit_clear_cancels_a_deferred_message() {
+    let mut app = make_app_simple();
+    app.set_error_status_message("playlist failed", 6);
+    app.set_status_message_after_error("fetching", 30);
+
+    app.clear_status_message();
+    app.expire_status_message();
+
+    assert_eq!(app.status_message(), None);
   }
 
   fn status_rev(app: &App) -> u64 {

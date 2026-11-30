@@ -520,6 +520,9 @@ pub struct App {
   status_message_expires_at: Option<Instant>,
   /// True when the current status message is an error (blocks normal message overwrites)
   status_message_is_error: bool,
+  /// A status message a live error kept off the bar; shown by
+  /// [`App::expire_status_message`] once that error clears.
+  deferred_status_message: Option<(String, u64)>,
   /// Listening party status
   party_status: PartyStatus,
   /// Active listening party session data

@@ -144,7 +144,7 @@ impl App {
 
     if let Some(expires_at) = self.status_message_expires_at {
       if Instant::now() >= expires_at {
-        self.clear_status_message();
+        self.expire_status_message();
       }
     }
 

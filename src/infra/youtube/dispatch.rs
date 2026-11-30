@@ -264,6 +264,7 @@ async fn load_playlist_tracks(app: &Arc<Mutex<App>>, uri: &str, epoch: u64) {
   let strings = app.strings();
   let message = match result {
     Ok(Some(rows)) => {
+      app.clear_stale_load_error();
       app.set_source_track_table(
         uri,
         rows,
@@ -892,7 +893,7 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
     let mut guard = app.lock().await;
     {
       let strings = guard.strings();
-      guard.set_status_message(strings.status.infra.fetching(&name), 30)
+      guard.set_status_message_after_error(strings.status.infra.fetching(&name), 30)
     };
   }
 

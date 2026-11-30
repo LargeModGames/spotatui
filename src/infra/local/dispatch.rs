@@ -695,6 +695,7 @@ async fn load_local_tracks(app: &Arc<Mutex<App>>, playlist_uri: &str, epoch: u64
   let strings = app.strings();
   let message = match result {
     Ok(Ok(tracks)) => {
+      app.clear_stale_load_error();
       app.set_source_track_table(playlist_uri, tracks, TrackTableContext::LocalPlaylist);
       return;
     }
@@ -766,6 +767,35 @@ mod tests {
       app.track_table.context,
       Some(TrackTableContext::LocalPlaylist)
     ));
+  }
+
+  #[tokio::test]
+  async fn a_successful_reload_clears_the_previous_load_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let album = dir.path().join("Album");
+    std::fs::create_dir(&album).unwrap();
+    super::super::tests::write_wav(&album.join("song.wav"), 44100, 200);
+    let (tx, rx) = channel();
+    let mut config = UserConfig::new();
+    config.behavior.local_music_path = Some(dir.path().to_string_lossy().into_owned());
+    let app = Arc::new(Mutex::new(App::new(tx, config, Some(SystemTime::now()))));
+    // A failed attempt left its error on the bar; the retry below succeeds.
+    app
+      .lock()
+      .await
+      .set_error_status_message("playlist failed", 60);
+
+    let uri = super::super::path_to_file_uri(&album);
+    app.lock().await.open_source_playlist_tracks(uri);
+    let event = rx
+      .try_recv()
+      .expect("opening the folder dispatches its load");
+
+    assert!(route_local_event(&app, &event).await);
+
+    let app = app.lock().await;
+    assert_eq!(app.status_message(), None);
+    assert!(!app.status_message_is_error());
   }
 
   #[tokio::test]
