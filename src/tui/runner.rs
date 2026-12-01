@@ -197,6 +197,8 @@ fn dispatch_key(key: Key, app: &mut App) -> bool {
         handlers::handle_app(key, app);
       } else if app.get_current_route().active_block == ActiveBlock::AnnouncementPrompt {
         handlers::dismiss_announcement(app);
+      } else if let ActiveBlock::Dialog(dialog_context) = current_active_block {
+        handlers::dismiss_dialog(app, dialog_context);
       } else if app.get_current_route().active_block != ActiveBlock::Input {
         let pop_result = match app.pop_navigation_stack() {
           Some(ref x) if x.id == RouteId::Search => app.pop_navigation_stack(),
@@ -474,7 +476,7 @@ pub async fn start_ui(
 mod tests {
   use super::*;
   use crate::core::action::Action;
-  use crate::core::app::TrackTableContext;
+  use crate::core::app::{DialogContext, TrackTableContext};
   use crate::core::geometry::Viewport;
   use crate::core::plugin_api::PluginPopup;
   use crate::core::sort::SortContext;
@@ -773,6 +775,23 @@ mod tests {
     ] {
       assert_eq!(frame_cursor_position(&app, block), None);
     }
+  }
+
+  #[test]
+  fn back_key_closes_a_confirmation_dialog_and_clears_its_state() {
+    let mut app = app();
+    app.push_navigation_stack(
+      RouteId::Dialog,
+      ActiveBlock::Dialog(DialogContext::RemoveTrackFromPlaylistConfirm),
+    );
+    app.view.dialog = Some("Song".to_string());
+    app.view.confirm = true;
+
+    assert!(!dispatch_key(Key::Char('q'), &mut app));
+
+    assert!(app.view.dialog.is_none());
+    assert!(!app.view.confirm);
+    assert_ne!(app.get_current_route().id, RouteId::Dialog);
   }
 
   #[test]

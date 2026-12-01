@@ -686,6 +686,16 @@ pub(crate) fn clear_active_track_filter(app: &mut App) -> bool {
   }
 }
 
+/// Closes the open dialog without acting on it: Esc and the runner's back key
+/// both end here, so the two keys clear the same state.
+pub(crate) fn dismiss_dialog(app: &mut App, dialog_context: crate::core::app::DialogContext) {
+  if dialog_context == crate::core::app::DialogContext::PersistKeybindingFallback {
+    app.set_status_message(app.strings().status.app.shortcut_session_only, 4);
+  }
+  app.pop_navigation_stack();
+  app.clear_dialog_state();
+}
+
 fn handle_escape(app: &mut App) {
   match app.get_current_route().active_block {
     // Delegated rather than duplicated, the way `ActiveBlock::Friends` is below.
@@ -705,13 +715,7 @@ fn handle_escape(app: &mut App) {
     ActiveBlock::Error => {
       app.pop_navigation_stack();
     }
-    ActiveBlock::Dialog(dialog_context) => {
-      if dialog_context == crate::core::app::DialogContext::PersistKeybindingFallback {
-        app.set_status_message(app.strings().status.app.shortcut_session_only, 4);
-      }
-      app.pop_navigation_stack();
-      app.clear_dialog_state();
-    }
+    ActiveBlock::Dialog(dialog_context) => dismiss_dialog(app, dialog_context),
     ActiveBlock::HelpMenu => {
       if app.view.help_filter_editing || !app.view.help_filter.is_empty() {
         help_menu::clear_filter(app);
