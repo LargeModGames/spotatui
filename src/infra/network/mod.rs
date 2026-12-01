@@ -137,6 +137,10 @@ pub enum IoEvent {
   /// `infra::queue::dispatch::route_queue_event` (wired first in the pump); it
   /// never reaches the Spotify network handler.
   AdvanceNativeQueue,
+  /// Advance past a failed download or decode if the queue slot still carries
+  /// this fetch ID. Consumed by the serial queue router.
+  #[cfg(feature = "queue-download")]
+  AdvanceNativeQueueAfterFetchFailure(u64),
   /// Give up the native queue slot without playing anything else: run the same
   /// teardown a drained queue does (stop the slot, resume the suspended
   /// context). Dispatched by the driver's tick when the slot's output device is
@@ -152,6 +156,16 @@ pub enum IoEvent {
   /// dispatched by the runner tick under a decoded source feature.
   #[cfg_attr(not(feature = "audio-decode-queue"), allow(dead_code))]
   ReplayCurrentTrack,
+  /// Pump-only envelope for an automatic transport from a decoded player.
+  /// The pump checks the player identity before routing the nested event.
+  #[cfg(feature = "audio-decode-queue")]
+  DecodedFollowup(
+    std::sync::Weak<crate::infra::audio::LocalPlayer>,
+    Box<IoEvent>,
+  ),
+  /// Publish a prepared local startup restore on the serial pump.
+  #[cfg(feature = "local-files")]
+  CommitDecodedRestore(crate::infra::audio::handoff::PreparedStart),
   /// Resume a suspended native-streaming Spotify context after the native queue
   /// drains (context URI, resume-track URI). Re-loads the context on the native
   /// device via the existing `start_playback` machinery. `allow(dead_code)`:
@@ -536,6 +550,14 @@ impl Network {
   /// source dispatchers handle upstream (only reaching here as no-ops when their
   /// feature is disabled).
   fn event_bypasses_spotify_auth(io_event: &IoEvent) -> bool {
+    #[cfg(feature = "local-files")]
+    if matches!(io_event, IoEvent::CommitDecodedRestore(_)) {
+      return true;
+    }
+    #[cfg(feature = "audio-decode-queue")]
+    if matches!(io_event, IoEvent::DecodedFollowup(..)) {
+      return true;
+    }
     #[cfg(feature = "art-decode")]
     if matches!(io_event, IoEvent::FetchCoverArt(_)) {
       return true;
@@ -680,6 +702,14 @@ impl Network {
   /// it would reach the player that owned the sink when it was queued. A new
   /// transport event goes here too.
   pub fn event_is_transport(io_event: &IoEvent) -> bool {
+    #[cfg(feature = "local-files")]
+    if matches!(io_event, IoEvent::CommitDecodedRestore(_)) {
+      return true;
+    }
+    #[cfg(feature = "audio-decode-queue")]
+    if matches!(io_event, IoEvent::DecodedFollowup(..)) {
+      return true;
+    }
     matches!(
       io_event,
       IoEvent::StartPlayback(..)
@@ -1018,11 +1048,17 @@ impl Network {
       // Consumed by the queue router before it reaches the network; only lands
       // here if the router somehow let it through. No Spotify work to do.
       IoEvent::AdvanceNativeQueue | IoEvent::FinishNativeQueue => {}
+      #[cfg(feature = "queue-download")]
+      IoEvent::AdvanceNativeQueueAfterFetchFailure(_) => {}
+      #[cfg(feature = "local-files")]
+      IoEvent::CommitDecodedRestore(_) => {}
       #[cfg(feature = "streaming")]
       IoEvent::ReplayPublishedSpotifyQueueSlot => {}
       // Consumed by a per-source router when a decoded source owns playback; only
       // lands here otherwise (e.g. Spotify is playing). No Spotify work to do.
       IoEvent::ReplayCurrentTrack => {}
+      #[cfg(feature = "audio-decode-queue")]
+      IoEvent::DecodedFollowup(..) => {}
       IoEvent::ResumeSpotifyContext(context_uri, resume_track_uri) => {
         self
           .resume_spotify_context(context_uri, resume_track_uri)
@@ -2180,13 +2216,20 @@ mod tests {
     }
   }
 
-  /// The queue router consumes both native-queue control events before the
-  /// network sees them, so neither is classified as a bypass or a lane move.
+  /// The queue router consumes these events on the serial pump before the
+  /// Spotify handler sees them.
   #[test]
   fn native_queue_control_events_stay_serial_and_behind_the_auth_gate() {
-    for event in [IoEvent::AdvanceNativeQueue, IoEvent::FinishNativeQueue] {
+    for event in [
+      IoEvent::AdvanceNativeQueue,
+      #[cfg(feature = "queue-download")]
+      IoEvent::AdvanceNativeQueueAfterFetchFailure(1),
+      IoEvent::FinishNativeQueue,
+    ] {
       assert!(!Network::runs_on_service_lane(&event));
+      assert!(!Network::runs_on_spotify_lane(&event));
       assert!(!Network::event_bypasses_spotify_auth(&event));
+      assert!(!Network::event_is_transport(&event));
     }
   }
 

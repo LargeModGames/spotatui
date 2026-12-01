@@ -661,6 +661,9 @@ pub struct App {
   /// is `None` for a source the user asked for.
   #[cfg(any(test, feature = "audio-decode"))]
   decoded_sink_claim: Option<Source>,
+  /// Supersedes a prepared start, including a restore running off the pump.
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  decoded_start_generation: u64,
   /// Sender used to recover native streaming when a stale/disconnected player is detected.
   #[cfg(feature = "streaming")]
   pub streaming_recovery_tx:

@@ -574,7 +574,10 @@ async fn release_other_backends(app: &Arc<Mutex<App>>) {
   app.lock().await.release_native_for_decoded();
   // The other decoded sources never see this `qobuz:` start (the pump
   // short-circuits), so their sessions are torn down here.
-  let players = app.lock().await.take_decoded_sessions_except(Source::Qobuz);
+  let players = app
+    .lock()
+    .await
+    .take_decoded_sessions_except(Some(Source::Qobuz));
   for player in players {
     player.stop_detached();
   }
@@ -672,6 +675,7 @@ async fn prepare_track(
   let failure = stream.failure();
   let complete = stream.completion();
   let reader = progressive::open(stream, &tmp).await?;
+  let cancellation = reader.cancellation_token();
   let mime = if delivered.flac {
     "audio/flac"
   } else {
@@ -683,7 +687,12 @@ async fn prepare_track(
   .await
   .context("decoder task")?
   .map_err(|e| stream_cause(&failure, e))?;
-  Ok((tmp, complete, delivered, prepared))
+  Ok((
+    tmp,
+    complete,
+    delivered,
+    prepared.with_cancel(move || cancellation.cancel()),
+  ))
 }
 
 /// Open the track's stream on a detached task and build its decoder, then
@@ -872,7 +881,7 @@ async fn commit_fetch(
       position_ms: resume.map_or(0, |r| r.position_ms),
       paused,
     });
-    guard.dispatch(IoEvent::ReplayCurrentTrack);
+    guard.dispatch_decoded_followup(IoEvent::ReplayCurrentTrack);
     return;
   }
   s.advancing = false;

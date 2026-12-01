@@ -124,7 +124,7 @@ pub struct OpenedStream {
 
 impl OpenedStream {
   pub(super) async fn prepare(self) -> Result<PreparedStream> {
-    let mut cancel = CancelDownload(Some(self.cancel));
+    let cancel = CancelDownload(Some(self.cancel));
     let deadline = self.deadline.min(Instant::now() + PROBE_TIMEOUT);
     if Instant::now() >= deadline {
       return Err(RadioOpenError::ProbeTimeout.into());
@@ -142,8 +142,8 @@ impl OpenedStream {
       return Err(RadioOpenError::ProbeTimeout.into());
     }
     let prepared = result.map_err(|_| RadioOpenError::ProbeTimeout)??;
-    cancel.0 = None;
-    Ok(prepared)
+    // Keep cancellation armed so retiring the player wakes a blocked reader.
+    Ok(prepared.with_cancel(move || drop(cancel)))
   }
 }
 
@@ -158,6 +158,9 @@ pub async fn open_radio_stream(url: &str) -> Result<OpenedStream> {
 }
 
 async fn open_until(url: &str, deadline: Instant) -> Result<OpenedStream> {
+  let mut parsed: reqwest::Url = url
+    .parse()
+    .with_context(|| format!("invalid radio stream URL: {url}"))?;
   let mut headers = reqwest::header::HeaderMap::new();
   // Ask the server to interleave ICY metadata into the stream.
   icy_metadata::add_icy_metadata_header(&mut headers);
@@ -174,9 +177,6 @@ async fn open_until(url: &str, deadline: Instant) -> Result<OpenedStream> {
     .build()
     .context("building radio stream HTTP client")?;
 
-  let mut parsed: reqwest::Url = url
-    .parse()
-    .with_context(|| format!("invalid radio stream URL: {url}"))?;
   let mut followed_playlist = false;
   let (stream, content_type, prefix, started) = loop {
     let mut stream = timeout_at(
