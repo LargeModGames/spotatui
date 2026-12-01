@@ -200,7 +200,7 @@ describe("ListPage hover titles", () => {
         liked={liked}
         table={{
           ...table,
-          tracks: [{ ...track(name, 2000), album }],
+          tracks: [{ ...track(name, 2000), album, album_id: "album-1" }],
           positions: [0],
         }}
         playlists={null}
@@ -215,5 +215,7 @@ describe("ListPage hover titles", () => {
     );
     expect(html).toContain(`<span class="title" title="${name}">`);
     expect(html).toContain(`<span class="album" title="${album}">`);
+    // The album is a button, so the title must be on the button as well.
+    expect(html).toContain(`title="${album}">${album}</button>`);
   });
 });
