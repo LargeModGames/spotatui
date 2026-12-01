@@ -317,12 +317,17 @@ impl App {
 
   /// Set an error status message. Errors always replace whatever is currently shown
   /// (including a previous error) and are styled distinctly in the UI.
+  ///
+  /// The list-load marker describes the error it was set with, so replacing that
+  /// error drops it here; [`Self::set_list_load_error`] re-marks the errors a
+  /// failed list load raises.
   #[cfg_attr(not(feature = "scripting"), allow(dead_code))]
   pub fn set_error_status_message(&mut self, message: impl Into<String>, ttl_secs: u64) {
     self.status_message = Some(message.into());
     let ttl = self.scaled_status_ttl(ttl_secs);
     self.status_message_expires_at = Some(Instant::now() + Duration::from_secs(ttl));
     self.status_message_is_error = true;
+    self.status_message_is_list_load_error = false;
     self.display_revisions.bump(DisplayDomain::Status);
   }
 
@@ -616,6 +621,21 @@ mod tests {
     app.set_error_status_message("link failed", 60);
     app.clear_list_load_error();
 
+    assert_eq!(app.status_message(), Some("link failed"));
+    assert!(app.status_message_is_error());
+  }
+
+  #[test]
+  fn a_plain_error_drops_the_list_load_marker() {
+    let mut app = make_app_simple();
+    app.set_list_load_error("playlist failed", 60);
+
+    // A later error from another path replaces the list-load one.
+    app.set_error_status_message("link failed", 60);
+    app.clear_list_load_error();
+
+    // The marker went with the error it described, so a successful load must
+    // leave the newer error on the bar.
     assert_eq!(app.status_message(), Some("link failed"));
     assert!(app.status_message_is_error());
   }
