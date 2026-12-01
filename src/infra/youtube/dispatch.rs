@@ -54,8 +54,8 @@ enum Direction {
 /// the Spotify network), `false` to let the normal dispatch run.
 pub async fn route_youtube_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
   match event {
-    IoEvent::GetYouTubeSearchResults(query) => {
-      run_youtube_search(app, query).await;
+    IoEvent::GetYouTubeSearchResults(query, source_rev) => {
+      run_youtube_search(app, query, *source_rev).await;
       true
     }
     IoEvent::GetYouTubePlaylists => {
@@ -164,23 +164,37 @@ pub(crate) async fn build_source(app: &Arc<Mutex<App>>) -> YouTubeSource {
 /// Run a YouTube search and populate `app.search_results`. Like the Subsonic
 /// M2 search, only the songs block is populated — each row is a video; Enter
 /// dispatches the `youtube:` URIs back through this module.
-async fn run_youtube_search(app: &Arc<Mutex<App>>, query: &str) {
+async fn run_youtube_search(app: &Arc<Mutex<App>>, query: &str, source_rev: u64) {
+  if app.lock().await.source_revision() != source_rev {
+    return;
+  }
   let source = build_source(app).await;
-  match source.search(query).await {
-    Ok(results) => app
-      .lock()
-      .await
-      .show_source_search_tracks(query, results.tracks),
+  if app.lock().await.source_revision() != source_rev {
+    return;
+  }
+  run_youtube_search_with(app, source_rev, query, source.search(query)).await;
+}
+
+async fn run_youtube_search_with<F>(app: &Arc<Mutex<App>>, source_rev: u64, query: &str, search: F)
+where
+  F: std::future::Future<Output = Result<super::SearchResults>>,
+{
+  match search.await {
+    Ok(results) => {
+      app
+        .lock()
+        .await
+        .show_source_search_tracks_if_current(source_rev, query, results.tracks);
+    }
     Err(e) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .youtube_search_failed(&e.to_string()),
-      )
-      .await
+      let mut guard = app.lock().await;
+      if guard.source_revision() == source_rev {
+        let message = {
+          let strings = &guard.strings().status.infra;
+          strings.youtube_search_failed(&super::error_detail(strings, &e))
+        };
+        guard.set_status_message(message, 6);
+      }
     }
   }
 }
@@ -520,7 +534,7 @@ async fn release_other_backends(app: &Arc<Mutex<App>>) {
   let players = app
     .lock()
     .await
-    .take_decoded_sessions_except(Source::YouTube);
+    .take_decoded_sessions_except(Some(Source::YouTube));
   for player in players {
     player.stop_detached();
   }
@@ -572,6 +586,13 @@ async fn download_audio(
   let tmp = NamedTempFile::with_suffix(".m4a").context("creating temp file for YouTube audio")?;
   let resolved = source.download_audio(video_id, tmp.path()).await?;
   Ok((tmp, resolved))
+}
+
+fn download_error_message(
+  strings: &crate::core::i18n::status_infra::InfraStatusStrings,
+  error: &anyhow::Error,
+) -> String {
+  strings.youtube_download_failed(&super::error_detail(strings, error))
 }
 
 /// Download the audio for `uri` into a tempfile, for the native queue engine's
@@ -681,11 +702,7 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
     Err(e) => {
       set_error(
         app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .youtube_download_failed(&e.to_string()),
+        download_error_message(&crate::infra::app_strings(app).await.status.infra, &e),
       )
       .await;
       return;
@@ -902,11 +919,7 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
       teardown_youtube(app).await;
       set_error(
         app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .youtube_download_failed(&e.to_string()),
+        download_error_message(&crate::infra::app_strings(app).await.status.infra, &e),
       )
       .await;
       return;
@@ -1005,6 +1018,28 @@ mod tests {
   use crate::core::user_config::UserConfig;
   use std::sync::mpsc::channel;
   use std::time::SystemTime;
+
+  #[test]
+  fn a_missing_audio_file_reports_the_download_failure_in_each_language() {
+    for strings in [
+      &crate::core::i18n::EN,
+      &crate::core::i18n::ZH_HANS,
+      &crate::core::i18n::ZH_HANT,
+    ] {
+      let strings = &strings.status.infra;
+      let message = download_error_message(strings, &super::super::YtdlpError::NoAudioFile.into());
+      assert_eq!(
+        message,
+        strings.youtube_download_failed(strings.youtube_no_audio_file)
+      );
+      assert!(message.contains("SPOTATUI_YTDLP_ARGS"));
+      let other = anyhow::anyhow!("HTTP Error 403");
+      assert_eq!(
+        download_error_message(strings, &other),
+        strings.youtube_download_failed("HTTP Error 403")
+      );
+    }
+  }
 
   fn test_app() -> App {
     let (tx, _rx) = channel();
@@ -1260,7 +1295,7 @@ mod tests {
     assert!(
       route_youtube_event(
         &app,
-        &IoEvent::GetYouTubeSearchResults("daft punk get lucky".to_string())
+        &IoEvent::GetYouTubeSearchResults("daft punk get lucky".to_string(), 0)
       )
       .await
     );
@@ -1356,5 +1391,78 @@ mod tests {
     let app = app.lock().await;
     assert_eq!(app.status_message(), Some("YouTube playlist error"));
     assert!(app.status_message_is_error());
+  }
+
+  #[tokio::test]
+  async fn stale_youtube_search_is_dropped_after_source_switch() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let dir = tempfile::tempdir().unwrap();
+    {
+      let mut guard = app.lock().await;
+      guard.state_path = Some(dir.path().join("state.yml"));
+      guard.set_active_source(crate::core::source::Source::YouTube);
+    }
+
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+    let (finish_tx, finish_rx) = tokio::sync::oneshot::channel::<()>();
+    let task_app = Arc::clone(&app);
+    let task = tokio::spawn(async move {
+      let source_rev = task_app.lock().await.source_revision();
+      run_youtube_search_with(&task_app, source_rev, "Kygo Firestone", async move {
+        let _ = ready_tx.send(());
+        let _ = finish_rx.await;
+        Ok(super::super::SearchResults {
+          tracks: vec![video("youtube:vid1", "Firestone")],
+          ..Default::default()
+        })
+      })
+      .await;
+    });
+
+    ready_rx.await.unwrap();
+    app
+      .lock()
+      .await
+      .set_active_source(crate::core::source::Source::Spotify);
+    let _ = finish_tx.send(());
+    task.await.unwrap();
+
+    let guard = app.lock().await;
+    assert_eq!(guard.active_source, crate::core::source::Source::Spotify);
+    assert!(guard.search_results().tracks.is_none());
+    assert!(guard.search_results().query.is_none());
+  }
+
+  #[tokio::test]
+  async fn queued_youtube_search_superseded_before_start_is_dropped() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let dir = tempfile::tempdir().unwrap();
+    let (_tx, _rx) = std::sync::mpsc::channel();
+    let stale_rev = {
+      let mut guard = App::new(_tx, crate::core::user_config::UserConfig::new(), None);
+      guard.state_path = Some(dir.path().join("state.yml"));
+      guard.user_config.behavior.ytdlp_path =
+        Some(dir.path().join("missing-yt-dlp").display().to_string());
+      guard.set_active_source(Source::YouTube);
+      let rev = guard.source_revision();
+      guard.set_active_source(Source::Spotify);
+      *app.lock().await = guard;
+      rev
+    };
+
+    assert!(
+      route_youtube_event(
+        &app,
+        &IoEvent::GetYouTubeSearchResults("Kygo".to_string(), stale_rev)
+      )
+      .await
+    );
+    let guard = app.lock().await;
+    assert_eq!(guard.active_source, Source::Spotify);
+    assert!(
+      guard.status_message().is_none(),
+      "superseded search must exit before spawning yt-dlp or setting status"
+    );
+    assert!(guard.search_results().tracks.is_none());
   }
 }

@@ -748,7 +748,8 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/97598943?v=4",
       "profile": "https://www.abdulkarimmia.in/",
       "contributions": [
-        "doc"
+        "doc",
+        "code"
       ]
     },
     {
@@ -956,6 +957,24 @@
       "name": "Alejandro Borrego",
       "avatar_url": "https://avatars.githubusercontent.com/u/210245044?v=4",
       "profile": "https://alejandroborrego.dev",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "pranavarya007",
+      "name": "Pranav Arya",
+      "avatar_url": "https://avatars.githubusercontent.com/u/48155465?v=4",
+      "profile": "https://www.aimbytes.com/",
+      "contributions": [
+        "test"
+      ]
+    },
+    {
+      "login": "maxwarren929-png",
+      "name": "Ko",
+      "avatar_url": "https://avatars.githubusercontent.com/u/264936309?v=4",
+      "profile": "https://github.com/maxwarren929-png",
       "contributions": [
         "code"
       ]

@@ -10,6 +10,13 @@ worth knowing before adding an event:
   (`qobuz:`) → `route_radio_event` (`radio:`) → `route_youtube_event`
   (`youtube:`) → `Network::handle_network_event`.
   This is what keeps `infra/network/` Spotify-only.
+  With a decoded player or Spotify queue slot active, explicit local file and
+  radio starts go directly to their destination after Apple Music. The
+  destination retires the old sessions and queue slot once its replacement is
+  ready. `CommitDecodedRestore` publishes a prepared local startup player on
+  the pump if its generation is current. A radio startup restore delivers a
+  prepared stream through the pump's join set and checks its request count
+  before taking the output and publishing the session.
 - **Claim gate**: before the routers, `start_playback_has_taker` drops a
   `StartPlayback` whose URI scheme (`core::queue::queue_item_source`) names no
   compiled-in source and that no Spotify session can take. The routers'

@@ -586,6 +586,12 @@ pub struct App {
   /// The running Soloist engine; `streaming_player` stays `None` while it is set.
   #[cfg(feature = "soloist")]
   soloist_link: Option<Arc<crate::infra::soloist::SoloistLink>>,
+  /// Identifies the Soloist startup and supervisor allowed to report to this App.
+  #[cfg(feature = "soloist")]
+  soloist_generation: u64,
+  /// The latest Playback Engine change; an older `ApplyPlaybackEngine` leaves the engine alone.
+  #[cfg(feature = "soloist")]
+  soloist_engine_request: u64,
   /// A Soloist download from Spotify runs.
   #[cfg(feature = "soloist")]
   soloist_downloading: bool,
@@ -655,6 +661,9 @@ pub struct App {
   /// is `None` for a source the user asked for.
   #[cfg(any(test, feature = "audio-decode"))]
   decoded_sink_claim: Option<Source>,
+  /// Supersedes a prepared start, including a restore running off the pump.
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  decoded_start_generation: u64,
   /// Sender used to recover native streaming when a stale/disconnected player is detected.
   #[cfg(feature = "streaming")]
   pub streaming_recovery_tx:

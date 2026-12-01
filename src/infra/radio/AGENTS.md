@@ -19,11 +19,12 @@
   background. Only the pump stages or publishes the prepared session. A
   newer playback request or play/pause action discards it. The pump drops the
   pending work when it receives a superseding event, and `finish_radio`
-  compares `App::playback_requests` under the lock before it takes the sink.
+  compares `App::playback_requests` before preparing the player and publishing
+  the session.
 - Radio claims the sink (`App::claim_decoded_sink`) only once the station is
   prepared, right before it releases librespot, so a station that fails to
   connect leaves Spotify as it was. From that claim on, the usual rule holds:
   a failed player open or stage keeps the claim.
-- A station switch keeps the old session in `radio_playback` and sets
-  `App::set_radio_retuning` while the shared player restages, so the tick
-  neither ends the session on the empty sink nor clears `last_session.yml`.
+- A station switch prepares a paused replacement on the existing output when
+  possible. `radio_playback` keeps the old session and `App::set_radio_retuning`
+  keeps it visible to persistence until the pump commits the replacement.

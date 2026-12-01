@@ -202,6 +202,10 @@ impl Default for App {
       #[cfg(feature = "soloist")]
       soloist_link: None,
       #[cfg(feature = "soloist")]
+      soloist_generation: 0,
+      #[cfg(feature = "soloist")]
+      soloist_engine_request: 0,
+      #[cfg(feature = "soloist")]
       soloist_downloading: false,
       #[cfg(feature = "soloist")]
       librespot_standby: None,
@@ -227,6 +231,8 @@ impl Default for App {
       youtube_playback: None,
       #[cfg(any(test, feature = "audio-decode"))]
       decoded_sink_claim: None,
+      #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+      decoded_start_generation: 0,
       #[cfg(feature = "streaming")]
       streaming_recovery_tx: None,
       #[cfg(feature = "streaming")]
@@ -314,6 +320,14 @@ impl App {
   #[cfg(all(test, feature = "tui"))]
   pub(crate) fn with_playback(mut self, context: CurrentPlaybackContext) -> App {
     self.current_playback_context = Some(context);
+    self
+  }
+
+  /// This app without a system clipboard, for tests; `App::default()` opens
+  /// one wherever the machine has it (macOS, a desktop session).
+  #[cfg(all(test, feature = "tui"))]
+  pub(crate) fn without_clipboard(mut self) -> App {
+    self.clipboard = None;
     self
   }
 

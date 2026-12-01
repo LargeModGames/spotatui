@@ -53,7 +53,7 @@ pub enum IoEvent {
   /// Refresh the device list without opening the device picker (plugin data reads).
   #[cfg_attr(not(feature = "scripting"), allow(dead_code))]
   GetDevicesSilent,
-  GetSearchResults(String, Option<Country>),
+  GetSearchResults(String, Option<Country>, u64),
   /// Playlist id/URI, page offset.
   GetPlaylistItems(String, u32),
   /// Playlist id/URI, query.
@@ -137,6 +137,10 @@ pub enum IoEvent {
   /// `infra::queue::dispatch::route_queue_event` (wired first in the pump); it
   /// never reaches the Spotify network handler.
   AdvanceNativeQueue,
+  /// Advance past a failed download or decode if the queue slot still carries
+  /// this fetch ID. Consumed by the serial queue router.
+  #[cfg(feature = "queue-download")]
+  AdvanceNativeQueueAfterFetchFailure(u64),
   /// Give up the native queue slot without playing anything else: run the same
   /// teardown a drained queue does (stop the slot, resume the suspended
   /// context). Dispatched by the driver's tick when the slot's output device is
@@ -152,6 +156,16 @@ pub enum IoEvent {
   /// dispatched by the runner tick under a decoded source feature.
   #[cfg_attr(not(feature = "audio-decode-queue"), allow(dead_code))]
   ReplayCurrentTrack,
+  /// Pump-only envelope for an automatic transport from a decoded player.
+  /// The pump checks the player identity before routing the nested event.
+  #[cfg(feature = "audio-decode-queue")]
+  DecodedFollowup(
+    std::sync::Weak<crate::infra::audio::LocalPlayer>,
+    Box<IoEvent>,
+  ),
+  /// Publish a prepared local startup restore on the serial pump.
+  #[cfg(feature = "local-files")]
+  CommitDecodedRestore(crate::infra::audio::handoff::PreparedStart),
   /// Resume a suspended native-streaming Spotify context after the native queue
   /// drains (context URI, resume-track URI). Re-loads the context on the native
   /// device via the existing `start_playback` machinery. `allow(dead_code)`:
@@ -236,7 +250,7 @@ pub enum IoEvent {
   /// Run a Subsonic catalog search and populate `app.search_results`. Only read
   /// by `infra::subsonic::dispatch`; an inert no-op without the `subsonic` feature.
   #[cfg_attr(not(feature = "subsonic"), allow(dead_code))]
-  GetSubsonicSearchResults(String),
+  GetSubsonicSearchResults(String, u64),
   /// List the Qobuz sidebar rows: favorites, playlists, albums (handled by
   /// `infra::qobuz::dispatch`; a no-op on the Spotify network).
   GetQobuzPlaylists,
@@ -246,10 +260,10 @@ pub enum IoEvent {
   /// Run a Qobuz catalog search and populate `app.search_results`. Only read
   /// by `infra::qobuz::dispatch`; an inert no-op without the `qobuz` feature.
   #[cfg_attr(not(feature = "qobuz"), allow(dead_code))]
-  GetQobuzSearchResults(String),
+  GetQobuzSearchResults(String, u64),
   /// Start the in-TUI Qobuz browser login (handled by `infra::qobuz::dispatch`).
   #[cfg_attr(not(feature = "qobuz"), allow(dead_code))]
-  QobuzLogin,
+  QobuzLogin(Option<u64>),
   /// A start held back while Music paused: sent after an acknowledged pause
   /// or proof the Apple Event was not delivered. The Music router hands
   /// `event` back to the pump. Never bypasses the claim gate.
@@ -291,12 +305,12 @@ pub enum IoEvent {
   /// Only read by `infra::radio::dispatch`; an inert no-op without the
   /// `internet-radio` feature.
   #[cfg_attr(not(feature = "internet-radio"), allow(dead_code))]
-  GetRadioSearchResults(String),
+  GetRadioSearchResults(String, u64),
   /// Run a YouTube search (via yt-dlp) and populate `app.search_results`.
   /// Only read by `infra::youtube::dispatch`; an inert no-op without the
   /// `youtube` feature.
   #[cfg_attr(not(feature = "youtube"), allow(dead_code))]
-  GetYouTubeSearchResults(String),
+  GetYouTubeSearchResults(String, u64),
   /// Load the local YouTube playlists file into the sidebar (handled by
   /// `infra::youtube::dispatch`; a no-op on the Spotify network).
   GetYouTubePlaylists,
@@ -347,9 +361,10 @@ pub enum IoEvent {
   /// Soloist Path row's button). Needs no Spotify login.
   #[cfg(feature = "soloist")]
   DownloadSoloist,
-  /// Stop Soloist, then start the engine the settings name (a new engine or API key).
+  /// Stop Soloist, then start the engine the settings name (a new engine or API key);
+  /// carries the request's number, so an older request arriving late does nothing.
   #[cfg(feature = "soloist")]
-  ApplyPlaybackEngine,
+  ApplyPlaybackEngine(u64),
   /// A DJ tool call that needs the live Spotify client, plus the channel to
   /// answer on.
   ///
@@ -535,6 +550,14 @@ impl Network {
   /// source dispatchers handle upstream (only reaching here as no-ops when their
   /// feature is disabled).
   fn event_bypasses_spotify_auth(io_event: &IoEvent) -> bool {
+    #[cfg(feature = "local-files")]
+    if matches!(io_event, IoEvent::CommitDecodedRestore(_)) {
+      return true;
+    }
+    #[cfg(feature = "audio-decode-queue")]
+    if matches!(io_event, IoEvent::DecodedFollowup(..)) {
+      return true;
+    }
     #[cfg(feature = "art-decode")]
     if matches!(io_event, IoEvent::FetchCoverArt(_)) {
       return true;
@@ -542,7 +565,7 @@ impl Network {
     #[cfg(feature = "soloist")]
     if matches!(
       io_event,
-      IoEvent::DownloadSoloist | IoEvent::ApplyPlaybackEngine
+      IoEvent::DownloadSoloist | IoEvent::ApplyPlaybackEngine(_)
     ) {
       return true;
     }
@@ -595,17 +618,17 @@ impl Network {
         | IoEvent::GetLocalTracks(..)
         | IoEvent::GetSubsonicPlaylists
         | IoEvent::GetSubsonicTracks(..)
-        | IoEvent::GetSubsonicSearchResults(_)
+        | IoEvent::GetSubsonicSearchResults(..)
         | IoEvent::GetQobuzPlaylists
         | IoEvent::GetQobuzTracks(..)
-        | IoEvent::GetQobuzSearchResults(_)
-        | IoEvent::QobuzLogin
+        | IoEvent::GetQobuzSearchResults(..)
+        | IoEvent::QobuzLogin(..)
         | IoEvent::AppleMusicHandoff { .. }
         | IoEvent::AppleMusicVolume { .. }
         | IoEvent::AppleMusicPage { .. }
         | IoEvent::GetRadioStations
-        | IoEvent::GetRadioSearchResults(_)
-        | IoEvent::GetYouTubeSearchResults(_)
+        | IoEvent::GetRadioSearchResults(..)
+        | IoEvent::GetYouTubeSearchResults(..)
         | IoEvent::GetYouTubePlaylists
         | IoEvent::GetYouTubeTracks(..)
         | IoEvent::CreateYouTubePlaylist(_)
@@ -635,7 +658,7 @@ impl Network {
     #[cfg(feature = "soloist")]
     if matches!(
       io_event,
-      IoEvent::DownloadSoloist | IoEvent::ApplyPlaybackEngine
+      IoEvent::DownloadSoloist | IoEvent::ApplyPlaybackEngine(_)
     ) {
       return true;
     }
@@ -679,6 +702,14 @@ impl Network {
   /// it would reach the player that owned the sink when it was queued. A new
   /// transport event goes here too.
   pub fn event_is_transport(io_event: &IoEvent) -> bool {
+    #[cfg(feature = "local-files")]
+    if matches!(io_event, IoEvent::CommitDecodedRestore(_)) {
+      return true;
+    }
+    #[cfg(feature = "audio-decode-queue")]
+    if matches!(io_event, IoEvent::DecodedFollowup(..)) {
+      return true;
+    }
     matches!(
       io_event,
       IoEvent::StartPlayback(..)
@@ -734,19 +765,15 @@ impl Network {
 
     if !bypass_auth {
       if self.spotify.is_none() {
-        self
-          .show_status_message(
-            self
-              .strings()
-              .await
-              .status
-              .infra
-              .spotify_not_connected
-              .to_string(),
-            6,
-          )
-          .await;
         let mut app = self.app.lock().await;
+        let is_current_search = !matches!(
+          &io_event,
+          IoEvent::GetSearchResults(_, _, source_rev) if app.source_revision() != *source_rev
+        );
+        if is_current_search {
+          let message = app.strings().status.infra.spotify_not_connected.to_string();
+          app.set_status_message(message, 6);
+        }
         app.is_loading = false;
         app.is_volume_change_in_flight = false;
         if is_playback_poll {
@@ -795,8 +822,10 @@ impl Network {
       IoEvent::GetCurrentPlayback => {
         self.get_current_playback().await;
       }
-      IoEvent::GetSearchResults(search_term, country) => {
-        self.get_search_results(search_term, country).await;
+      IoEvent::GetSearchResults(search_term, country, source_rev) => {
+        self
+          .get_search_results(search_term, country, source_rev)
+          .await;
       }
 
       IoEvent::GetPlaylistItems(playlist_id, playlist_offset) => {
@@ -1019,11 +1048,17 @@ impl Network {
       // Consumed by the queue router before it reaches the network; only lands
       // here if the router somehow let it through. No Spotify work to do.
       IoEvent::AdvanceNativeQueue | IoEvent::FinishNativeQueue => {}
+      #[cfg(feature = "queue-download")]
+      IoEvent::AdvanceNativeQueueAfterFetchFailure(_) => {}
+      #[cfg(feature = "local-files")]
+      IoEvent::CommitDecodedRestore(_) => {}
       #[cfg(feature = "streaming")]
       IoEvent::ReplayPublishedSpotifyQueueSlot => {}
       // Consumed by a per-source router when a decoded source owns playback; only
       // lands here otherwise (e.g. Spotify is playing). No Spotify work to do.
       IoEvent::ReplayCurrentTrack => {}
+      #[cfg(feature = "audio-decode-queue")]
+      IoEvent::DecodedFollowup(..) => {}
       IoEvent::ResumeSpotifyContext(context_uri, resume_track_uri) => {
         self
           .resume_spotify_context(context_uri, resume_track_uri)
@@ -1071,8 +1106,9 @@ impl Network {
         crate::infra::soloist::download::run(std::sync::Arc::clone(&self.app)).await;
       }
       #[cfg(feature = "soloist")]
-      IoEvent::ApplyPlaybackEngine => {
-        crate::infra::soloist::startup::apply_engine(std::sync::Arc::clone(&self.app)).await;
+      IoEvent::ApplyPlaybackEngine(request) => {
+        crate::infra::soloist::startup::apply_engine(std::sync::Arc::clone(&self.app), request)
+          .await;
       }
       #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
       IoEvent::DjToolCall(payload) => {
@@ -1165,13 +1201,13 @@ impl Network {
       // before reaching the network; they only arrive here when the feature is off.
       IoEvent::GetSubsonicPlaylists
       | IoEvent::GetSubsonicTracks(..)
-      | IoEvent::GetSubsonicSearchResults(_) => {}
+      | IoEvent::GetSubsonicSearchResults(..) => {}
       // Qobuz browse/search/login events are handled by infra::qobuz::dispatch
       // before reaching the network; they only arrive here when the feature is off.
       IoEvent::GetQobuzPlaylists
       | IoEvent::GetQobuzTracks(..)
-      | IoEvent::GetQobuzSearchResults(_)
-      | IoEvent::QobuzLogin => {}
+      | IoEvent::GetQobuzSearchResults(..)
+      | IoEvent::QobuzLogin(..) => {}
       // Consumed by infra::apple_music::dispatch; only a build without the
       // Apple Music router gets here.
       IoEvent::AppleMusicHandoff { .. } | IoEvent::AppleMusicPage { .. } => {
@@ -1184,11 +1220,11 @@ impl Network {
       }
       // Radio browse/search events are handled by infra::radio::dispatch before
       // reaching the network; they only arrive here when the feature is off.
-      IoEvent::GetRadioStations | IoEvent::GetRadioSearchResults(_) => {}
+      IoEvent::GetRadioStations | IoEvent::GetRadioSearchResults(..) => {}
       // YouTube search/playlist events are handled by infra::youtube::dispatch
       // before reaching the network; they only arrive here when the feature is
       // off.
-      IoEvent::GetYouTubeSearchResults(_)
+      IoEvent::GetYouTubeSearchResults(..)
       | IoEvent::GetYouTubePlaylists
       | IoEvent::GetYouTubeTracks(..)
       | IoEvent::CreateYouTubePlaylist(_)
@@ -1228,11 +1264,14 @@ impl Network {
   }
 
   async fn handle_error(&mut self, e: anyhow::Error) {
-    let rate_limited = requests::is_rate_limited_error(&e);
     let mut app = self.app.lock().await;
+    self.handle_error_with_app(&mut app, e);
+  }
+
+  pub(crate) fn handle_error_with_app(&self, app: &mut App, e: anyhow::Error) {
     // The first hit of a window under the pump: every later event is held
     // back, so a status message is enough. The CLI keeps its exit signal.
-    if self.defers_rate_limited && rate_limited {
+    if self.defers_rate_limited && requests::is_rate_limited_error(&e) {
       let message = app
         .strings()
         .status
@@ -1241,7 +1280,7 @@ impl Network {
       app.set_error_status_message(message, 8);
       return;
     }
-    report_request_error(&mut app, e);
+    report_request_error(app, e);
   }
 
   /// Holds a Spotify-bound event back while a rate-limit window is open: queued
@@ -2177,13 +2216,20 @@ mod tests {
     }
   }
 
-  /// The queue router consumes both native-queue control events before the
-  /// network sees them, so neither is classified as a bypass or a lane move.
+  /// The queue router consumes these events on the serial pump before the
+  /// Spotify handler sees them.
   #[test]
   fn native_queue_control_events_stay_serial_and_behind_the_auth_gate() {
-    for event in [IoEvent::AdvanceNativeQueue, IoEvent::FinishNativeQueue] {
+    for event in [
+      IoEvent::AdvanceNativeQueue,
+      #[cfg(feature = "queue-download")]
+      IoEvent::AdvanceNativeQueueAfterFetchFailure(1),
+      IoEvent::FinishNativeQueue,
+    ] {
       assert!(!Network::runs_on_service_lane(&event));
+      assert!(!Network::runs_on_spotify_lane(&event));
       assert!(!Network::event_bypasses_spotify_auth(&event));
+      assert!(!Network::event_is_transport(&event));
     }
   }
 
