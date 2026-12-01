@@ -364,6 +364,7 @@ const GUI_SETTINGS: &[(&str, &str)] = &[
   ("behavior.enable_discord_rpc", "integrations"),
   ("behavior.enable_global_song_count", "integrations"),
   ("behavior.enable_lyrics", "integrations"),
+  ("behavior.enable_announcements", "integrations"),
   ("behavior.default_sort_playlist_tracks", "library"),
   ("behavior.default_sort_saved_albums", "library"),
   ("behavior.default_sort_saved_artists", "library"),
@@ -3460,6 +3461,7 @@ mod tests {
       .iter()
       .any(|id| id.starts_with("behavior.tick_rate")));
     assert!(!without.contains(&"behavior.disable_auto_update".to_string()));
+    assert!(without.contains(&"behavior.enable_announcements".to_string()));
     let rows = &pushed(&diff(&before, &app, Language::En), "settings")["payload"]["rows"];
     assert!(rows
       .as_array()
@@ -3468,6 +3470,55 @@ mod tests {
       .any(|row| row["id"] == "behavior.disable_auto_update"
         && row["group"] == "updates"
         && row["value"]["kind"] == "bool"));
+    assert!(rows
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|row| row["id"] == "behavior.enable_announcements"
+        && row["group"] == "integrations"
+        && row["value"]["kind"] == "bool"));
+  }
+
+  #[test]
+  fn the_settings_channel_offers_the_remote_announcements_switch_and_saves_changes() {
+    use crate::core::action::SettingInput;
+    use crate::core::user_config::UserConfigPaths;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.yml");
+    let (mut app, _rx) = app();
+    app.user_config.path_to_config = Some(UserConfigPaths {
+      config_file_path: config_path.clone(),
+    });
+
+    let initial = settings(&app);
+    let row = initial
+      .iter()
+      .find(|row| row.id == "behavior.enable_announcements")
+      .expect("Remote Announcements row must be offered to the GUI");
+    assert_eq!(row.group, "integrations");
+    assert!(matches!(row.value, SettingRowValue::Bool { value: true }));
+
+    let before = app.display_revisions();
+    apply_page_action(
+      &mut app,
+      Action::SetSetting {
+        id: "behavior.enable_announcements".to_string(),
+        value: SettingInput::Bool(false),
+      },
+    );
+
+    assert!(!app.user_config.behavior.enable_announcements);
+    let written = std::fs::read_to_string(&config_path).unwrap();
+    assert!(written.contains("enable_announcements: false"));
+    let rows = &pushed(&diff(&before, &app, Language::En), "settings")["payload"]["rows"];
+    assert!(rows
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|row| row["id"] == "behavior.enable_announcements"
+        && row["group"] == "integrations"
+        && row["value"] == serde_json::json!({ "kind": "bool", "value": false })));
   }
 
   #[cfg(all(feature = "subsonic", feature = "local-files", feature = "youtube"))]
