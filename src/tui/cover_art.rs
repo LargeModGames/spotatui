@@ -414,6 +414,7 @@ struct Surface {
   protocol: StatefulProtocol,
   source: Arc<image::DynamicImage>,
   fade: Option<FadeState>,
+  fade_source: Option<(u8, Arc<image::DynamicImage>)>,
   snap_generation: u64,
   dither: Option<DitherSurface>,
 }
@@ -785,6 +786,7 @@ impl CoverArtRenderer {
       duration,
       step: FADE_LEVELS,
     });
+    surface.fade_source = None;
     surface.dither = None;
   }
 
@@ -831,6 +833,7 @@ impl CoverArtRenderer {
               protocol: self.picker.new_resize_protocol((*image).clone()),
               source: image,
               fade: None,
+              fade_source: None,
               snap_generation: store.snap_generation(),
               dither: None,
             });
@@ -869,6 +872,7 @@ impl CoverArtRenderer {
       surface.key = key.to_string();
       surface.source = Arc::clone(&image);
       surface.protocol = self.picker.new_resize_protocol((*image).clone());
+      surface.fade_source = None;
       surface.dither = None;
       false
     } else {
@@ -1015,11 +1019,15 @@ impl CoverArtRenderer {
           fade_level(1.0 - progress).max(hold_level)
         };
         let current = lock.as_mut().expect("surface");
-        if current.fade.as_ref().expect("fade").step != next_step {
+        let needs_fade_source = current
+          .fade_source
+          .as_ref()
+          .is_none_or(|(step, _)| *step != next_step);
+        if needs_fade_source {
           let opacity = f32::from(next_step) / f32::from(FADE_LEVELS);
-          let image = faded_image(&current.source, opacity, background);
-          current.source = Arc::new(image);
-          current.protocol = self.picker.new_resize_protocol((*current.source).clone());
+          let image = Arc::new(faded_image(&current.source, opacity, background));
+          current.protocol = self.picker.new_resize_protocol((*image).clone());
+          current.fade_source = Some((next_step, image));
           current.dither = None;
           current.fade.as_mut().expect("fade").step = next_step;
         }
@@ -1048,7 +1056,12 @@ impl CoverArtRenderer {
         if pending_same_artwork {
           surface.dither.as_mut().unwrap().requested_key = Some(key.clone());
         } else if surface.dither.as_ref().is_none_or(|d| d.key != key) {
-          if let Some(source) = store.image_shared() {
+          let source = surface
+            .fade_source
+            .as_ref()
+            .map(|(_, image)| Arc::clone(image))
+            .or_else(|| store.image_shared());
+          if let Some(source) = source {
             surface.dither = Some(spawn_mask_worker(source, key, desired, graphics));
           }
         }
@@ -1076,7 +1089,12 @@ impl CoverArtRenderer {
           if dither.pending.is_none() {
             if let Some(requested_key) = dither.requested_key.take() {
               if requested_key != dither.key {
-                if let Some(source) = store.image_shared() {
+                let source = surface
+                  .fade_source
+                  .as_ref()
+                  .map(|(_, image)| Arc::clone(image))
+                  .or_else(|| store.image_shared());
+                if let Some(source) = source {
                   *dither = spawn_mask_worker(source, requested_key, desired, graphics);
                 }
               }
@@ -2027,6 +2045,69 @@ mod tests {
         .len()
         >= 14
     );
+  }
+
+  #[test]
+  fn dither_fade_uses_the_unfaded_source_and_passes_the_faded_image_to_the_mask_worker() {
+    let mut store = CoverArtStore::default();
+    store.store_decoded(
+      "old".into(),
+      DynamicImage::ImageRgb8(RgbImage::from_pixel(16, 16, Rgb([200, 0, 0]))),
+    );
+    let renderer = CoverArtRenderer::new(Picker::halfblocks());
+    let mut config = UserConfig::new();
+    config.behavior.cover_art_dither = true;
+    let mut terminal = Terminal::new(TestBackend::new(8, 4)).unwrap();
+    let start = Instant::now();
+    let draw = |terminal: &mut Terminal<TestBackend>, store: &CoverArtStore, now: Instant| {
+      terminal
+        .draw(|frame| {
+          renderer.render_surface_at(
+            &renderer.browse_preview,
+            frame,
+            Rect::new(0, 0, 8, 4),
+            store,
+            &config,
+            RenderMoment {
+              style: RenderStyle {
+                resize: Resize::Fit(None),
+                background: Color::Rgb(0, 0, 0),
+                fill: false,
+              },
+              now,
+            },
+          )
+        })
+        .unwrap();
+    };
+
+    draw(&mut terminal, &store, start);
+    store.begin_fetch("new");
+    let (_, requested) = store.transition().unwrap();
+    renderer.sync_surface(&renderer.browse_preview, &store, requested, true);
+
+    draw(&mut terminal, &store, requested + Duration::from_millis(20));
+    let half = lock_surface(&renderer.browse_preview);
+    let (step, image) = half
+      .as_ref()
+      .unwrap()
+      .fade_source
+      .as_ref()
+      .expect("dither fade stores the faded source");
+    assert_eq!(*step, fade_level(0.5));
+    assert_eq!(image.to_rgb8().get_pixel(0, 0)[0], 100);
+    drop(half);
+
+    draw(&mut terminal, &store, requested + Duration::from_millis(30));
+    let quarter = lock_surface(&renderer.browse_preview);
+    let (step, image) = quarter
+      .as_ref()
+      .unwrap()
+      .fade_source
+      .as_ref()
+      .expect("dither fade keeps the faded source");
+    assert_eq!(*step, fade_level(0.25));
+    assert_eq!(image.to_rgb8().get_pixel(0, 0)[0], 50);
   }
 
   #[test]

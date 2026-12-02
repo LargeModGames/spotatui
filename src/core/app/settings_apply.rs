@@ -42,9 +42,10 @@ impl App {
   }
 
   /// Set one Behavior row and write `config.yml`, past the Settings screen's staged rows.
+  /// The row is resolved independently of the visible settings category.
   pub(crate) fn set_setting(&mut self, id: &str, input: crate::core::action::SettingInput) -> bool {
     use crate::core::action::SettingInput;
-    let current = self.settings_items_for_category();
+    let current = self.behavior_setting_items();
     let Some(mut item) = current
       .into_iter()
       .find(|item| item.id == id && self.setting_offered(item))
@@ -1141,6 +1142,24 @@ mod tests {
     assert_eq!(app.view.settings_scroll_offset.get(), 1);
     assert!(app.view.settings_unsaved_prompt_visible);
     assert!(!app.view.settings_unsaved_prompt_save_selected);
+  }
+
+  #[test]
+  fn set_setting_resolves_a_behavior_row_while_another_category_is_visible() {
+    use crate::core::action::SettingInput;
+    use crate::core::user_config::UserConfigPaths;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = make_app_simple();
+    app.user_config.path_to_config = Some(UserConfigPaths {
+      config_file_path: dir.path().join("config.yml"),
+    });
+    app.view.settings_category = SettingsCategory::Icons;
+
+    let saved = app.set_setting("behavior.seek_milliseconds", SettingInput::Number(7000));
+
+    assert!(saved);
+    assert_eq!(app.user_config.behavior.seek_milliseconds, 7000);
   }
 
   #[test]

@@ -126,11 +126,17 @@ pub(crate) struct HoveredPreviewItem {
 
 impl App {
   pub fn replace_track_table_tracks(&mut self, tracks: Vec<TrackInfo>) {
+    #[cfg(feature = "cover-art")]
+    let rows_changed = self.track_table.tracks != tracks;
     self.track_table_epoch = self.track_table_epoch.wrapping_add(1);
     self.playlist_track_positions = None;
 
     let track_count = tracks.len();
     self.track_table.tracks = tracks;
+    #[cfg(feature = "cover-art")]
+    if rows_changed {
+      self.view.hovered_preview_item = None;
+    }
     if track_count > 0 {
       if let Some(pending) = self.pending_track_table_selection.take() {
         self.view.track_table_index = match pending {
@@ -157,10 +163,16 @@ impl App {
     if context != TrackTableContext::AppleMusicPlaylist {
       self.cancel_apple_music_browse();
     }
+    #[cfg(feature = "cover-art")]
+    let rows_changed = self.track_table.tracks != tracks;
     self.track_table_epoch = self.track_table_epoch.wrapping_add(1);
     self.track_table.tracks = tracks;
     self.track_table.context = Some(context);
     self.view.track_table_index = 0;
+    #[cfg(feature = "cover-art")]
+    if rows_changed {
+      self.view.hovered_preview_item = None;
+    }
   }
 
   /// Keep the track table cursor inside the rows the table holds now.
@@ -1056,6 +1068,58 @@ mod tests {
       BrowsePreviewItem::Track(tracks[0].clone()),
     );
     app.note_mouse_input();
+
+    assert_eq!(app.preview_track_name(), Some("First".to_string()));
+  }
+
+  #[cfg(feature = "cover-art")]
+  #[test]
+  fn replacing_the_track_table_clears_a_stale_hovered_preview() {
+    use crate::core::test_helpers::full_track;
+
+    let mut app = App::default();
+    app.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
+    let tracks = vec![
+      TrackInfo::from(&full_track("0000000000000000000001", "First")),
+      TrackInfo::from(&full_track("0000000000000000000002", "Second")),
+    ];
+    app.set_track_table(tracks.clone(), TrackTableContext::SavedTracks);
+    app.select_track_row(1);
+    app.set_hovered_preview_item(
+      RouteId::TrackTable,
+      ActiveBlock::TrackTable,
+      BrowsePreviewItem::Track(tracks[0].clone()),
+    );
+    app.note_mouse_input();
+    assert_eq!(app.preview_track_name(), Some("First".to_string()));
+
+    let replacement = TrackInfo::from(&full_track("0000000000000000000003", "Replacement"));
+    app.set_track_table(vec![replacement], TrackTableContext::SavedTracks);
+
+    assert_eq!(app.preview_track_name(), Some("Replacement".to_string()));
+  }
+
+  #[cfg(feature = "cover-art")]
+  #[test]
+  fn replacing_the_track_table_with_the_same_rows_keeps_the_hovered_preview() {
+    use crate::core::test_helpers::full_track;
+
+    let mut app = App::default();
+    app.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
+    let tracks = vec![
+      TrackInfo::from(&full_track("0000000000000000000001", "First")),
+      TrackInfo::from(&full_track("0000000000000000000002", "Second")),
+    ];
+    app.set_track_table(tracks.clone(), TrackTableContext::SavedTracks);
+    app.select_track_row(1);
+    app.set_hovered_preview_item(
+      RouteId::TrackTable,
+      ActiveBlock::TrackTable,
+      BrowsePreviewItem::Track(tracks[0].clone()),
+    );
+    app.note_mouse_input();
+
+    app.replace_track_table_tracks(tracks);
 
     assert_eq!(app.preview_track_name(), Some("First".to_string()));
   }

@@ -7,7 +7,7 @@
 use anyhow::anyhow;
 use log::{debug, info};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 /// Cap on a cover-art response body, checked against both the declared and
@@ -41,6 +41,7 @@ static DECODED_ART_CACHE: OnceLock<Mutex<DecodedArtCache>> = OnceLock::new();
 
 struct DecodedArtCache {
   entries: VecDeque<(String, Arc<image::DynamicImage>)>,
+  retained: Vec<(Weak<image::DynamicImage>, u64)>,
   bytes: u64,
   budget: u64,
 }
@@ -55,6 +56,7 @@ impl DecodedArtCache {
   fn new(budget: u64) -> Self {
     Self {
       entries: VecDeque::new(),
+      retained: Vec::new(),
       bytes: 0,
       budget,
     }
@@ -78,8 +80,23 @@ impl DecodedArtCache {
     Some(entry.1)
   }
 
+  /// Drop retained allocations whose last external holder has gone, and
+  /// remove the byte accounting they carried.
+  fn reconcile_retained(&mut self) {
+    let mut index = 0;
+    while index < self.retained.len() {
+      if self.retained[index].0.strong_count() == 0 {
+        let (_, bytes) = self.retained.swap_remove(index);
+        self.bytes = self.bytes.saturating_sub(bytes);
+      } else {
+        index += 1;
+      }
+    }
+  }
+
   fn put(&mut self, key: &str, image: Arc<image::DynamicImage>) {
     let bytes = Self::image_bytes(&image);
+    self.reconcile_retained();
     if bytes > self.budget {
       return;
     }
@@ -93,20 +110,35 @@ impl DecodedArtCache {
         .entries
         .iter()
         .any(|(_, image)| Arc::ptr_eq(image, &previous.1));
-      if !shared_in_cache && Arc::strong_count(&previous.1) <= 1 {
-        self.bytes = self.bytes.saturating_sub(Self::image_bytes(&previous.1));
+      if !shared_in_cache {
+        if Arc::strong_count(&previous.1) <= 1 {
+          self.bytes = self.bytes.saturating_sub(Self::image_bytes(&previous.1));
+        } else {
+          self
+            .retained
+            .push((Arc::downgrade(&previous.1), Self::image_bytes(&previous.1)));
+        }
       }
     }
-    let already_accounted = self
-      .entries
+    let retained_index = self
+      .retained
       .iter()
-      .any(|(_, entry)| Arc::ptr_eq(entry, &image));
+      .position(|(retained, _)| retained.as_ptr() == Arc::as_ptr(&image));
+    let already_accounted = retained_index.is_some()
+      || self
+        .entries
+        .iter()
+        .any(|(_, entry)| Arc::ptr_eq(entry, &image));
+    if let Some(index) = retained_index {
+      self.retained.swap_remove(index);
+    }
     self
       .entries
       .push_back((key.to_string(), Arc::clone(&image)));
     if !already_accounted {
       self.bytes = self.bytes.saturating_add(bytes);
     }
+    drop(image);
     while self.bytes > self.budget {
       let Some(evicted) = self.entries.pop_front() else {
         break;
@@ -120,6 +152,10 @@ impl DecodedArtCache {
       }
       if Arc::strong_count(&evicted.1) <= 1 {
         self.bytes = self.bytes.saturating_sub(Self::image_bytes(&evicted.1));
+      } else {
+        self
+          .retained
+          .push((Arc::downgrade(&evicted.1), Self::image_bytes(&evicted.1)));
       }
     }
   }
@@ -624,6 +660,38 @@ mod tests {
     assert!(cache.get("key-0").is_some());
     assert!(cache.get("key-2").is_some());
     assert!(cache.get("key-4").is_some());
+  }
+
+  #[test]
+  fn decoded_art_cache_counts_a_reinserted_retained_image_once() {
+    let mut cache = DecodedArtCache::new(9);
+    let image = Arc::new(image::DynamicImage::new_rgb8(1, 1));
+    cache.put("same", Arc::clone(&image));
+    assert_eq!(cache.bytes, 3);
+
+    cache.put("same", Arc::clone(&image));
+    assert_eq!(cache.bytes, 3);
+
+    cache.put("same", Arc::clone(&image));
+    assert_eq!(cache.bytes, 3);
+  }
+
+  #[test]
+  fn decoded_art_cache_reconciles_a_retained_image_released_after_eviction() {
+    let mut cache = DecodedArtCache::new(3);
+    let image = Arc::new(image::DynamicImage::new_rgb8(1, 1));
+    cache.put("held", Arc::clone(&image));
+    assert_eq!(cache.bytes, 3);
+
+    cache.put("other", Arc::new(image::DynamicImage::new_rgb8(1, 1)));
+    assert!(cache.get("held").is_none());
+    assert_eq!(cache.bytes, 3);
+
+    drop(image);
+    cache.put("third", Arc::new(image::DynamicImage::new_rgb8(1, 1)));
+
+    assert!(cache.get("third").is_some());
+    assert_eq!(cache.bytes, 3);
   }
 
   #[test]

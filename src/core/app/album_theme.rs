@@ -182,12 +182,11 @@ impl App {
         let key = request.key().to_string();
         if let Some(image) = cached_decoded_art(&key) {
           self.desired_browse_preview_cover_art_key = Some(key.clone());
-          if !self.user_config.behavior.fade_song_selection_cover_art {
-            self.browse_preview_cover_art.snap();
-          } else if self
-            .browse_preview_cover_art
-            .transition()
-            .is_some_and(|(target, _)| target != key)
+          if !self.user_config.behavior.fade_song_selection_cover_art
+            || self
+              .browse_preview_cover_art
+              .transition()
+              .is_some_and(|(target, _)| target != key)
           {
             self.browse_preview_cover_art.snap();
           }
