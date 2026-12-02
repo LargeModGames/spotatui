@@ -115,7 +115,7 @@ Homebrew、Nix、Void、`.deb` 套件以及從原始碼建置都在[安裝指南
 
 本機檔案、Subsonic、網路電台、YouTube 和 Qobuz 透過 spotatui 自己的音訊引擎播放。Apple Music 在「音樂」App 中播放，spotatui 充當它的遙控器。每種音源的設定見[設定](docs/configuration.md)。
 
-Spotify 在 spotatui 本身中播放，也可以在任意 Spotify Connect 裝置上播放，或在你網路中的 Cast 和 Connect 音箱上播放。參見 [Spotify 在哪裡播放](docs/native-streaming.md#where-spotify-plays)。對於無損音訊，或原生串流無法播放的帳號，spotatui 可以執行 Spotify 自己的播放器：參見 [Soloist](docs/soloist.md)。
+Spotify 在 spotatui 本身中播放，也可以在任意 Spotify Connect 裝置上播放，或在你網路中的 Cast 和 Connect 音箱上播放。參見 [Spotify 在哪裡播放](docs/native-streaming.md#where-spotify-plays)。對於無損音訊，或內建串流無法播放的帳號，spotatui 可以執行 Spotify 自己的播放器：參見 [Soloist](docs/soloist.md)。
 
 ## 了解更多
 
@@ -133,7 +133,7 @@ Spotify 在 spotatui 本身中播放，也可以在任意 Spotify Connect 裝置
 
 spotatui 由一個小的團隊和不斷壯大的貢獻者群體共同建構，你不需要寫程式碼也能幫忙。從 [CONTRIBUTING.md](CONTRIBUTING.md) 開始，或者挑一個 [good first issue](https://github.com/LargeModGames/spotatui/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22)。
 
-原生播放和 Spotify Connect 執行在我們 fork 的 librespot——[spotatui-librespot](https://github.com/LargeModGames/spotatui-librespot) 上。它是專案的一部分：在那裡合併一個 PR 也算作 spotatui 的貢獻。參見[為 librespot fork 做貢獻](CONTRIBUTING.md#contributing-to-the-librespot-fork)。
+內建串流和 Spotify Connect 執行在我們 fork 的 librespot——[spotatui-librespot](https://github.com/LargeModGames/spotatui-librespot) 上。它是專案的一部分：在那裡合併一個 PR 也算作 spotatui 的貢獻。參見[為 librespot fork 做貢獻](CONTRIBUTING.md#contributing-to-the-librespot-fork)。
 
 ## 播放紀錄
 

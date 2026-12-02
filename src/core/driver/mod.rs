@@ -755,7 +755,7 @@ impl Driver {
                   paused,
                 });
               }
-              $app.dispatch(IoEvent::ReplayCurrentTrack);
+              $app.dispatch_decoded_followup(IoEvent::ReplayCurrentTrack);
               $app.set_status_message(
                 if paused {
                   $app.strings().status.app.audio_device_paused
@@ -842,7 +842,7 @@ impl Driver {
             if paused {
               app.queue_slot_desired_playing = false;
             }
-            app.dispatch(IoEvent::FinishNativeQueue);
+            app.dispatch_decoded_followup(IoEvent::FinishNativeQueue);
             app.set_status_message(app.strings().status.infra.audio_disconnected, 8);
           }
           Reopen::Waiting => {}
@@ -866,7 +866,7 @@ impl Driver {
         _ => false,
       };
       if advance {
-        app.dispatch(IoEvent::AdvanceNativeQueue);
+        app.dispatch_decoded_followup(IoEvent::AdvanceNativeQueue);
       }
     }
 
@@ -926,7 +926,7 @@ impl Driver {
               if let Some(s) = $app.$playback.as_mut() {
                 s.advancing = true; // atomic check-and-set: one dispatch only
               }
-              $app.dispatch(if replay {
+              $app.dispatch_decoded_followup(if replay {
                 IoEvent::ReplayCurrentTrack
               } else {
                 IoEvent::NextTrack
@@ -938,7 +938,7 @@ impl Driver {
               $app.suspend_active_decoded_context_for_skip(
                 crate::infra::queue::SuspendCause::AutoAdvance,
               );
-              $app.dispatch(IoEvent::AdvanceNativeQueue);
+              $app.dispatch_decoded_followup(IoEvent::AdvanceNativeQueue);
             }
             Some(plan::DecodedAdvance::Teardown) => {
               $app.$playback = None;
@@ -972,7 +972,7 @@ impl Driver {
     // down once the stream has actually started producing audio.
     #[cfg(feature = "internet-radio")]
     match app.radio_playback.as_ref() {
-      // The pump is loading the next station into this player.
+      // The pump is preparing a replacement player for the next station.
       Some(_) if app.radio_retuning() => {}
       Some(radio) => {
         if !radio.player.is_finished() {

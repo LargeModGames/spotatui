@@ -304,7 +304,7 @@ impl App {
     #[cfg(feature = "audio-decode")]
     {
       #[allow(unused_mut)]
-      let mut players = self.take_decoded_sessions_except(Source::AppleMusic);
+      let mut players = self.take_decoded_sessions_except(None);
       #[cfg(feature = "audio-decode-queue")]
       players.extend(self.take_queue_now_decoded_player());
       for player in players {

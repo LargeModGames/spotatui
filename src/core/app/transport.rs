@@ -536,9 +536,9 @@ impl App {
 
   pub fn copy_song_url(&mut self) {
     info!("copying song url to clipboard");
-    let clipboard = match &mut self.clipboard {
-      Some(ctx) => ctx,
-      None => return,
+    let Some(clipboard) = &mut self.clipboard else {
+      self.set_status_message(self.strings().status.app.clipboard_unavailable, 3);
+      return;
     };
 
     if let Some(CurrentPlaybackContext {
@@ -551,15 +551,19 @@ impl App {
 
           match track_id {
             Some(id) if !id.is_empty() => {
-              if let Err(e) = clipboard.set_text(format!("https://open.spotify.com/track/{}", id)) {
-                self.handle_error_with_message(
-                  anyhow!("failed to set clipboard content: {}", e),
-                  self
-                    .strings()
-                    .status
-                    .app
-                    .clipboard_set_failed(&e.to_string()),
-                );
+              let url = format!("https://open.spotify.com/track/{}", id);
+              match clipboard.set_text(url.clone()) {
+                Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
+                Err(e) => {
+                  self.handle_error_with_message(
+                    anyhow!("failed to set clipboard content: {}", e),
+                    self
+                      .strings()
+                      .status
+                      .app
+                      .clipboard_set_failed(&e.to_string()),
+                  );
+                }
               }
             }
             _ => {
@@ -572,17 +576,19 @@ impl App {
         }
         PlayableItem::Episode(episode) => {
           let episode_id = episode.id.id().to_string();
-          if let Err(e) =
-            clipboard.set_text(format!("https://open.spotify.com/episode/{}", episode_id))
-          {
-            self.handle_error_with_message(
-              anyhow!("failed to set clipboard content: {}", e),
-              self
-                .strings()
-                .status
-                .app
-                .clipboard_set_failed(&e.to_string()),
-            );
+          let url = format!("https://open.spotify.com/episode/{}", episode_id);
+          match clipboard.set_text(url.clone()) {
+            Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
+            Err(e) => {
+              self.handle_error_with_message(
+                anyhow!("failed to set clipboard content: {}", e),
+                self
+                  .strings()
+                  .status
+                  .app
+                  .clipboard_set_failed(&e.to_string()),
+              );
+            }
           }
         }
         _ => {}
@@ -592,9 +598,9 @@ impl App {
 
   pub fn copy_album_url(&mut self) {
     info!("copying album url to clipboard");
-    let clipboard = match &mut self.clipboard {
-      Some(ctx) => ctx,
-      None => return,
+    let Some(clipboard) = &mut self.clipboard else {
+      self.set_status_message(self.strings().status.app.clipboard_unavailable, 3);
+      return;
     };
 
     if let Some(CurrentPlaybackContext {
@@ -607,15 +613,19 @@ impl App {
 
           match album_id {
             Some(id) if !id.is_empty() => {
-              if let Err(e) = clipboard.set_text(format!("https://open.spotify.com/album/{}", id)) {
-                self.handle_error_with_message(
-                  anyhow!("failed to set clipboard content: {}", e),
-                  self
-                    .strings()
-                    .status
-                    .app
-                    .clipboard_set_failed(&e.to_string()),
-                );
+              let url = format!("https://open.spotify.com/album/{}", id);
+              match clipboard.set_text(url.clone()) {
+                Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
+                Err(e) => {
+                  self.handle_error_with_message(
+                    anyhow!("failed to set clipboard content: {}", e),
+                    self
+                      .strings()
+                      .status
+                      .app
+                      .clipboard_set_failed(&e.to_string()),
+                  );
+                }
               }
             }
             _ => {
@@ -628,15 +638,19 @@ impl App {
         }
         PlayableItem::Episode(episode) => {
           let show_id = episode.show.id.id().to_string();
-          if let Err(e) = clipboard.set_text(format!("https://open.spotify.com/show/{}", show_id)) {
-            self.handle_error_with_message(
-              anyhow!("failed to set clipboard content: {}", e),
-              self
-                .strings()
-                .status
-                .app
-                .clipboard_set_failed(&e.to_string()),
-            );
+          let url = format!("https://open.spotify.com/show/{}", show_id);
+          match clipboard.set_text(url.clone()) {
+            Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
+            Err(e) => {
+              self.handle_error_with_message(
+                anyhow!("failed to set clipboard content: {}", e),
+                self
+                  .strings()
+                  .status
+                  .app
+                  .clipboard_set_failed(&e.to_string()),
+              );
+            }
           }
         }
         _ => {}
