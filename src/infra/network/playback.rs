@@ -535,8 +535,14 @@ fn report_bound_player_error(app: &mut App, error: anyhow::Error) {
   }
 }
 
-pub(super) async fn apply_spotify_control(network: &Network, request: &Arc<SpotifyControlRequest>) {
+pub(super) async fn apply_spotify_control(
+  network: &mut Network,
+  request: &Arc<SpotifyControlRequest>,
+) {
   let Some(device_id) = request.device_id() else {
+    if network.app.lock().await.begin_idle_spotify_resume(request) {
+      network.start_playback(None, None, None).await;
+    }
     return;
   };
   let mut query = active_device_query(device_id);
@@ -590,7 +596,7 @@ pub(super) async fn apply_spotify_control(network: &Network, request: &Arc<Spoti
   }
 }
 
-pub(super) async fn apply_spotify_seek(network: &Network, request: &Arc<SpotifySeekRequest>) {
+pub(super) async fn apply_spotify_seek(network: &mut Network, request: &Arc<SpotifySeekRequest>) {
   {
     let app = network.app.lock().await;
     if !app.spotify_seek_request_is_current(request) {
@@ -608,6 +614,12 @@ pub(super) async fn apply_spotify_seek(network: &Network, request: &Arc<SpotifyS
     }
   }
   let Some(device_id) = request.device_id() else {
+    // Some Connect reports omit the ID. Use Spotify's ordinary active-device
+    // transport after checking that the gesture still matches the cached item.
+    match request.command {
+      SpotifySeekCommand::Position(position_ms) => network.seek(position_ms).await,
+      SpotifySeekCommand::NextTrack => network.next_track().await,
+    }
     return;
   };
   let mut query = active_device_query(device_id);

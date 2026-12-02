@@ -8,6 +8,14 @@ const API_SEEK_THROTTLE: Duration = Duration::from_millis(200);
 #[cfg(feature = "streaming")]
 const NATIVE_SEEK_THROTTLE: Duration = Duration::from_millis(50);
 
+#[cfg(feature = "streaming")]
+#[derive(Clone, Copy)]
+pub(super) enum PendingNativeSeek {
+  Direct(u32),
+  Queue(u32),
+  DispatchedToQueue(u32),
+}
+
 pub(super) struct ApiSeek {
   request: Arc<SpotifySeekRequest>,
   at: Instant,
@@ -82,11 +90,10 @@ impl App {
       return;
     }
     if let Some(duration_ms) = self.playing_duration_ms() {
-      let old_progress = self.seek_ms.unwrap_or(self.song_progress_ms);
-      let new_progress = min(
-        (old_progress as u32).saturating_add(self.user_config.behavior.seek_milliseconds),
-        duration_ms,
-      );
+      let new_progress = self
+        .spotify_seek_position_ms()
+        .saturating_add(self.user_config.behavior.seek_milliseconds)
+        .min(duration_ms);
       self.seek_spotify(new_progress);
     }
   }
@@ -117,9 +124,9 @@ impl App {
       }
       return;
     }
-    let old_progress = self.seek_ms.unwrap_or(self.song_progress_ms);
-    let new_progress =
-      (old_progress as u32).saturating_sub(self.user_config.behavior.seek_milliseconds);
+    let new_progress = self
+      .spotify_seek_position_ms()
+      .saturating_sub(self.user_config.behavior.seek_milliseconds);
     self.seek_spotify(new_progress);
   }
 
@@ -150,18 +157,39 @@ impl App {
     }
   }
 
+  fn spotify_seek_position_ms(&self) -> u32 {
+    #[cfg(feature = "streaming")]
+    if self.queue_now_is_spotify() {
+      if let Some(
+        PendingNativeSeek::Queue(position) | PendingNativeSeek::DispatchedToQueue(position),
+      ) = self.pending_native_seek
+      {
+        return position;
+      }
+    }
+    self.seek_ms.unwrap_or(self.song_progress_ms) as u32
+  }
+
   fn seek_spotify(&mut self, position_ms: u32) {
     self.seek_ms = None;
     #[cfg(feature = "streaming")]
     if self.queue_now_is_spotify() || self.is_native_streaming_active_for_playback() {
-      self.song_progress_ms = position_ms as u128;
-      if self
-        .last_native_seek
-        .is_none_or(|at| at.elapsed() >= NATIVE_SEEK_THROTTLE)
+      let queue_slot = self.queue_now_is_spotify();
+      if !queue_slot {
+        self.song_progress_ms = position_ms as u128;
+      }
+      if self.streaming_player.is_none()
+        || self
+          .last_native_seek
+          .is_none_or(|at| at.elapsed() >= NATIVE_SEEK_THROTTLE)
       {
         self.execute_native_seek(position_ms);
       } else {
-        self.pending_native_seek = Some(position_ms);
+        self.pending_native_seek = Some(if queue_slot {
+          PendingNativeSeek::Queue(position_ms)
+        } else {
+          PendingNativeSeek::Direct(position_ms)
+        });
       }
       return;
     }
@@ -310,46 +338,72 @@ impl App {
     }
   }
 
-  /// Execute a native seek and update tracking state
+  /// Queue-slot seeks run behind the slot's load on the serial pump.
   #[cfg(feature = "streaming")]
   fn execute_native_seek(&mut self, position_ms: u32) {
+    self.pending_native_seek = None;
     if self.queue_now_is_spotify() {
-      self.last_native_seek = Some(Instant::now());
-      self.pending_native_seek = None;
-      self.dispatch(IoEvent::Seek(position_ms));
-      return;
-    }
-    if let Some(player) = self.streaming_player.clone() {
-      player.seek(position_ms);
-      self.pending_native_seek = None;
-      self.record_native_seek(position_ms);
-
-      // Notify MPRIS clients that position jumped
-      #[cfg(all(feature = "mpris", target_os = "linux"))]
-      if let Some(ref mpris) = self.mpris_manager {
-        mpris.emit_seeked(position_ms as u64);
+      if self.streaming_player.is_none() {
+        self.refuse_parked_gesture();
+      } else if self.try_dispatch(IoEvent::Seek(position_ms)) {
+        self.last_native_seek = Some(Instant::now());
+        self.pending_native_seek = Some(PendingNativeSeek::DispatchedToQueue(position_ms));
       }
+    } else {
+      self.seek_native_player(position_ms);
     }
+  }
+
+  #[cfg(feature = "streaming")]
+  pub(crate) fn apply_spotify_queue_seek(&mut self, position_ms: u32) {
+    if matches!(self.pending_native_seek, Some(PendingNativeSeek::DispatchedToQueue(position)) if position == position_ms)
+    {
+      self.pending_native_seek = None;
+    }
+    if !self.seek_native_player(position_ms) {
+      self.pending_native_seek = None;
+      self.refuse_parked_gesture();
+    }
+  }
+
+  #[cfg(feature = "streaming")]
+  fn seek_native_player(&mut self, position_ms: u32) -> bool {
+    let Some(player) = &self.streaming_player else {
+      return false;
+    };
+    player.seek(position_ms);
+    self.song_progress_ms = position_ms as u128;
+    self.record_native_seek(position_ms);
+
+    // Notify MPRIS clients that position jumped
+    #[cfg(all(feature = "mpris", target_os = "linux"))]
+    if let Some(ref mpris) = self.mpris_manager {
+      mpris.emit_seeked(position_ms as u64);
+    }
+    true
   }
 
   /// Flush any pending native seek (called from tick loop)
   #[cfg(feature = "streaming")]
   pub fn flush_pending_native_seek(&mut self) {
-    // Queued for librespot; a decoded source that took the sink since leaves
-    // librespot paused, and a seek would move the wrong player.
-    if self.pending_native_seek.is_some() && self.active_decoded_source() {
-      self.pending_native_seek = None;
+    let Some(seek) = self.pending_native_seek else {
       return;
-    }
-    if let Some(position) = self.pending_native_seek {
-      // Only flush if enough time has passed since last seek
-      let should_flush = self
-        .last_native_seek
-        .is_none_or(|t| t.elapsed() >= NATIVE_SEEK_THROTTLE);
-
-      if should_flush {
-        self.execute_native_seek(position);
+    };
+    let queue_slot = self.queue_now_is_spotify();
+    let position = match seek {
+      PendingNativeSeek::Direct(position) if !queue_slot && self.native_should_drive() => position,
+      PendingNativeSeek::Queue(position) if queue_slot => position,
+      PendingNativeSeek::DispatchedToQueue(_) if queue_slot => return,
+      _ => {
+        self.pending_native_seek = None;
+        return;
       }
+    };
+    if self
+      .last_native_seek
+      .is_none_or(|at| at.elapsed() >= NATIVE_SEEK_THROTTLE)
+    {
+      self.execute_native_seek(position);
     }
   }
 }
@@ -542,16 +596,18 @@ mod tests {
   }
 
   #[test]
-  fn seek_to_uses_the_spotify_queue_slots_duration_without_a_cached_item() {
+  fn a_parked_spotify_queue_seek_leaves_the_playbar_at_its_current_position() {
     let (mut app, rx) = app_with_spotify_queue_slot();
+    app.seed_native_parked();
+    app.song_progress_ms = 200;
+    app.last_native_seek = Some(Instant::now());
 
     app.seek_to(500);
 
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::Seek(500))));
-
-    app.last_native_seek = Some(Instant::now() - NATIVE_SEEK_THROTTLE);
-    app.seek_to(2_000);
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::Seek(1_000))));
+    assert_eq!(app.song_progress_ms, 200);
+    assert_eq!(app.status_message(), Some("Press play to resume Spotify"));
+    assert!(app.pending_native_seek.is_none());
+    assert!(rx.try_recv().is_err());
   }
 
   #[test]
@@ -566,22 +622,49 @@ mod tests {
   }
 
   #[test]
-  fn a_throttled_seek_reaches_the_spotify_queue_slot() {
+  fn a_throttled_spotify_queue_seek_is_refused_if_the_player_leaves() {
     let (mut app, rx) = app_with_spotify_queue_slot();
-    app.seek_to(100);
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::Seek(100))));
-    app.seek_to(500);
-    assert!(rx.try_recv().is_err());
-
+    app.anchor_native_position(100, false);
+    app.song_progress_ms = 100;
+    app.pending_native_seek = Some(PendingNativeSeek::Queue(500));
     app.last_native_seek = Some(Instant::now() - NATIVE_SEEK_THROTTLE);
+    app.native_backend_pending = true;
+
+    assert_eq!(app.native_position_ms(Instant::now()), Some(100));
     app.flush_pending_native_seek();
 
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::Seek(500))));
+    assert_eq!(app.song_progress_ms, 100);
+    assert_eq!(app.status_message(), Some("Reconnecting native streaming…"));
+    assert!(app.pending_native_seek.is_none());
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn a_dispatched_spotify_queue_seek_keeps_its_target_until_the_pump_handles_it() {
+    let (mut app, rx) = app_with_spotify_queue_slot();
+    app.anchor_native_position(100, false);
+    app.song_progress_ms = 100;
+    app.pending_native_seek = Some(PendingNativeSeek::DispatchedToQueue(500));
+
+    app.flush_pending_native_seek();
+
+    assert!(rx.try_recv().is_err(), "the seek was already sent");
+    assert_eq!(app.spotify_seek_position_ms(), 500);
+    assert_eq!(app.native_position_ms(Instant::now()), Some(100));
+
+    app.apply_spotify_queue_seek(500);
+
+    assert_eq!(app.spotify_seek_position_ms(), 100);
+    assert_eq!(app.song_progress_ms, 100);
   }
 
   #[test]
   fn apply_seek_under_a_spotify_queue_slot_uses_the_slot_track_duration() {
     let (mut app, rx) = app_with_spotify_queue_slot();
+    // The slot supplies the track even without a suspended context.
+    app.apply_seek(500);
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::Seek(500))));
+
     app.current_playback_context = Some(playing_track_context(full_track("ctx", "Context")));
 
     // Past the slot track's 1000 ms but inside the suspended context's track.

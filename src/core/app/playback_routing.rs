@@ -51,16 +51,20 @@ enum SpotifyDevice {
   Name(String),
 }
 
+fn spotify_device_id(context: &CurrentPlaybackContext) -> Option<&str> {
+  context.device.id.as_deref().filter(|id| !id.is_empty())
+}
+
 impl SpotifyDevice {
   fn from_context(context: &CurrentPlaybackContext) -> Self {
-    match &context.device.id {
-      Some(id) => Self::Id(id.clone()),
+    match spotify_device_id(context) {
+      Some(id) => Self::Id(id.to_string()),
       None => Self::Name(context.device.name.clone()),
     }
   }
 
   fn matches(&self, context: &CurrentPlaybackContext) -> bool {
-    match (self, &context.device.id) {
+    match (self, spotify_device_id(context)) {
       (Self::Id(id), Some(current)) => id == current,
       (Self::Name(name), None) => *name == context.device.name,
       _ => false,
@@ -69,8 +73,8 @@ impl SpotifyDevice {
 
   fn id(&self) -> Option<&str> {
     match self {
-      Self::Id(id) if !id.is_empty() => Some(id),
-      Self::Id(_) | Self::Name(_) => None,
+      Self::Id(id) => Some(id),
+      Self::Name(_) => None,
     }
   }
 }
@@ -82,15 +86,25 @@ pub(crate) enum SpotifyControl {
 }
 
 #[derive(Debug)]
+enum SpotifyControlTarget {
+  Device(String),
+  // Read and set under the App lock so Pause can distinguish queued and running retries.
+  IdleResume { started: AtomicBool },
+}
+
+#[derive(Debug)]
 pub(crate) struct SpotifyControlRequest {
   pub(crate) control: SpotifyControl,
   pub(crate) enabled: bool,
-  device: SpotifyDevice,
+  target: SpotifyControlTarget,
 }
 
 impl SpotifyControlRequest {
   pub(crate) fn device_id(&self) -> Option<&str> {
-    self.device.id()
+    match &self.target {
+      SpotifyControlTarget::Device(id) => Some(id),
+      SpotifyControlTarget::IdleResume { .. } => None,
+    }
   }
 }
 
@@ -396,6 +410,22 @@ impl App {
       }
       return;
     }
+    if matches!(event, IoEvent::PausePlayback) {
+      if let Some(request) = self
+        .pending_spotify_playing
+        .as_ref()
+        .filter(|request| self.spotify_control_is_current(request))
+      {
+        if let SpotifyControlTarget::IdleResume { started } = &request.target {
+          let started = started.load(Ordering::Relaxed);
+          self.pending_spotify_playing = None;
+          // A running retry needs a pause behind it on the serial pump.
+          if !started {
+            return;
+          }
+        }
+      }
+    }
     let control = match event {
       IoEvent::StartPlayback(None, None, None) => Some((SpotifyControl::Playing, true)),
       IoEvent::PausePlayback => Some((SpotifyControl::Playing, false)),
@@ -403,15 +433,12 @@ impl App {
       _ => None,
     };
     if let Some((control, enabled)) = control {
-      if let Some(context) = self.spotify_control_context() {
-        let request = Arc::new(SpotifyControlRequest {
+      if let Some(device_id) = self.spotify_control_context().and_then(spotify_device_id) {
+        self.queue_spotify_control(
           control,
           enabled,
-          device: SpotifyDevice::from_context(context),
-        });
-        if self.try_dispatch(IoEvent::SpotifyControl(Arc::clone(&request))) {
-          *self.pending_spotify_control_mut(control) = Some(request);
-        }
+          SpotifyControlTarget::Device(device_id.into()),
+        );
         return;
       }
     }
@@ -421,14 +448,9 @@ impl App {
   fn spotify_control_context(&self) -> Option<&CurrentPlaybackContext> {
     // A bound request needs a device ID. The ordinary transport can still
     // ask Spotify to use its current device when the report has no ID.
-    self.external_spotify_context().filter(|context| {
-      !self.soloist_is_target()
-        && context
-          .device
-          .id
-          .as_deref()
-          .is_some_and(|id| !id.is_empty())
-    })
+    self
+      .external_spotify_context()
+      .filter(|context| !self.soloist_is_target() && spotify_device_id(context).is_some())
   }
 
   fn external_spotify_context(&self) -> Option<&CurrentPlaybackContext> {
@@ -448,31 +470,77 @@ impl App {
     }
   }
 
+  fn pending_spotify_control(
+    &self,
+    control: SpotifyControl,
+  ) -> Option<&Arc<SpotifyControlRequest>> {
+    match control {
+      SpotifyControl::Playing => self.pending_spotify_playing.as_ref(),
+      SpotifyControl::Shuffle => self.pending_spotify_shuffle.as_ref(),
+    }
+  }
+
+  fn queue_spotify_control(
+    &mut self,
+    control: SpotifyControl,
+    enabled: bool,
+    target: SpotifyControlTarget,
+  ) {
+    let request = Arc::new(SpotifyControlRequest {
+      control,
+      enabled,
+      target,
+    });
+    if self.try_dispatch(IoEvent::SpotifyControl(Arc::clone(&request))) {
+      *self.pending_spotify_control_mut(control) = Some(request);
+    }
+  }
+
   pub(crate) fn spotify_control_state(&self, control: SpotifyControl) -> Option<bool> {
+    if let Some(request) = self
+      .pending_spotify_control(control)
+      .filter(|request| self.spotify_control_is_current(request))
+    {
+      return Some(request.enabled);
+    }
     let context = self.spotify_control_context()?;
-    let (pending, observed) = match control {
-      SpotifyControl::Playing => (&self.pending_spotify_playing, context.is_playing),
-      SpotifyControl::Shuffle => (&self.pending_spotify_shuffle, context.shuffle_state),
-    };
-    Some(
-      pending
-        .as_ref()
-        .filter(|request| request.device.matches(context))
-        .map_or(observed, |request| request.enabled),
-    )
+    Some(match control {
+      SpotifyControl::Playing => context.is_playing,
+      SpotifyControl::Shuffle => context.shuffle_state,
+    })
   }
 
   pub(crate) fn spotify_control_is_current(&self, request: &Arc<SpotifyControlRequest>) -> bool {
-    let pending = match request.control {
-      SpotifyControl::Playing => &self.pending_spotify_playing,
-      SpotifyControl::Shuffle => &self.pending_spotify_shuffle,
-    };
-    pending
-      .as_ref()
+    self
+      .pending_spotify_control(request.control)
       .is_some_and(|pending| Arc::ptr_eq(pending, request))
-      && self
-        .spotify_control_context()
-        .is_some_and(|context| request.device.matches(context))
+      && match request.device_id() {
+        Some(id) => self.spotify_control_context().and_then(spotify_device_id) == Some(id),
+        None => {
+          self.current_playback_context.is_none()
+            && self.playback_owner() == PlaybackOwner::Spotify
+            && !self.native_parked_here()
+            && !self.soloist_is_target()
+        }
+      }
+  }
+
+  /// Claim the queued retry at the start of its turn on the serial pump.
+  pub(crate) fn begin_idle_spotify_resume(&self, request: &Arc<SpotifyControlRequest>) -> bool {
+    let SpotifyControlTarget::IdleResume { started } = &request.target else {
+      return false;
+    };
+    self.spotify_control_is_current(request) && !started.swap(true, Ordering::Relaxed)
+  }
+
+  pub(super) fn discard_idle_spotify_resume(&mut self) {
+    if self
+      .pending_spotify_playing
+      .as_ref()
+      .is_some_and(|request| request.device_id().is_none())
+    {
+      self.pending_spotify_playing = None;
+    }
   }
 
   /// Commit a remote command's result while its request is still current.
@@ -556,10 +624,9 @@ impl App {
       &mut self.pending_spotify_playing,
       &mut self.pending_spotify_shuffle,
     ] {
-      if pending
-        .as_ref()
-        .is_some_and(|request| !request.device.matches(&context))
-      {
+      if pending.as_ref().is_some_and(|request| {
+        request.device_id().is_none() || request.device_id() != spotify_device_id(&context)
+      }) {
         *pending = None;
       }
     }
@@ -655,10 +722,11 @@ impl App {
       }
     }
 
-    let resume_pending = self
+    let pending_resume = self
       .pending_spotify_playing
       .as_ref()
-      .is_some_and(|request| request.enabled && self.spotify_control_is_current(request));
+      .filter(|request| request.enabled && self.spotify_control_is_current(request))
+      .cloned();
 
     self.current_playback_context = None;
     self.spotify_context_name = None;
@@ -667,9 +735,21 @@ impl App {
     self.pending_spotify_shuffle = None;
     self.discard_stale_api_seek();
 
-    // The resume can already be in the pump's queue when the poll completes.
-    if resume_pending {
-      self.dispatch_spotify_fallback(IoEvent::StartPlayback(None, None, None));
+    if let Some(request) = pending_resume {
+      if request.device_id().is_none() {
+        // A second idle poll must leave the already queued retry intact.
+        self.pending_spotify_playing = Some(request);
+      } else if self.native_parked_here() {
+        self.dispatch_spotify_fallback(IoEvent::StartPlayback(None, None, None));
+      } else {
+        self.queue_spotify_control(
+          SpotifyControl::Playing,
+          true,
+          SpotifyControlTarget::IdleResume {
+            started: AtomicBool::new(false),
+          },
+        );
+      }
     }
   }
 

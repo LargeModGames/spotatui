@@ -37,6 +37,7 @@ use rspotify::{
 };
 use std::cell::Cell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::{
@@ -354,7 +355,7 @@ pub struct App {
   pub last_native_seek: Option<Instant>,
   /// Pending seek position to send to player (throttled to avoid overwhelming librespot)
   #[cfg(feature = "streaming")]
-  pending_native_seek: Option<u32>,
+  pending_native_seek: Option<seek::PendingNativeSeek>,
   api_seek: Option<seek::ApiSeek>,
   /// Last time a decoded-source seek was dispatched (for throttling drags)
   last_source_seek: Option<Instant>,
@@ -761,18 +762,18 @@ impl App {
   }
 
   pub fn dispatch(&mut self, action: IoEvent) {
-    let changes_playback = self.api_seek.is_some()
-      && matches!(
-        action,
-        IoEvent::StartPlayback(Some(_), _, _)
-          | IoEvent::StartPlayback(_, Some(_), _)
-          | IoEvent::NextTrack
-          | IoEvent::PreviousTrack
-          | IoEvent::ForcePreviousTrack
-          | IoEvent::TransferPlaybackToDevice(..)
-      );
+    let changes_playback = matches!(
+      action,
+      IoEvent::StartPlayback(Some(_), _, _)
+        | IoEvent::StartPlayback(_, Some(_), _)
+        | IoEvent::NextTrack
+        | IoEvent::PreviousTrack
+        | IoEvent::ForcePreviousTrack
+        | IoEvent::TransferPlaybackToDevice(..)
+    );
     if self.try_dispatch(action) && changes_playback {
       self.api_seek = None;
+      self.discard_idle_spotify_resume();
     }
   }
 

@@ -221,14 +221,7 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
     IoEvent::Seek(position_ms) => {
       let mut guard = app.lock().await;
       if guard.queue_now_is_spotify() {
-        if let Some(player) = &guard.streaming_player {
-          player.seek(*position_ms);
-          guard.record_native_seek(*position_ms);
-          #[cfg(all(feature = "mpris", target_os = "linux"))]
-          if let Some(manager) = &guard.mpris_manager {
-            manager.emit_seeked(u64::from(*position_ms));
-          }
-        }
+        guard.apply_spotify_queue_seek(*position_ms);
       }
       Some(true)
     }
@@ -1667,6 +1660,27 @@ mod tests {
     assert!(guard.queue_now_is_spotify());
     assert!(guard.queue_suspended.is_some());
     assert_eq!(guard.native_is_playing, Some(true));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn a_routed_seek_on_a_parked_spotify_queue_slot_reports_the_refusal() {
+    use crate::infra::queue::QueueNowPlaying;
+    let app = test_app();
+    {
+      let mut guard = app.lock().await;
+      guard.seed_native_parked();
+      guard.queue_now = Some(QueueNowPlaying::Spotify {
+        track: track("spotify:track:queued", "Queued"),
+      });
+      guard.song_progress_ms = 200;
+    }
+
+    assert!(route_queue_event(&app, &IoEvent::Seek(500)).await);
+
+    let guard = app.lock().await;
+    assert_eq!(guard.song_progress_ms, 200);
+    assert_eq!(guard.status_message(), Some("Press play to resume Spotify"));
   }
 
   #[cfg(feature = "streaming")]

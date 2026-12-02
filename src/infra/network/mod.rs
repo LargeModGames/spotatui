@@ -81,7 +81,7 @@ pub enum IoEvent {
   Shuffle(bool), // desired shuffle state
   Repeat(RepeatState),
   PausePlayback,
-  /// A user gesture bound to the external Spotify device it was made on.
+  /// A remote Spotify gesture or its cancellable idle-resume retry.
   SpotifyControl(Arc<SpotifyControlRequest>),
   ChangeVolume(u8),
   /// Artist id/URI, display name, market.
@@ -2593,6 +2593,38 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_previous_restart_reaches_spotify_without_a_device_id() {
+    use crate::core::{action::Action, test_helpers::playing_with_art};
+
+    for device_id in [None, Some(String::new())] {
+      let (app, rx) = app_with_a_session_and_channel();
+      {
+        let mut app = app.lock().await;
+        let mut context = playing_with_art("0000000000000000000001", "");
+        context.device.id = device_id;
+        app.set_polled_playback(context, std::time::Instant::now());
+        app.song_progress_ms = 5_000;
+        app.apply(Action::PreviousTrack);
+      }
+      let event = rx.try_recv().unwrap();
+      assert!(matches!(&event, IoEvent::SpotifySeek(request)
+        if request.device_id().is_none()
+          && matches!(request.command, crate::core::app::SpotifySeekCommand::Position(0))));
+
+      let _fake = requests::fake::use_scripted_spotify(|method, path, query, body| {
+        assert_eq!(*method, reqwest::Method::PUT);
+        assert_eq!(path, "me/player/seek");
+        assert_eq!(query, &[("position_ms", "0".to_string())]);
+        assert!(body.is_none());
+        Ok(serde_json::Value::Null)
+      });
+      let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+      network.handle_network_event(event).await;
+      assert!(app.lock().await.command_poll_at().is_some());
+    }
+  }
+
+  #[tokio::test]
   async fn a_remote_gesture_carries_its_device_and_does_not_retry_on_the_saved_one() {
     use crate::core::{action::Action, test_helpers::playing_with_art};
     use std::{cell::RefCell, rc::Rc};
@@ -2735,7 +2767,8 @@ mod tests {
     network.handle_network_event(bound).await;
 
     let retry = rx.try_recv().unwrap();
-    assert!(matches!(&retry, IoEvent::StartPlayback(None, None, None)));
+    assert!(matches!(&retry, IoEvent::SpotifyControl(request)
+      if request.device_id().is_none() && request.enabled));
     network.handle_network_event(retry).await;
     assert!(steps.borrow().is_empty());
 
@@ -2797,20 +2830,94 @@ mod tests {
         let old = rx.try_recv().unwrap();
         assert!(matches!(&old, IoEvent::SpotifyControl(_)));
         network.handle_network_event(old).await;
+        assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(request))
+          if request.device_id().is_none()
+            && app.lock().await.spotify_control_is_current(&request)));
+        app.lock().await.apply(crate::core::action::Action::Play);
+        assert!(
+          rx.try_recv().is_err(),
+          "the resume retry is already pending"
+        );
       } else {
         app.lock().await.toggle_playback();
+        assert!(matches!(
+          rx.try_recv(),
+          Ok(IoEvent::StartPlayback(None, None, None))
+        ));
       }
-      assert!(matches!(
-        rx.try_recv(),
-        Ok(IoEvent::StartPlayback(None, None, None))
-      ));
-
-      app.lock().await.toggle_playback();
-      assert!(matches!(
-        rx.try_recv(),
-        Ok(IoEvent::StartPlayback(None, None, None))
-      ));
     }
+  }
+
+  #[tokio::test]
+  async fn pause_cancels_a_queued_or_rate_limited_idle_resume() {
+    use crate::core::action::Action;
+
+    for defer in [false, true] {
+      let (app, rx) = app_with_a_paused_phone();
+      app.lock().await.apply(Action::Play);
+      let _fake = requests::fake::use_scripted_spotify(|method, path, _, _| {
+        assert_eq!(*method, reqwest::Method::GET);
+        assert_eq!(path, "me/player");
+        Ok(serde_json::Value::Null)
+      });
+      let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+      for _ in 0..2 {
+        network
+          .handle_network_event(IoEvent::GetCurrentPlayback)
+          .await;
+      }
+      network.handle_network_event(rx.try_recv().unwrap()).await;
+      let retry = rx.try_recv().unwrap();
+      assert!(matches!(&retry, IoEvent::SpotifyControl(request)
+        if app.lock().await.spotify_control_is_current(request)));
+
+      if defer {
+        let mut network = rate_limited_pump_network(&app).await;
+        network.handle_network_event(retry).await;
+        assert!(network.deferred_deadline().is_some());
+        app.lock().await.apply(Action::Pause);
+        network.rate_gate = requests::RateLimitGate::default();
+        network.flush_deferred().await;
+      } else {
+        app.lock().await.apply(Action::Pause);
+        network.handle_network_event(retry).await;
+      }
+      assert!(rx.try_recv().is_err(), "the cancelled resume was replayed");
+    }
+  }
+
+  #[tokio::test]
+  async fn pause_follows_an_idle_resume_that_has_already_started() {
+    use crate::core::action::Action;
+
+    let (app, rx) = app_with_a_paused_phone();
+    {
+      let mut app = app.lock().await;
+      app.apply(Action::Play);
+      app.clear_idle_spotify_playback();
+    }
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(request))
+      if request.device_id().is_some()));
+    let retry = rx.try_recv().unwrap();
+    assert!(matches!(&retry, IoEvent::SpotifyControl(request)
+      if request.device_id().is_none()));
+
+    let app_during_resume = Arc::clone(&app);
+    let _fake = requests::fake::use_scripted_spotify(move |_, path, _, _| {
+      match path {
+        "me/player/play" => {
+          app_during_resume.try_lock().unwrap().apply(Action::Pause);
+        }
+        "me/player/shuffle" => {}
+        _ => panic!("unexpected player request: {path}"),
+      }
+      Ok(serde_json::Value::Null)
+    });
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    network.handle_network_event(retry).await;
+
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::PausePlayback)));
+    assert!(rx.try_recv().is_err());
   }
 
   #[tokio::test]
