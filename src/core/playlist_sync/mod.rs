@@ -262,16 +262,19 @@ pub fn strip_title_suffix(title: &str) -> String {
 fn is_ignorable_title_suffix(suffix: &str) -> bool {
   let normalized = normalize_text(suffix);
   let mut words = normalized.split_whitespace();
+  // A collaborator credit names people, so a word like "Live" inside it is a
+  // name, not a version marker.
+  if let Some("feat" | "ft" | "featuring" | "with") = words.clone().next() {
+    return words.nth(1).is_some();
+  }
   if words
     .clone()
     .any(|word| matches!(word, "live" | "acoustic"))
   {
     return false;
   }
-  match words.next() {
-    Some("feat" | "ft" | "featuring" | "with") => return words.next().is_some(),
-    Some("from") => return suffix.contains(['"', '“']) && words.next().is_some(),
-    _ => {}
+  if words.next() == Some("from") {
+    return suffix.contains(['"', '“']) && words.next().is_some();
   }
   if normalized == "radio edit" {
     return true;
@@ -993,6 +996,24 @@ mod tests {
       "I Don't Care [WiTh Justin Bieber]",
     ] {
       assert_eq!(normalize_text(&strip_title_suffix(title)), base_key);
+    }
+  }
+
+  #[test]
+  fn a_collaborator_named_live_or_acoustic_is_stripped_like_any_credit() {
+    for title in [
+      "Creep (with Live)",
+      "Creep (feat. Acoustic Guitar)",
+      "Creep [with Acoustic Ensemble]",
+    ] {
+      assert_eq!(strip_title_suffix(title), "Creep", "{title}");
+    }
+    for title in [
+      "Creep (Live)",
+      "Creep (Acoustic)",
+      "Creep (2024 Live Version)",
+    ] {
+      assert_eq!(strip_title_suffix(title), title, "{title}");
     }
   }
 
