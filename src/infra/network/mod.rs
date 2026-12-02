@@ -2727,6 +2727,12 @@ mod tests {
         Ok(Value::Null),
       ),
       (
+        Method::GET,
+        "me/player",
+        vec![("additional_types", "episode,track".into())],
+        Err(player_api_error(StatusCode::NOT_FOUND, "NO_ACTIVE_DEVICE")),
+      ),
+      (
         Method::PUT,
         "me/player/play",
         vec![],
@@ -2798,6 +2804,47 @@ mod tests {
     network.handle_network_event(rx.try_recv().unwrap()).await;
 
     assert!(rx.try_recv().is_err(), "the old play was replayed");
+    assert!(app.lock().await.command_poll_at().is_some());
+  }
+
+  #[tokio::test]
+  async fn an_idle_resume_rechecks_for_a_device_that_became_active() {
+    use std::{cell::Cell, rc::Rc};
+
+    let mut speaker = crate::core::test_helpers::playing_with_art("0000000000000000000001", "");
+    speaker.device.id = Some("speaker".into());
+    speaker.is_playing = false;
+    let reads = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&reads);
+    let _fake = requests::fake::use_scripted_spotify(move |method, path, _, _| {
+      assert_eq!(*method, reqwest::Method::GET);
+      assert_eq!(path, "me/player");
+      let step = seen.get();
+      seen.set(step + 1);
+      match step {
+        0 => Ok(serde_json::Value::Null),
+        1 => Ok(serde_json::to_value(&speaker).unwrap()),
+        _ => panic!("unexpected player read"),
+      }
+    });
+    let (app, rx) = app_with_a_paused_phone();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    app.lock().await.toggle_playback();
+    network
+      .handle_network_event(IoEvent::GetCurrentPlayback)
+      .await;
+    let bound = rx.try_recv().unwrap();
+    assert!(matches!(&bound, IoEvent::SpotifyControl(request)
+      if request.device_id().is_some()));
+    network.handle_network_event(bound).await;
+    let retry = rx.try_recv().unwrap();
+    assert!(matches!(&retry, IoEvent::SpotifyControl(request)
+      if request.device_id().is_none() && app.lock().await.spotify_control_is_current(request)));
+
+    network.handle_network_event(retry).await;
+
+    assert_eq!(reads.get(), 2);
+    assert!(rx.try_recv().is_err());
     assert!(app.lock().await.command_poll_at().is_some());
   }
 
@@ -2908,7 +2955,7 @@ mod tests {
         "me/player/play" => {
           app_during_resume.try_lock().unwrap().apply(Action::Pause);
         }
-        "me/player/shuffle" => {}
+        "me/player" | "me/player/shuffle" => {}
         _ => panic!("unexpected player request: {path}"),
       }
       Ok(serde_json::Value::Null)

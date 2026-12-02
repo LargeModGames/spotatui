@@ -535,11 +535,36 @@ fn report_bound_player_error(app: &mut App, error: anyhow::Error) {
   }
 }
 
+async fn spotify_playback_is_idle(network: &Network) -> bool {
+  network
+    .spotify_get_typed::<Option<CurrentPlaybackContext>>(
+      "me/player",
+      &[("additional_types", "episode,track".to_string())],
+    )
+    .await
+    .map_or_else(
+      |error| is_not_found_error(&error) && is_no_active_device_error(&error),
+      |context| context.is_none_or(|context| !context.device.is_active),
+    )
+}
+
 pub(super) async fn apply_spotify_control(
   network: &mut Network,
   request: &Arc<SpotifyControlRequest>,
 ) {
   let Some(device_id) = request.device_id() else {
+    if !network.app.lock().await.spotify_control_is_current(request) {
+      return;
+    }
+    if !spotify_playback_is_idle(network).await {
+      let mut app = network.app.lock().await;
+      if app.spotify_control_is_current(request) {
+        info!("Spotify idle resume skipped: could not confirm there was no active device");
+        app.poll_playback_soon();
+      }
+      return;
+    }
+    // Pause can still cancel the retry while the device check is in flight.
     if network.app.lock().await.begin_idle_spotify_resume(request) {
       network.start_playback(None, None, None).await;
     }
@@ -566,17 +591,7 @@ pub(super) async fn apply_spotify_control(
       // A 409 can also mean another device took over. Check the current player
       // before replaying a resume through the normal, unbound start path.
       let current = network.app.lock().await.spotify_control_is_current(request);
-      current
-        && network
-          .spotify_get_typed::<Option<CurrentPlaybackContext>>(
-            "me/player",
-            &[("additional_types", "episode,track".to_string())],
-          )
-          .await
-          .map_or_else(
-            |error| is_not_found_error(&error) && is_no_active_device_error(&error),
-            |context| context.is_none_or(|context| !context.device.is_active),
-          )
+      current && spotify_playback_is_idle(network).await
     } else {
       false
     };
@@ -1292,6 +1307,7 @@ impl PlaybackNetwork for Network {
       };
 
     // Read the context's name before the typed parse: rspotify's Context has no name.
+    let requested_at = Instant::now();
     let response = self
       .spotify_api_request_json(
         Method::GET,
@@ -1467,11 +1483,8 @@ impl PlaybackNetwork for Network {
           // Cover art (Spotify album/episode image) is fetched by the shared
           // track-change detector in `core/driver/`, from the snapshot's image URL.
           let received_at = app.instant_since_last_current_playback_poll;
-          app.set_polled_playback(c, received_at);
+          app.apply_playback_poll(c, requested_at, received_at);
           app.set_spotify_context_name(context_name);
-          // Soloist's WebSocket is newer than the cluster the poll read.
-          #[cfg(feature = "soloist")]
-          app.overlay_soloist_snapshot(true);
         }
 
         // Update is_streaming_active based on whether the current device matches native streaming

@@ -307,6 +307,28 @@ impl App {
     }
   }
 
+  pub(crate) fn apply_playback_poll(
+    &mut self,
+    context: CurrentPlaybackContext,
+    requested_at: Instant,
+    received_at: Instant,
+  ) {
+    self.set_polled_playback(context, received_at);
+    // A poll can outlast the settle window even when it started before the seek.
+    let started_before_seek = self
+      .api_seek
+      .as_ref()
+      .is_some_and(|seek| requested_at < seek.at);
+    if started_before_seek {
+      self.polled_progress_at = None;
+    }
+    #[cfg(feature = "soloist")]
+    if !started_before_seek {
+      // Soloist's WebSocket can be newer than the cluster the poll read.
+      self.overlay_soloist_snapshot(true);
+    }
+  }
+
   pub(super) fn api_seek_settles_at(&self) -> Option<Instant> {
     self
       .api_seek
@@ -552,6 +574,33 @@ mod remote_seek_tests {
     app.update_on_tick(Duration::from_millis(250));
 
     assert_eq!(app.song_progress_ms, 60_250);
+  }
+
+  #[test]
+  fn a_late_pre_seek_poll_does_not_rewind_the_playbar() {
+    let (mut app, rx) = app_with_debounced_seek(60_000);
+    app.flush_pending_api_seek();
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifySeek(request))
+      if matches!(request.command, SpotifySeekCommand::Position(60_000))));
+    app.user_config.behavior.keepawake_enabled = false;
+    let received_at = Instant::now();
+    let seek_at = received_at - Duration::from_millis(600);
+    app.api_seek.as_mut().unwrap().at = seek_at;
+    let mut stale = context(TRACK_ID);
+    stale.progress = Some(chrono::TimeDelta::milliseconds(10_000));
+    app.apply_playback_poll(stale, seek_at - Duration::from_millis(1), received_at);
+
+    app.update_on_tick(Duration::from_millis(250));
+
+    assert_eq!(app.song_progress_ms, 60_250);
+
+    let mut fresh = context(TRACK_ID);
+    fresh.is_playing = false;
+    fresh.progress = Some(chrono::TimeDelta::milliseconds(61_000));
+    app.apply_playback_poll(fresh, received_at, received_at);
+    app.update_on_tick(Duration::from_millis(250));
+
+    assert_eq!(app.song_progress_ms, 61_000);
   }
 
   #[cfg(feature = "streaming")]
