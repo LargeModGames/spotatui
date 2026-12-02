@@ -1,5 +1,5 @@
 import { EN, type GuiStrings } from "./i18n";
-import { memo, useState, type KeyboardEvent } from "react";
+import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { Action } from "./bindings/Action";
 import type { StatsPayload } from "./bindings/StatsPayload";
 import type { StatsRow } from "./bindings/StatsRow";
@@ -10,6 +10,7 @@ import {
   cyclesTo,
   groupThousands,
   moveText,
+  periodTabStep,
   periods,
   playable,
   sentence,
@@ -37,6 +38,16 @@ export const Stats = memo(function Stats({
   const period = stats?.period ?? "30d";
   const tracks = (stats?.top_tracks ?? []).slice(0, SHOWN);
   const cursor = clampCursor(want, tracks.length);
+  const tablist = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // Focus follows the selection while it stays inside the tablist; a period
+    // changed from `[`, `]` or a click elsewhere must not steal the focus.
+    const box = tablist.current;
+    if (!box?.contains(document.activeElement)) return;
+    box
+      .querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
+      ?.focus();
+  }, [period]);
 
   const pickPeriod = (key: string) => {
     const { forward, count } = cyclesTo(period, key);
@@ -60,6 +71,19 @@ export const Stats = memo(function Stats({
       case "]":
         send({ CycleStatsPeriod: { forward: event.key === "]" } });
         break;
+      case "ArrowLeft":
+      case "ArrowRight": {
+        // Arrows step the period ring only while a period tab holds focus.
+        const forward = periodTabStep(event.key);
+        if (
+          forward === null ||
+          !(event.target instanceof HTMLElement) ||
+          event.target.getAttribute("role") !== "tab"
+        )
+          return;
+        send({ CycleStatsPeriod: { forward } });
+        break;
+      }
       case "e":
         send("GenerateStatsRecap");
         break;
@@ -93,13 +117,14 @@ export const Stats = memo(function Stats({
     >
       <div className="stats-head">
         <h1>{s.stats}</h1>
-        <div role="tablist" aria-label={s.period}>
+        <div ref={tablist} role="tablist" aria-label={s.period}>
           {periods(s).map((entry) => (
             <button
               key={entry.key}
               type="button"
               role="tab"
               aria-selected={entry.key === period}
+              tabIndex={entry.key === period ? 0 : -1}
               onClick={() => pickPeriod(entry.key)}
             >
               {entry.label}
