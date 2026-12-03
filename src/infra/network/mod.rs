@@ -463,7 +463,27 @@ pub struct Network {
   /// Spotify lane set `defers_rate_limited` (the lane hands what it holds back
   /// to the pump); the CLI has no pump to block and waits inline.
   deferred: Vec<Deferred>,
+  /// Targets already verified by `flush_deferred` for replayed `Seek` /
+  /// `NextTrack` commands so execution pins the verified device and re-checks
+  /// Connect state right before dispatch.
+  verified_targets: std::collections::VecDeque<(SpotifyReplayCommand, SpotifyCommandTarget)>,
   pub(crate) defers_rate_limited: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpotifyReplayCommand {
+  Seek(u32),
+  NextTrack,
+}
+
+impl SpotifyReplayCommand {
+  fn from_event(event: &IoEvent) -> Option<Self> {
+    match event {
+      IoEvent::Seek(position_ms) => Some(Self::Seek(*position_ms)),
+      IoEvent::NextTrack => Some(Self::NextTrack),
+      _ => None,
+    }
+  }
 }
 /// A held-back event, the playback owner it was addressed to, and the Spotify
 /// Connect target to verify before replaying seeks or skips.
@@ -539,6 +559,7 @@ impl Network {
       rate_gate: requests::shared_rate_gate().clone(),
       external_playlist_fallbacks: library::external_playlist_fallback_cache(),
       deferred: Vec::new(),
+      verified_targets: std::collections::VecDeque::new(),
       defers_rate_limited: false,
     }
   }
@@ -864,10 +885,12 @@ impl Network {
         self.small_search_limit = small_search_limit;
       }
       IoEvent::Seek(position_ms) => {
-        self.seek(position_ms).await;
+        let target = self.take_verified_target(SpotifyReplayCommand::Seek(position_ms));
+        self.seek(position_ms, target).await;
       }
       IoEvent::NextTrack => {
-        self.next_track().await;
+        let target = self.take_verified_target(SpotifyReplayCommand::NextTrack);
+        self.next_track(target).await;
       }
       IoEvent::PreviousTrack => {
         self.previous_track().await;
@@ -1314,14 +1337,15 @@ impl Network {
         )
         .await;
     }
-    let (owner, target) = {
+    let (owner, target) = if let Some(cmd) = SpotifyReplayCommand::from_event(&io_event) {
+      let existing = self.take_verified_target(cmd);
       let app = self.app.lock().await;
       (
         app.playback_owner(),
-        Self::event_verifies_spotify_target(&io_event)
-          .then(|| app.spotify_command_target())
-          .flatten(),
+        existing.or_else(|| app.spotify_command_target()),
       )
+    } else {
+      (self.app.lock().await.playback_owner(), None)
     };
     self.deferred.push(Deferred {
       event: io_event,
@@ -1331,17 +1355,32 @@ impl Network {
     None
   }
 
-  fn event_verifies_spotify_target(event: &IoEvent) -> bool {
-    matches!(event, IoEvent::Seek(_) | IoEvent::NextTrack)
+  fn take_verified_target(&mut self, cmd: SpotifyReplayCommand) -> Option<SpotifyCommandTarget> {
+    let index = self
+      .verified_targets
+      .iter()
+      .position(|(queued_cmd, _)| *queued_cmd == cmd)?;
+    self
+      .verified_targets
+      .remove(index)
+      .map(|(_, target)| target)
   }
 
-  async fn deferred_target_verified(&self, target: Option<&SpotifyCommandTarget>) -> bool {
+  pub(crate) async fn deferred_target_verified(
+    &self,
+    target: Option<&SpotifyCommandTarget>,
+  ) -> bool {
     let Some(target) = target else {
       return false;
     };
     #[cfg(feature = "spotify-session")]
     {
-      crate::infra::spotify::active_target_matches(&target.device_id, &target.item_uri).await
+      tokio::time::timeout(
+        requests::SPOTIFY_REQUEST_DEADLINE,
+        crate::infra::spotify::active_target_matches(&target.device_id, &target.item_uri),
+      )
+      .await
+      .unwrap_or(false)
     }
     #[cfg(not(feature = "spotify-session"))]
     {
@@ -1400,13 +1439,16 @@ impl Network {
         }
         continue;
       }
-      if Self::event_verifies_spotify_target(&event)
-        && !self.deferred_target_verified(target.as_ref()).await
-      {
-        log::debug!("deferred seek/skip dropped: Connect target changed or unverified");
-        self.app.lock().await.is_loading = false;
-        refresh_playback = true;
-        continue;
+      if let Some(cmd) = SpotifyReplayCommand::from_event(&event) {
+        if !self.deferred_target_verified(target.as_ref()).await {
+          log::debug!("deferred seek/skip dropped: Connect target changed or unverified");
+          self.app.lock().await.is_loading = false;
+          refresh_playback = true;
+          continue;
+        }
+        if let Some(target) = target {
+          self.verified_targets.push_back((cmd, target));
+        }
       }
       let _ = io_tx.send(event);
     }
@@ -2794,6 +2836,112 @@ mod tests {
       assert!(io_rx.try_recv().is_err());
     })
     .await;
+  }
+
+  #[cfg(feature = "spotify-session")]
+  #[tokio::test]
+  async fn replayed_seek_and_skip_drop_on_switch_after_flush_and_pin_verified_device() {
+    use crate::core::test_helpers::playing_with_art;
+    use crate::infra::spotify::{session, Observer};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const TRACK_ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
+    const TRACK_URI: &str = "spotify:track:4uLU6hMCjMI75M1A2tKUQC";
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_task = Arc::clone(&seen);
+    let server = tokio::spawn(async move {
+      for _ in 0..2 {
+        let Ok((mut stream, _)) = listener.accept().await else {
+          break;
+        };
+        let mut buf = [0u8; 2048];
+        let n = stream.read(&mut buf).await.unwrap_or(0);
+        let head = String::from_utf8_lossy(&buf[..n]);
+        if let Some(first_line) = head.lines().next() {
+          seen_task.lock().unwrap().push(first_line.to_string());
+        }
+        let _ = stream
+          .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+          .await;
+      }
+    });
+
+    let _fake = requests::fake::use_fake_spotify(format!("http://{addr}/v1/"));
+    let observer = Observer::from_cluster_for_test(connect_cluster_for_test(
+      "device-a",
+      &[("device-a", "Living Room"), ("device-b", "Living Room")],
+      TRACK_URI,
+    ));
+    let test_session = Arc::new(session::SpotifySession::with_observer_for_test(
+      observer.clone(),
+    ));
+
+    session::with_test_session(test_session, async {
+      let (app, io_rx) = app_with_a_session_and_channel();
+      {
+        let mut ctx = playing_with_art(TRACK_ID, "");
+        ctx.device.id = Some("device-a".into());
+        ctx.device.name = "Living Room".into();
+        app.lock().await.current_playback_context = Some(ctx);
+      }
+      let mut network = rate_limited_pump_network(&app).await;
+
+      // 1. Flush verifies device-a; Connect then switches before execution.
+      network.handle_network_event(IoEvent::Seek(15_000)).await;
+      network.handle_network_event(IoEvent::NextTrack).await;
+      network.flush_deferred().await;
+      let replayed_seek = io_rx.try_recv().unwrap();
+      let replayed_next = io_rx.try_recv().unwrap();
+      assert!(io_rx.try_recv().is_err());
+
+      observer.set_cluster_for_test(connect_cluster_for_test(
+        "device-b",
+        &[("device-a", "Living Room"), ("device-b", "Living Room")],
+        TRACK_URI,
+      ));
+      network.rate_gate = requests::RateLimitGate::default();
+      network.handle_network_event(replayed_seek).await;
+      assert!(matches!(io_rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
+      assert!(!app.lock().await.is_loading);
+      network.handle_network_event(replayed_next).await;
+      assert!(matches!(io_rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
+      assert!(!app.lock().await.is_loading);
+      assert!(seen.lock().unwrap().is_empty());
+
+      // 2. When still active on device-a at execution, requests pin device_id=device-a.
+      observer.set_cluster_for_test(connect_cluster_for_test(
+        "device-a",
+        &[("device-a", "Living Room"), ("device-b", "Living Room")],
+        TRACK_URI,
+      ));
+      network.rate_gate.rate_limit_for(Duration::from_secs(30));
+      network.handle_network_event(IoEvent::Seek(25_000)).await;
+      network.handle_network_event(IoEvent::NextTrack).await;
+      network.flush_deferred().await;
+      let pinned_seek = io_rx.try_recv().unwrap();
+      let pinned_next = io_rx.try_recv().unwrap();
+      network.rate_gate = requests::RateLimitGate::default();
+      network.handle_network_event(pinned_seek).await;
+      network.handle_network_event(pinned_next).await;
+    })
+    .await;
+
+    server.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "expected 2 pinned commands, got {seen:?}");
+    assert!(
+      seen[0].starts_with("PUT /v1/me/player/seek?") && seen[0].contains("device_id=device-a"),
+      "{}",
+      seen[0]
+    );
+    assert!(
+      seen[1].starts_with("POST /v1/me/player/next?") && seen[1].contains("device_id=device-a"),
+      "{}",
+      seen[1]
+    );
   }
 
   #[cfg(feature = "streaming")]

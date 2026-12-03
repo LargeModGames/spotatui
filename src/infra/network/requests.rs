@@ -20,7 +20,7 @@ const ROUTED_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(10);
 
 /// Total time one Spotify call may take. Above the session connect timeout,
 /// so the first call of a run can still connect.
-const SPOTIFY_REQUEST_DEADLINE: Duration = Duration::from_secs(40);
+pub(crate) const SPOTIFY_REQUEST_DEADLINE: Duration = Duration::from_secs(40);
 
 fn deadline_error(deadline: Duration) -> anyhow::Error {
   anyhow!(

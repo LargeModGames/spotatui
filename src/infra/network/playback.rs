@@ -54,10 +54,14 @@ pub trait PlaybackNetwork {
   #[cfg(feature = "streaming")]
   async fn restore_native_playback(&mut self, generation: u64);
   async fn pause_playback(&mut self);
-  async fn next_track(&mut self);
+  async fn next_track(&mut self, target: Option<crate::core::app::SpotifyCommandTarget>);
   async fn previous_track(&mut self);
   async fn force_previous_track(&mut self);
-  async fn seek(&mut self, position_ms: u32);
+  async fn seek(
+    &mut self,
+    position_ms: u32,
+    target: Option<crate::core::app::SpotifyCommandTarget>,
+  );
   async fn shuffle(&mut self, shuffle_state: bool);
   async fn repeat(&mut self, repeat_state: RepeatState);
   async fn change_volume(&mut self, volume: u8);
@@ -551,6 +555,50 @@ async fn player_command_with_saved_device_retry(
       warn!("saved-device retry failed: {retry_err}");
       Err(e)
     }
+  }
+}
+
+/// Run a player command either against an already-captured `SpotifyCommandTarget`
+/// (verifying Connect state right before dispatch and pinning `device_id`), or via
+/// `player_command_with_saved_device_retry` for immediate non-deferred commands.
+async fn send_player_command_with_target(
+  network: &Network,
+  method: Method,
+  path: &str,
+  query: &[(&str, String)],
+  verified_target: Option<crate::core::app::SpotifyCommandTarget>,
+) {
+  let result = if let Some(target) = verified_target {
+    if !network.deferred_target_verified(Some(&target)).await {
+      log::debug!("{path}: deferred target no longer active on Connect; refreshing playback");
+      let mut app = network.app.lock().await;
+      app.is_loading = false;
+      app.dispatch(IoEvent::GetCurrentPlayback);
+      return;
+    }
+    let mut pinned = query.to_vec();
+    pinned.push(("device_id", target.device_id));
+    match network
+      .spotify_api_request_json(method, path, &pinned, None)
+      .await
+    {
+      Ok(value) => {
+        network.app.lock().await.poll_playback_soon();
+        Ok(value)
+      }
+      Err(err) => Err(err),
+    }
+  } else {
+    player_command_with_saved_device_retry(network, method, path, query, None).await
+  };
+
+  if let Err(e) = result {
+    #[cfg(feature = "streaming")]
+    if suppressed_transient_native_command_error(network, &e).await {
+      return;
+    }
+    let mut app = network.app.lock().await;
+    super::report_request_error(&mut app, anyhow!(e));
   }
 }
 
@@ -2251,7 +2299,7 @@ impl PlaybackNetwork for Network {
     }
   }
 
-  async fn next_track(&mut self) {
+  async fn next_track(&mut self, target: Option<crate::core::app::SpotifyCommandTarget>) {
     if decoded_source_owns_playback(self).await {
       return;
     }
@@ -2272,16 +2320,7 @@ impl PlaybackNetwork for Network {
       return;
     }
 
-    if let Err(e) =
-      player_command_with_saved_device_retry(self, Method::POST, "me/player/next", &[], None).await
-    {
-      #[cfg(feature = "streaming")]
-      if suppressed_transient_native_command_error(self, &e).await {
-        return;
-      }
-      let mut app = self.app.lock().await;
-      super::report_request_error(&mut app, anyhow!(e));
-    }
+    send_player_command_with_target(self, Method::POST, "me/player/next", &[], target).await;
   }
 
   async fn previous_track(&mut self) {
@@ -2396,7 +2435,11 @@ impl PlaybackNetwork for Network {
     });
   }
 
-  async fn seek(&mut self, position_ms: u32) {
+  async fn seek(
+    &mut self,
+    position_ms: u32,
+    target: Option<crate::core::app::SpotifyCommandTarget>,
+  ) {
     if decoded_source_owns_playback(self).await {
       return;
     }
@@ -2414,22 +2457,14 @@ impl PlaybackNetwork for Network {
       return;
     }
 
-    if let Err(e) = player_command_with_saved_device_retry(
+    send_player_command_with_target(
       self,
       Method::PUT,
       "me/player/seek",
       &[("position_ms", position_ms.to_string())],
-      None,
+      target,
     )
-    .await
-    {
-      #[cfg(feature = "streaming")]
-      if suppressed_transient_native_command_error(self, &e).await {
-        return;
-      }
-      let mut app = self.app.lock().await;
-      super::report_request_error(&mut app, anyhow!(e));
-    }
+    .await;
   }
 
   async fn shuffle(&mut self, shuffle_state: bool) {
@@ -2931,7 +2966,7 @@ impl PlaybackNetwork for Network {
             return;
           }
 
-          self.next_track().await;
+          self.next_track(None).await;
         } else if current_id.is_some() {
           // Spirc may already have selected the next item but left it paused.
           // Resume that item instead of issuing another skip and losing a track.
