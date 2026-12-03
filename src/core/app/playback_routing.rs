@@ -44,6 +44,13 @@ impl PlaybackOwner {
   }
 }
 
+/// Connect device id and playable item URI captured from cached playback state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SpotifyCommandTarget {
+  pub(crate) device_id: String,
+  pub(crate) item_uri: String,
+}
+
 /// The item a track-level action on "what is playing now" can act on.
 pub(super) enum PlayingItem<'a> {
   /// Spotify owns playback and the cached context names the item. Under
@@ -107,6 +114,36 @@ impl App {
         .as_ref()
         .and_then(|context| context.item.as_ref()),
     )
+  }
+
+  /// Cached Connect device id and item URI for the currently playing Spotify
+  /// context. Returns `None` when either id is missing so a deferred seek or
+  /// skip will never guess an unbound target after a rate-limit window.
+  pub(crate) fn spotify_command_target(&self) -> Option<SpotifyCommandTarget> {
+    use rspotify::prelude::Id;
+    if !matches!(
+      self.playback_owner(),
+      PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify
+    ) {
+      return None;
+    }
+    let context = self.current_playback_context.as_ref()?;
+    let device_id = context
+      .device
+      .id
+      .as_deref()
+      .map(str::trim)
+      .filter(|id| !id.is_empty())?
+      .to_string();
+    let item_uri = match context.item.as_ref()? {
+      PlayableItem::Track(track) => track.id.as_ref().map(|id| id.uri()),
+      PlayableItem::Episode(episode) => Some(episode.id.uri()),
+      _ => None,
+    }?;
+    Some(SpotifyCommandTarget {
+      device_id,
+      item_uri,
+    })
   }
 
   /// The track-level details the playback snapshot does not carry, for the

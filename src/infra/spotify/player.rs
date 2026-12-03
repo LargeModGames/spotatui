@@ -109,6 +109,18 @@ impl Observer {
       .clone()
   }
 
+  #[cfg(test)]
+  pub(crate) fn from_cluster_for_test(cluster: Cluster) -> Arc<Self> {
+    Arc::new(Self {
+      cluster: Mutex::new(cluster),
+    })
+  }
+
+  #[cfg(test)]
+  pub(crate) fn set_cluster_for_test(&self, cluster: Cluster) {
+    *self.cluster.lock().unwrap_or_else(|e| e.into_inner()) = cluster;
+  }
+
   /// A device that just got a transfer or a targeted command is active, before
   /// the dealer pushes the cluster that says so.
   fn assume_active(&self, device_id: &str, playing: Option<bool>) {
@@ -496,6 +508,33 @@ fn target(cluster: &Cluster, query: &[(&str, String)]) -> anyhow::Result<String>
     _ if !cluster.active_device_id.is_empty() => Ok(cluster.active_device_id.clone()),
     _ => Err(no_active_device()),
   }
+}
+
+/// Returns `true` only when Connect's current destination (`target(cluster, &[])`)
+/// and active track URI still match the original device id and item URI.
+pub(crate) fn target_matches(
+  cluster: &Cluster,
+  expected_device_id: &str,
+  expected_item_uri: &str,
+) -> bool {
+  !expected_device_id.is_empty()
+    && !expected_item_uri.is_empty()
+    && target(cluster, &[]).ok().as_deref() == Some(expected_device_id)
+    && cluster.player_state.track.uri == expected_item_uri
+}
+
+/// Verify the original device id and item URI against the live Connect cluster.
+pub(crate) async fn active_target_matches(
+  expected_device_id: &str,
+  expected_item_uri: &str,
+) -> bool {
+  let Ok(session) = super::session::current().await else {
+    return false;
+  };
+  let Ok(observer) = observer(&session).await else {
+    return false;
+  };
+  target_matches(&observer.cluster(), expected_device_id, expected_item_uri)
 }
 
 async fn command(
@@ -1027,5 +1066,25 @@ mod tests {
     assert!(!is_playing_on(&cluster, "phone"), "a paused transfer");
     observer.assume_active("phone", Some(true));
     assert!(is_playing_on(&observer.cluster(), "phone"));
+  }
+
+  #[test]
+  fn target_matches_requires_exact_active_device_id_and_track_uri() {
+    let mut cluster = Cluster::new();
+    cluster.active_device_id = "device-a".into();
+    cluster
+      .player_state
+      .mut_or_insert_default()
+      .track
+      .mut_or_insert_default()
+      .uri = "spotify:track:t1".into();
+
+    assert!(target_matches(&cluster, "device-a", "spotify:track:t1"));
+    assert!(!target_matches(&cluster, "device-b", "spotify:track:t1"));
+    assert!(!target_matches(&cluster, "device-a", "spotify:track:t2"));
+    assert!(!target_matches(&cluster, "", "spotify:track:t1"));
+    assert!(!target_matches(&cluster, "device-a", ""));
+    cluster.active_device_id.clear();
+    assert!(!target_matches(&cluster, "device-a", "spotify:track:t1"));
   }
 }

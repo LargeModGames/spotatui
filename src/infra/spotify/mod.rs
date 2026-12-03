@@ -21,4 +21,7 @@ mod search;
 pub mod session;
 mod zeroconf;
 
+pub(crate) use player::active_target_matches;
+#[cfg(test)]
+pub(crate) use player::Observer;
 pub use router::route;

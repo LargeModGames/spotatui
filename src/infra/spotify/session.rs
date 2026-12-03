@@ -23,6 +23,11 @@ const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(30);
 /// The account type arrives in a packet right after the login.
 const PRODUCT_INFO_WAIT: Duration = Duration::from_secs(3);
 
+#[cfg(test)]
+tokio::task_local! {
+  static TEST_SESSION: Arc<SpotifySession>;
+}
+
 pub struct SpotifySession {
   session: Session,
   observer: tokio::sync::OnceCell<Arc<Observer>>,
@@ -34,6 +39,14 @@ impl SpotifySession {
     Self {
       session: Session::new(SessionConfig::default(), None),
       observer: tokio::sync::OnceCell::new(),
+    }
+  }
+
+  #[cfg(test)]
+  pub(crate) fn with_observer_for_test(observer: Arc<Observer>) -> Self {
+    Self {
+      session: Session::new(SessionConfig::default(), None),
+      observer: tokio::sync::OnceCell::from(observer),
     }
   }
 
@@ -114,8 +127,21 @@ fn slot() -> &'static Mutex<Slot> {
   SLOT.get_or_init(|| Mutex::new(Slot::default()))
 }
 
+/// Scope a synthetic [`SpotifySession`] onto the current async task for tests.
+#[cfg(test)]
+pub(crate) async fn with_test_session<T>(
+  session: Arc<SpotifySession>,
+  run: impl std::future::Future<Output = T>,
+) -> T {
+  TEST_SESSION.scope(session, run).await
+}
+
 /// The live session, connected from the cached login when there is none yet.
 pub async fn current() -> Result<Arc<SpotifySession>, Unavailable> {
+  #[cfg(test)]
+  if let Ok(session) = TEST_SESSION.try_with(Arc::clone) {
+    return Ok(session);
+  }
   #[cfg(test)]
   if let Some(session) = super::paging_tests::session() {
     return Ok(session);
