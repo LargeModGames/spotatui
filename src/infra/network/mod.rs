@@ -1386,8 +1386,45 @@ impl Network {
   async fn drop_replay_without_target(&self) {
     log::debug!("deferred seek/skip replay dropped: missing verified target");
     let mut app = self.app.lock().await;
-    app.is_loading = false;
     app.dispatch(IoEvent::GetCurrentPlayback);
+    app.is_loading = false;
+  }
+
+  /// Validates a flushed replay's target and current playback owner before the
+  /// pump's source routers unwrap and potentially act on the inner `Seek` or
+  /// `NextTrack` (e.g. if a local/decoded source claimed playback after flush).
+  pub(crate) async fn accept_deferred_replay(&mut self, id: u64) -> bool {
+    let Some(target) = self.verified_targets.get(&id).cloned() else {
+      self.drop_replay_without_target().await;
+      return false;
+    };
+    let (owner_now, current_target) = {
+      let app = self.app.lock().await;
+      (app.playback_owner(), app.spotify_command_target())
+    };
+    let is_spotify_owner = matches!(
+      owner_now,
+      PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify
+    );
+    let still_active = is_spotify_owner
+      && current_target.as_ref() == Some(&target)
+      && self.deferred_target_verified(Some(&target)).await;
+    if !still_active {
+      log::debug!("deferred replay dropped before source routing: owner or target changed");
+      self.verified_targets.remove(&id);
+      let mut app = self.app.lock().await;
+      if is_spotify_owner {
+        app.dispatch(IoEvent::GetCurrentPlayback);
+      }
+      app.is_loading = false;
+      return false;
+    }
+    true
+  }
+
+  #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+  pub(crate) fn insert_verified_target_for_test(&mut self, id: u64, target: SpotifyCommandTarget) {
+    self.verified_targets.insert(id, target);
   }
 
   pub(crate) async fn deferred_target_verified(
@@ -1484,7 +1521,9 @@ impl Network {
       let _ = io_tx.send(event);
     }
     if refresh_playback {
-      self.app.lock().await.dispatch(IoEvent::GetCurrentPlayback);
+      let mut app = self.app.lock().await;
+      app.dispatch(IoEvent::GetCurrentPlayback);
+      app.is_loading = false;
     }
   }
 

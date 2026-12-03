@@ -211,11 +211,18 @@ pub(super) async fn start_tokio(
       event => event,
     };
 
-    // Unwrap flushed replay targets before source-router inspection so source
-    // routers still see ordinary `Seek`/`NextTrack`, while a surviving Spotify
-    // replay carries its unique replay id back to `handle_network_event`.
+    // Reject missing-target or stale Spotify replays before source routers inspect
+    // the unwrapped `Seek`/`NextTrack`, so a newly active local/decoded source
+    // cannot accidentally execute a stale Spotify replay.
     let (io_event, replay_id) = match io_event {
-      IoEvent::DeferredReplay { id, event } => (*event, Some(id)),
+      IoEvent::DeferredReplay { id, event } => {
+        if !network.accept_deferred_replay(id).await {
+          network.app.lock().await.note_display_changes();
+          events_handled().notify_one();
+          continue;
+        }
+        (*event, Some(id))
+      }
       event => (event, None),
     };
 
@@ -1028,6 +1035,58 @@ mod tests {
       assert!(matches!(result, Ok(None)));
       assert_eq!(player.stop_calls(), 0);
       assert_eq!(output.next(), Some(0.25));
+    }
+
+    #[tokio::test]
+    async fn replayed_spotify_command_drops_before_local_routing_when_local_claims_sink() {
+      use crate::core::app::SpotifyCommandTarget;
+
+      let (player, _output) = LocalPlayer::playing_for_test();
+      let dir = tempfile::tempdir().unwrap();
+      let first = dir.path().join("first.wav");
+      let second = dir.path().join("second.wav");
+      write_wav(&first, 44_100, 44_100);
+      write_wav(&second, 44_100, 44_100);
+
+      let (io_tx, io_rx) = std::sync::mpsc::channel();
+      let mut seeded = local_session(&player);
+      let first_uri = url::Url::from_file_path(&first).unwrap().to_string();
+      let second_uri = url::Url::from_file_path(&second).unwrap().to_string();
+      seeded.local_playback.as_mut().unwrap().queue = vec![first_uri, second_uri];
+      seeded.is_loading = true;
+      let app = Arc::new(Mutex::new(seeded));
+
+      let mut network = Network::new(None, &app);
+      network.insert_verified_target_for_test(
+        42,
+        SpotifyCommandTarget {
+          device_id: "device-a".into(),
+          item_uri: "spotify:track:4uLU6hMCjMI75M1A2tKUQC".into(),
+        },
+      );
+
+      io_tx
+        .send(IoEvent::DeferredReplay {
+          id: 42,
+          event: Box::new(IoEvent::NextTrack),
+        })
+        .unwrap();
+      io_tx
+        .send(IoEvent::DeferredReplay {
+          id: 99,
+          event: Box::new(IoEvent::Seek(12_000)),
+        })
+        .unwrap();
+      drop(io_tx);
+
+      start_tokio(io_rx, &mut network, RadioRestore::new()).await;
+
+      let app = app.lock().await;
+      let local = app.local_playback.as_ref().unwrap();
+      assert_eq!(local.index, 0);
+      assert!(!local.advancing);
+      assert!(!app.is_loading);
+      assert_eq!(player.stop_calls(), 0);
     }
   }
 

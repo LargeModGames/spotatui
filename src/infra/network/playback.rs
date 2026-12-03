@@ -574,8 +574,8 @@ async fn verify_replay_target(
   }
   log::debug!("{path}: deferred target no longer active on selected backend; refreshing playback");
   let mut app = network.app.lock().await;
-  app.is_loading = false;
   app.dispatch(IoEvent::GetCurrentPlayback);
+  app.is_loading = false;
   false
 }
 
@@ -4401,5 +4401,85 @@ mod tests {
       Some("Another source owns playback")
     );
     assert!(app.lock().await.saved_spotify_device_id().is_none());
+  }
+
+  #[cfg(feature = "spotify-session")]
+  #[tokio::test]
+  async fn verify_replay_target_drops_and_refreshes_on_native_device_or_item_mismatch() {
+    use crate::core::app::{App, SpotifyCommandTarget};
+    use crate::core::test_helpers::playing_with_art;
+    use crate::core::user_config::UserConfig;
+    use crate::infra::spotify::{session, Observer};
+    use librespot_protocol::connect::{Cluster, DeviceInfo};
+    use std::sync::mpsc::channel;
+    use std::time::SystemTime;
+
+    const TRACK_ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
+    const TRACK_URI: &str = "spotify:track:4uLU6hMCjMI75M1A2tKUQC";
+    const OTHER_TRACK_URI: &str = "spotify:track:0000000000000000000002";
+
+    fn cluster(active_device_id: &str, active_item_uri: &str) -> Cluster {
+      let mut cluster = Cluster::new();
+      cluster.active_device_id = active_device_id.into();
+      cluster
+        .player_state
+        .mut_or_insert_default()
+        .track
+        .mut_or_insert_default()
+        .uri = active_item_uri.into();
+      cluster.device.insert(
+        "native-device-a".into(),
+        DeviceInfo {
+          device_id: "native-device-a".into(),
+          name: "spotatui".into(),
+          ..Default::default()
+        },
+      );
+      cluster
+    }
+
+    let observer = Observer::from_cluster_for_test(cluster("native-device-a", TRACK_URI));
+    let test_session = Arc::new(session::SpotifySession::with_observer_for_test(
+      observer.clone(),
+    ));
+
+    session::with_test_session(test_session, async {
+      let (io_tx, io_rx) = channel();
+      let mut seeded = App::new(io_tx, UserConfig::new(), Some(SystemTime::now()));
+      let mut ctx = playing_with_art(TRACK_ID, "");
+      ctx.device.id = Some("native-device-a".into());
+      ctx.device.name = "spotatui".into();
+      seeded.current_playback_context = Some(ctx);
+      seeded.is_loading = true;
+      let app = Arc::new(tokio::sync::Mutex::new(seeded));
+      let network = Network::new(None, &app);
+      let target = SpotifyCommandTarget {
+        device_id: "native-device-a".into(),
+        item_uri: TRACK_URI.into(),
+      };
+
+      // 1. Matching native device id and item passes.
+      assert!(
+        verify_replay_target(&network, "me/player/next", &target, Some("native-device-a")).await
+      );
+      assert!(io_rx.try_recv().is_err());
+
+      // 2. Native backend device switch drops, clears loading, and refreshes playback.
+      assert!(
+        !verify_replay_target(&network, "me/player/next", &target, Some("native-device-b")).await
+      );
+      assert!(matches!(io_rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
+      assert!(!app.lock().await.is_loading);
+
+      // 3. Track item change on the same native device while app cache is stale drops too.
+      app.lock().await.is_loading = true;
+      observer.set_cluster_for_test(cluster("native-device-a", OTHER_TRACK_URI));
+      assert!(
+        !verify_replay_target(&network, "me/player/seek", &target, Some("native-device-a")).await
+      );
+      assert!(matches!(io_rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
+      assert!(!app.lock().await.is_loading);
+    })
+    .await;
   }
 }
