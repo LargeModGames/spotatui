@@ -2125,6 +2125,8 @@ mod soloist_tests {
   #[test]
   fn a_poll_before_the_new_tracks_position_keeps_the_api_progress() {
     let (mut app, link) = app_with_soloist();
+    let (tx, rx) = channel();
+    app.io_tx = Some(tx);
     app.current_playback_context = Some(soloist_context());
     app.apply_soloist_event(&link, &playing_state());
     app.apply_soloist_event(
@@ -2147,6 +2149,7 @@ mod soloist_tests {
     assert_eq!(app.song_progress_ms, 9_000, "an event rewound the clock");
 
     app.seek_to(60_000);
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifySeek(_))));
     let seek_at = app.settling_api_seek_at().expect("seek in flight");
     app.overlay_soloist_snapshot(true);
     assert_eq!(app.song_progress_ms, 60_000, "a poll undid the seek");

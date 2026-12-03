@@ -5,6 +5,7 @@ use super::*;
 pub const SEEK_POSITION_IGNORE_MS: u128 = 500;
 
 const API_SEEK_THROTTLE: Duration = Duration::from_millis(200);
+const API_SEEK_SETTLE: Duration = Duration::from_millis(SEEK_POSITION_IGNORE_MS as u64);
 #[cfg(feature = "streaming")]
 const NATIVE_SEEK_THROTTLE: Duration = Duration::from_millis(50);
 
@@ -19,7 +20,13 @@ pub(super) enum PendingNativeSeek {
 pub(super) struct ApiSeek {
   request: Arc<SpotifySeekRequest>,
   at: Instant,
-  pending: bool,
+  state: ApiSeekState,
+}
+
+enum ApiSeekState {
+  Debouncing,
+  InFlight,
+  Settling(Instant),
 }
 
 impl App {
@@ -39,10 +46,21 @@ impl App {
       self.queue_api_seek(target, command, seek_ms, false);
     } else {
       self.try_dispatch(match command {
-        SpotifySeekCommand::Position(position_ms) => IoEvent::Seek(position_ms),
+        SpotifySeekCommand::Position(position_ms) => self.spotify_seek_event(position_ms),
         SpotifySeekCommand::NextTrack => IoEvent::NextTrack,
       });
     }
+  }
+
+  fn spotify_seek_event(&self, position_ms: u32) -> IoEvent {
+    #[cfg(feature = "streaming")]
+    if self.queue_now_is_spotify() {
+      return IoEvent::SpotifyQueueSeek {
+        generation: self.spotify_queue_slot_generation,
+        position_ms,
+      };
+    }
+    IoEvent::Seek(position_ms)
   }
 
   /// The length of the Spotify item that plays, or `None` under another owner.
@@ -271,6 +289,7 @@ impl App {
     self.discard_stale_api_seek();
     self.seek_ms = None;
     self.song_progress_ms = position_ms as u128;
+    self.polled_progress_at = None;
     let now = Instant::now();
     let should_seek_now = immediate
       || self
@@ -278,15 +297,19 @@ impl App {
         .as_ref()
         .is_none_or(|seek| now.duration_since(seek.at) >= API_SEEK_THROTTLE);
     let request = Arc::new(SpotifySeekRequest { target, command });
-    // Start the position guard at input time, even if dispatch has to wait.
-    self.api_seek = Some(ApiSeek {
-      request: Arc::clone(&request),
-      at: now,
-      pending: !should_seek_now,
-    });
-    if should_seek_now {
-      self.try_dispatch(IoEvent::SpotifySeek(request));
+    if should_seek_now && !self.try_dispatch(IoEvent::SpotifySeek(Arc::clone(&request))) {
+      self.api_seek = None;
+      return;
     }
+    self.api_seek = Some(ApiSeek {
+      request,
+      at: now,
+      state: if should_seek_now {
+        ApiSeekState::InFlight
+      } else {
+        ApiSeekState::Debouncing
+      },
+    });
   }
 
   pub(crate) fn spotify_seek_request_is_current(&self, request: &Arc<SpotifySeekRequest>) -> bool {
@@ -307,6 +330,27 @@ impl App {
     }
   }
 
+  /// Only the current seek may end its wait for the playback command.
+  pub(crate) fn finish_spotify_seek(
+    &mut self,
+    request: &Arc<SpotifySeekRequest>,
+    applied_at: Option<Instant>,
+  ) {
+    let Some(seek) = self
+      .api_seek
+      .as_mut()
+      .filter(|seek| Arc::ptr_eq(&seek.request, request))
+    else {
+      return;
+    };
+    if let Some(applied_at) = applied_at {
+      seek.state = ApiSeekState::Settling(applied_at);
+    } else {
+      self.api_seek = None;
+    }
+    self.poll_playback_soon();
+  }
+
   pub(crate) fn apply_playback_poll(
     &mut self,
     context: CurrentPlaybackContext,
@@ -314,49 +358,52 @@ impl App {
     received_at: Instant,
   ) {
     self.set_polled_playback(context, received_at);
-    // A poll can outlast the settle window even when it started before the seek.
-    let started_before_seek = self
-      .api_seek
-      .as_ref()
-      .is_some_and(|seek| requested_at < seek.at);
-    if started_before_seek {
+    // A poll can outlive the seek or arrive while the seek waits in the pump.
+    let suppress_progress = self.api_seek.as_ref().is_some_and(|seek| match seek.state {
+      ApiSeekState::Debouncing | ApiSeekState::InFlight => true,
+      ApiSeekState::Settling(applied_at) => {
+        requested_at < applied_at || received_at < applied_at + API_SEEK_SETTLE
+      }
+    });
+    if suppress_progress {
       self.polled_progress_at = None;
     }
     #[cfg(feature = "soloist")]
-    if !started_before_seek {
+    if !suppress_progress {
       // Soloist's WebSocket can be newer than the cluster the poll read.
       self.overlay_soloist_snapshot(true);
     }
   }
 
   pub(super) fn api_seek_settles_at(&self) -> Option<Instant> {
-    self
-      .api_seek
-      .as_ref()
-      .map(|seek| seek.at + Duration::from_millis(SEEK_POSITION_IGNORE_MS as u64))
+    match self.api_seek.as_ref()?.state {
+      ApiSeekState::Settling(at) => Some(at + API_SEEK_SETTLE),
+      ApiSeekState::Debouncing | ApiSeekState::InFlight => None,
+    }
   }
 
   #[cfg(feature = "soloist")]
   pub(super) fn settling_api_seek_at(&self) -> Option<Instant> {
-    self
-      .api_seek
-      .as_ref()
-      .filter(|seek| seek.at.elapsed().as_millis() < SEEK_POSITION_IGNORE_MS)
-      .map(|seek| seek.at)
+    let seek = self.api_seek.as_ref()?;
+    match seek.state {
+      ApiSeekState::Debouncing | ApiSeekState::InFlight => Some(seek.at),
+      ApiSeekState::Settling(at) => (at.elapsed() < API_SEEK_SETTLE).then_some(at),
+    }
   }
 
   /// Flush a debounced seek only while its original item and device are current.
   pub fn flush_pending_api_seek(&mut self) {
     self.discard_stale_api_seek();
-    if let Some(seek) = self
-      .api_seek
-      .as_mut()
-      .filter(|seek| seek.pending && seek.at.elapsed() >= API_SEEK_THROTTLE)
-    {
-      seek.pending = false;
+    if let Some(seek) = self.api_seek.as_mut().filter(|seek| {
+      matches!(seek.state, ApiSeekState::Debouncing) && seek.at.elapsed() >= API_SEEK_THROTTLE
+    }) {
+      seek.state = ApiSeekState::InFlight;
       seek.at = Instant::now();
       let request = Arc::clone(&seek.request);
-      self.try_dispatch(IoEvent::SpotifySeek(request));
+      if !self.try_dispatch(IoEvent::SpotifySeek(request)) {
+        self.api_seek = None;
+        self.poll_playback_soon();
+      }
     }
   }
 
@@ -367,7 +414,7 @@ impl App {
     if self.queue_now_is_spotify() {
       if self.streaming_player.is_none() {
         self.refuse_parked_gesture();
-      } else if self.try_dispatch(IoEvent::Seek(position_ms)) {
+      } else if self.try_dispatch(self.spotify_seek_event(position_ms)) {
         self.last_native_seek = Some(Instant::now());
         self.pending_native_seek = Some(PendingNativeSeek::DispatchedToQueue(position_ms));
       }
@@ -377,7 +424,13 @@ impl App {
   }
 
   #[cfg(feature = "streaming")]
-  pub(crate) fn apply_spotify_queue_seek(&mut self, position_ms: u32) {
+  pub(crate) fn apply_spotify_queue_seek(&mut self, position_ms: u32, generation: Option<u64>) {
+    if self.playback_owner() != PlaybackOwner::Queue
+      || !self.queue_now_is_spotify()
+      || generation.is_some_and(|generation| generation != self.spotify_queue_slot_generation)
+    {
+      return;
+    }
     if matches!(self.pending_native_seek, Some(PendingNativeSeek::DispatchedToQueue(position)) if position == position_ms)
     {
       self.pending_native_seek = None;
@@ -530,6 +583,7 @@ mod remote_seek_tests {
 
     assert!(rx.try_recv().is_err());
     assert!(!app.spotify_seek_request_is_current(&first));
+    app.finish_spotify_seek(&first, Some(Instant::now()));
     app.api_seek.as_mut().unwrap().at -= API_SEEK_THROTTLE;
     app.flush_pending_api_seek();
     let Ok(IoEvent::SpotifySeek(latest)) = rx.try_recv() else {
@@ -564,7 +618,7 @@ mod remote_seek_tests {
       if matches!(request.command, SpotifySeekCommand::Position(60_000))));
     app.user_config.behavior.keepawake_enabled = false;
     let now = Instant::now();
-    app.api_seek.as_mut().unwrap().at = now - Duration::from_millis(550);
+    app.api_seek.as_mut().unwrap().state = ApiSeekState::Settling(now - Duration::from_millis(550));
     let received_at = now - Duration::from_millis(100);
     let mut context = context(TRACK_ID);
     context.progress = Some(chrono::TimeDelta::milliseconds(10_000));
@@ -585,7 +639,7 @@ mod remote_seek_tests {
     app.user_config.behavior.keepawake_enabled = false;
     let received_at = Instant::now();
     let seek_at = received_at - Duration::from_millis(600);
-    app.api_seek.as_mut().unwrap().at = seek_at;
+    app.api_seek.as_mut().unwrap().state = ApiSeekState::Settling(seek_at);
     let mut stale = context(TRACK_ID);
     stale.progress = Some(chrono::TimeDelta::milliseconds(10_000));
     app.apply_playback_poll(stale, seek_at - Duration::from_millis(1), received_at);
@@ -600,6 +654,39 @@ mod remote_seek_tests {
     app.apply_playback_poll(fresh, received_at, received_at);
     app.update_on_tick(Duration::from_millis(250));
 
+    assert_eq!(app.song_progress_ms, 61_000);
+  }
+
+  #[test]
+  fn a_poll_started_while_a_seek_was_deferred_stays_stale_after_it_lands() {
+    let (mut app, rx) = app_with_debounced_seek(60_000);
+    app.flush_pending_api_seek();
+    let Ok(IoEvent::SpotifySeek(request)) = rx.try_recv() else {
+      panic!("expected the latest seek");
+    };
+    app.user_config.behavior.keepawake_enabled = false;
+    let received_at = Instant::now();
+    app.api_seek.as_mut().unwrap().at = received_at - Duration::from_secs(2);
+    let requested_at = received_at - Duration::from_secs(1);
+    let mut stale = context(TRACK_ID);
+    stale.is_playing = false;
+    stale.progress = Some(chrono::TimeDelta::milliseconds(10_000));
+
+    app.apply_playback_poll(stale.clone(), requested_at, received_at);
+    app.update_on_tick(Duration::from_millis(250));
+    assert_eq!(app.song_progress_ms, 60_000);
+
+    let applied_at = received_at - Duration::from_millis(600);
+    app.finish_spotify_seek(&request, Some(applied_at));
+    app.apply_playback_poll(stale, requested_at, received_at);
+    app.update_on_tick(Duration::from_millis(250));
+    assert_eq!(app.song_progress_ms, 60_000);
+
+    let mut fresh = context(TRACK_ID);
+    fresh.is_playing = false;
+    fresh.progress = Some(chrono::TimeDelta::milliseconds(61_000));
+    app.apply_playback_poll(fresh, received_at, received_at);
+    app.update_on_tick(Duration::from_millis(250));
     assert_eq!(app.song_progress_ms, 61_000);
   }
 
@@ -622,7 +709,6 @@ mod remote_seek_tests {
 mod tests {
   use super::*;
   use crate::core::app::test_support::*;
-  use crate::infra::queue::QueueNowPlaying;
 
   #[test]
   fn a_seek_on_the_parked_device_sends_no_web_api_seek() {
@@ -638,9 +724,7 @@ mod tests {
   fn app_with_spotify_queue_slot() -> (App, std::sync::mpsc::Receiver<IoEvent>) {
     let (tx, rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    app.queue_now = Some(QueueNowPlaying::Spotify {
-      track: queue_track(Some("spotify:track:queued"), "Queued"),
-    });
+    app.publish_spotify_queue_slot(queue_track(Some("spotify:track:queued"), "Queued"));
     (app, rx)
   }
 
@@ -701,10 +785,38 @@ mod tests {
     assert_eq!(app.spotify_seek_position_ms(), 500);
     assert_eq!(app.native_position_ms(Instant::now()), Some(100));
 
-    app.apply_spotify_queue_seek(500);
+    app.apply_spotify_queue_seek(500, Some(app.spotify_queue_slot_generation));
 
     assert_eq!(app.spotify_seek_position_ms(), 100);
     assert_eq!(app.song_progress_ms, 100);
+  }
+
+  #[tokio::test]
+  async fn a_queued_seek_cannot_reach_a_replacement_slot_with_the_same_uri() {
+    use crate::infra::queue::dispatch::route_queue_event;
+
+    let (mut app, rx) = app_with_spotify_queue_slot();
+    app.apply_seek(500);
+    let stale = rx.try_recv().unwrap();
+    app.publish_spotify_queue_slot(queue_track(Some("spotify:track:queued"), "Queued again"));
+    app.pending_native_seek = Some(PendingNativeSeek::DispatchedToQueue(500));
+    let current = app.spotify_seek_event(500);
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+
+    assert!(route_queue_event(&app, &stale).await);
+    {
+      let guard = app.lock().await;
+      assert_eq!(guard.spotify_seek_position_ms(), 500);
+      assert!(
+        guard.status_message().is_none(),
+        "the stale event tried to seek"
+      );
+    }
+
+    assert!(route_queue_event(&app, &current).await);
+    let guard = app.lock().await;
+    assert!(guard.pending_native_seek.is_none());
+    assert_eq!(guard.status_message(), Some("Press play to resume Spotify"));
   }
 
   #[test]
@@ -712,7 +824,13 @@ mod tests {
     let (mut app, rx) = app_with_spotify_queue_slot();
     // The slot supplies the track even without a suspended context.
     app.apply_seek(500);
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::Seek(500))));
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::SpotifyQueueSeek {
+        position_ms: 500,
+        ..
+      })
+    ));
 
     app.current_playback_context = Some(playing_track_context(full_track("ctx", "Context")));
 

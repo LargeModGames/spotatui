@@ -37,6 +37,19 @@ use std::time::Duration;
 /// return `false` (the per-source teardowns/starts still run) but first clear
 /// the queue slot so a new play cleanly takes over.
 pub async fn route_queue_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
+  #[cfg(feature = "streaming")]
+  if let IoEvent::SpotifyQueueSeek {
+    generation,
+    position_ms,
+  } = event
+  {
+    app
+      .lock()
+      .await
+      .apply_spotify_queue_seek(*position_ms, Some(*generation));
+    return true;
+  }
+
   // Music owns playback: the queue slot was cleared by the claim, and an
   // advance must not start a second player under it.
   if app.lock().await.apple_music_owns_playback() {
@@ -219,10 +232,10 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
       Some(true)
     }
     IoEvent::Seek(position_ms) => {
-      let mut guard = app.lock().await;
-      if guard.queue_now_is_spotify() {
-        guard.apply_spotify_queue_seek(*position_ms);
-      }
+      app
+        .lock()
+        .await
+        .apply_spotify_queue_seek(*position_ms, None);
       Some(true)
     }
     IoEvent::PreviousTrack | IoEvent::ForcePreviousTrack => {
@@ -534,16 +547,8 @@ async fn play_queued_spotify(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &str
   // lets this track start, and a Spirc self-advance racing the load is caught
   // by the reload guard instead of slipping through an empty slot.
   let player = {
-    use crate::infra::queue::QueueNowPlaying;
     let mut guard = app.lock().await;
-    guard.queue_now = Some(QueueNowPlaying::Spotify {
-      track: track.clone(),
-    });
-    // Fresh slot: reset the Spirc self-advance retry budget.
-    guard.spotify_queue_guard_reloads = 0;
-    // A fresh slot always starts playing; pause/resume flip this afterwards.
-    guard.queue_slot_desired_playing = true;
-    guard.native_is_playing = Some(true);
+    guard.publish_spotify_queue_slot(track.clone());
     let player = guard.streaming_player.clone().filter(|p| p.is_available());
     if player.is_none() {
       // A parked start would replay before the slot, and its start clears it.

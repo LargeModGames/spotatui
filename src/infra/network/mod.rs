@@ -73,6 +73,12 @@ pub enum IoEvent {
   ReplayPublishedSpotifyQueueSlot,
   UpdateSearchLimits(u32, u32),
   Seek(u32),
+  /// A native seek that belongs to one occurrence of a Spotify queue slot.
+  #[cfg(feature = "streaming")]
+  SpotifyQueueSeek {
+    generation: u64,
+    position_ms: u32,
+  },
   /// A seek or end-of-track skip for the device and item the user saw.
   SpotifySeek(Arc<SpotifySeekRequest>),
   NextTrack,
@@ -559,7 +565,9 @@ impl Network {
     #[cfg(feature = "streaming")]
     if matches!(
       io_event,
-      IoEvent::RestoreNativePlayback(_) | IoEvent::ReplayPublishedSpotifyQueueSlot
+      IoEvent::RestoreNativePlayback(_)
+        | IoEvent::ReplayPublishedSpotifyQueueSlot
+        | IoEvent::SpotifyQueueSeek { .. }
     ) {
       return true;
     }
@@ -689,6 +697,10 @@ impl Network {
   /// it would reach the player that owned the sink when it was queued. A new
   /// transport event goes here too.
   pub fn event_is_transport(io_event: &IoEvent) -> bool {
+    #[cfg(feature = "streaming")]
+    if matches!(io_event, IoEvent::SpotifyQueueSeek { .. }) {
+      return true;
+    }
     matches!(
       io_event,
       IoEvent::StartPlayback(..)
@@ -766,6 +778,9 @@ impl Network {
         }
         if let IoEvent::SpotifyControl(request) = &io_event {
           app.finish_spotify_control(request);
+        }
+        if let IoEvent::SpotifySeek(request) = &io_event {
+          app.finish_spotify_seek(request, None);
         }
         if matches!(io_event, IoEvent::GetMadeForYou) {
           app.end_discover_fetch(None);
@@ -1042,7 +1057,7 @@ impl Network {
       // here if the router somehow let it through. No Spotify work to do.
       IoEvent::AdvanceNativeQueue | IoEvent::FinishNativeQueue => {}
       #[cfg(feature = "streaming")]
-      IoEvent::ReplayPublishedSpotifyQueueSlot => {}
+      IoEvent::ReplayPublishedSpotifyQueueSlot | IoEvent::SpotifyQueueSeek { .. } => {}
       // Consumed by a per-source router when a decoded source owns playback; only
       // lands here otherwise (e.g. Spotify is playing). No Spotify work to do.
       IoEvent::ReplayCurrentTrack => {}
@@ -1354,6 +1369,9 @@ impl Network {
         }
         if let IoEvent::SpotifyControl(request) = &event {
           app.finish_spotify_control(request);
+        }
+        if let IoEvent::SpotifySeek(request) = &event {
+          app.finish_spotify_seek(request, None);
         }
         continue;
       }
@@ -2593,6 +2611,40 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_rejected_remote_seek_releases_the_playbar_for_the_next_poll() {
+    use crate::core::test_helpers::playing_with_art;
+
+    let (app, rx) = app_with_a_session_and_channel();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    let mut context = playing_with_art("0000000000000000000001", "");
+    context.is_playing = false;
+    context.progress = Some(chrono::TimeDelta::milliseconds(5_000));
+    {
+      let mut app = app.lock().await;
+      app.user_config.behavior.keepawake_enabled = false;
+      app.set_polled_playback(context.clone(), std::time::Instant::now());
+      app.seek_to(30_000);
+    }
+    let _fake = requests::fake::use_scripted_spotify(|method, path, _, _| {
+      assert_eq!(*method, reqwest::Method::PUT);
+      assert_eq!(path, "me/player/seek");
+      Err(player_api_error(
+        reqwest::StatusCode::CONFLICT,
+        playback::PLAYBACK_TARGET_CHANGED,
+      ))
+    });
+
+    network.handle_network_event(rx.try_recv().unwrap()).await;
+
+    let mut app = app.lock().await;
+    assert!(app.command_poll_at().is_some());
+    let now = std::time::Instant::now();
+    app.apply_playback_poll(context, now, now);
+    app.update_on_tick(Duration::from_millis(250));
+    assert_eq!(app.song_progress_ms, 5_000);
+  }
+
+  #[tokio::test]
   async fn a_previous_restart_reaches_spotify_without_a_device_id() {
     use crate::core::{action::Action, test_helpers::playing_with_art};
 
@@ -2845,7 +2897,51 @@ mod tests {
 
     assert_eq!(reads.get(), 2);
     assert!(rx.try_recv().is_err());
-    assert!(app.lock().await.command_poll_at().is_some());
+    let app = app.lock().await;
+    assert!(app.command_poll_at().is_some());
+    assert!(app.api_error().is_empty());
+  }
+
+  #[tokio::test]
+  async fn a_failed_idle_resume_check_is_reported_and_refreshes_playback() {
+    for after_idle_poll in [false, true] {
+      let (app, rx) = app_with_a_paused_phone();
+      let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+      app.lock().await.toggle_playback();
+      let bound = rx.try_recv().unwrap();
+      let event = if after_idle_poll {
+        app.lock().await.clear_idle_spotify_playback();
+        rx.try_recv().unwrap()
+      } else {
+        bound
+      };
+      let _fake = requests::fake::use_scripted_spotify(move |method, path, query, _| {
+        match (*method == reqwest::Method::GET, path) {
+          (true, "me/player") => Err(player_api_error(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            "Player lookup failed",
+          )),
+          (false, "me/player/play") if !after_idle_poll => {
+            assert!(query.contains(&("device_id", "external".to_string())));
+            Err(player_api_error(
+              reqwest::StatusCode::CONFLICT,
+              playback::PLAYBACK_TARGET_CHANGED,
+            ))
+          }
+          _ => panic!("unexpected player request: {method} {path}"),
+        }
+      });
+
+      network.handle_network_event(event).await;
+
+      let app = app.lock().await;
+      assert!(app.api_error().contains("Player lookup failed"));
+      assert!(app.command_poll_at().is_some());
+      assert!(
+        rx.try_recv().is_err(),
+        "a failed check must not queue a retry"
+      );
+    }
   }
 
   #[tokio::test]
