@@ -989,13 +989,18 @@ mod tests {
   }
 
   #[test]
-  fn a_with_collaborator_suffix_normalizes_to_the_base_title() {
-    let base_key = normalize_text("I Don't Care");
+  fn a_with_collaborator_suffix_matches_the_plain_catalog_title_without_an_isrc() {
+    let studio = track("studio", "I Don't Care", "Ed Sheeran", 219_000);
     for title in [
       "I Don't Care (with Justin Bieber)",
       "I Don't Care [WiTh Justin Bieber]",
     ] {
-      assert_eq!(normalize_text(&strip_title_suffix(title)), base_key);
+      let master = track("master", title, "Ed Sheeran", 219_000);
+      assert_eq!(
+        pick_candidate(&master, std::slice::from_ref(&studio)),
+        Some(0),
+        "{title}"
+      );
     }
   }
 
