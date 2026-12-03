@@ -1450,9 +1450,8 @@ impl PlaybackNetwork for Network {
           return Ok(());
         }
 
-        let diagnostic = err.to_string();
-        super::report_request_error(&mut app, err);
-        return Err(anyhow!(diagnostic));
+        super::report_request_error(&mut app, &err);
+        return Err(err);
       }
     }
 
@@ -3215,6 +3214,41 @@ mod tests {
     assert!(app.api_error().is_empty());
     assert!(current_playback_snapshot(&app).is_none());
     assert!(!app.spotify_external_device_active());
+  }
+
+  #[tokio::test]
+  async fn an_unrelated_playback_404_keeps_the_original_error_and_context() {
+    use crate::core::app::App;
+    use crate::core::test_helpers::playing_with_art;
+    use crate::infra::media_metadata::current_playback_snapshot;
+    use crate::infra::network::requests::{fake::use_scripted_spotify, SpotifyApiError};
+    use tokio::sync::Mutex;
+
+    let mut app = App::default();
+    app.current_playback_context = Some(playing_with_art("a", "https://example.invalid/art"));
+    let app = Arc::new(Mutex::new(app));
+    let mut network = Network::new(Some(crate::core::auth::SpotifyLogin::new()), &app);
+    let _spotify = use_scripted_spotify(|method, path| {
+      assert_eq!(*method, Method::GET);
+      assert_eq!(path, "me/player");
+      Err(
+        SpotifyApiError {
+          status: reqwest::StatusCode::NOT_FOUND,
+          body: "Playback metadata not found".into(),
+          localized_body: None,
+          detail: None,
+          endpoint: None,
+        }
+        .into(),
+      )
+    });
+
+    let error = network.get_current_playback().await.unwrap_err();
+
+    assert!(is_not_found_error(&error), "{error}");
+    let app = app.lock().await;
+    assert!(current_playback_snapshot(&app).is_some());
+    assert!(app.api_error().contains("Playback metadata not found"));
   }
 
   #[tokio::test]

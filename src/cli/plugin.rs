@@ -271,7 +271,7 @@ fn update_plugins(config_dir: &Path, name: Option<&String>) -> Result<()> {
   for target in targets {
     let dir = plugins_dir.join(&target.name);
     if !dir.is_dir() {
-      let reinstall = format!("reinstall with `spotatui plugin add {}`", target.repo);
+      let reinstall = format!("reinstall with `spotatui plugin add {}`", target.url);
       if name.is_some() {
         bail!("plugin '{}' is missing on disk ({reinstall})", target.name);
       }
@@ -1698,7 +1698,10 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let name = "gone".to_string();
     let mut lock = PluginLock::default();
-    lock.upsert(locked(&name, "abcdef1"));
+    lock.upsert(LockedPlugin {
+      url: "https://gitlab.com/owner/gone.git".into(),
+      ..locked(&name, "abcdef1")
+    });
     save_lock(&lock_path(dir.path()), &lock).unwrap();
 
     let error = update_plugins(dir.path(), Some(&name)).unwrap_err();
@@ -1708,7 +1711,7 @@ mod tests {
       "{error}"
     );
     assert!(
-      message.contains("`spotatui plugin add owner/gone`"),
+      message.contains("`spotatui plugin add https://gitlab.com/owner/gone.git`"),
       "{error}"
     );
   }

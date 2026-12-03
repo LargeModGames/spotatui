@@ -2002,12 +2002,13 @@ impl Network {
 }
 
 /// Keep diagnostics and the CLI byte-identical while giving the UI a localized context.
-fn report_request_error(app: &mut App, error: anyhow::Error) {
+fn report_request_error(app: &mut App, error: impl std::borrow::Borrow<anyhow::Error>) {
+  let error = error.borrow();
   let message = app
     .strings()
     .status
     .infra
-    .network_error(&requests::error_text(&error, app.language()));
+    .network_error(&requests::error_text(error, app.language()));
   app.handle_error_with_message(error, message);
 }
 
