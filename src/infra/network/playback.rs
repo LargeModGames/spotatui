@@ -558,8 +558,29 @@ async fn player_command_with_saved_device_retry(
   }
 }
 
+/// Revalidate a deferred replay target against the selected backend device (when
+/// known locally) and live Spotify state right before transport dispatch. Drops,
+/// clears loading, and refreshes playback on mismatch.
+async fn verify_replay_target(
+  network: &Network,
+  path: &str,
+  target: &crate::core::app::SpotifyCommandTarget,
+  backend_device_id: Option<&str>,
+) -> bool {
+  let device_matches = backend_device_id.is_none_or(|id| id == target.device_id);
+  let app_matches = network.app.lock().await.spotify_command_target().as_ref() == Some(target);
+  if device_matches && app_matches && network.deferred_target_verified(Some(target)).await {
+    return true;
+  }
+  log::debug!("{path}: deferred target no longer active on selected backend; refreshing playback");
+  let mut app = network.app.lock().await;
+  app.is_loading = false;
+  app.dispatch(IoEvent::GetCurrentPlayback);
+  false
+}
+
 /// Run a player command either against an already-captured `SpotifyCommandTarget`
-/// (verifying Connect state right before dispatch and pinning `device_id`), or via
+/// (verifying state right before dispatch and pinning `device_id`), or via
 /// `player_command_with_saved_device_retry` for immediate non-deferred commands.
 async fn send_player_command_with_target(
   network: &Network,
@@ -569,11 +590,7 @@ async fn send_player_command_with_target(
   verified_target: Option<crate::core::app::SpotifyCommandTarget>,
 ) {
   let result = if let Some(target) = verified_target {
-    if !network.deferred_target_verified(Some(&target)).await {
-      log::debug!("{path}: deferred target no longer active on Connect; refreshing playback");
-      let mut app = network.app.lock().await;
-      app.is_loading = false;
-      app.dispatch(IoEvent::GetCurrentPlayback);
+    if !verify_replay_target(network, path, &target, None).await {
       return;
     }
     let mut pinned = query.to_vec();
@@ -2303,21 +2320,49 @@ impl PlaybackNetwork for Network {
     if decoded_source_owns_playback(self).await {
       return;
     }
-    #[cfg(feature = "streaming")]
-    {
-      let mut app = self.app.lock().await;
-      app.pending_start_playback = None;
-      app.native_load_watchdog = None;
-    }
     #[cfg(feature = "soloist")]
     if let Some(link) = soloist_target(self).await {
+      if let Some(ref target) = target {
+        if !verify_replay_target(self, "me/player/next", target, Some(link.device_id())).await {
+          return;
+        }
+      }
+      #[cfg(feature = "streaming")]
+      {
+        let mut app = self.app.lock().await;
+        app.pending_start_playback = None;
+        app.native_load_watchdog = None;
+      }
       link.send(crate::infra::soloist::protocol::Command::SkipNext);
       return;
     }
     #[cfg(feature = "streaming")]
     if let PlaybackBackend::Native(player) = symmetric_playback_backend(self).await {
+      if let Some(ref target) = target {
+        let native_device_id = player.device_id();
+        if !verify_replay_target(
+          self,
+          "me/player/next",
+          target,
+          Some(native_device_id.as_str()),
+        )
+        .await
+        {
+          return;
+        }
+      }
+      let mut app = self.app.lock().await;
+      app.pending_start_playback = None;
+      app.native_load_watchdog = None;
+      drop(app);
       player.next();
       return;
+    }
+    #[cfg(feature = "streaming")]
+    {
+      let mut app = self.app.lock().await;
+      app.pending_start_playback = None;
+      app.native_load_watchdog = None;
     }
 
     send_player_command_with_target(self, Method::POST, "me/player/next", &[], target).await;
@@ -2445,6 +2490,11 @@ impl PlaybackNetwork for Network {
     }
     #[cfg(feature = "soloist")]
     if let Some(link) = soloist_target(self).await {
+      if let Some(ref target) = target {
+        if !verify_replay_target(self, "me/player/seek", target, Some(link.device_id())).await {
+          return;
+        }
+      }
       link.send(crate::infra::soloist::protocol::Command::Seek(
         position_ms.into(),
       ));
@@ -2452,6 +2502,19 @@ impl PlaybackNetwork for Network {
     }
     #[cfg(feature = "streaming")]
     if let PlaybackBackend::Native(player) = symmetric_playback_backend(self).await {
+      if let Some(ref target) = target {
+        let native_device_id = player.device_id();
+        if !verify_replay_target(
+          self,
+          "me/player/seek",
+          target,
+          Some(native_device_id.as_str()),
+        )
+        .await
+        {
+          return;
+        }
+      }
       player.seek(position_ms);
       self.app.lock().await.record_native_seek(position_ms);
       return;

@@ -211,6 +211,14 @@ pub(super) async fn start_tokio(
       event => event,
     };
 
+    // Unwrap flushed replay targets before source-router inspection so source
+    // routers still see ordinary `Seek`/`NextTrack`, while a surviving Spotify
+    // replay carries its unique replay id back to `handle_network_event`.
+    let (io_event, replay_id) = match io_event {
+      IoEvent::DeferredReplay { id, event } => (*event, Some(id)),
+      event => (event, None),
+    };
+
     // Source-agnostic service events (lyrics, cover art, telemetry,
     // announcements, friends, stats/recap) only touch `App` and their own HTTP
     // clients — never the Spotify login or `Network` state — so they
@@ -239,6 +247,9 @@ pub(super) async fn start_tokio(
 
     {
       if !start_playback_has_taker(&io_event, network.spotify.is_some()) {
+        if let Some(id) = replay_id {
+          network.discard_verified_target(id);
+        }
         let mut app = network.app.lock().await;
         let message = dropped_start_status(&io_event, app.strings());
         app.set_status_message(message, 6);
@@ -266,12 +277,18 @@ pub(super) async fn start_tokio(
       #[cfg(all(feature = "apple-music", target_os = "macos"))]
       let io_event = {
         let Some(io_event) = apple_music.route_apple_music_event(io_event).await else {
+          if let Some(id) = replay_id {
+            network.discard_verified_target(id);
+          }
           let mut app = network.app.lock().await;
           app.is_loading = false;
           app.note_display_changes();
           continue;
         };
         if !start_playback_has_taker(&io_event, network.spotify.is_some()) {
+          if let Some(id) = replay_id {
+            network.discard_verified_target(id);
+          }
           let mut app = network.app.lock().await;
           let message = dropped_start_status(&io_event, app.strings());
           app.set_status_message(message, 6);
@@ -349,8 +366,18 @@ pub(super) async fn start_tokio(
         && !handled_radio
         && !handled_youtube
       {
+        let io_event = match replay_id {
+          Some(id) => IoEvent::DeferredReplay {
+            id,
+            event: Box::new(io_event),
+          },
+          None => io_event,
+        };
         network.handle_network_event(io_event).await;
       } else {
+        if let Some(id) = replay_id {
+          network.discard_verified_target(id);
+        }
         // A routed event skips the network handler's spinner cleanup.
         let mut app = network.app.lock().await;
         match Network::source_track_table_load_epoch(&io_event) {
