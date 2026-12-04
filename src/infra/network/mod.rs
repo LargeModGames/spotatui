@@ -1627,19 +1627,54 @@ impl Network {
     None
   }
 
-  /// Defer a blocked plain `Seek` or `NextTrack` immediately in `network.deferred`
-  /// so it captures its Connect target, sequence, and owner at hold time.
+  /// Capture `spotify_command_target()` at hold time for blocked plain
+  /// `Seek` / `NextTrack` events when deferred target checks apply.
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
-  pub(crate) async fn defer_blocked_seek_or_skip(&mut self, io_event: IoEvent) -> Option<IoEvent> {
+  pub(crate) async fn capture_seek_or_skip_target(
+    &self,
+    io_event: &IoEvent,
+  ) -> Option<Option<crate::core::app::SpotifyCommandTarget>> {
     if !self.defers_rate_limited || !matches!(io_event, IoEvent::Seek(_) | IoEvent::NextTrack) {
-      return Some(io_event);
+      return None;
     }
     #[cfg(feature = "soloist")]
-    if soloist_ws_transport(&io_event) && self.app.lock().await.soloist_is_target() {
-      return Some(io_event);
+    if soloist_ws_transport(io_event) && self.app.lock().await.soloist_is_target() {
+      return None;
     }
-    self.enqueue_deferred(io_event).await;
-    None
+    Some(self.app.lock().await.spotify_command_target())
+  }
+
+  /// Queue a released `Seek` or `NextTrack` in `self.deferred` using the
+  /// Connect target and ownership recorded when it was originally held.
+  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+  pub(crate) fn enqueue_deferred_captured(
+    &mut self,
+    event: IoEvent,
+    owner: PlaybackOwner,
+    target: Option<crate::core::app::SpotifyCommandTarget>,
+  ) {
+    let seq = self.next_deferral_seq;
+    self.next_deferral_seq = self.next_deferral_seq.wrapping_add(1);
+    self.insert_deferred(seq, event, owner, target);
+  }
+
+  fn insert_deferred(
+    &mut self,
+    seq: u64,
+    event: IoEvent,
+    owner: PlaybackOwner,
+    target: Option<crate::core::app::SpotifyCommandTarget>,
+  ) {
+    let pos = self.deferred.partition_point(|d| d.seq <= seq);
+    self.deferred.insert(
+      pos,
+      Deferred {
+        seq,
+        event,
+        owner,
+        target,
+      },
+    );
   }
 
   async fn enqueue_deferred(&mut self, io_event: IoEvent) {
@@ -1672,16 +1707,7 @@ impl Network {
         (event, seq, owner, target)
       }
     };
-    let pos = self.deferred.partition_point(|d| d.seq <= seq);
-    self.deferred.insert(
-      pos,
-      Deferred {
-        seq,
-        event: deferred_event,
-        owner,
-        target,
-      },
-    );
+    self.insert_deferred(seq, deferred_event, owner, target);
   }
 
   pub(crate) fn discard_verified_target(&mut self, id: u64) {
