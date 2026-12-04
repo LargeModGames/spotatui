@@ -477,6 +477,8 @@ pub struct Network {
   next_replay_id: u64,
   #[cfg(all(test, feature = "streaming"))]
   pub(crate) test_native_transport: Option<Arc<dyn playback::NativeTransport>>,
+  #[cfg(test)]
+  pub(crate) test_on_target_verify: Option<Arc<dyn Fn(&Arc<Mutex<App>>) + Send + Sync>>,
   pub(crate) defers_rate_limited: bool,
 }
 /// A held-back event, the playback owner it was addressed to, and the Spotify
@@ -557,6 +559,8 @@ impl Network {
       next_replay_id: 1,
       #[cfg(all(test, feature = "streaming"))]
       test_native_transport: None,
+      #[cfg(test)]
+      test_on_target_verify: None,
       defers_rate_limited: false,
     }
   }
@@ -1453,20 +1457,27 @@ impl Network {
     let Some(target) = target else {
       return false;
     };
-    #[cfg(feature = "spotify-session")]
-    {
-      tokio::time::timeout(
-        requests::SPOTIFY_REQUEST_DEADLINE,
-        crate::infra::spotify::active_target_matches(&target.device_id, &target.item_uri),
-      )
-      .await
-      .unwrap_or(false)
+    let result = {
+      #[cfg(feature = "spotify-session")]
+      {
+        tokio::time::timeout(
+          requests::SPOTIFY_REQUEST_DEADLINE,
+          crate::infra::spotify::active_target_matches(&target.device_id, &target.item_uri),
+        )
+        .await
+        .unwrap_or(false)
+      }
+      #[cfg(not(feature = "spotify-session"))]
+      {
+        let _ = target;
+        false
+      }
+    };
+    #[cfg(test)]
+    if let Some(hook) = &self.test_on_target_verify {
+      hook(&self.app);
     }
-    #[cfg(not(feature = "spotify-session"))]
-    {
-      let _ = target;
-      false
-    }
+    result
   }
 
   /// A `Network` for the Spotify lane: the pump's login, limits, fallback cache
@@ -1496,7 +1507,7 @@ impl Network {
   /// is still open holds them back again. A transport event whose owner
   /// changed since it was queued is dropped instead.
   pub(crate) async fn flush_deferred(&mut self) {
-    let (io_tx, owner_now) = {
+    let (io_tx, mut owner_now) = {
       let app = self.app.lock().await;
       (app.io_tx_clone(), app.playback_owner())
     };
@@ -1520,10 +1531,25 @@ impl Network {
         continue;
       }
       if matches!(event, IoEvent::Seek(_) | IoEvent::NextTrack) {
-        if !self.deferred_target_verified(target.as_ref()).await {
+        let verified = self.deferred_target_verified(target.as_ref()).await;
+        let owner_after = {
+          let mut app = self.app.lock().await;
+          let owner_after = app.playback_owner();
+          if !verified || !owner_still_owns(owner, owner_after) {
+            app.is_loading = false;
+          }
+          owner_after
+        };
+        owner_now = owner_after;
+        if !verified {
           log::debug!("deferred seek/skip dropped: Connect target changed or unverified");
-          self.app.lock().await.is_loading = false;
-          refresh_playback = true;
+          if owner_still_owns(owner, owner_after) {
+            refresh_playback = true;
+          }
+          continue;
+        }
+        if !owner_still_owns(owner, owner_after) {
+          log::debug!("deferred transport event dropped: the sink changed hands during verify");
           continue;
         }
         if let Some(target) = target {
@@ -1541,7 +1567,12 @@ impl Network {
     }
     if refresh_playback {
       let mut app = self.app.lock().await;
-      app.dispatch(IoEvent::GetCurrentPlayback);
+      if matches!(
+        app.playback_owner(),
+        PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify
+      ) {
+        app.dispatch(IoEvent::GetCurrentPlayback);
+      }
       app.is_loading = false;
     }
   }
@@ -3311,6 +3342,127 @@ mod tests {
     .await;
 
     server.await.unwrap();
+  }
+
+  #[cfg(feature = "spotify-session")]
+  #[tokio::test]
+  async fn flush_deferred_rereads_owner_after_verify_and_drops_trailing_transports() {
+    use crate::core::test_helpers::playing_with_art;
+    use crate::infra::spotify::{session, Observer};
+
+    const TRACK_ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
+    const TRACK_URI: &str = "spotify:track:4uLU6hMCjMI75M1A2tKUQC";
+
+    let observer = Observer::from_cluster_for_test(connect_cluster_for_test(
+      "device-a",
+      &[("device-a", "Living Room")],
+      TRACK_URI,
+    ));
+    let test_session = Arc::new(session::SpotifySession::with_observer_for_test(observer));
+
+    session::with_test_session(test_session, async {
+      let (app, io_rx) = app_with_a_session_and_channel();
+      {
+        let mut ctx = playing_with_art(TRACK_ID, "");
+        ctx.device.id = Some("device-a".into());
+        ctx.device.name = "Living Room".into();
+        let mut app = app.lock().await;
+        app.current_playback_context = Some(ctx);
+      }
+      let mut network = rate_limited_pump_network(&app).await;
+
+      network.handle_network_event(IoEvent::Seek(15_000)).await;
+      network.handle_network_event(IoEvent::PausePlayback).await;
+      app.lock().await.is_loading = true;
+
+      network.test_on_target_verify = Some(Arc::new(|app| {
+        app.try_lock().unwrap().claim_apple_music();
+      }));
+
+      network.flush_deferred().await;
+      assert!(
+        io_rx.try_recv().is_err(),
+        "both mid-verify Seek and trailing PausePlayback must drop under new owner"
+      );
+      assert!(!app.lock().await.is_loading);
+    })
+    .await;
+  }
+
+  #[cfg(all(feature = "spotify-session", feature = "streaming"))]
+  #[tokio::test]
+  async fn connect_replay_drops_when_owner_or_target_switches_mid_verify() {
+    use crate::core::app::SpotifyCommandTarget;
+    use crate::core::test_helpers::playing_with_art;
+    use crate::infra::spotify::{session, Observer};
+
+    const TRACK_ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
+    const TRACK_URI: &str = "spotify:track:4uLU6hMCjMI75M1A2tKUQC";
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _fake = requests::fake::use_fake_spotify(format!("http://{addr}/v1/"));
+
+    let observer = Observer::from_cluster_for_test(connect_cluster_for_test(
+      "device-a",
+      &[("device-a", "Living Room")],
+      TRACK_URI,
+    ));
+    let test_session = Arc::new(session::SpotifySession::with_observer_for_test(observer));
+
+    session::with_test_session(test_session, async {
+      let (app, io_rx) = app_with_a_session_and_channel();
+      {
+        let mut ctx = playing_with_art(TRACK_ID, "");
+        ctx.device.id = Some("device-a".into());
+        ctx.device.name = "Living Room".into();
+        let mut app = app.lock().await;
+        app.current_playback_context = Some(ctx);
+        app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None);
+        app.native_load_watchdog = Some(std::time::Instant::now());
+        app.is_loading = true;
+      }
+      let mut network = rate_limited_pump_network(&app).await;
+      network.rate_gate = requests::RateLimitGate::default();
+      let target = SpotifyCommandTarget {
+        device_id: "device-a".into(),
+        item_uri: TRACK_URI.into(),
+      };
+
+      // 1. Non-Spotify owner claims playback during Connect target verification:
+      //    drop without sending a Connect command or dispatching a Spotify refresh.
+      network.test_on_target_verify = Some(Arc::new(|app| {
+        app.try_lock().unwrap().claim_apple_music();
+      }));
+      PlaybackNetwork::next_track(&mut network, Some(target.clone())).await;
+      assert!(io_rx.try_recv().is_err());
+      {
+        let mut app = app.lock().await;
+        assert!(!app.is_loading);
+        let handoff = app.begin_apple_music_handoff();
+        assert!(app.finish_apple_music_handoff(handoff));
+        app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None);
+        app.native_load_watchdog = Some(std::time::Instant::now());
+        app.is_loading = true;
+      }
+
+      // 2. Spotify remains owner but active device switches during verification:
+      //    drop without clearing pending start state and dispatch playback refresh.
+      network.test_on_target_verify = Some(Arc::new(|app| {
+        let mut app = app.try_lock().unwrap();
+        if let Some(ctx) = &mut app.current_playback_context {
+          ctx.device.id = Some("device-b".into());
+        }
+      }));
+      PlaybackNetwork::next_track(&mut network, Some(target)).await;
+      assert!(matches!(io_rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
+      assert!(io_rx.try_recv().is_err());
+      let app = app.lock().await;
+      assert!(app.pending_start_playback.is_some());
+      assert!(app.native_load_watchdog.is_some());
+      assert!(!app.is_loading);
+    })
+    .await;
   }
 
   #[cfg(feature = "streaming")]
