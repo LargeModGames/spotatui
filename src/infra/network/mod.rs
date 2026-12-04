@@ -1406,13 +1406,28 @@ impl Network {
       let app = self.app.lock().await;
       (app.playback_owner(), app.spotify_command_target())
     };
-    let is_spotify_owner = matches!(
+    let pre_spotify_owner = matches!(
       owner_now,
       PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify
     );
-    let still_active = is_spotify_owner
+    let connect_verified = pre_spotify_owner
       && current_target.as_ref() == Some(&target)
       && self.deferred_target_verified(Some(&target)).await;
+    let (still_active, is_spotify_owner) = if connect_verified {
+      let app = self.app.lock().await;
+      let owner_after = app.playback_owner();
+      let target_after = app.spotify_command_target();
+      let post_spotify_owner = matches!(
+        owner_after,
+        PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify
+      );
+      (
+        post_spotify_owner && target_after.as_ref() == Some(&target),
+        post_spotify_owner,
+      )
+    } else {
+      (false, pre_spotify_owner)
+    };
     if !still_active {
       log::debug!("deferred replay dropped before source routing: owner or target changed");
       self.verified_targets.remove(&id);
@@ -3130,6 +3145,172 @@ mod tests {
       "{}",
       seen[1]
     );
+  }
+
+  #[cfg(all(feature = "spotify-session", feature = "streaming"))]
+  #[tokio::test]
+  async fn targeted_next_track_preserves_pending_start_on_failed_verify_and_clears_on_valid_replay()
+  {
+    use crate::core::app::SpotifyCommandTarget;
+    use crate::core::test_helpers::playing_with_art;
+    use crate::infra::spotify::{session, Observer};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const TRACK_ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
+    const TRACK_URI: &str = "spotify:track:4uLU6hMCjMI75M1A2tKUQC";
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_task = Arc::clone(&seen);
+    let server = tokio::spawn(async move {
+      if let Ok((mut stream, _)) = listener.accept().await {
+        let mut buf = [0u8; 2048];
+        let n = stream.read(&mut buf).await.unwrap_or(0);
+        let head = String::from_utf8_lossy(&buf[..n]);
+        if let Some(first_line) = head.lines().next() {
+          seen_task.lock().unwrap().push(first_line.to_string());
+        }
+        let _ = stream
+          .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+          .await;
+      }
+    });
+
+    let _fake = requests::fake::use_fake_spotify(format!("http://{addr}/v1/"));
+    let observer = Observer::from_cluster_for_test(connect_cluster_for_test(
+      "device-b",
+      &[("device-a", "Living Room"), ("device-b", "Living Room")],
+      TRACK_URI,
+    ));
+    let test_session = Arc::new(session::SpotifySession::with_observer_for_test(
+      observer.clone(),
+    ));
+
+    session::with_test_session(test_session, async {
+      let (app, io_rx) = app_with_a_session_and_channel();
+      {
+        let mut ctx = playing_with_art(TRACK_ID, "");
+        ctx.device.id = Some("device-a".into());
+        ctx.device.name = "Living Room".into();
+        let mut app = app.lock().await;
+        app.current_playback_context = Some(ctx);
+        app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None);
+        app.native_load_watchdog = Some(std::time::Instant::now());
+      }
+      let mut network = rate_limited_pump_network(&app).await;
+      network.rate_gate = requests::RateLimitGate::default();
+      let target = SpotifyCommandTarget {
+        device_id: "device-a".into(),
+        item_uri: TRACK_URI.into(),
+      };
+
+      // Stale Connect target: replay drops before clearing pending start state.
+      PlaybackNetwork::next_track(&mut network, Some(target.clone())).await;
+      assert!(matches!(io_rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
+      {
+        let app = app.lock().await;
+        assert!(app.pending_start_playback.is_some());
+        assert!(app.native_load_watchdog.is_some());
+      }
+      assert!(seen.lock().unwrap().is_empty());
+
+      // Active Connect target: replay succeeds and clears pending start state.
+      observer.set_cluster_for_test(connect_cluster_for_test(
+        "device-a",
+        &[("device-a", "Living Room"), ("device-b", "Living Room")],
+        TRACK_URI,
+      ));
+      PlaybackNetwork::next_track(&mut network, Some(target)).await;
+      let app = app.lock().await;
+      assert!(app.pending_start_playback.is_none());
+      assert!(app.native_load_watchdog.is_none());
+    })
+    .await;
+
+    server.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(
+      seen[0].starts_with("POST /v1/me/player/next?") && seen[0].contains("device_id=device-a"),
+      "{}",
+      seen[0]
+    );
+  }
+
+  #[cfg(feature = "spotify-session")]
+  #[tokio::test]
+  async fn targeted_replay_429_respects_pump_rate_limit_error_mode() {
+    use crate::core::test_helpers::playing_with_art;
+    use crate::infra::spotify::{session, Observer};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const TRACK_ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
+    const TRACK_URI: &str = "spotify:track:4uLU6hMCjMI75M1A2tKUQC";
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+      for _ in 0..2 {
+        let Ok((mut stream, _)) = listener.accept().await else {
+          break;
+        };
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf).await;
+        let _ = stream
+          .write_all(
+            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 5\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+          )
+          .await;
+      }
+    });
+
+    let _fake = requests::fake::use_fake_spotify(format!("http://{addr}/v1/"));
+    let observer = Observer::from_cluster_for_test(connect_cluster_for_test(
+      "device-a",
+      &[("device-a", "Living Room")],
+      TRACK_URI,
+    ));
+    let test_session = Arc::new(session::SpotifySession::with_observer_for_test(observer));
+
+    session::with_test_session(test_session, async {
+      let (app, io_rx) = app_with_a_session_and_channel();
+      {
+        let mut ctx = playing_with_art(TRACK_ID, "");
+        ctx.device.id = Some("device-a".into());
+        ctx.device.name = "Living Room".into();
+        app.lock().await.current_playback_context = Some(ctx);
+      }
+      let mut network = rate_limited_pump_network(&app).await;
+
+      // Pump mode: 429 on targeted replay sets a status message without taking over the error screen.
+      network.handle_network_event(IoEvent::Seek(15_000)).await;
+      network.flush_deferred().await;
+      let replayed = io_rx.try_recv().unwrap();
+      network.rate_gate = requests::RateLimitGate::default();
+      network.handle_network_event(replayed).await;
+      {
+        let app = app.lock().await;
+        assert!(app.api_error().is_empty());
+        assert!(app.status_message_is_error());
+      }
+
+      // Non-pump mode (`defers_rate_limited = false`): 429 still surfaces the error dialog signal.
+      network.rate_gate = requests::RateLimitGate::default();
+      network.defers_rate_limited = false;
+      network.rate_gate.rate_limit_for(Duration::from_secs(30));
+      network.defers_rate_limited = true;
+      network.handle_network_event(IoEvent::Seek(20_000)).await;
+      network.flush_deferred().await;
+      let replayed_cli = io_rx.try_recv().unwrap();
+      network.rate_gate = requests::RateLimitGate::default();
+      network.defers_rate_limited = false;
+      network.handle_network_event(replayed_cli).await;
+      assert!(!app.lock().await.api_error().is_empty());
+    })
+    .await;
+
+    server.await.unwrap();
   }
 
   #[cfg(feature = "streaming")]

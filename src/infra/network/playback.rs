@@ -630,14 +630,7 @@ async fn dispatch_native_or_connect_next(
     player.next();
     return;
   }
-  #[cfg(feature = "streaming")]
-  {
-    let mut app = network.app.lock().await;
-    app.pending_start_playback = None;
-    app.native_load_watchdog = None;
-  }
-
-  send_player_command_with_target(network, Method::POST, "me/player/next", &[], target).await;
+  send_player_command_with_target(network, Method::POST, "me/player/next", &[], target, true).await;
 }
 
 async fn dispatch_native_or_connect_seek(
@@ -672,6 +665,7 @@ async fn dispatch_native_or_connect_seek(
     "me/player/seek",
     &[("position_ms", position_ms.to_string())],
     target,
+    false,
   )
   .await;
 }
@@ -685,10 +679,17 @@ async fn send_player_command_with_target(
   path: &str,
   query: &[(&str, String)],
   verified_target: Option<crate::core::app::SpotifyCommandTarget>,
+  clear_pending_start: bool,
 ) {
   let result = if let Some(target) = verified_target {
     if !verify_replay_target(network, path, &target, None).await {
       return;
+    }
+    #[cfg(feature = "streaming")]
+    if clear_pending_start {
+      let mut app = network.app.lock().await;
+      app.pending_start_playback = None;
+      app.native_load_watchdog = None;
     }
     let mut pinned = query.to_vec();
     pinned.push(("device_id", target.device_id));
@@ -703,8 +704,16 @@ async fn send_player_command_with_target(
       Err(err) => Err(err),
     }
   } else {
+    #[cfg(feature = "streaming")]
+    if clear_pending_start {
+      let mut app = network.app.lock().await;
+      app.pending_start_playback = None;
+      app.native_load_watchdog = None;
+    }
     player_command_with_saved_device_retry(network, method, path, query, None).await
   };
+  #[cfg(not(feature = "streaming"))]
+  let _ = clear_pending_start;
 
   if let Err(e) = result {
     #[cfg(feature = "streaming")]
@@ -712,7 +721,7 @@ async fn send_player_command_with_target(
       return;
     }
     let mut app = network.app.lock().await;
-    super::report_request_error(&mut app, anyhow!(e));
+    network.handle_error_with_app(&mut app, anyhow!(e));
   }
 }
 
