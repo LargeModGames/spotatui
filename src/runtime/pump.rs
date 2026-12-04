@@ -352,15 +352,21 @@ pub(super) async fn start_tokio(
             && network.has_older_outstanding_deferred_for(seq, owner_now)
         }
         None => {
-          held_transports
-            .iter()
-            .any(|h| crate::infra::network::owner_still_owns(h.owner, owner_now))
-            || network.has_outstanding_deferred_for(owner_now)
+          if network.bypasses_transport_hold(&io_event).await {
+            false
+          } else {
+            held_transports
+              .iter()
+              .any(|h| crate::infra::network::owner_still_owns(h.owner, owner_now))
+              || network.has_outstanding_deferred_for(owner_now)
+          }
         }
       };
       if blocked {
         let hold_owner = deferred_owner.unwrap_or(owner_now);
-        let captured_target = network.capture_seek_or_skip_target(&io_event).await;
+        let captured_target = network
+          .capture_seek_or_skip_target(&io_event, owner_now)
+          .await;
         insert_held_transport(
           &mut held_transports,
           HeldTransport {
@@ -1640,6 +1646,31 @@ mod tests {
   }
 
   #[cfg(all(feature = "tui", feature = "spotify-session"))]
+  async fn read_http_request_head(stream: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 512];
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+      let n = tokio::time::timeout_at(deadline, stream.read(&mut chunk))
+        .await
+        .expect("timed out reading HTTP request")
+        .expect("HTTP read failed");
+      assert!(
+        n > 0,
+        "unexpected EOF before HTTP header terminator: {:?}",
+        String::from_utf8_lossy(&buf)
+      );
+      buf.extend_from_slice(&chunk[..n]);
+      assert!(buf.len() <= 16 * 1024, "HTTP request exceeded header limit");
+      if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        break;
+      }
+    }
+    String::from_utf8(buf).expect("non-UTF8 HTTP request")
+  }
+
+  #[cfg(all(feature = "tui", feature = "spotify-session"))]
   #[tokio::test]
   async fn later_blocked_seek_does_not_delay_earlier_held_pause_and_keeps_target() {
     use crate::core::app::App;
@@ -1648,7 +1679,7 @@ mod tests {
     use crate::infra::network::requests;
     use crate::infra::spotify::{session, Observer};
     use std::sync::{Arc, Mutex as StdMutex};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
     use tokio::sync::Mutex;
 
@@ -1662,19 +1693,21 @@ mod tests {
     let server = tokio::spawn(async move {
       for _ in 0..3 {
         let (mut stream, _) = listener.accept().await.unwrap();
-        let mut buf = [0u8; 4096];
-        let n = stream.read(&mut buf).await.unwrap_or(0);
-        let req = String::from_utf8_lossy(&buf[..n]);
-        if let Some(first_line) = req.lines().next() {
-          if first_line.contains("me/player/pause") {
-            seen_ops_server.lock().unwrap().push("pause".into());
-          } else if let Some(pos) = first_line
-            .split("position_ms=")
-            .nth(1)
-            .and_then(|s| s.split(['&', ' ']).next())
-          {
-            seen_ops_server.lock().unwrap().push(format!("seek:{pos}"));
-          }
+        let req = read_http_request_head(&mut stream).await;
+        let first_line = req.lines().next().expect("missing HTTP request line");
+        if first_line.contains("me/player/pause") {
+          seen_ops_server.lock().unwrap().push("pause".into());
+        } else if let Some(pos) = first_line
+          .split("position_ms=")
+          .nth(1)
+          .and_then(|s| s.split(['&', ' ']).next())
+          .filter(|s| s.parse::<u64>().is_ok())
+        {
+          seen_ops_server.lock().unwrap().push(format!("seek:{pos}"));
+        } else {
+          let err = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+          let _ = stream.write_all(err).await;
+          panic!("unexpected HTTP request line: {first_line}");
         }
         let reply = b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         let _ = stream.write_all(reply).await;
@@ -1757,6 +1790,154 @@ mod tests {
       assert_eq!(
         *seen_ops.lock().unwrap(),
         vec!["seek:10000", "pause", "seek:30000"]
+      );
+    })
+    .await;
+  }
+
+  #[cfg(all(feature = "tui", feature = "spotify-session"))]
+  #[tokio::test]
+  async fn later_blocked_seek_captures_target_and_drops_after_device_switch() {
+    use crate::core::app::App;
+    use crate::core::auth::SpotifyLogin;
+    use crate::core::user_config::UserConfig;
+    use crate::infra::network::requests;
+    use crate::infra::spotify::{session, Observer};
+    use std::sync::{Arc, Mutex as StdMutex};
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+    use tokio::sync::Mutex;
+
+    const TRACK_ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
+    const TRACK_URI: &str = "spotify:track:4uLU6hMCjMI75M1A2tKUQC";
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen_ops = Arc::new(StdMutex::new(Vec::<String>::new()));
+    let make_cluster = |active: &str| {
+      let mut cluster = librespot_protocol::connect::Cluster::new();
+      cluster.active_device_id = active.into();
+      cluster
+        .player_state
+        .mut_or_insert_default()
+        .track
+        .mut_or_insert_default()
+        .uri = TRACK_URI.into();
+      for id in ["device-a", "device-b"] {
+        cluster.device.insert(
+          id.into(),
+          librespot_protocol::connect::DeviceInfo {
+            device_id: id.into(),
+            name: id.into(),
+            ..Default::default()
+          },
+        );
+      }
+      cluster
+    };
+    let observer = Observer::from_cluster_for_test(make_cluster("device-a"));
+    let observer_server = observer.clone();
+    let seen_ops_server = Arc::clone(&seen_ops);
+    let server = tokio::spawn(async move {
+      for _ in 0..3 {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let req = read_http_request_head(&mut stream).await;
+        let first_line = req.lines().next().expect("missing HTTP request line");
+        if first_line.contains("me/player/pause") {
+          seen_ops_server.lock().unwrap().push("pause".into());
+          // Switch live Connect device to `device-b` while Seek(30_000) waits in
+          // `held_transports` with its earlier `device-a` capture.
+          observer_server.set_cluster_for_test(make_cluster("device-b"));
+        } else if let Some(pos) = first_line
+          .split("position_ms=")
+          .nth(1)
+          .and_then(|s| s.split(['&', ' ']).next())
+          .filter(|s| s.parse::<u64>().is_ok())
+        {
+          seen_ops_server.lock().unwrap().push(format!("seek:{pos}"));
+        } else if first_line.contains("GET /v1/me/player") {
+          seen_ops_server.lock().unwrap().push("refresh".into());
+        } else {
+          let err = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+          let _ = stream.write_all(err).await;
+          panic!("unexpected HTTP request line: {first_line}");
+        }
+        let reply = b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(reply).await;
+      }
+    });
+
+    let _fake = requests::fake::use_fake_spotify(format!("http://{addr}/v1/"));
+    let test_session = Arc::new(session::SpotifySession::with_observer_for_test(
+      observer.clone(),
+    ));
+
+    session::with_test_session(test_session, async {
+      let (io_tx, io_rx) = std::sync::mpsc::channel();
+      let mut app = App::new(
+        io_tx.clone(),
+        UserConfig::new(),
+        Some(std::time::SystemTime::now()),
+      );
+      let mut ctx = crate::core::test_helpers::playing_with_art(TRACK_ID, "");
+      ctx.device.id = Some("device-a".into());
+      app.current_playback_context = Some(ctx);
+      let app = Arc::new(Mutex::new(app));
+
+      let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+      network.defers_rate_limited = true;
+      network.reset_rate_gate_for_test(std::time::Duration::from_millis(5));
+      assert!(network
+        .hold_back_if_rate_limited(IoEvent::Seek(10_000))
+        .await
+        .is_none());
+
+      let replay_gate = Arc::new(tokio::sync::Notify::new());
+      let capture_notify = Arc::new(tokio::sync::Notify::new());
+      network.test_wait_before_replay = Some(Arc::clone(&replay_gate));
+      network.test_on_hold_capture = Some(Arc::clone(&capture_notify));
+
+      let io_tx_hook = StdMutex::new(Some(io_tx.clone()));
+      network.test_on_target_verify = Some(Arc::new(move |_| {
+        if let Some(tx) = io_tx_hook.lock().unwrap().take() {
+          let _ = tx.send(IoEvent::PausePlayback);
+          let _ = tx.send(IoEvent::Seek(30_000));
+        }
+      }));
+
+      let seen_ops_check = Arc::clone(&seen_ops);
+      let app_check = Arc::clone(&app);
+      let ctrl = tokio::spawn(async move {
+        // Wait until Seek(30_000) has captured `device-a` while held, then
+        // release Seek(10_000); the fake server switches Connect to `device-b`
+        // when PausePlayback executes before Seek(30_000) flushes.
+        capture_notify.notified().await;
+        replay_gate.notify_one();
+
+        while seen_ops_check.lock().unwrap().len() < 3 {
+          tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        drop(io_tx);
+        app_check.lock().await.close_io_channel();
+      });
+
+      let pump_res = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        start_tokio(io_rx, &mut network, RadioRestore::new()),
+      )
+      .await;
+      assert!(pump_res.is_ok(), "pump timed out");
+      tokio::time::timeout(std::time::Duration::from_secs(2), ctrl)
+        .await
+        .expect("controller timed out")
+        .expect("controller failed");
+      tokio::time::timeout(std::time::Duration::from_secs(2), server)
+        .await
+        .expect("server timed out")
+        .expect("server failed");
+      assert_eq!(
+        *seen_ops.lock().unwrap(),
+        vec!["seek:10000", "pause", "refresh"]
       );
     })
     .await;

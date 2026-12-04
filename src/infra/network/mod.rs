@@ -494,6 +494,8 @@ pub struct Network {
   pub(crate) test_on_target_verify: Option<Arc<dyn Fn(&Arc<Mutex<App>>) + Send + Sync>>,
   #[cfg(test)]
   pub(crate) test_wait_before_replay: Option<Arc<tokio::sync::Notify>>,
+  #[cfg(test)]
+  pub(crate) test_on_hold_capture: Option<Arc<tokio::sync::Notify>>,
   pub(crate) defers_rate_limited: bool,
 }
 
@@ -800,6 +802,8 @@ impl Network {
       test_on_target_verify: None,
       #[cfg(test)]
       test_wait_before_replay: None,
+      #[cfg(test)]
+      test_on_hold_capture: None,
       defers_rate_limited: false,
     }
   }
@@ -1627,21 +1631,49 @@ impl Network {
     None
   }
 
-  /// Capture `spotify_command_target()` at hold time for blocked plain
-  /// `Seek` / `NextTrack` events when deferred target checks apply.
+  /// True when an ordinary transport should bypass the pump hold and go
+  /// straight to Soloist over its loopback WebSocket.
+  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+  pub(crate) async fn bypasses_transport_hold(&self, io_event: &IoEvent) -> bool {
+    #[cfg(feature = "soloist")]
+    {
+      soloist_ws_transport(io_event) && self.app.lock().await.soloist_is_target()
+    }
+    #[cfg(not(feature = "soloist"))]
+    {
+      let _ = io_event;
+      false
+    }
+  }
+
+  /// Capture `spotify_command_target()` at hold time for blocked plain Spotify
+  /// `Seek` / `NextTrack` events; non-Spotify owners return `None` so source
+  /// routers handle their commands after release.
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
   pub(crate) async fn capture_seek_or_skip_target(
     &self,
     io_event: &IoEvent,
+    owner_now: PlaybackOwner,
   ) -> Option<Option<crate::core::app::SpotifyCommandTarget>> {
-    if !self.defers_rate_limited || !matches!(io_event, IoEvent::Seek(_) | IoEvent::NextTrack) {
+    if !self.defers_rate_limited
+      || !matches!(io_event, IoEvent::Seek(_) | IoEvent::NextTrack)
+      || !matches!(
+        owner_now,
+        PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify
+      )
+    {
       return None;
     }
     #[cfg(feature = "soloist")]
     if soloist_ws_transport(io_event) && self.app.lock().await.soloist_is_target() {
       return None;
     }
-    Some(self.app.lock().await.spotify_command_target())
+    let target = self.app.lock().await.spotify_command_target();
+    #[cfg(test)]
+    if let Some(notify) = &self.test_on_hold_capture {
+      notify.notify_one();
+    }
+    Some(target)
   }
 
   /// Queue a released `Seek` or `NextTrack` in `self.deferred` using the
