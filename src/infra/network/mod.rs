@@ -575,7 +575,7 @@ impl DeferredFlushBatch {
     #[cfg(test)]
     let test_on_target_verify = self.test_on_target_verify.clone();
     #[cfg(test)]
-    let test_wait_before_replay = self.test_wait_before_replay.clone();
+    let mut test_wait_before_replay = self.test_wait_before_replay.take();
     let batch_deadline = std::time::Instant::now() + requests::SPOTIFY_REQUEST_DEADLINE;
     let mut refresh_playback = false;
     for (
@@ -649,7 +649,7 @@ impl DeferredFlushBatch {
         }
         if let (Some(id), Some(target)) = (replay_id, target) {
           #[cfg(test)]
-          if let Some(gate) = &test_wait_before_replay {
+          if let Some(gate) = test_wait_before_replay.take() {
             gate.notified().await;
           }
           self
@@ -1623,6 +1623,26 @@ impl Network {
         )
         .await;
     }
+    self.enqueue_deferred(io_event).await;
+    None
+  }
+
+  /// Defer a blocked plain `Seek` or `NextTrack` immediately in `network.deferred`
+  /// so it captures its Connect target, sequence, and owner at hold time.
+  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+  pub(crate) async fn defer_blocked_seek_or_skip(&mut self, io_event: IoEvent) -> Option<IoEvent> {
+    if !self.defers_rate_limited || !matches!(io_event, IoEvent::Seek(_) | IoEvent::NextTrack) {
+      return Some(io_event);
+    }
+    #[cfg(feature = "soloist")]
+    if soloist_ws_transport(&io_event) && self.app.lock().await.soloist_is_target() {
+      return Some(io_event);
+    }
+    self.enqueue_deferred(io_event).await;
+    None
+  }
+
+  async fn enqueue_deferred(&mut self, io_event: IoEvent) {
     let (deferred_event, seq, owner, target) = match io_event {
       IoEvent::DeferredReplay { id, event } => {
         let removed = self.verified_targets.lock().unwrap().remove(&id);
@@ -1662,7 +1682,6 @@ impl Network {
         target,
       },
     );
-    None
   }
 
   pub(crate) fn discard_verified_target(&mut self, id: u64) {
@@ -1859,7 +1878,7 @@ impl Network {
       #[cfg(test)]
       test_on_target_verify: self.test_on_target_verify.clone(),
       #[cfg(test)]
-      test_wait_before_replay: self.test_wait_before_replay.clone(),
+      test_wait_before_replay: self.test_wait_before_replay.take(),
     })
   }
 

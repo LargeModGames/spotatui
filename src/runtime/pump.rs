@@ -354,6 +354,9 @@ pub(super) async fn start_tokio(
         }
       };
       if blocked {
+        let Some(io_event) = network.defer_blocked_seek_or_skip(io_event).await else {
+          continue;
+        };
         let hold_owner = deferred_owner.unwrap_or(owner_now);
         insert_held_transport(
           &mut held_transports,
@@ -1457,12 +1460,12 @@ mod tests {
             );
             break;
           }
-          events_handled().notified().await;
+          tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         replay_gate_ctrl.notify_one();
         // Now wait until both seeks execute on the fake server.
         while seen_seeks_check.lock().unwrap().len() < 2 {
-          events_handled().notified().await;
+          tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         drop(io_tx);
         app_check.lock().await.close_io_channel();
@@ -1602,7 +1605,7 @@ mod tests {
       let app_check = Arc::clone(&app);
       let ctrl = tokio::spawn(async move {
         while seen_seeks_check.lock().unwrap().len() < 2 {
-          events_handled().notified().await;
+          tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         drop(io_tx);
         app_check.lock().await.close_io_channel();

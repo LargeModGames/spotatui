@@ -986,7 +986,9 @@ async fn handle_player_events(
           app.native_is_playing = Some(false);
           app.song_progress_ms = 0;
           app.last_track_id = None;
-          app.set_native_item_id(None);
+          if streaming_player_matches(&app, &player) {
+            app.set_native_item_id(None);
+          }
           app.native_track_info = None;
         }
 
@@ -1029,7 +1031,9 @@ async fn handle_player_events(
           }
           app.song_progress_ms = 0;
           app.last_track_id = None;
-          app.set_native_item_id(None);
+          if streaming_player_matches(&app, &player) {
+            app.set_native_item_id(None);
+          }
           app.native_track_info = None;
           if app.user_config.behavior.stop_after_current_track {
             end_decision = "stop-after-current";
