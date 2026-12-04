@@ -150,6 +150,13 @@ pub(super) async fn start_tokio(
   let apple_music = crate::infra::apple_music::dispatch::Router::new(&network.app);
   let (lane_tx, lane_rx) = tokio::sync::mpsc::unbounded_channel();
   tokio::spawn(run_spotify_lane(lane_rx));
+  let (flush_tx, mut flush_rx) =
+    tokio::sync::mpsc::unbounded_channel::<crate::infra::network::DeferredFlushBatch>();
+  tokio::spawn(async move {
+    while let Some(batch) = flush_rx.recv().await {
+      batch.run().await;
+    }
+  });
 
   loop {
     let deferred_deadline = network.deferred_deadline();
@@ -165,7 +172,9 @@ pub(super) async fn start_tokio(
       _ = tokio::time::sleep_until(tokio::time::Instant::from_std(
         deferred_deadline.unwrap_or_else(std::time::Instant::now)
       )), if deferred_deadline.is_some() => {
-        network.flush_deferred().await;
+        if let Some(batch) = network.take_deferred_flush() {
+          let _ = flush_tx.send(batch);
+        }
         continue;
       }
       restored = radio_restore.join_next(), if !radio_restore.is_empty() => {

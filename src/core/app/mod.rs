@@ -164,6 +164,8 @@ pub use models::*;
 pub use native_backend::*;
 #[cfg(feature = "streaming")]
 pub use native_recovery::*;
+#[cfg(not(feature = "streaming"))]
+pub(crate) use native_shuffle::uri_matches_base62_id;
 #[cfg(feature = "streaming")]
 pub(crate) use native_shuffle::*;
 pub use playback_routing::*;

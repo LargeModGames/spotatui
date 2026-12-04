@@ -581,34 +581,65 @@ impl NativeTransport for crate::infra::player::StreamingPlayer {
   }
 }
 
-/// Revalidate a deferred replay target against the selected backend device (when
-/// known locally) and live Spotify state right before transport dispatch. Drops,
-/// clears loading, and refreshes playback on mismatch.
+#[derive(Clone, Copy)]
+enum ReplayBackend<'a> {
+  Connect,
+  #[cfg(feature = "soloist")]
+  Soloist(&'a str),
+  Native(&'a str),
+}
+
+fn replay_backend_matches(
+  backend: ReplayBackend<'_>,
+  app: &crate::core::app::App,
+  target: &crate::core::app::SpotifyCommandTarget,
+) -> bool {
+  match backend {
+    ReplayBackend::Connect => true,
+    #[cfg(feature = "soloist")]
+    ReplayBackend::Soloist(device_id) => device_id == target.device_id,
+    // Source the active native item from `app.last_track_id` (updated directly
+    // by librespot's TrackChanged/Stopped events, unlike lagged
+    // `current_playback_context`). Fail closed when the native item is unknown.
+    ReplayBackend::Native(device_id) => {
+      device_id == target.device_id
+        && app
+          .last_track_id
+          .as_deref()
+          .is_some_and(|id| crate::core::app::uri_matches_base62_id(&target.item_uri, id))
+    }
+  }
+}
+
+/// Revalidate a deferred replay target against the selected backend (device and,
+/// for native librespot playback, the player's own `last_track_id` state) plus
+/// live Spotify state right before transport dispatch. Drops, clears loading,
+/// and refreshes playback only while Spotify still owns playback.
 async fn verify_replay_target(
   network: &Network,
   path: &str,
   target: &crate::core::app::SpotifyCommandTarget,
-  backend_device_id: Option<&str>,
+  backend: ReplayBackend<'_>,
   clear_pending_start: bool,
 ) -> bool {
   #[cfg(not(feature = "streaming"))]
   let _ = clear_pending_start;
-  let device_matches = backend_device_id.is_none_or(|id| id == target.device_id);
   let pre_app_ok = {
     let app = network.app.lock().await;
     matches!(
       app.playback_owner(),
       PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify
     ) && app.spotify_command_target().as_ref() == Some(target)
+      && replay_backend_matches(backend, &app, target)
   };
-  if device_matches && pre_app_ok && network.deferred_target_verified(Some(target)).await {
+  if pre_app_ok && network.replay_target_verified(Some(target)).await {
     let mut app = network.app.lock().await;
     let post_spotify_owner = matches!(
       app.playback_owner(),
       PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify
     );
     let post_target_matches = app.spotify_command_target().as_ref() == Some(target);
-    if post_spotify_owner && post_target_matches {
+    if post_spotify_owner && post_target_matches && replay_backend_matches(backend, &app, target) {
       #[cfg(feature = "streaming")]
       if clear_pending_start {
         app.pending_start_playback = None;
@@ -647,7 +678,7 @@ async fn dispatch_native_or_connect_next(
         network,
         "me/player/next",
         target,
-        Some(native_device_id.as_str()),
+        ReplayBackend::Native(native_device_id.as_str()),
         true,
       )
       .await
@@ -681,7 +712,7 @@ async fn dispatch_native_or_connect_seek(
         network,
         "me/player/seek",
         target,
-        Some(native_device_id.as_str()),
+        ReplayBackend::Native(native_device_id.as_str()),
         false,
       )
       .await
@@ -718,13 +749,21 @@ async fn send_player_command_with_target(
   clear_pending_start: bool,
 ) {
   let result = if let Some(target) = verified_target {
-    if !verify_replay_target(network, path, &target, None, clear_pending_start).await {
+    if !verify_replay_target(
+      network,
+      path,
+      &target,
+      ReplayBackend::Connect,
+      clear_pending_start,
+    )
+    .await
+    {
       return;
     }
     let mut pinned = query.to_vec();
-    pinned.push(("device_id", target.device_id));
+    pinned.push(("device_id", target.device_id.clone()));
     match network
-      .spotify_api_request_json(method, path, &pinned, None)
+      .spotify_player_replay_command(method, path, &pinned, &target.device_id, &target.item_uri)
       .await
     {
       Ok(value) => {
@@ -746,6 +785,17 @@ async fn send_player_command_with_target(
   let _ = clear_pending_start;
 
   if let Err(e) = result {
+    if super::requests::is_stale_replay_target_error(&e) {
+      let mut app = network.app.lock().await;
+      if matches!(
+        app.playback_owner(),
+        PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify
+      ) {
+        app.dispatch(IoEvent::GetCurrentPlayback);
+      }
+      app.is_loading = false;
+      return;
+    }
     #[cfg(feature = "streaming")]
     if suppressed_transient_native_command_error(network, &e).await {
       return;
@@ -2477,7 +2527,14 @@ impl PlaybackNetwork for Network {
     #[cfg(feature = "soloist")]
     if let Some(link) = soloist_target(self).await {
       if let Some(ref target) = target {
-        if !verify_replay_target(self, "me/player/next", target, Some(link.device_id()), true).await
+        if !verify_replay_target(
+          self,
+          "me/player/next",
+          target,
+          ReplayBackend::Soloist(link.device_id()),
+          true,
+        )
+        .await
         {
           return;
         }
@@ -2629,7 +2686,7 @@ impl PlaybackNetwork for Network {
           self,
           "me/player/seek",
           target,
-          Some(link.device_id()),
+          ReplayBackend::Soloist(link.device_id()),
           false,
         )
         .await
@@ -4572,6 +4629,7 @@ mod tests {
       ctx.device.id = Some("native-device-a".into());
       ctx.device.name = "spotatui".into();
       seeded.current_playback_context = Some(ctx);
+      seeded.last_track_id = Some(TRACK_ID.into());
       seeded.is_loading = true;
       let app = Arc::new(tokio::sync::Mutex::new(seeded));
       let network = Network::new(None, &app);
@@ -4580,13 +4638,13 @@ mod tests {
         item_uri: TRACK_URI.into(),
       };
 
-      // 1. Matching native device id and item passes.
+      // 1. Matching native device id, native item state, and Connect state passes.
       assert!(
         verify_replay_target(
           &network,
           "me/player/next",
           &target,
-          Some("native-device-a"),
+          ReplayBackend::Native("native-device-a"),
           false,
         )
         .await
@@ -4599,7 +4657,7 @@ mod tests {
           &network,
           "me/player/next",
           &target,
-          Some("native-device-b"),
+          ReplayBackend::Native("native-device-b"),
           false,
         )
         .await
@@ -4607,15 +4665,56 @@ mod tests {
       assert!(matches!(io_rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
       assert!(!app.lock().await.is_loading);
 
-      // 3. Track item change on the same native device while app cache is stale drops too.
-      app.lock().await.is_loading = true;
+      // 3. Unknown or mismatched native item fails closed even while Connect and cached context match.
+      {
+        let mut app = app.lock().await;
+        app.last_track_id = None;
+        app.is_loading = true;
+      }
+      assert!(
+        !verify_replay_target(
+          &network,
+          "me/player/seek",
+          &target,
+          ReplayBackend::Native("native-device-a"),
+          false,
+        )
+        .await
+      );
+      assert!(matches!(io_rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
+      assert!(!app.lock().await.is_loading);
+
+      {
+        let mut app = app.lock().await;
+        app.last_track_id = Some("other_track_id".into());
+        app.is_loading = true;
+      }
+      assert!(
+        !verify_replay_target(
+          &network,
+          "me/player/seek",
+          &target,
+          ReplayBackend::Native("native-device-a"),
+          false,
+        )
+        .await
+      );
+      assert!(matches!(io_rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
+      assert!(!app.lock().await.is_loading);
+
+      // 4. Track item change on the same native device while app cache is stale drops too.
+      {
+        let mut app = app.lock().await;
+        app.last_track_id = Some(TRACK_ID.into());
+        app.is_loading = true;
+      }
       observer.set_cluster_for_test(cluster("native-device-a", OTHER_TRACK_URI));
       assert!(
         !verify_replay_target(
           &network,
           "me/player/seek",
           &target,
-          Some("native-device-a"),
+          ReplayBackend::Native("native-device-a"),
           false,
         )
         .await
@@ -4692,6 +4791,7 @@ mod tests {
       ctx.device.name = "spotatui".into();
       seeded.current_playback_context = Some(ctx);
       seeded.native_device_id = Some("native-device-a".into());
+      seeded.last_track_id = Some(TRACK_ID.into());
       seeded.is_loading = true;
       let app = Arc::new(tokio::sync::Mutex::new(seeded));
       let mut network = Network::new(None, &app);
@@ -4777,15 +4877,32 @@ mod tests {
       assert_eq!(*native_a.seeks.lock().unwrap(), vec![42_000, 12_345]);
       assert!(!app.lock().await.is_loading);
 
-      // 5. Mid-verify Spotify target switch preserves parked start state and refreshes playback.
+      // 5. Native player advances to another track (`last_track_id` updated, while
+      //    `current_playback_context` and Connect cluster remain stale on TRACK_ID):
+      //    reject before clearing parked start state or running native commands.
+      network.test_on_target_verify = None;
       {
         let mut app = app.lock().await;
         let handoff = app.begin_apple_music_handoff();
         assert!(app.finish_apple_music_handoff(handoff));
+        app.last_track_id = Some("11dFghVXANMlKmJXsNCbNl".into());
         app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None);
         app.native_load_watchdog = Some(std::time::Instant::now());
         app.is_loading = true;
       }
+      network.next_track(Some(target_mid.clone())).await;
+      assert!(matches!(io_rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
+      assert_eq!(native_a.next_calls.load(Ordering::SeqCst), 2);
+      {
+        let mut app = app.lock().await;
+        assert!(app.pending_start_playback.is_some());
+        assert!(app.native_load_watchdog.is_some());
+        assert!(!app.is_loading);
+        app.last_track_id = Some(TRACK_ID.into());
+        app.is_loading = true;
+      }
+
+      // 6. Mid-verify Spotify target switch preserves parked start state and refreshes playback.
       network.test_on_target_verify = Some(Arc::new(|app| {
         let mut next_ctx = playing_with_art(TRACK_ID, "");
         next_ctx.device.id = Some("other-device".into());

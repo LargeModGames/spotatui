@@ -160,6 +160,43 @@ pub async fn route(
   Box::pin(run(&session, route, query, body)).await
 }
 
+/// Answers a targeted deferred replay command, validating both `expected_device_id`
+/// and `expected_item_uri` against the same Connect cluster snapshot that picks
+/// the destination device.
+pub async fn route_targeted(
+  method: &Method,
+  path: &str,
+  query: &[(&str, String)],
+  body: Option<&Value>,
+  expected_device_id: &str,
+  expected_item_uri: &str,
+) -> anyhow::Result<Value> {
+  let Some(route) = Route::parse(method, path) else {
+    return Err(api_error(
+      StatusCode::NOT_IMPLEMENTED,
+      format!("No Spotify route for {method} {path}"),
+    ));
+  };
+  let session = session::current().await.map_err(unavailable_error)?;
+  log::debug!("Spotify internal targeted route: {method} {path}");
+  match route {
+    Route::Next => {
+      player::simple_for_target(
+        &session,
+        query,
+        "skip_next",
+        expected_device_id,
+        expected_item_uri,
+      )
+      .await
+    }
+    Route::Seek => {
+      player::seek_for_target(&session, query, expected_device_id, expected_item_uri).await
+    }
+    other => Box::pin(run(&session, other, query, body)).await,
+  }
+}
+
 fn unavailable_error(reason: session::Unavailable) -> anyhow::Error {
   let status = match reason {
     session::Unavailable::NoLogin => StatusCode::UNAUTHORIZED,

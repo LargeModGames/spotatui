@@ -54,6 +54,11 @@ impl SpotifySession {
     &self.session
   }
 
+  /// The connect-state observer, if it has already been registered.
+  pub fn initialized_observer(&self) -> Option<&Arc<Observer>> {
+    self.observer.get()
+  }
+
   /// The connect-state observer, registered on first use.
   pub async fn observer(&self) -> Result<Arc<Observer>> {
     self
