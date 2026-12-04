@@ -475,6 +475,8 @@ pub struct Network {
   /// commands cannot consume a replay's target.
   verified_targets: std::collections::HashMap<u64, SpotifyCommandTarget>,
   next_replay_id: u64,
+  #[cfg(all(test, feature = "streaming"))]
+  pub(crate) test_native_transport: Option<Arc<dyn playback::NativeTransport>>,
   pub(crate) defers_rate_limited: bool,
 }
 /// A held-back event, the playback owner it was addressed to, and the Spotify
@@ -553,6 +555,8 @@ impl Network {
       deferred: Vec::new(),
       verified_targets: std::collections::HashMap::new(),
       next_replay_id: 1,
+      #[cfg(all(test, feature = "streaming"))]
+      test_native_transport: None,
       defers_rate_limited: false,
     }
   }
