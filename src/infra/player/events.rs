@@ -732,7 +732,9 @@ async fn handle_player_events(
           app.instant_since_last_current_playback_poll = std::time::Instant::now();
 
           let track_id_str = app::base62_id_of(&track_uri).to_string();
-          app.set_native_item_id(Some(track_id_str.clone()));
+          if streaming_player_matches(&app, &player) {
+            app.set_native_item_id(Some(track_id_str.clone()));
+          }
           if app.last_track_id.as_ref() != Some(&track_id_str) {
             app.last_track_id = Some(track_id_str);
             app.dispatch(IoEvent::GetCurrentPlayback);
@@ -930,7 +932,9 @@ async fn handle_player_events(
         app.observe_native_track_changed(playing_uri.clone(), kind, audio_item.duration_ms);
         let playing_id = app::base62_id_of(&playing_uri).to_string();
         app.last_track_id = Some(playing_id.clone());
-        app.set_native_item_id(Some(playing_id.clone()));
+        if streaming_player_matches(&app, &player) {
+          app.set_native_item_id(Some(playing_id.clone()));
+        }
         // Keep the client-side shuffle session pointed at what Spirc actually
         // plays (also detects a completed repeat-all lap for the reshuffle).
         app.sync_native_shuffle_index(&playing_id);
@@ -1478,12 +1482,16 @@ fn spawn_end_of_track_continuation(
   });
 }
 
-async fn is_current_streaming_player(app: &Arc<Mutex<App>>, player: &Arc<StreamingPlayer>) -> bool {
-  let app_lock = app.lock().await;
-  app_lock
+fn streaming_player_matches(app: &App, player: &Arc<StreamingPlayer>) -> bool {
+  app
     .streaming_player
     .as_ref()
     .is_some_and(|current| Arc::ptr_eq(current, player))
+}
+
+async fn is_current_streaming_player(app: &Arc<Mutex<App>>, player: &Arc<StreamingPlayer>) -> bool {
+  let app_lock = app.lock().await;
+  streaming_player_matches(&app_lock, player)
 }
 
 fn current_playback_matches_native(app: &App, player: &StreamingPlayer) -> bool {

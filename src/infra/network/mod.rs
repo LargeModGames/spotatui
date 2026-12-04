@@ -492,6 +492,8 @@ pub struct Network {
   pub(crate) test_native_transport: Option<Arc<dyn playback::NativeTransport>>,
   #[cfg(test)]
   pub(crate) test_on_target_verify: Option<Arc<dyn Fn(&Arc<Mutex<App>>) + Send + Sync>>,
+  #[cfg(test)]
+  pub(crate) test_wait_before_replay: Option<Arc<tokio::sync::Notify>>,
   pub(crate) defers_rate_limited: bool,
 }
 
@@ -522,6 +524,8 @@ pub(crate) struct DeferredFlushBatch {
   items: Vec<(Option<u64>, Deferred)>,
   #[cfg(test)]
   test_on_target_verify: Option<Arc<dyn Fn(&Arc<Mutex<App>>) + Send + Sync>>,
+  #[cfg(test)]
+  test_wait_before_replay: Option<Arc<tokio::sync::Notify>>,
 }
 
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
@@ -570,6 +574,8 @@ impl DeferredFlushBatch {
     let items = std::mem::take(&mut self.items);
     #[cfg(test)]
     let test_on_target_verify = self.test_on_target_verify.clone();
+    #[cfg(test)]
+    let test_wait_before_replay = self.test_wait_before_replay.clone();
     let batch_deadline = std::time::Instant::now() + requests::SPOTIFY_REQUEST_DEADLINE;
     let mut refresh_playback = false;
     for (
@@ -642,6 +648,10 @@ impl DeferredFlushBatch {
           continue;
         }
         if let (Some(id), Some(target)) = (replay_id, target) {
+          #[cfg(test)]
+          if let Some(gate) = &test_wait_before_replay {
+            gate.notified().await;
+          }
           self
             .verified_targets
             .lock()
@@ -788,6 +798,8 @@ impl Network {
       test_native_transport: None,
       #[cfg(test)]
       test_on_target_verify: None,
+      #[cfg(test)]
+      test_wait_before_replay: None,
       defers_rate_limited: false,
     }
   }
@@ -1846,6 +1858,8 @@ impl Network {
       items,
       #[cfg(test)]
       test_on_target_verify: self.test_on_target_verify.clone(),
+      #[cfg(test)]
+      test_wait_before_replay: self.test_wait_before_replay.clone(),
     })
   }
 
@@ -1856,6 +1870,22 @@ impl Network {
     self.rate_gate.rate_limit_for(window);
   }
 
+  #[cfg(test)]
+  #[allow(dead_code)]
+  pub(crate) fn insert_verified_replay_for_test(
+    &mut self,
+    id: u64,
+    seq: u64,
+    owner: PlaybackOwner,
+    target: SpotifyCommandTarget,
+  ) {
+    self
+      .verified_targets
+      .lock()
+      .unwrap()
+      .insert(id, VerifiedReplay { seq, owner, target });
+  }
+
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
   pub(crate) fn deferred_replay_seq(&self, id: u64) -> Option<u64> {
     self
@@ -1864,6 +1894,16 @@ impl Network {
       .unwrap()
       .get(&id)
       .map(|entry| entry.seq)
+  }
+
+  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+  pub(crate) fn deferred_replay_owner(&self, id: u64) -> Option<PlaybackOwner> {
+    self
+      .verified_targets
+      .lock()
+      .unwrap()
+      .get(&id)
+      .map(|entry| entry.owner)
   }
 
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
@@ -1893,8 +1933,33 @@ impl Network {
   }
 
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
-  pub(crate) fn has_any_in_flight_deferred(&self) -> bool {
-    !self.deferred_outstanding.lock().unwrap().is_empty()
+  pub(crate) fn has_older_outstanding_deferred_for(
+    &self,
+    seq: u64,
+    owner_now: PlaybackOwner,
+  ) -> bool {
+    if self.deferred.iter().any(|d| {
+      d.seq < seq && Self::event_is_transport(&d.event) && owner_still_owns(d.owner, owner_now)
+    }) {
+      return true;
+    }
+    self
+      .deferred_outstanding
+      .lock()
+      .unwrap()
+      .iter()
+      .any(|(&queued_seq, &queued_owner)| {
+        queued_seq < seq && owner_still_owns(queued_owner, owner_now)
+      })
+  }
+
+  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+  pub(crate) fn has_any_outstanding_deferred(&self) -> bool {
+    self
+      .deferred
+      .iter()
+      .any(|d| Self::event_is_transport(&d.event))
+      || !self.deferred_outstanding.lock().unwrap().is_empty()
   }
 
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
