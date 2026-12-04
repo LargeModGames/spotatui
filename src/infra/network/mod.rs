@@ -478,6 +478,10 @@ pub struct Network {
   /// Spotify lane set `defers_rate_limited` (the lane hands what it holds back
   /// to the pump); the CLI has no pump to block and waits inline.
   deferred: Vec<Deferred>,
+  /// Deferred transports already handed off to `flush_tx` or re-injected on
+  /// `io_tx` and not yet executed or rejected by the pump.
+  deferred_outstanding: Arc<std::sync::Mutex<std::collections::BTreeMap<u64, PlaybackOwner>>>,
+  deferred_outstanding_notify: Arc<tokio::sync::Notify>,
   /// Targets already verified by `flush_deferred` keyed by unique replay
   /// instance id so execution pins the verified device and ordinary queued
   /// commands cannot consume a replay's target.
@@ -512,13 +516,50 @@ struct Deferred {
 pub(crate) struct DeferredFlushBatch {
   app: Arc<Mutex<App>>,
   verified_targets: Arc<std::sync::Mutex<std::collections::HashMap<u64, VerifiedReplay>>>,
+  deferred_outstanding: Arc<std::sync::Mutex<std::collections::BTreeMap<u64, PlaybackOwner>>>,
+  deferred_outstanding_notify: Arc<tokio::sync::Notify>,
+  tracked_seqs: std::collections::HashSet<u64>,
   items: Vec<(Option<u64>, Deferred)>,
   #[cfg(test)]
   test_on_target_verify: Option<Arc<dyn Fn(&Arc<Mutex<App>>) + Send + Sync>>,
 }
 
+#[cfg_attr(not(feature = "tui"), allow(dead_code))]
+pub(crate) struct OutstandingSeqGuard {
+  seq: Option<u64>,
+  outstanding: Arc<std::sync::Mutex<std::collections::BTreeMap<u64, PlaybackOwner>>>,
+  notify: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for OutstandingSeqGuard {
+  fn drop(&mut self) {
+    if let Some(seq) = self.seq.take() {
+      if self.outstanding.lock().unwrap().remove(&seq).is_some() {
+        self.notify.notify_one();
+      }
+    }
+  }
+}
+
 impl DeferredFlushBatch {
-  pub(crate) async fn run(self) {
+  fn release_seq(&mut self, seq: u64) {
+    self.tracked_seqs.remove(&seq);
+    if self
+      .deferred_outstanding
+      .lock()
+      .unwrap()
+      .remove(&seq)
+      .is_some()
+    {
+      self.deferred_outstanding_notify.notify_one();
+    }
+  }
+
+  fn handoff_seq(&mut self, seq: u64) {
+    self.tracked_seqs.remove(&seq);
+  }
+
+  pub(crate) async fn run(mut self) {
     let (io_tx, mut owner_now) = {
       let app = self.app.lock().await;
       (app.io_tx_clone(), app.playback_owner())
@@ -526,6 +567,9 @@ impl DeferredFlushBatch {
     let Some(io_tx) = io_tx else {
       return;
     };
+    let items = std::mem::take(&mut self.items);
+    #[cfg(test)]
+    let test_on_target_verify = self.test_on_target_verify.clone();
     let batch_deadline = std::time::Instant::now() + requests::SPOTIFY_REQUEST_DEADLINE;
     let mut refresh_playback = false;
     for (
@@ -536,16 +580,19 @@ impl DeferredFlushBatch {
         owner,
         target,
       },
-    ) in self.items
+    ) in items
     {
       let is_transport = Network::event_is_transport(&event);
       if is_transport && !owner_still_owns(owner, owner_now) {
         log::debug!("deferred transport event dropped: the sink changed hands");
-        let mut app = self.app.lock().await;
-        app.is_loading = false;
-        if matches!(event, IoEvent::ChangeVolume(_)) {
-          app.cancel_volume_change();
+        {
+          let mut app = self.app.lock().await;
+          app.is_loading = false;
+          if matches!(event, IoEvent::ChangeVolume(_)) {
+            app.cancel_volume_change();
+          }
         }
+        self.release_seq(seq);
         continue;
       }
       if matches!(event, IoEvent::Seek(_) | IoEvent::NextTrack) {
@@ -554,7 +601,7 @@ impl DeferredFlushBatch {
           &self.app,
           target.as_ref(),
           batch_deadline,
-          self.test_on_target_verify.as_ref(),
+          test_on_target_verify.as_ref(),
         )
         .await;
         #[cfg(not(test))]
@@ -582,10 +629,16 @@ impl DeferredFlushBatch {
           if still_owns {
             refresh_playback = true;
           }
+          if is_transport {
+            self.release_seq(seq);
+          }
           continue;
         }
         if !still_owns {
           log::debug!("deferred transport event dropped: the sink changed hands during verify");
+          if is_transport {
+            self.release_seq(seq);
+          }
           continue;
         }
         if let (Some(id), Some(target)) = (replay_id, target) {
@@ -594,10 +647,19 @@ impl DeferredFlushBatch {
             .lock()
             .unwrap()
             .insert(id, VerifiedReplay { seq, owner, target });
-          let _ = io_tx.send(IoEvent::DeferredReplay {
-            id,
-            event: Box::new(event),
-          });
+          if io_tx
+            .send(IoEvent::DeferredReplay {
+              id,
+              event: Box::new(event),
+            })
+            .is_ok()
+          {
+            if is_transport {
+              self.handoff_seq(seq);
+            }
+          } else if is_transport {
+            self.release_seq(seq);
+          }
           continue;
         }
       }
@@ -610,7 +672,13 @@ impl DeferredFlushBatch {
       } else {
         event
       };
-      let _ = io_tx.send(outbound);
+      if io_tx.send(outbound).is_ok() {
+        if is_transport {
+          self.handoff_seq(seq);
+        }
+      } else if is_transport {
+        self.release_seq(seq);
+      }
     }
     if refresh_playback {
       let mut app = self.app.lock().await;
@@ -621,6 +689,26 @@ impl DeferredFlushBatch {
         app.dispatch(IoEvent::GetCurrentPlayback);
       }
       app.is_loading = false;
+    }
+  }
+}
+
+impl Drop for DeferredFlushBatch {
+  fn drop(&mut self) {
+    if self.tracked_seqs.is_empty() {
+      return;
+    }
+    let mut removed = false;
+    {
+      let mut map = self.deferred_outstanding.lock().unwrap();
+      for seq in self.tracked_seqs.drain() {
+        if map.remove(&seq).is_some() {
+          removed = true;
+        }
+      }
+    }
+    if removed {
+      self.deferred_outstanding_notify.notify_one();
     }
   }
 }
@@ -691,6 +779,8 @@ impl Network {
       rate_gate: requests::shared_rate_gate().clone(),
       external_playlist_fallbacks: library::external_playlist_fallback_cache(),
       deferred: Vec::new(),
+      deferred_outstanding: Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
+      deferred_outstanding_notify: Arc::new(tokio::sync::Notify::new()),
       verified_targets: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
       next_replay_id: 1,
       next_deferral_seq: 1,
@@ -1701,6 +1791,8 @@ impl Network {
     lane.small_search_limit = self.small_search_limit;
     lane.external_playlist_fallbacks = self.external_playlist_fallbacks.clone();
     lane.rate_gate = self.rate_gate.clone();
+    lane.deferred_outstanding = Arc::clone(&self.deferred_outstanding);
+    lane.deferred_outstanding_notify = Arc::clone(&self.deferred_outstanding_notify);
     lane.defers_rate_limited = true;
     lane
   }
@@ -1721,9 +1813,18 @@ impl Network {
     if self.deferred.is_empty() {
       return None;
     }
-    let items = std::mem::take(&mut self.deferred)
+    let mut tracked_seqs = std::collections::HashSet::new();
+    let items: Vec<_> = std::mem::take(&mut self.deferred)
       .into_iter()
       .map(|deferred| {
+        if Self::event_is_transport(&deferred.event) {
+          self
+            .deferred_outstanding
+            .lock()
+            .unwrap()
+            .insert(deferred.seq, deferred.owner);
+          tracked_seqs.insert(deferred.seq);
+        }
         let replay_id = if matches!(deferred.event, IoEvent::Seek(_) | IoEvent::NextTrack)
           && deferred.target.is_some()
         {
@@ -1739,10 +1840,66 @@ impl Network {
     Some(DeferredFlushBatch {
       app: Arc::clone(&self.app),
       verified_targets: Arc::clone(&self.verified_targets),
+      deferred_outstanding: Arc::clone(&self.deferred_outstanding),
+      deferred_outstanding_notify: Arc::clone(&self.deferred_outstanding_notify),
+      tracked_seqs,
       items,
       #[cfg(test)]
       test_on_target_verify: self.test_on_target_verify.clone(),
     })
+  }
+
+  #[cfg(test)]
+  #[allow(dead_code)]
+  pub(crate) fn reset_rate_gate_for_test(&mut self, window: std::time::Duration) {
+    self.rate_gate = requests::RateLimitGate::default();
+    self.rate_gate.rate_limit_for(window);
+  }
+
+  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+  pub(crate) fn deferred_replay_seq(&self, id: u64) -> Option<u64> {
+    self
+      .verified_targets
+      .lock()
+      .unwrap()
+      .get(&id)
+      .map(|entry| entry.seq)
+  }
+
+  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+  pub(crate) fn claim_outstanding_guard(&self, seq: Option<u64>) -> OutstandingSeqGuard {
+    OutstandingSeqGuard {
+      seq,
+      outstanding: Arc::clone(&self.deferred_outstanding),
+      notify: Arc::clone(&self.deferred_outstanding_notify),
+    }
+  }
+
+  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+  pub(crate) fn has_outstanding_deferred_for(&self, owner_now: PlaybackOwner) -> bool {
+    if self
+      .deferred
+      .iter()
+      .any(|d| Self::event_is_transport(&d.event) && owner_still_owns(d.owner, owner_now))
+    {
+      return true;
+    }
+    self
+      .deferred_outstanding
+      .lock()
+      .unwrap()
+      .values()
+      .any(|&queued_owner| owner_still_owns(queued_owner, owner_now))
+  }
+
+  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+  pub(crate) fn has_any_in_flight_deferred(&self) -> bool {
+    !self.deferred_outstanding.lock().unwrap().is_empty()
+  }
+
+  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+  pub(crate) fn outstanding_notify(&self) -> &Arc<tokio::sync::Notify> {
+    &self.deferred_outstanding_notify
   }
 
   /// Re-send the held-back events on the pump's channel in their original
