@@ -220,19 +220,40 @@ pub(super) async fn start_tokio(
       event => event,
     };
 
-    // Reject missing-target or stale Spotify replays before source routers inspect
-    // the unwrapped `Seek`/`NextTrack`, so a newly active local/decoded source
-    // cannot accidentally execute a stale Spotify replay.
-    let (io_event, replay_id) = match io_event {
+    // Reject missing-target replays and mismatched deferred transports before
+    // source routers inspect them, so a newly active local/decoded source cannot
+    // execute a stale Spotify control event.
+    let (io_event, replay_id, deferred_transport) = match io_event {
       IoEvent::DeferredReplay { id, event } => {
         if !network.accept_deferred_replay(id).await {
           network.app.lock().await.note_display_changes();
           events_handled().notify_one();
           continue;
         }
-        (*event, Some(id))
+        (*event, Some(id), None)
       }
-      event => (event, None),
+      IoEvent::DeferredTransport { owner, seq, event } => {
+        let owner_matches = {
+          let mut app = network.app.lock().await;
+          let owner_now = app.playback_owner();
+          if !crate::infra::network::owner_still_owns(owner, owner_now) {
+            app.is_loading = false;
+            if matches!(*event, IoEvent::ChangeVolume(_)) {
+              app.cancel_volume_change();
+            }
+            app.note_display_changes();
+            false
+          } else {
+            true
+          }
+        };
+        if !owner_matches {
+          events_handled().notify_one();
+          continue;
+        }
+        (*event, None, Some((owner, seq)))
+      }
+      event => (event, None, None),
     };
 
     // Source-agnostic service events (lyrics, cover art, telemetry,
@@ -382,12 +403,17 @@ pub(super) async fn start_tokio(
         && !handled_radio
         && !handled_youtube
       {
-        let io_event = match replay_id {
-          Some(id) => IoEvent::DeferredReplay {
+        let io_event = match (replay_id, deferred_transport) {
+          (Some(id), _) => IoEvent::DeferredReplay {
             id,
             event: Box::new(io_event),
           },
-          None => io_event,
+          (None, Some((owner, seq))) => IoEvent::DeferredTransport {
+            owner,
+            seq,
+            event: Box::new(io_event),
+          },
+          (None, None) => io_event,
         };
         network.handle_network_event(io_event).await;
       } else {
@@ -1084,6 +1110,13 @@ mod tests {
         .send(IoEvent::DeferredReplay {
           id: 99,
           event: Box::new(IoEvent::Seek(12_000)),
+        })
+        .unwrap();
+      io_tx
+        .send(IoEvent::DeferredTransport {
+          owner: crate::core::app::PlaybackOwner::Spotify,
+          seq: 1,
+          event: Box::new(IoEvent::PausePlayback),
         })
         .unwrap();
       drop(io_tx);

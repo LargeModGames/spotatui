@@ -242,6 +242,9 @@ pub struct App {
   /// Spotify's name for a play context, with that context's uri.
   spotify_context_name: Option<(String, String)>,
   pub last_track_id: Option<String>,
+  /// Track or episode id reported by native librespot player events only;
+  /// polling must never overwrite this field.
+  native_item_id: Option<String>,
   /// Set to true when a track ends naturally and stop_after_current_track is enabled.
   /// The next Playing event will see this flag and immediately pause.
   #[allow(dead_code)]

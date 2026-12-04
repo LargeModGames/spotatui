@@ -146,6 +146,16 @@ impl App {
     })
   }
 
+  /// Item identity owned by native librespot player events (never polling).
+  pub(crate) fn native_item_id(&self) -> Option<&str> {
+    self.native_item_id.as_deref()
+  }
+
+  #[cfg_attr(not(feature = "streaming"), allow(dead_code))]
+  pub(crate) fn set_native_item_id(&mut self, id: Option<String>) {
+    self.native_item_id = id;
+  }
+
   /// The track-level details the playback snapshot does not carry, for the
   /// Spotify track playing now. `None` for an episode, a decoded owner, or
   /// nothing playing. The cached context lags the native player after a skip,

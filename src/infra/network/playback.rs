@@ -598,14 +598,13 @@ fn replay_backend_matches(
     ReplayBackend::Connect => true,
     #[cfg(feature = "soloist")]
     ReplayBackend::Soloist(device_id) => device_id == target.device_id,
-    // Source the active native item from `app.last_track_id` (updated directly
-    // by librespot's TrackChanged/Stopped events, unlike lagged
-    // `current_playback_context`). Fail closed when the native item is unknown.
+    // Source the active native item from `app.native_item_id()` (owned
+    // exclusively by librespot player events so stale polls never overwrite
+    // it). Fail closed when the native item is unknown.
     ReplayBackend::Native(device_id) => {
       device_id == target.device_id
         && app
-          .last_track_id
-          .as_deref()
+          .native_item_id()
           .is_some_and(|id| crate::core::app::uri_matches_base62_id(&target.item_uri, id))
     }
   }
@@ -749,17 +748,26 @@ async fn send_player_command_with_target(
   clear_pending_start: bool,
 ) {
   let result = if let Some(target) = verified_target {
-    if !verify_replay_target(
-      network,
-      path,
-      &target,
-      ReplayBackend::Connect,
-      clear_pending_start,
-    )
-    .await
-    {
+    if !verify_replay_target(network, path, &target, ReplayBackend::Connect, false).await {
       return;
     }
+    #[cfg(feature = "streaming")]
+    let expected_pending = if clear_pending_start {
+      let app = network.app.lock().await;
+      (
+        app.pending_start_playback.as_ref().map(|pending| {
+          (
+            pending.parked_at,
+            pending.context_uri.clone(),
+            pending.uris.clone(),
+            pending.offset,
+          )
+        }),
+        app.native_load_watchdog,
+      )
+    } else {
+      (None, None)
+    };
     let mut pinned = query.to_vec();
     pinned.push(("device_id", target.device_id.clone()));
     match network
@@ -767,7 +775,25 @@ async fn send_player_command_with_target(
       .await
     {
       Ok(value) => {
-        network.app.lock().await.poll_playback_soon();
+        let mut app = network.app.lock().await;
+        #[cfg(feature = "streaming")]
+        if clear_pending_start {
+          let same_pending = expected_pending.0.as_ref().is_some_and(|exp| {
+            app.pending_start_playback.as_ref().is_some_and(|cur| {
+              cur.parked_at == exp.0
+                && cur.context_uri == exp.1
+                && cur.uris == exp.2
+                && cur.offset == exp.3
+            })
+          });
+          if same_pending {
+            app.pending_start_playback = None;
+          }
+          if app.native_load_watchdog == expected_pending.1 {
+            app.native_load_watchdog = None;
+          }
+        }
+        app.poll_playback_soon();
         Ok(value)
       }
       Err(err) => Err(err),
@@ -4630,6 +4656,7 @@ mod tests {
       ctx.device.name = "spotatui".into();
       seeded.current_playback_context = Some(ctx);
       seeded.last_track_id = Some(TRACK_ID.into());
+      seeded.set_native_item_id(Some(TRACK_ID.into()));
       seeded.is_loading = true;
       let app = Arc::new(tokio::sync::Mutex::new(seeded));
       let network = Network::new(None, &app);
@@ -4665,10 +4692,11 @@ mod tests {
       assert!(matches!(io_rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
       assert!(!app.lock().await.is_loading);
 
-      // 3. Unknown or mismatched native item fails closed even while Connect and cached context match.
+      // 3. Unknown or mismatched native item fails closed even while Connect,
+      //    cached context, and poll-written `last_track_id` all match TRACK_ID.
       {
         let mut app = app.lock().await;
-        app.last_track_id = None;
+        app.set_native_item_id(None);
         app.is_loading = true;
       }
       assert!(
@@ -4686,7 +4714,7 @@ mod tests {
 
       {
         let mut app = app.lock().await;
-        app.last_track_id = Some("other_track_id".into());
+        app.set_native_item_id(Some("other_track_id".into()));
         app.is_loading = true;
       }
       assert!(
@@ -4705,7 +4733,7 @@ mod tests {
       // 4. Track item change on the same native device while app cache is stale drops too.
       {
         let mut app = app.lock().await;
-        app.last_track_id = Some(TRACK_ID.into());
+        app.set_native_item_id(Some(TRACK_ID.into()));
         app.is_loading = true;
       }
       observer.set_cluster_for_test(cluster("native-device-a", OTHER_TRACK_URI));
@@ -4792,6 +4820,7 @@ mod tests {
       seeded.current_playback_context = Some(ctx);
       seeded.native_device_id = Some("native-device-a".into());
       seeded.last_track_id = Some(TRACK_ID.into());
+      seeded.set_native_item_id(Some(TRACK_ID.into()));
       seeded.is_loading = true;
       let app = Arc::new(tokio::sync::Mutex::new(seeded));
       let mut network = Network::new(None, &app);
@@ -4877,15 +4906,16 @@ mod tests {
       assert_eq!(*native_a.seeks.lock().unwrap(), vec![42_000, 12_345]);
       assert!(!app.lock().await.is_loading);
 
-      // 5. Native player advances to another track (`last_track_id` updated, while
-      //    `current_playback_context` and Connect cluster remain stale on TRACK_ID):
-      //    reject before clearing parked start state or running native commands.
+      // 5. Native player advances to another track (`native_item_id` updated, while
+      //    poll-written `last_track_id`, `current_playback_context`, and Connect cluster remain
+      //    stale on TRACK_ID): reject before clearing parked start state or running native commands.
       network.test_on_target_verify = None;
       {
         let mut app = app.lock().await;
         let handoff = app.begin_apple_music_handoff();
         assert!(app.finish_apple_music_handoff(handoff));
-        app.last_track_id = Some("11dFghVXANMlKmJXsNCbNl".into());
+        app.set_native_item_id(Some("11dFghVXANMlKmJXsNCbNl".into()));
+        app.last_track_id = Some(TRACK_ID.into());
         app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None);
         app.native_load_watchdog = Some(std::time::Instant::now());
         app.is_loading = true;
@@ -4898,7 +4928,7 @@ mod tests {
         assert!(app.pending_start_playback.is_some());
         assert!(app.native_load_watchdog.is_some());
         assert!(!app.is_loading);
-        app.last_track_id = Some(TRACK_ID.into());
+        app.set_native_item_id(Some(TRACK_ID.into()));
         app.is_loading = true;
       }
 

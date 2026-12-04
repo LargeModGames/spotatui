@@ -141,6 +141,28 @@ pub(crate) async fn with_test_session<T>(
   TEST_SESSION.scope(session, run).await
 }
 
+/// Returns the active session only if one is already live and unlocked, never
+/// starting a connection or waiting on the session slot lock.
+pub fn try_current() -> Option<Arc<SpotifySession>> {
+  #[cfg(test)]
+  if let Ok(session) = TEST_SESSION.try_with(Arc::clone) {
+    return Some(session);
+  }
+  #[cfg(test)]
+  if let Some(session) = super::paging_tests::session() {
+    return Some(session);
+  }
+  if !allowed() {
+    return None;
+  }
+  let slot = slot().try_lock().ok()?;
+  slot
+    .current
+    .as_ref()
+    .filter(|session| !session.session.is_invalid())
+    .cloned()
+}
+
 /// The live session, connected from the cached login when there is none yet.
 pub async fn current() -> Result<Arc<SpotifySession>, Unavailable> {
   #[cfg(test)]
