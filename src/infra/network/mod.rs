@@ -3449,10 +3449,10 @@ mod tests {
       // 2. Spotify remains owner but active device switches during verification:
       //    drop without clearing pending start state and dispatch playback refresh.
       network.test_on_target_verify = Some(Arc::new(|app| {
-        let mut app = app.try_lock().unwrap();
-        if let Some(ctx) = &mut app.current_playback_context {
-          ctx.device.id = Some("device-b".into());
-        }
+        let mut next_ctx = playing_with_art(TRACK_ID, "");
+        next_ctx.device.id = Some("device-b".into());
+        next_ctx.device.name = "Living Room".into();
+        app.try_lock().unwrap().current_playback_context = Some(next_ctx);
       }));
       PlaybackNetwork::next_track(&mut network, Some(target)).await;
       assert!(matches!(io_rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));

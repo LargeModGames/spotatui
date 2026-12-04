@@ -4787,10 +4787,10 @@ mod tests {
         app.is_loading = true;
       }
       network.test_on_target_verify = Some(Arc::new(|app| {
-        let mut app = app.try_lock().unwrap();
-        if let Some(ctx) = &mut app.current_playback_context {
-          ctx.device.id = Some("other-device".into());
-        }
+        let mut next_ctx = playing_with_art(TRACK_ID, "");
+        next_ctx.device.id = Some("other-device".into());
+        next_ctx.device.name = "spotatui".into();
+        app.try_lock().unwrap().current_playback_context = Some(next_ctx);
       }));
       network.next_track(Some(target_mid)).await;
       assert!(matches!(io_rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
