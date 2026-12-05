@@ -29,6 +29,13 @@ export function cyclesTo(
     : { forward: false, count: size - ahead };
 }
 
+/** Which way an arrow key on a focused period tab steps the ring; null if it is not one. */
+export function periodTabStep(key: string): boolean | null {
+  if (key === "ArrowRight") return true;
+  if (key === "ArrowLeft") return false;
+  return null;
+}
+
 export type Tone = "up" | "down" | "same";
 
 /** An artist's place against its all-time rank. `rank` is 1-based within the period. */
