@@ -569,14 +569,9 @@ impl App {
           // Project the position using the old play state, then sample it
           // again at the transition so the next tick only counts the new state.
           let now = Instant::now();
-          let (position_ms, sampled_at) = match self.polled_progress_at {
-            Some(at) => (
-              context
-                .progress
-                .map_or(0, |p| p.num_milliseconds().max(0) as u128),
-              at,
-            ),
-            None => (self.song_progress_ms, self.last_tick_at),
+          let (position_ms, sampled_at) = match (context.progress, self.polled_progress_at) {
+            (Some(position), Some(at)) => (position.num_milliseconds().max(0) as u128, at),
+            _ => (self.song_progress_ms, self.last_tick_at),
           };
           let elapsed_ms = if context.is_playing {
             now.saturating_duration_since(sampled_at).as_millis()
