@@ -21,4 +21,9 @@ mod search;
 pub mod session;
 mod zeroconf;
 
-pub use router::route;
+#[cfg(test)]
+pub(crate) use player::Observer;
+pub(crate) use player::{
+  active_target_matches, initialized_target_matches, is_stale_replay_target,
+};
+pub use router::{route, route_targeted};

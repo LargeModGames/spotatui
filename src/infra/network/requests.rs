@@ -20,7 +20,7 @@ const ROUTED_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(10);
 
 /// Total time one Spotify call may take. Above the session connect timeout,
 /// so the first call of a run can still connect.
-const SPOTIFY_REQUEST_DEADLINE: Duration = Duration::from_secs(40);
+pub(crate) const SPOTIFY_REQUEST_DEADLINE: Duration = Duration::from_secs(40);
 
 fn deadline_error(deadline: Duration) -> anyhow::Error {
   anyhow!(
@@ -372,6 +372,18 @@ async fn request_with(
   query: &[(&str, String)],
   body: Option<Value>,
 ) -> anyhow::Result<Value> {
+  request_with_target(gate, deadline, method, path, query, body, None).await
+}
+
+async fn request_with_target(
+  gate: &RateLimitGate,
+  deadline: Duration,
+  method: Method,
+  path: &str,
+  query: &[(&str, String)],
+  body: Option<Value>,
+  expected_target: Option<(&str, &str)>,
+) -> anyhow::Result<Value> {
   let endpoint = format!("{method} {}", redacted_target(path, query));
   // Inside the window every call fails here at once: a sleep would park the
   // serial pump and every event behind it.
@@ -386,7 +398,7 @@ async fn request_with(
   let started_at = Instant::now();
   let answered = tokio::time::timeout(
     deadline,
-    Box::pin(answer(&method, path, query, body.as_ref())),
+    Box::pin(answer(&method, path, query, body.as_ref(), expected_target)),
   )
   .await
   .unwrap_or_else(|_| Err(deadline_error(deadline)));
@@ -453,6 +465,7 @@ async fn answer(
   path: &str,
   query: &[(&str, String)],
   body: Option<&Value>,
+  expected_target: Option<(&str, &str)>,
 ) -> anyhow::Result<Value> {
   #[cfg(test)]
   if let Some(result) = fake::scripted_answer(method, path) {
@@ -467,10 +480,23 @@ async fn answer(
     return fake::request(&base_url, method, path, query, body).await;
   }
   #[cfg(feature = "spotify-session")]
-  return crate::infra::spotify::route(method, path, query, body).await;
+  {
+    if let Some((expected_device_id, expected_item_uri)) = expected_target {
+      return crate::infra::spotify::route_targeted(
+        method,
+        path,
+        query,
+        body,
+        expected_device_id,
+        expected_item_uri,
+      )
+      .await;
+    }
+    return crate::infra::spotify::route(method, path, query, body).await;
+  }
   #[cfg(not(feature = "spotify-session"))]
   {
-    let _ = (method, path, query, body);
+    let _ = (method, path, query, body, expected_target);
     Err(anyhow!("This build of spotatui has no Spotify support"))
   }
 }
@@ -619,6 +645,28 @@ impl Network {
       path,
       query,
       body,
+    )
+    .await
+  }
+
+  /// Send a targeted deferred replay command, pinning `device_id` and checking
+  /// `item_uri` against the same Connect cluster snapshot before dispatch.
+  pub async fn spotify_player_replay_command(
+    &self,
+    method: Method,
+    path: &str,
+    query: &[(&str, String)],
+    device_id: &str,
+    item_uri: &str,
+  ) -> anyhow::Result<Value> {
+    request_with_target(
+      &self.rate_gate,
+      SPOTIFY_REQUEST_DEADLINE,
+      method,
+      path,
+      query,
+      None,
+      Some((device_id, item_uri)),
     )
     .await
   }
@@ -851,6 +899,18 @@ mod transient_classification_tests {
 pub fn is_not_found_error(e: &anyhow::Error) -> bool {
   e.downcast_ref::<SpotifyApiError>()
     .is_some_and(|se| se.status == reqwest::StatusCode::NOT_FOUND)
+}
+
+pub(crate) fn is_stale_replay_target_error(e: &anyhow::Error) -> bool {
+  #[cfg(feature = "spotify-session")]
+  {
+    crate::infra::spotify::is_stale_replay_target(e)
+  }
+  #[cfg(not(feature = "spotify-session"))]
+  {
+    let _ = e;
+    false
+  }
 }
 
 /// A typed `GET` through [`spotify_api_request_json_for`].

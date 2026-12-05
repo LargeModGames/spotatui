@@ -32,8 +32,15 @@ const CONNECTION_ID_TIMEOUT: Duration = Duration::from_secs(10);
 const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
 const QUEUE_LENGTH: usize = 20;
 
+struct ObserverState {
+  cluster: Cluster,
+  /// False once a dealer reconnect begins re-registering until `register` or a
+  /// fresh `ClusterUpdate` delivers live state again.
+  live: bool,
+}
+
 pub struct Observer {
-  cluster: Mutex<Cluster>,
+  state: Mutex<ObserverState>,
 }
 
 impl Observer {
@@ -62,7 +69,10 @@ impl Observer {
       .ok_or_else(|| anyhow!("dealer closed"))??;
     session.set_connection_id(&connection_id);
     let observer = Arc::new(Self {
-      cluster: Mutex::new(register(session).await?),
+      state: Mutex::new(ObserverState {
+        cluster: register(session).await?,
+        live: true,
+      }),
     });
 
     let weak = Arc::downgrade(&observer);
@@ -73,6 +83,9 @@ impl Observer {
           id = connection_ids.next() => match id {
             Some(Ok(id)) => {
               session.set_connection_id(&id);
+              if let Some(observer) = weak.upgrade() {
+                observer.invalidate_snapshot();
+              }
               match register(&session).await {
                 Ok(cluster) => Some(cluster),
                 Err(e) => {
@@ -94,7 +107,10 @@ impl Observer {
           break;
         };
         if let Some(cluster) = cluster {
-          *observer.cluster.lock().unwrap_or_else(|e| e.into_inner()) = cluster;
+          *observer.state.lock().unwrap_or_else(|e| e.into_inner()) = ObserverState {
+            cluster,
+            live: true,
+          };
         }
       }
     });
@@ -103,21 +119,54 @@ impl Observer {
 
   fn cluster(&self) -> Cluster {
     self
-      .cluster
+      .state
       .lock()
       .unwrap_or_else(|e| e.into_inner())
+      .cluster
       .clone()
+  }
+
+  fn invalidate_snapshot(&self) {
+    self.state.lock().unwrap_or_else(|e| e.into_inner()).live = false;
+  }
+
+  fn live_target_matches(&self, expected_device_id: &str, expected_item_uri: &str) -> bool {
+    let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.live && target_matches(&state.cluster, expected_device_id, expected_item_uri)
+  }
+
+  #[cfg(test)]
+  pub(crate) fn from_cluster_for_test(cluster: Cluster) -> Arc<Self> {
+    Arc::new(Self {
+      state: Mutex::new(ObserverState {
+        cluster,
+        live: true,
+      }),
+    })
+  }
+
+  #[cfg(test)]
+  pub(crate) fn set_cluster_for_test(&self, cluster: Cluster) {
+    *self.state.lock().unwrap_or_else(|e| e.into_inner()) = ObserverState {
+      cluster,
+      live: true,
+    };
+  }
+
+  #[cfg(test)]
+  pub(crate) fn invalidate_snapshot_for_test(&self) {
+    self.invalidate_snapshot();
   }
 
   /// A device that just got a transfer or a targeted command is active, before
   /// the dealer pushes the cluster that says so.
   fn assume_active(&self, device_id: &str, playing: Option<bool>) {
-    let mut cluster = self.cluster.lock().unwrap_or_else(|e| e.into_inner());
-    cluster.active_device_id = device_id.to_string();
+    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.cluster.active_device_id = device_id.to_string();
     if let Some(playing) = playing {
-      let state = cluster.player_state.mut_or_insert_default();
-      state.is_playing = true;
-      state.is_paused = !playing;
+      let player_state = state.cluster.player_state.mut_or_insert_default();
+      player_state.is_playing = true;
+      player_state.is_paused = !playing;
     }
   }
 }
@@ -498,23 +547,101 @@ fn target(cluster: &Cluster, query: &[(&str, String)]) -> anyhow::Result<String>
   }
 }
 
-async fn command(
+/// Returns `true` only when Connect's current destination (`target(cluster, &[])`)
+/// and active track URI still match the original device id and item URI.
+pub(crate) fn target_matches(
+  cluster: &Cluster,
+  expected_device_id: &str,
+  expected_item_uri: &str,
+) -> bool {
+  !expected_device_id.is_empty()
+    && !expected_item_uri.is_empty()
+    && target(cluster, &[]).ok().as_deref() == Some(expected_device_id)
+    && cluster.player_state.track.uri == expected_item_uri
+}
+
+/// Distinct error returned when a targeted deferred replay observes that
+/// Connect's active device or track changed before the command was built.
+#[derive(Debug)]
+pub(crate) struct StaleReplayTarget;
+
+impl std::fmt::Display for StaleReplayTarget {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str("deferred replay target is no longer active on Spotify Connect")
+  }
+}
+
+impl std::error::Error for StaleReplayTarget {}
+
+pub(crate) fn is_stale_replay_target(error: &anyhow::Error) -> bool {
+  error.downcast_ref::<StaleReplayTarget>().is_some()
+}
+
+/// Verify the original device id and item URI against the live Connect cluster,
+/// registering the Connect observer if not initialized yet.
+pub(crate) async fn active_target_matches(
+  expected_device_id: &str,
+  expected_item_uri: &str,
+) -> bool {
+  let Ok(session) = super::session::current().await else {
+    return false;
+  };
+  let Ok(observer) = observer(&session).await else {
+    return false;
+  };
+  observer.live_target_matches(expected_device_id, expected_item_uri)
+}
+
+/// Verify the original device id and item URI against a live, already-connected
+/// session's initialized Connect observer without acquiring the session slot
+/// lock or starting a connection.
+pub(crate) async fn initialized_target_matches(
+  expected_device_id: &str,
+  expected_item_uri: &str,
+) -> bool {
+  let Some(session) = super::session::try_current() else {
+    return false;
+  };
+  let Some(observer) = session.initialized_observer() else {
+    return false;
+  };
+  observer.live_target_matches(expected_device_id, expected_item_uri)
+}
+
+async fn command_checking(
   session: &SpotifySession,
   query: &[(&str, String)],
   command: Value,
+  expected: Option<(&str, &str)>,
 ) -> anyhow::Result<Value> {
   let observer = observer(session).await?;
-  let to = target(&observer.cluster(), query)?;
+  let to = {
+    let state = observer.state.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((expected_device_id, expected_item_uri)) = expected {
+      if !state.live || !target_matches(&state.cluster, expected_device_id, expected_item_uri) {
+        return Err(StaleReplayTarget.into());
+      }
+    }
+    target(&state.cluster, query)?
+  };
   session
     .session()
     .spclient()
     .send_player_command(&to, command)
     .await
     .map_err(command_error)?;
-  if query_value(query, "device_id").is_some() {
+  if expected.is_none() && query_value(query, "device_id").is_some() {
     observer.assume_active(&to, None);
   }
   Ok(Value::Null)
+}
+
+async fn command(
+  session: &SpotifySession,
+  query: &[(&str, String)],
+  command: Value,
+) -> anyhow::Result<Value> {
+  command_checking(session, query, command, None).await
 }
 
 fn is_playing_on(cluster: &Cluster, device_id: &str) -> bool {
@@ -579,6 +706,22 @@ pub async fn simple(
   command(session, query, json!({ "endpoint": endpoint })).await
 }
 
+pub async fn simple_for_target(
+  session: &SpotifySession,
+  query: &[(&str, String)],
+  endpoint: &str,
+  expected_device_id: &str,
+  expected_item_uri: &str,
+) -> anyhow::Result<Value> {
+  command_checking(
+    session,
+    query,
+    json!({ "endpoint": endpoint }),
+    Some((expected_device_id, expected_item_uri)),
+  )
+  .await
+}
+
 pub async fn seek(session: &SpotifySession, query: &[(&str, String)]) -> anyhow::Result<Value> {
   let position: u64 = query_value(query, "position_ms")
     .and_then(|value| value.parse().ok())
@@ -587,6 +730,24 @@ pub async fn seek(session: &SpotifySession, query: &[(&str, String)]) -> anyhow:
     session,
     query,
     json!({ "endpoint": "seek_to", "value": position, "position": position }),
+  )
+  .await
+}
+
+pub async fn seek_for_target(
+  session: &SpotifySession,
+  query: &[(&str, String)],
+  expected_device_id: &str,
+  expected_item_uri: &str,
+) -> anyhow::Result<Value> {
+  let position: u64 = query_value(query, "position_ms")
+    .and_then(|value| value.parse().ok())
+    .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "Missing position_ms"))?;
+  command_checking(
+    session,
+    query,
+    json!({ "endpoint": "seek_to", "value": position, "position": position }),
+    Some((expected_device_id, expected_item_uri)),
   )
   .await
 }
@@ -1018,14 +1179,126 @@ mod tests {
 
   #[test]
   fn an_assumed_device_is_active_before_the_dealer_says_so() {
-    let observer = Observer {
-      cluster: Mutex::new(Cluster::new()),
-    };
+    let observer = Observer::from_cluster_for_test(Cluster::new());
     observer.assume_active("phone", Some(false));
     let cluster = observer.cluster();
     assert_eq!(cluster.active_device_id, "phone");
     assert!(!is_playing_on(&cluster, "phone"), "a paused transfer");
     observer.assume_active("phone", Some(true));
     assert!(is_playing_on(&observer.cluster(), "phone"));
+  }
+
+  #[test]
+  fn target_matches_requires_exact_active_device_id_and_track_uri() {
+    let mut cluster = Cluster::new();
+    cluster.active_device_id = "device-a".into();
+    cluster
+      .player_state
+      .mut_or_insert_default()
+      .track
+      .mut_or_insert_default()
+      .uri = "spotify:track:t1".into();
+
+    assert!(target_matches(&cluster, "device-a", "spotify:track:t1"));
+    assert!(!target_matches(&cluster, "device-b", "spotify:track:t1"));
+    assert!(!target_matches(&cluster, "device-a", "spotify:track:t2"));
+    assert!(!target_matches(&cluster, "", "spotify:track:t1"));
+    assert!(!target_matches(&cluster, "device-a", ""));
+    cluster.active_device_id.clear();
+    assert!(!target_matches(&cluster, "device-a", "spotify:track:t1"));
+  }
+
+  #[tokio::test]
+  async fn seek_and_simple_for_target_reject_stale_cluster_snapshot() {
+    let mut cluster = Cluster::new();
+    cluster.active_device_id = "device-a".into();
+    cluster
+      .player_state
+      .mut_or_insert_default()
+      .track
+      .mut_or_insert_default()
+      .uri = "spotify:track:t2".into();
+
+    let observer = Observer::from_cluster_for_test(cluster);
+    let session = SpotifySession::with_observer_for_test(observer.clone());
+
+    // Track moved from t1 to t2 on device-a: must fail with StaleReplayTarget before dispatch.
+    let seek_err = seek_for_target(
+      &session,
+      &[
+        ("position_ms", "15000".into()),
+        ("device_id", "device-a".into()),
+      ],
+      "device-a",
+      "spotify:track:t1",
+    )
+    .await
+    .unwrap_err();
+    assert!(is_stale_replay_target(&seek_err));
+
+    // Device moved to device-b even while track matches t1: must also fail with StaleReplayTarget.
+    let mut moved = observer.cluster();
+    moved.active_device_id = "device-b".into();
+    moved
+      .player_state
+      .mut_or_insert_default()
+      .track
+      .mut_or_insert_default()
+      .uri = "spotify:track:t1".into();
+    observer.set_cluster_for_test(moved);
+
+    let next_err = simple_for_target(
+      &session,
+      &[("device_id", "device-a".into())],
+      "skip_next",
+      "device-a",
+      "spotify:track:t1",
+    )
+    .await
+    .unwrap_err();
+    assert!(is_stale_replay_target(&next_err));
+
+    // When Connect observer invalidates its snapshot on re-registration, even a
+    // matching cached cluster is rejected until a fresh cluster arrives.
+    let mut matching = observer.cluster();
+    matching.active_device_id = "device-a".into();
+    observer.set_cluster_for_test(matching.clone());
+    let shared_session = Arc::new(session);
+    assert!(
+      crate::infra::spotify::session::with_test_session(
+        Arc::clone(&shared_session),
+        initialized_target_matches("device-a", "spotify:track:t1"),
+      )
+      .await
+    );
+    observer.invalidate_snapshot_for_test();
+    assert!(
+      !crate::infra::spotify::session::with_test_session(
+        Arc::clone(&shared_session),
+        initialized_target_matches("device-a", "spotify:track:t1"),
+      )
+      .await
+    );
+    let invalidated_err = seek_for_target(
+      &shared_session,
+      &[
+        ("position_ms", "15000".into()),
+        ("device_id", "device-a".into()),
+      ],
+      "device-a",
+      "spotify:track:t1",
+    )
+    .await
+    .unwrap_err();
+    assert!(is_stale_replay_target(&invalidated_err));
+
+    observer.set_cluster_for_test(matching);
+    assert!(
+      crate::infra::spotify::session::with_test_session(
+        shared_session,
+        initialized_target_matches("device-a", "spotify:track:t1"),
+      )
+      .await
+    );
   }
 }
