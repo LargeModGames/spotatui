@@ -327,7 +327,10 @@ fn reinstall_repo_arg(source: &str) -> &str {
       .is_some_and(|(host, _)| !host.contains('@'));
   if scp_remote
     || url::Url::parse(source).is_ok_and(|url| {
-      !url.cannot_be_a_base() && url.username().is_empty() && url.password().is_none()
+      let ssh_git_user = matches!(url.scheme(), "ssh" | "git+ssh") && url.username() == "git";
+      !url.cannot_be_a_base()
+        && url.password().is_none()
+        && (url.username().is_empty() || ssh_git_user)
     })
   {
     source
@@ -1719,6 +1722,8 @@ mod tests {
     for url in [
       "https://gitlab.com/owner/gone.git",
       "git@gitlab.com:owner/gone.git",
+      "ssh://git@github.com/owner/repo.git",
+      "git+ssh://git@github.com/owner/repo.git",
     ] {
       let mut lock = PluginLock::default();
       lock.upsert(LockedPlugin {
@@ -1751,6 +1756,8 @@ mod tests {
       "https://fixture-user:fixture-token@gitlab.com/owner/gone.git",
       "https://fixture-token@gitlab.com/owner/gone.git",
       "https://fixture-user:fixture-token@[invalid]/owner/gone.git",
+      "ssh://git:secret@host/owner/repo.git",
+      "ssh://deploy@host/owner/repo.git",
     ] {
       let mut lock = PluginLock::default();
       lock.upsert(LockedPlugin {
@@ -1765,7 +1772,9 @@ mod tests {
         message.contains("`spotatui plugin add <repo-url>`"),
         "{message}"
       );
-      assert!(!message.contains("fixture-user") && !message.contains("fixture-token"));
+      for credential in ["fixture-user", "fixture-token", "secret", "deploy"] {
+        assert!(!message.contains(credential), "{message}");
+      }
       assert!(update_plugins(dir.path(), None).is_ok());
     }
   }
