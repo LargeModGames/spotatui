@@ -240,6 +240,24 @@ mod tests {
   }
 
   #[test]
+  fn a_collaborator_credit_can_match_a_plain_youtube_title() {
+    let upload = track("studio", "Creep", "Radiohead - Topic", Some(238_000));
+    for (title, expected) in [
+      ("Creep (with Live)", Some(0)),
+      ("Creep (feat. Acoustic Guitar)", Some(0)),
+      ("Creep (2024 Live Version)", None),
+      ("Creep (Acoustic)", None),
+    ] {
+      let master = track("master", title, "Radiohead", Some(238_000));
+      assert_eq!(
+        pick_youtube(&master, std::slice::from_ref(&upload)),
+        expected,
+        "{title}"
+      );
+    }
+  }
+
+  #[test]
   fn a_topic_channel_wins_over_an_earlier_upload() {
     let target = track("m1", "Creep", "Radiohead", Some(238_000));
     let candidates = vec![
