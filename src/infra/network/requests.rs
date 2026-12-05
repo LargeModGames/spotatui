@@ -254,7 +254,7 @@ pub struct SpotifyApiError {
 /// Several call sites classify a failure by matching substrings of this
 /// output — `is_rate_limited_error`/`is_transient_network_error` here,
 /// `is_no_active_device_error`/`is_restriction_violated_error` and the
-/// playback poll's inline `contains("404")`/`contains("401")` checks in
+/// playback poll's inline `contains("401")` check in
 /// `playback.rs`. Their own tests hand-build the string, so a change here
 /// breaks them *silently*. The endpoint is therefore appended at the end,
 /// behind `detail`, leaving every existing substring in place; and the two
