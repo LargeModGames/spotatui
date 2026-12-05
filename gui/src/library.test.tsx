@@ -327,7 +327,7 @@ describe("TrackTable", () => {
   it("links the artist and the album only when it can open them", () => {
     const linked = table({ open: () => {} });
     expect(linked).toContain('class="link" tabindex="-1">Adele<');
-    expect(linked).toContain('class="link" tabindex="-1">21<');
+    expect(linked).toContain('class="link" tabindex="-1" title="21">21<');
     expect(table({})).not.toContain('class="link"');
   });
 

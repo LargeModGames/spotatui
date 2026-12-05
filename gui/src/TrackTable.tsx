@@ -147,7 +147,9 @@ export const TrackTable = memo(function TrackTable({
               <span className="title-cell">
                 {showCover && <Cover src={track.image_url} size={40} />}
                 <span className="title-text">
-                  <span className="title">{track.name}</span>
+                  <span className="title" title={track.name}>
+                    {track.name}
+                  </span>
                   <span className="artists">
                     {source && source !== "Spotify" && (
                       <SourceBadge s={s} source={source} />
@@ -163,11 +165,12 @@ export const TrackTable = memo(function TrackTable({
                 </span>
               </span>
               {showAlbum && (
-                <span className="album">
+                <span className="album" title={track.album}>
                   {open &&
                   sourceOf(track.uri) === "Spotify" &&
                   track.album_id ? (
                     <LinkButton
+                      title={track.album}
                       onClick={() =>
                         open({ page: "album", id: track.album_id ?? "" })
                       }
@@ -262,9 +265,11 @@ function Artists({ track, open }: { track: TrackInfo; open?: OpenView }) {
 function LinkButton({
   onClick,
   children,
+  title,
 }: {
   onClick: () => void;
   children: string;
+  title?: string;
 }) {
   return (
     <button
@@ -273,6 +278,7 @@ function LinkButton({
       tabIndex={-1}
       onClick={inRow(onClick)}
       onDoubleClick={stop}
+      title={title}
     >
       {children}
     </button>
