@@ -455,7 +455,7 @@ async fn answer(
   body: Option<&Value>,
 ) -> anyhow::Result<Value> {
   #[cfg(test)]
-  if let Some(result) = fake::scripted_answer(method, path) {
+  if let Some(result) = fake::scripted_answer(method, path, query, body) {
     return result;
   }
   #[cfg(test)]
@@ -483,13 +483,12 @@ pub(crate) mod fake {
   use std::collections::VecDeque;
 
   type Reply = (&'static str, Option<&'static str>, Value);
-
-  type ScriptedAnswer = Box<dyn Fn(&Method, &str) -> anyhow::Result<Value>>;
-
+  type Answer =
+    dyn FnMut(&Method, &str, &[(&str, String)], Option<&Value>) -> anyhow::Result<Value>;
   thread_local! {
     static BASE_URL: RefCell<Option<String>> = const { RefCell::new(None) };
-    static SCRIPT: RefCell<Option<ScriptedAnswer>> = const { RefCell::new(None) };
     static IN_MEMORY_REPLIES: RefCell<Option<VecDeque<Reply>>> = const { RefCell::new(None) };
+    static ANSWER: RefCell<Option<Box<Answer>>> = const { RefCell::new(None) };
   }
 
   /// Script GET responses by path and offset on a single test thread.
@@ -530,22 +529,33 @@ pub(crate) mod fake {
     Some(value)
   }
 
+  /// Answer requests made by this test thread in memory.
+  pub(crate) fn use_scripted_spotify(
+    answer: impl FnMut(&Method, &str, &[(&str, String)], Option<&Value>) -> anyhow::Result<Value>
+      + 'static,
+  ) -> FakeSpotify {
+    ANSWER.with(|slot| slot.replace(Some(Box::new(answer))));
+    FakeSpotify
+  }
+
+  pub(super) fn scripted_answer(
+    method: &Method,
+    path: &str,
+    query: &[(&str, String)],
+    body: Option<&Value>,
+  ) -> Option<anyhow::Result<Value>> {
+    ANSWER.with(|slot| {
+      slot
+        .borrow_mut()
+        .as_mut()
+        .map(|answer| answer(method, path, query, body))
+    })
+  }
+
   /// Sends this thread's Spotify calls to `base_url` until the guard drops.
   pub(crate) fn use_fake_spotify(base_url: impl Into<String>) -> FakeSpotify {
     BASE_URL.with(|url| *url.borrow_mut() = Some(base_url.into()));
     FakeSpotify
-  }
-
-  /// Answer requests on this test thread without opening a socket.
-  pub(crate) fn use_scripted_spotify(
-    answer: impl Fn(&Method, &str) -> anyhow::Result<Value> + 'static,
-  ) -> FakeSpotify {
-    SCRIPT.with(|script| *script.borrow_mut() = Some(Box::new(answer)));
-    FakeSpotify
-  }
-
-  pub(super) fn scripted_answer(method: &Method, path: &str) -> Option<anyhow::Result<Value>> {
-    SCRIPT.with(|script| script.borrow().as_ref().map(|answer| answer(method, path)))
   }
 
   pub(crate) struct FakeSpotify;
@@ -553,7 +563,7 @@ pub(crate) mod fake {
   impl Drop for FakeSpotify {
     fn drop(&mut self) {
       BASE_URL.with(|url| *url.borrow_mut() = None);
-      SCRIPT.with(|script| *script.borrow_mut() = None);
+      ANSWER.with(|slot| *slot.borrow_mut() = None);
     }
   }
 

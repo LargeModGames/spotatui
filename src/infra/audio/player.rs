@@ -161,7 +161,7 @@ struct Output {
   /// spotted (see module docs). `None` when the key could not be read, which
   /// only disables the comparison — never fakes a change.
   device_name: Option<String>,
-  #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+  #[cfg(all(test, feature = "local-files"))]
   seek_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
@@ -216,7 +216,7 @@ impl PreparedStream {
 }
 
 impl LocalPlayer {
-  #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+  #[cfg(all(test, feature = "local-files"))]
   pub(crate) fn playing_for_test() -> (Arc<Self>, rodio::mixer::MixerSource) {
     let channels = std::num::NonZeroU16::new(1).unwrap();
     let rate = std::num::NonZeroU32::new(44_100).unwrap();
@@ -243,7 +243,7 @@ impl LocalPlayer {
     self.stop_calls.load(Ordering::Relaxed)
   }
 
-  #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+  #[cfg(all(test, feature = "local-files"))]
   pub(crate) fn probe_seek_for_test(&self, probe: impl FnOnce() + Send + 'static) {
     *self.sink.lock().unwrap().output.seek_probe.lock().unwrap() = Some(Box::new(probe));
   }
@@ -731,7 +731,7 @@ impl LocalPlayer {
     allow(dead_code)
   )]
   pub fn seek(&self, pos: Duration) -> Result<()> {
-    #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+    #[cfg(all(test, feature = "local-files"))]
     {
       let probe = self
         .sink
@@ -835,7 +835,7 @@ fn open_sink() -> Result<Sink> {
     _keepalive: keepalive_tx,
     lost,
     device_name: device_key,
-    #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+    #[cfg(all(test, feature = "local-files"))]
     seek_probe: Mutex::new(None),
   })))
 }

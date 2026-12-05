@@ -1,5 +1,6 @@
 //! The handle the App holds for the running Soloist child.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -143,13 +144,46 @@ impl VolumeGate {
 
 pub(crate) struct QueuedCommand {
   pub(crate) command: Command,
-  pub(super) activity_generation: Option<u64>,
+  pub(super) target: CommandTarget,
 }
+
+pub(super) enum CommandTarget {
+  Any,
+  ActiveGeneration(u64),
+  Item {
+    uri: String,
+    generation: ItemGeneration,
+  },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ItemGeneration {
+  track: u64,
+  activity: u64,
+}
+
+// A replacement link must never reuse the old link's track generation.
+static NEXT_TRACK_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 struct LinkState {
   snapshot: Snapshot,
   activity_generation: u64,
+  track_generation: u64,
+}
+
+impl LinkState {
+  fn active_item_generation(&self) -> Option<ItemGeneration> {
+    (self.snapshot.is_active && self.snapshot.item_uri.is_some()).then_some(ItemGeneration {
+      track: self.track_generation,
+      activity: self.activity_generation,
+    })
+  }
+
+  fn is_current_item(&self, uri: &str, generation: ItemGeneration) -> bool {
+    self.snapshot.item_uri.as_deref() == Some(uri)
+      && self.active_item_generation() == Some(generation)
+  }
 }
 
 pub struct SoloistLink {
@@ -176,7 +210,7 @@ impl SoloistLink {
   }
 
   pub fn send(&self, command: Command) {
-    let activity_generation = match command {
+    let target = match command {
       Command::Pause | Command::Deactivate => {
         let Ok(state) = self.state.lock() else {
           return;
@@ -186,27 +220,54 @@ impl SoloistLink {
         {
           return;
         }
-        Some(state.activity_generation)
+        CommandTarget::ActiveGeneration(state.activity_generation)
       }
-      _ => None,
+      _ => CommandTarget::Any,
     };
-    let _ = self.commands.send(QueuedCommand {
-      command,
-      activity_generation,
-    });
+    let _ = self.commands.send(QueuedCommand { command, target });
   }
 
-  /// Submit a queued pause or deactivation under the same lock as activity updates.
+  pub(crate) fn active_item_generation(&self) -> Option<ItemGeneration> {
+    self.state.lock().ok()?.active_item_generation()
+  }
+
+  /// Queue a seek or skip only while the same occurrence is active.
+  pub(crate) fn send_for_item(
+    &self,
+    command: Command,
+    uri: String,
+    generation: ItemGeneration,
+  ) -> bool {
+    let Ok(state) = self.state.lock() else {
+      return false;
+    };
+    state.is_current_item(&uri, generation)
+      && self
+        .commands
+        .send(QueuedCommand {
+          command,
+          target: CommandTarget::Item { uri, generation },
+        })
+        .is_ok()
+  }
+
+  /// Submit a transport under the same lock as the events that can invalidate it.
   pub(super) fn submit_if_current<T>(
     &self,
     queued: QueuedCommand,
     submit: impl FnOnce(Command) -> T,
   ) -> Option<T> {
-    match queued.activity_generation {
-      None => Some(submit(queued.command)),
-      Some(generation) => {
+    match queued.target {
+      CommandTarget::Any => Some(submit(queued.command)),
+      CommandTarget::ActiveGeneration(generation) => {
         let state = self.state.lock().ok()?;
         (state.snapshot.is_active && state.activity_generation == generation)
+          .then(|| submit(queued.command))
+      }
+      CommandTarget::Item { uri, generation } => {
+        let state = self.state.lock().ok()?;
+        state
+          .is_current_item(&uri, generation)
           .then(|| submit(queued.command))
       }
     }
@@ -244,8 +305,17 @@ impl SoloistLink {
       }
     }
     if let Ok(mut state) = self.state.lock() {
+      // An explicit track-change event can announce another play of the same URI.
+      let track_changed = match event {
+        Event::Track { .. } => true,
+        Event::State(next) => next.item_uri != state.snapshot.item_uri,
+        _ => false,
+      };
       let was_active = state.snapshot.is_active;
       state.snapshot.apply(event);
+      if track_changed {
+        state.track_generation = NEXT_TRACK_GENERATION.fetch_add(1, Ordering::Relaxed);
+      }
       if state.snapshot.is_active != was_active {
         state.activity_generation = state.activity_generation.wrapping_add(1);
       }
@@ -322,6 +392,88 @@ mod tests {
         let expected = (is_active && status.is_playing()).then_some(Command::Pause);
         assert_eq!(rx.try_recv().ok().map(|queued| queued.command), expected);
       }
+    }
+  }
+
+  fn queue_for_active_item(link: &SoloistLink, command: Command, uri: &str) {
+    let generation = link.active_item_generation().expect("an active item");
+    assert!(link.send_for_item(command, uri.into(), generation));
+  }
+
+  #[test]
+  fn a_queued_seek_is_rechecked_when_the_soloist_socket_is_ready() {
+    let (link, mut rx) = SoloistLink::test_pair("dev");
+    link.apply(&Event::Device { is_active: true });
+    let track = |uri: &str| Event::Track {
+      uri: Some(uri.into()),
+      is_episode: false,
+    };
+    let old_uri = "spotify:track:old";
+    let new_uri = "spotify:track:new";
+    link.apply(&track(old_uri));
+    queue_for_active_item(&link, Command::SkipNext, old_uri);
+    let stale = rx.try_recv().unwrap();
+    link.apply(&track(new_uri));
+    assert_eq!(link.submit_if_current(stale, |cmd| cmd), None);
+
+    queue_for_active_item(&link, Command::Seek(450), new_uri);
+    let current = rx.try_recv().unwrap();
+    assert_eq!(
+      link.submit_if_current(current, |cmd| cmd),
+      Some(Command::Seek(450))
+    );
+  }
+
+  #[test]
+  fn a_queued_soloist_seek_or_skip_does_not_follow_a_repeated_track() {
+    let (link, mut rx) = SoloistLink::test_pair("dev");
+    let track = |uri: &str| Event::Track {
+      uri: Some(uri.into()),
+      is_episode: false,
+    };
+    let uri = "spotify:track:a";
+    link.apply(&Event::Device { is_active: true });
+    link.apply(&track(uri));
+    queue_for_active_item(&link, Command::Seek(450), uri);
+    queue_for_active_item(&link, Command::SkipNext, uri);
+    link.apply(&track("spotify:track:b"));
+    link.apply(&track(uri));
+
+    for _ in 0..2 {
+      assert_eq!(
+        link.submit_if_current(rx.try_recv().unwrap(), |cmd| cmd),
+        None
+      );
+    }
+    queue_for_active_item(&link, Command::Seek(450), uri);
+    link.apply(&Event::Device { is_active: true });
+    assert_eq!(
+      link.submit_if_current(rx.try_recv().unwrap(), |cmd| cmd),
+      Some(Command::Seek(450))
+    );
+  }
+
+  #[test]
+  fn losing_soloist_playback_invalidates_queued_seeks_even_after_reactivation() {
+    for reactivates in [false, true] {
+      let (link, mut rx) = SoloistLink::test_pair("dev");
+      let uri = "spotify:track:a";
+      link.apply(&Event::Device { is_active: true });
+      link.apply(&Event::Track {
+        uri: Some(uri.into()),
+        is_episode: false,
+      });
+      queue_for_active_item(&link, Command::Seek(450), uri);
+      link.apply(&Event::Device { is_active: false });
+      if reactivates {
+        link.apply(&Event::Device { is_active: true });
+      }
+
+      assert_eq!(
+        link.submit_if_current(rx.try_recv().unwrap(), |cmd| cmd),
+        None
+      );
+      assert_eq!(link.snapshot().item_uri.as_deref(), Some(uri));
     }
   }
 

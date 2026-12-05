@@ -447,7 +447,7 @@ mod tests {
 
   #[tokio::test]
   async fn toggle_stops_before_changing_playback_when_the_state_request_fails() {
-    let _fake = use_scripted_spotify(|method, path| match (method, path) {
+    let _fake = use_scripted_spotify(|method, path, _, _| match (method, path) {
       (&Method::GET, "me/player/devices") => Ok(json!({ "devices": [] })),
       (&Method::GET, "me/player") => Err(
         SpotifyApiError {
@@ -475,7 +475,7 @@ mod tests {
   async fn toggle_resumes_when_spotify_reports_no_current_playback() {
     for no_device in [false, true] {
       let resumed = Cell::new(false);
-      let _fake = use_scripted_spotify(move |method, path| match (method, path) {
+      let _fake = use_scripted_spotify(move |method, path, _, _| match (method, path) {
         (&Method::GET, "me/player/devices") => Ok(json!({ "devices": [] })),
         (&Method::GET, "me/player") if resumed.get() => Ok(episode_playback_json(
           "3xF7iuH18aPVs4HcrSzWLr",
@@ -510,7 +510,7 @@ mod tests {
 
   #[tokio::test]
   async fn toggle_preserves_an_unrelated_playback_404_without_resuming() {
-    let _fake = use_scripted_spotify(|method, path| match (method, path) {
+    let _fake = use_scripted_spotify(|method, path, _, _| match (method, path) {
       (&Method::GET, "me/player/devices") => Ok(json!({ "devices": [] })),
       (&Method::GET, "me/player") => Err(
         SpotifyApiError {
@@ -539,7 +539,7 @@ mod tests {
   async fn list_playlists_honors_the_requested_limit() {
     use crate::core::test_helpers::simplified_playlist;
 
-    let _fake = use_scripted_spotify(|method, path| {
+    let _fake = use_scripted_spotify(|method, path, _, _| {
       assert_eq!((method, path), (&Method::GET, "me/playlists"));
       Ok(json!({
         "href": "", "limit": 50, "next": null, "offset": 0, "previous": null, "total": 2,
@@ -561,7 +561,7 @@ mod tests {
 
   #[tokio::test]
   async fn list_devices_honors_the_requested_limit() {
-    let _fake = use_scripted_spotify(|method, path| {
+    let _fake = use_scripted_spotify(|method, path, _, _| {
       assert_eq!((method, path), (&Method::GET, "me/player/devices"));
       let devices: Vec<_> = ["One", "Two"]
         .into_iter()
@@ -588,7 +588,7 @@ mod tests {
   async fn playback_status_only_checks_likes_when_flags_are_requested() {
     let lookups = Rc::new(Cell::new(0));
     let requests = Rc::clone(&lookups);
-    let _fake = use_scripted_spotify(move |method, path| match (method, path) {
+    let _fake = use_scripted_spotify(move |method, path, _, _| match (method, path) {
       (&Method::GET, "me/player/devices") => Ok(json!({ "devices": [] })),
       (&Method::GET, "me/player") => Ok(playback_json("3xF7iuH18aPVs4HcrSzWLr", "Playing track")),
       (&Method::GET, "me/library/contains") => {
