@@ -2,10 +2,6 @@
 
 ## [Unreleased]
 
-### Added
-
-- **Arrow keys and one Tab stop on the Stats period tabs**: the period tabs on the GUI's Stats page now follow the WAI-ARIA tabs pattern. Left and Right arrows on a focused tab step through the periods, wrapping at both ends like `[` and `]`, and focus follows the selection. Only the selected tab is a Tab stop, so the tab list takes one Tab instead of five; `[`, `]`, row navigation and clicks are unchanged ([#1030](https://github.com/LargeModGames/spotatui/issues/1030)).
-
 ### Changed
 
 - **Unused GUI strings removed**: removed 11 unused GUI strings left from the old Discover range picker ([#1051](https://github.com/LargeModGames/spotatui/issues/1051)).
