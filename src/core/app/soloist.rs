@@ -104,7 +104,7 @@ impl App {
     ) {
       link.pause();
     }
-    self.overlay_soloist_snapshot(false);
+    self.overlay_soloist_snapshot(SoloistSnapshotSource::Live);
   }
 
   /// Report the stream Soloist plays: once per engine start, and again on a drop from lossless.

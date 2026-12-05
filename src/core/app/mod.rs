@@ -362,8 +362,8 @@ pub struct App {
   api_seek: Option<seek::ApiSeek>,
   /// Last time a decoded-source seek was dispatched (for throttling drags)
   last_source_seek: Option<Instant>,
-  /// Pending decoded-source seek position (throttled; drags coalesce to the last target)
-  pending_source_seek: Option<u32>,
+  /// Pending source seek (throttled; drags coalesce to the last target)
+  pending_source_seek: Option<seek::SourceSeek>,
   pub track_table: TrackTable,
   pub episode_table_context: EpisodeTableContext,
   pub selected_show_simplified: Option<SelectedShow>,

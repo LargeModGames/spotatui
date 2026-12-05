@@ -411,6 +411,40 @@ mod tests {
   }
 
   #[test]
+  fn a_bound_play_resumes_from_the_paused_position_sample() {
+    let (mut app, rx) = app_playing_elsewhere(10_000, Duration::ZERO);
+    app.user_config.behavior.keepawake_enabled = false;
+    let mut paused = elsewhere_context(10_000);
+    paused.is_playing = false;
+    let before_play = Instant::now() - Duration::from_millis(800);
+    app.set_polled_playback(paused.clone(), before_play);
+    app.update_on_tick(Duration::from_millis(800));
+    assert_eq!(app.song_progress_ms, 10_000);
+
+    app.song_progress_ms = 9_000;
+    app.last_tick_at = before_play;
+    app.set_polled_playback(paused, before_play);
+    app.toggle_playback();
+    let Ok(IoEvent::SpotifyControl(play)) = rx.try_recv() else {
+      panic!("expected the bound Play");
+    };
+    assert!(play.enabled && app.spotify_control_is_current(&play));
+    let resume_started = Instant::now();
+    app.apply_spotify_control_result(&play);
+    assert_eq!(app.song_progress_ms, 10_000);
+    app.update_on_tick(Duration::from_millis(800));
+
+    let after_play = app.song_progress_ms;
+    let max_position = 10_000 + resume_started.elapsed().as_millis();
+    assert!(
+      (10_000..=max_position).contains(&after_play),
+      "{after_play} ms"
+    );
+    app.update_on_tick(Duration::from_millis(50));
+    assert_eq!(app.song_progress_ms, after_play + 50);
+  }
+
+  #[test]
   fn native_streaming_gets_no_track_end_poll() {
     let (mut app, rx) = app_playing_elsewhere(179_000, Duration::from_millis(2_100));
     app.is_streaming_active = true;

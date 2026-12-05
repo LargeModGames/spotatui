@@ -143,7 +143,13 @@ impl VolumeGate {
 
 pub(crate) struct QueuedCommand {
   pub(crate) command: Command,
-  pub(super) activity_generation: Option<u64>,
+  pub(super) target: CommandTarget,
+}
+
+pub(super) enum CommandTarget {
+  Any,
+  ActiveGeneration(u64),
+  ItemUri(String),
 }
 
 #[derive(Default)]
@@ -176,7 +182,7 @@ impl SoloistLink {
   }
 
   pub fn send(&self, command: Command) {
-    let activity_generation = match command {
+    let target = match command {
       Command::Pause | Command::Deactivate => {
         let Ok(state) = self.state.lock() else {
           return;
@@ -186,27 +192,44 @@ impl SoloistLink {
         {
           return;
         }
-        Some(state.activity_generation)
+        CommandTarget::ActiveGeneration(state.activity_generation)
       }
-      _ => None,
+      _ => CommandTarget::Any,
     };
-    let _ = self.commands.send(QueuedCommand {
-      command,
-      activity_generation,
-    });
+    let _ = self.commands.send(QueuedCommand { command, target });
   }
 
-  /// Submit a queued pause or deactivation under the same lock as activity updates.
+  /// Queue a seek or skip only while Soloist still reports the original item.
+  pub(crate) fn send_for_item(&self, command: Command, expected_uri: String) -> bool {
+    let Ok(state) = self.state.lock() else {
+      return false;
+    };
+    state.snapshot.item_uri.as_deref() == Some(expected_uri.as_str())
+      && self
+        .commands
+        .send(QueuedCommand {
+          command,
+          target: CommandTarget::ItemUri(expected_uri),
+        })
+        .is_ok()
+  }
+
+  /// Submit a transport under the same lock as the events that can invalidate it.
   pub(super) fn submit_if_current<T>(
     &self,
     queued: QueuedCommand,
     submit: impl FnOnce(Command) -> T,
   ) -> Option<T> {
-    match queued.activity_generation {
-      None => Some(submit(queued.command)),
-      Some(generation) => {
+    match queued.target {
+      CommandTarget::Any => Some(submit(queued.command)),
+      CommandTarget::ActiveGeneration(generation) => {
         let state = self.state.lock().ok()?;
         (state.snapshot.is_active && state.activity_generation == generation)
+          .then(|| submit(queued.command))
+      }
+      CommandTarget::ItemUri(expected_uri) => {
+        let state = self.state.lock().ok()?;
+        (state.snapshot.item_uri.as_deref() == Some(expected_uri.as_str()))
           .then(|| submit(queued.command))
       }
     }
@@ -323,6 +346,29 @@ mod tests {
         assert_eq!(rx.try_recv().ok().map(|queued| queued.command), expected);
       }
     }
+  }
+
+  #[test]
+  fn a_queued_seek_is_rechecked_when_the_soloist_socket_is_ready() {
+    let (link, mut rx) = SoloistLink::test_pair("dev");
+    let track = |uri: &str| Event::Track {
+      uri: Some(uri.into()),
+      is_episode: false,
+    };
+    let old_uri = "spotify:track:old";
+    let new_uri = "spotify:track:new";
+    link.apply(&track(old_uri));
+    assert!(link.send_for_item(Command::SkipNext, old_uri.into()));
+    let stale = rx.try_recv().unwrap();
+    link.apply(&track(new_uri));
+    assert_eq!(link.submit_if_current(stale, |cmd| cmd), None);
+
+    assert!(link.send_for_item(Command::Seek(450), new_uri.into()));
+    let current = rx.try_recv().unwrap();
+    assert_eq!(
+      link.submit_if_current(current, |cmd| cmd),
+      Some(Command::Seek(450))
+    );
   }
 
   #[test]

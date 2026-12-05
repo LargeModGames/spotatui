@@ -17,6 +17,32 @@ pub(super) enum PendingNativeSeek {
   DispatchedToQueue(u32),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SourceSeek {
+  Position(u32),
+  #[cfg(feature = "audio-decode-queue")]
+  DecodedQueue {
+    fetch_id: u64,
+    position_ms: u32,
+  },
+}
+
+impl SourceSeek {
+  fn into_event(self) -> IoEvent {
+    match self {
+      Self::Position(position_ms) => IoEvent::Seek(position_ms),
+      #[cfg(feature = "audio-decode-queue")]
+      Self::DecodedQueue {
+        fetch_id,
+        position_ms,
+      } => IoEvent::DecodedQueueSeek {
+        fetch_id,
+        position_ms,
+      },
+    }
+  }
+}
+
 pub(super) struct ApiSeek {
   request: Arc<SpotifySeekRequest>,
   at: Instant,
@@ -103,7 +129,7 @@ impl App {
         let new_progress = (pos as u32).saturating_add(self.user_config.behavior.seek_milliseconds);
         self.song_progress_ms = new_progress as u128;
         self.seek_ms = None;
-        self.dispatch(IoEvent::Seek(new_progress));
+        self.dispatch_decoded_seek(new_progress);
       }
       return;
     }
@@ -138,7 +164,7 @@ impl App {
         let new_progress = (pos as u32).saturating_sub(self.user_config.behavior.seek_milliseconds);
         self.song_progress_ms = new_progress as u128;
         self.seek_ms = None;
-        self.dispatch(IoEvent::Seek(new_progress));
+        self.dispatch_decoded_seek(new_progress);
       }
       return;
     }
@@ -218,6 +244,21 @@ impl App {
     self.apply_seek(position_ms);
   }
 
+  fn decoded_source_seek(&self, position_ms: u32) -> SourceSeek {
+    #[cfg(feature = "audio-decode-queue")]
+    if let Some(QueueNowPlaying::Decoded(slot)) = self.queue_now.as_ref() {
+      return SourceSeek::DecodedQueue {
+        fetch_id: slot.fetch_id,
+        position_ms,
+      };
+    }
+    SourceSeek::Position(position_ms)
+  }
+
+  pub(crate) fn dispatch_decoded_seek(&mut self, position_ms: u32) {
+    self.dispatch(self.decoded_source_seek(position_ms).into_event());
+  }
+
   /// Queue a decoded-source (local/Subsonic/YouTube) seek with throttling
   fn queue_source_seek(&mut self, position_ms: u32) {
     // Always update UI immediately
@@ -229,19 +270,20 @@ impl App {
       .last_source_seek
       .is_none_or(|t| t.elapsed().as_millis() >= SOURCE_SEEK_THROTTLE_MS);
 
+    let seek = self.decoded_source_seek(position_ms);
     if should_seek_now {
-      self.execute_source_seek(position_ms);
+      self.execute_source_seek(seek);
     } else {
       // Queue the seek - will be flushed by tick loop or next seek
-      self.pending_source_seek = Some(position_ms);
+      self.pending_source_seek = Some(seek);
     }
   }
 
-  /// Execute a decoded-source seek and update tracking state
-  fn execute_source_seek(&mut self, position_ms: u32) {
+  /// Dispatch the source seek and reset its throttle.
+  pub(super) fn execute_source_seek(&mut self, seek: SourceSeek) {
     self.pending_source_seek = None;
     self.last_source_seek = Some(Instant::now());
-    self.dispatch(IoEvent::Seek(position_ms));
+    self.dispatch(seek.into_event());
   }
 
   /// Flush any pending decoded-source seek (called from tick loop)
@@ -256,14 +298,14 @@ impl App {
       self.pending_source_seek = None;
       return;
     }
-    if let Some(position) = self.pending_source_seek {
+    if let Some(seek) = self.pending_source_seek {
       const SOURCE_SEEK_THROTTLE_MS: u128 = 50;
       let should_flush = self
         .last_source_seek
         .is_none_or(|t| t.elapsed().as_millis() >= SOURCE_SEEK_THROTTLE_MS);
 
       if should_flush {
-        self.execute_source_seek(position);
+        self.execute_source_seek(seek);
       }
     }
   }
@@ -369,10 +411,7 @@ impl App {
       self.polled_progress_at = None;
     }
     #[cfg(feature = "soloist")]
-    if !suppress_progress {
-      // Soloist's WebSocket can be newer than the cluster the poll read.
-      self.overlay_soloist_snapshot(true);
-    }
+    self.overlay_soloist_snapshot(SoloistSnapshotSource::Poll { suppress_progress });
   }
 
   pub(super) fn api_seek_settles_at(&self) -> Option<Instant> {
@@ -383,12 +422,11 @@ impl App {
   }
 
   #[cfg(feature = "soloist")]
-  pub(super) fn settling_api_seek_at(&self) -> Option<Instant> {
-    let seek = self.api_seek.as_ref()?;
-    match seek.state {
-      ApiSeekState::Debouncing | ApiSeekState::InFlight => Some(seek.at),
-      ApiSeekState::Settling(at) => (at.elapsed() < API_SEEK_SETTLE).then_some(at),
-    }
+  pub(super) fn api_seek_holds_soloist_progress(&self) -> bool {
+    self.api_seek.is_some()
+      && self
+        .api_seek_settles_at()
+        .is_none_or(|until| Instant::now() < until)
   }
 
   /// Flush a debounced seek only while its original item and device are current.
@@ -424,10 +462,10 @@ impl App {
   }
 
   #[cfg(feature = "streaming")]
-  pub(crate) fn apply_spotify_queue_seek(&mut self, position_ms: u32, generation: Option<u64>) {
+  pub(crate) fn apply_spotify_queue_seek(&mut self, position_ms: u32, generation: u64) {
     if self.playback_owner() != PlaybackOwner::Queue
       || !self.queue_now_is_spotify()
-      || generation.is_some_and(|generation| generation != self.spotify_queue_slot_generation)
+      || generation != self.spotify_queue_slot_generation
     {
       return;
     }
@@ -746,7 +784,7 @@ mod tests {
   #[test]
   fn a_source_seek_is_dropped_without_a_decoded_owner() {
     let (mut app, rx) = app_with_spotify_queue_slot();
-    app.pending_source_seek = Some(5_000);
+    app.pending_source_seek = Some(SourceSeek::Position(5_000));
 
     app.flush_pending_source_seek();
 
@@ -785,7 +823,7 @@ mod tests {
     assert_eq!(app.spotify_seek_position_ms(), 500);
     assert_eq!(app.native_position_ms(Instant::now()), Some(100));
 
-    app.apply_spotify_queue_seek(500, Some(app.spotify_queue_slot_generation));
+    app.apply_spotify_queue_seek(500, app.spotify_queue_slot_generation);
 
     assert_eq!(app.spotify_seek_position_ms(), 100);
     assert_eq!(app.song_progress_ms, 100);

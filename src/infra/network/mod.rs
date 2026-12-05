@@ -79,6 +79,12 @@ pub enum IoEvent {
     generation: u64,
     position_ms: u32,
   },
+  /// A seek that belongs to one occurrence of a decoded queue slot.
+  #[cfg(feature = "audio-decode-queue")]
+  DecodedQueueSeek {
+    fetch_id: u64,
+    position_ms: u32,
+  },
   /// A seek or end-of-track skip for the device and item the user saw.
   SpotifySeek(Arc<SpotifySeekRequest>),
   NextTrack,
@@ -570,7 +576,10 @@ impl Network {
       return true;
     }
     #[cfg(feature = "audio-decode-queue")]
-    if matches!(io_event, IoEvent::DecodedFollowup(..)) {
+    if matches!(
+      io_event,
+      IoEvent::DecodedFollowup(..) | IoEvent::DecodedQueueSeek { .. }
+    ) {
       return true;
     }
     #[cfg(feature = "art-decode")]
@@ -728,7 +737,10 @@ impl Network {
       return true;
     }
     #[cfg(feature = "audio-decode-queue")]
-    if matches!(io_event, IoEvent::DecodedFollowup(..)) {
+    if matches!(
+      io_event,
+      IoEvent::DecodedFollowup(..) | IoEvent::DecodedQueueSeek { .. }
+    ) {
       return true;
     }
     matches!(
@@ -1090,6 +1102,8 @@ impl Network {
       IoEvent::CommitDecodedRestore(_) => {}
       #[cfg(feature = "streaming")]
       IoEvent::ReplayPublishedSpotifyQueueSlot | IoEvent::SpotifyQueueSeek { .. } => {}
+      #[cfg(feature = "audio-decode-queue")]
+      IoEvent::DecodedQueueSeek { .. } => {}
       // Consumed by a per-source router when a decoded source owns playback; only
       // lands here otherwise (e.g. Spotify is playing). No Spotify work to do.
       IoEvent::ReplayCurrentTrack => {}

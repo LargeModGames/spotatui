@@ -142,6 +142,12 @@ pub(crate) enum SpotifySeekItem {
   Unidentified(chrono::DateTime<chrono::Utc>),
 }
 
+#[cfg(feature = "soloist")]
+pub(super) enum SoloistSnapshotSource {
+  Live,
+  Poll { suppress_progress: bool },
+}
+
 /// The item a track-level action on "what is playing now" can act on.
 pub(super) enum PlayingItem<'a> {
   /// Spotify owns playback and the cached context names the item. Under
@@ -556,11 +562,35 @@ impl App {
 
   /// Commit a remote command's result while its request is still current.
   pub(crate) fn apply_spotify_control_result(&mut self, request: &SpotifyControlRequest) {
+    let duration_ms = self.playing_duration_ms();
     let Some(context) = self.current_playback_context.as_mut() else {
       return;
     };
     match request.control {
       SpotifyControl::Playing => {
+        if let Some(duration_ms) = duration_ms.filter(|_| context.is_playing != request.enabled) {
+          // Project the position using the old play state, then sample it
+          // again at the transition so the next tick only counts the new state.
+          let now = Instant::now();
+          let (position_ms, sampled_at) = match self.polled_progress_at {
+            Some(at) => (
+              context
+                .progress
+                .map_or(0, |p| p.num_milliseconds().max(0) as u128),
+              at,
+            ),
+            None => (self.song_progress_ms, self.last_tick_at),
+          };
+          let elapsed_ms = if context.is_playing {
+            now.saturating_duration_since(sampled_at).as_millis()
+          } else {
+            0
+          };
+          let position_ms = (position_ms + elapsed_ms).min(u128::from(duration_ms));
+          self.song_progress_ms = position_ms;
+          context.progress = Some(chrono::TimeDelta::milliseconds(position_ms as i64));
+          self.polled_progress_at = Some(now);
+        }
         context.is_playing = request.enabled;
         #[cfg(feature = "streaming")]
         if !request.enabled {
@@ -955,12 +985,13 @@ impl App {
   }
 
   /// Write Soloist's live state over the stored context when it is Soloist's,
-  /// and restart the tick's position clock from it. A `polled` context always
-  /// restarts it (its API item and progress come from one response); nothing
-  /// does inside a seek's settle window, where any report can predate the seek.
+  /// keeping the seek's position clock when the reported position is stale.
   #[cfg(feature = "soloist")]
-  pub(crate) fn overlay_soloist_snapshot(&mut self, polled: bool) {
-    let settling_seek = self.settling_api_seek_at();
+  pub(super) fn overlay_soloist_snapshot(&mut self, source: SoloistSnapshotSource) {
+    let (polled, allow_progress) = match source {
+      SoloistSnapshotSource::Live => (false, !self.api_seek_holds_soloist_progress()),
+      SoloistSnapshotSource::Poll { suppress_progress } => (true, !suppress_progress),
+    };
     let Some(link) = self.soloist_link.as_ref() else {
       return;
     };
@@ -974,13 +1005,12 @@ impl App {
       context,
       &link.snapshot(),
       chrono::Utc::now().timestamp_millis(),
+      allow_progress,
     );
-    if let Some(seek_at) = settling_seek {
-      // Keep a suppressed poll stale, so the tick does not resync from it later.
-      if polled {
-        self.instant_since_last_current_playback_poll = seek_at;
-      }
-    } else if let Some(progress) = context.progress.filter(|_| polled || wrote_position) {
+    if let Some(progress) = context
+      .progress
+      .filter(|_| allow_progress && (polled || wrote_position))
+    {
       self.song_progress_ms = progress.num_milliseconds().max(0) as u128;
       let now = Instant::now();
       self.instant_since_last_current_playback_poll = now;
@@ -1441,6 +1471,7 @@ fn overlay_soloist(
   context: &mut rspotify::model::CurrentPlaybackContext,
   snapshot: &crate::infra::soloist::link::Snapshot,
   now_ms: i64,
+  allow_progress: bool,
 ) -> bool {
   use crate::infra::soloist::protocol::Repeat;
   context.is_playing = snapshot.status.is_playing();
@@ -1454,7 +1485,7 @@ fn overlay_soloist(
     (snapshot.item_uri.as_deref(), context_uri.as_deref()),
     (Some(soloist), Some(context)) if soloist != context
   );
-  let anchor = snapshot.position.filter(|_| same_item);
+  let anchor = snapshot.position.filter(|_| allow_progress && same_item);
   if let Some(anchor) = anchor {
     let position = if context.is_playing {
       anchor.at(now_ms)
@@ -2116,10 +2147,48 @@ mod soloist_tests {
     app.apply_soloist_event(&link, &playing_state());
 
     app.current_playback_context = Some(soloist_context());
-    app.overlay_soloist_snapshot(true);
+    app.overlay_soloist_snapshot(SoloistSnapshotSource::Poll {
+      suppress_progress: false,
+    });
     let polled = app.current_playback_context.as_ref().unwrap();
     assert!(polled.is_playing);
     assert_eq!(polled.device.volume_percent, Some(30));
+  }
+
+  #[test]
+  fn a_poll_during_a_soloist_seek_preserves_live_controls_without_resyncing_position() {
+    let (mut app, link) = app_with_soloist();
+    let (tx, rx) = channel();
+    app.io_tx = Some(tx);
+    let mut polled = playing_track_context(full_track("x", "Track"));
+    polled.device.id = Some(SOLOIST_ID.to_string());
+    polled.is_playing = false;
+    polled.progress = Some(chrono::Duration::milliseconds(10_000));
+    app.current_playback_context = Some(polled.clone());
+    app.apply_soloist_event(&link, &playing_state());
+
+    app.seek_to(60_000);
+    let Ok(IoEvent::SpotifySeek(request)) = rx.try_recv() else {
+      panic!("expected a seek on the Soloist track");
+    };
+    let anchor = app.instant_since_last_current_playback_poll;
+    let now = Instant::now();
+    let stale_request_at = now - Duration::from_secs(1);
+    for applied_at in [None, Some(now - Duration::from_millis(600))] {
+      if let Some(applied_at) = applied_at {
+        app.finish_spotify_seek(&request, Some(applied_at));
+      }
+      app.apply_playback_poll(polled.clone(), stale_request_at, now);
+      let context = app.current_playback_context.as_ref().unwrap();
+      assert!(context.is_playing);
+      assert!(context.shuffle_state);
+      assert_eq!(context.repeat_state, rspotify::model::RepeatState::Track);
+      assert_eq!(context.device.volume_percent, Some(30));
+      assert_eq!(context.progress.unwrap().num_milliseconds(), 10_000);
+      assert_eq!(app.song_progress_ms, 60_000);
+      assert_eq!(app.instant_since_last_current_playback_poll, anchor);
+      assert!(app.polled_progress_at.is_none());
+    }
   }
 
   #[test]
@@ -2157,14 +2226,18 @@ mod soloist_tests {
     let mut lagging = soloist_track_context("oldtrack");
     lagging.progress = Some(chrono::Duration::milliseconds(178_000));
     app.current_playback_context = Some(lagging);
-    app.overlay_soloist_snapshot(true);
+    app.overlay_soloist_snapshot(SoloistSnapshotSource::Poll {
+      suppress_progress: false,
+    });
     assert_eq!(
       app.song_progress_ms, 178_000,
       "a lagging poll keeps its own progress"
     );
 
     app.current_playback_context = Some(soloist_track_context("newtrack"));
-    app.overlay_soloist_snapshot(true);
+    app.overlay_soloist_snapshot(SoloistSnapshotSource::Poll {
+      suppress_progress: false,
+    });
     assert!(
       app.song_progress_ms < 5_000,
       "the poll did not resync the clock"
@@ -2190,7 +2263,9 @@ mod soloist_tests {
     polled.device.id = Some(SOLOIST_ID.to_string());
     polled.progress = Some(chrono::Duration::milliseconds(2_000));
     app.current_playback_context = Some(polled);
-    app.overlay_soloist_snapshot(true);
+    app.overlay_soloist_snapshot(SoloistSnapshotSource::Poll {
+      suppress_progress: false,
+    });
     assert_eq!(app.song_progress_ms, 2_000);
 
     app.song_progress_ms = 9_000;
@@ -2199,10 +2274,15 @@ mod soloist_tests {
 
     app.seek_to(60_000);
     assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifySeek(_))));
-    let seek_at = app.settling_api_seek_at().expect("seek in flight");
-    app.overlay_soloist_snapshot(true);
+    let anchor = app.instant_since_last_current_playback_poll;
+    let now = Instant::now();
+    let polled = app
+      .current_playback_context
+      .clone()
+      .expect("Soloist context");
+    app.apply_playback_poll(polled, now, now);
     assert_eq!(app.song_progress_ms, 60_000, "a poll undid the seek");
-    assert_eq!(app.instant_since_last_current_playback_poll, seek_at);
+    assert_eq!(app.instant_since_last_current_playback_poll, anchor);
 
     let Event::State(mut cached) = playing_state() else {
       unreachable!()
@@ -2210,5 +2290,7 @@ mod soloist_tests {
     cached.item_uri = Some("spotify:track:newtrack".to_string());
     app.apply_soloist_event(&link, &Event::State(cached));
     assert_eq!(app.song_progress_ms, 60_000, "an event undid the seek");
+    assert_eq!(app.instant_since_last_current_playback_poll, anchor);
+    assert!(app.polled_progress_at.is_none());
   }
 }

@@ -44,7 +44,32 @@ pub async fn route_queue_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
     position_ms,
   } = event
   {
-    guard.apply_spotify_queue_seek(*position_ms, Some(*generation));
+    guard.apply_spotify_queue_seek(*position_ms, *generation);
+    return true;
+  }
+
+  #[cfg(feature = "audio-decode-queue")]
+  if let IoEvent::DecodedQueueSeek {
+    fetch_id,
+    position_ms,
+  } = event
+  {
+    use crate::infra::queue::QueueNowPlaying;
+    let player = match guard.queue_now.as_ref() {
+      Some(QueueNowPlaying::Decoded(slot))
+        if slot.fetch_id == *fetch_id && !guard.apple_music_owns_playback() =>
+      {
+        Arc::clone(&slot.player)
+      }
+      _ => return true,
+    };
+    drop(guard);
+    let _ = player.seek(Duration::from_millis(u64::from(*position_ms)));
+    return true;
+  }
+
+  // A seek without a queue target may have been sent before the slot took over.
+  if matches!(event, IoEvent::Seek(_)) && guard.queue_owns_playback() {
     return true;
   }
 
@@ -172,10 +197,6 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
       app.lock().await.queue_slot_desired_playing = true;
       Some(true)
     }
-    IoEvent::Seek(position_ms) => {
-      let _ = player.seek(Duration::from_millis(*position_ms as u64));
-      Some(true)
-    }
     IoEvent::ChangeVolume(volume) => {
       player.set_volume(*volume);
       let mut app = app.lock().await;
@@ -242,13 +263,6 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
       let mut guard = app.lock().await;
       guard.queue_slot_desired_playing = true;
       advance_native_queue(app, guard).await;
-      Some(true)
-    }
-    IoEvent::Seek(position_ms) => {
-      app
-        .lock()
-        .await
-        .apply_spotify_queue_seek(*position_ms, None);
       Some(true)
     }
     IoEvent::PreviousTrack | IoEvent::ForcePreviousTrack => {
@@ -1555,6 +1569,64 @@ mod tests {
   }
 
   #[cfg(all(
+    feature = "streaming",
+    feature = "local-files",
+    feature = "internet-radio"
+  ))]
+  #[tokio::test]
+  async fn a_decoded_queue_seek_cannot_reach_its_spotify_replacement() {
+    let (app, rx) = test_app_with_rx();
+    let (player, _silent_output) = LocalPlayer::playing_for_test();
+    publish_pending_decoded(&app, &player, &track("file:/first", "First")).await;
+    {
+      let mut guard = app.lock().await;
+      guard.next_track();
+      guard.seek_forwards();
+    }
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::AdvanceNativeQueue)));
+    let seek = rx.try_recv().expect("seek queued for the decoded item");
+    {
+      let mut guard = app.lock().await;
+      // Publish the result of the advance without opening a Spotify player.
+      guard.publish_spotify_queue_slot(track("spotify:track:next", "Next"));
+      guard.song_progress_ms = 200;
+    }
+    assert!(route_queue_event(&app, &seek).await);
+    let guard = app.lock().await;
+    assert_eq!(guard.song_progress_ms, 200);
+    assert_eq!(guard.status_message(), None, "the seek reached Spotify");
+  }
+
+  #[cfg(all(
+    feature = "streaming",
+    feature = "local-files",
+    feature = "internet-radio"
+  ))]
+  #[tokio::test]
+  async fn a_decoded_seek_targets_the_same_queue_occurrence_even_if_the_player_and_uri_repeat() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (app, rx) = test_app_with_rx();
+    let (player, _silent_output) = LocalPlayer::playing_for_test();
+    let item = track("file:/repeated", "Repeated");
+    publish_pending_decoded(&app, &player, &item).await;
+    app.lock().await.seek_to(700);
+    let stale = rx.try_recv().expect("seek for the first occurrence");
+
+    publish_pending_decoded(&app, &player, &item).await;
+    app.lock().await.seek_backwards();
+    let current = rx.try_recv().expect("seek for the second occurrence");
+    let called = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&called);
+    player.probe_seek_for_test(move || observed.store(true, Ordering::Relaxed));
+
+    assert!(route_queue_event(&app, &stale).await);
+    assert!(!called.load(Ordering::Relaxed));
+    assert!(route_queue_event(&app, &current).await);
+    assert!(called.load(Ordering::Relaxed));
+  }
+
+  #[cfg(all(
     feature = "queue-download",
     feature = "streaming",
     feature = "local-files",
@@ -1711,18 +1783,22 @@ mod tests {
   #[cfg(feature = "streaming")]
   #[tokio::test]
   async fn a_routed_seek_on_a_parked_spotify_queue_slot_reports_the_refusal() {
-    use crate::infra::queue::QueueNowPlaying;
     let app = test_app();
     {
       let mut guard = app.lock().await;
       guard.seed_native_parked();
-      guard.queue_now = Some(QueueNowPlaying::Spotify {
-        track: track("spotify:track:queued", "Queued"),
-      });
+      guard.publish_spotify_queue_slot(track("spotify:track:queued", "Queued"));
       guard.song_progress_ms = 200;
     }
 
     assert!(route_queue_event(&app, &IoEvent::Seek(500)).await);
+    assert_eq!(app.lock().await.status_message(), None);
+
+    let bound_seek = IoEvent::SpotifyQueueSeek {
+      generation: 1,
+      position_ms: 500,
+    };
+    assert!(route_queue_event(&app, &bound_seek).await);
 
     let guard = app.lock().await;
     assert_eq!(guard.song_progress_ms, 200);
