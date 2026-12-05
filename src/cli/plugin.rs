@@ -271,7 +271,8 @@ fn update_plugins(config_dir: &Path, name: Option<&String>) -> Result<()> {
   for target in targets {
     let dir = plugins_dir.join(&target.name);
     if !dir.is_dir() {
-      let reinstall = format!("reinstall with `spotatui plugin add {}`", target.url);
+      let source = reinstall_repo_arg(&target.url);
+      let reinstall = format!("reinstall with `spotatui plugin add {source}`");
       if name.is_some() {
         bail!("plugin '{}' is missing on disk ({reinstall})", target.name);
       }
@@ -315,6 +316,24 @@ fn update_plugins(config_dir: &Path, name: Option<&String>) -> Result<()> {
     bail!("{failed} plugin(s) failed to update");
   }
   Ok(())
+}
+
+fn reinstall_repo_arg(source: &str) -> &str {
+  // Git's scp syntax uses a fixed SSH user here and has no password field.
+  let scp_remote = !source.contains("://")
+    && source
+      .strip_prefix("git@")
+      .and_then(|rest| rest.split_once(':'))
+      .is_some_and(|(host, _)| !host.contains('@'));
+  if scp_remote
+    || url::Url::parse(source).is_ok_and(|url| {
+      !url.cannot_be_a_base() && url.username().is_empty() && url.password().is_none()
+    })
+  {
+    source
+  } else {
+    "<repo-url>"
+  }
 }
 
 fn new_plugin(config_dir: &Path, name: &str, force: bool) -> Result<()> {
@@ -1697,22 +1716,57 @@ mod tests {
     }
     let dir = tempfile::tempdir().unwrap();
     let name = "gone".to_string();
-    let mut lock = PluginLock::default();
-    lock.upsert(LockedPlugin {
-      url: "https://gitlab.com/owner/gone.git".into(),
-      ..locked(&name, "abcdef1")
-    });
-    save_lock(&lock_path(dir.path()), &lock).unwrap();
+    for url in [
+      "https://gitlab.com/owner/gone.git",
+      "git@gitlab.com:owner/gone.git",
+    ] {
+      let mut lock = PluginLock::default();
+      lock.upsert(LockedPlugin {
+        url: url.into(),
+        ..locked(&name, "abcdef1")
+      });
+      save_lock(&lock_path(dir.path()), &lock).unwrap();
 
-    let error = update_plugins(dir.path(), Some(&name)).unwrap_err();
-    let message = error.to_string();
-    assert!(
-      message.contains("plugin 'gone' is missing on disk"),
-      "{error}"
-    );
-    assert!(
-      message.contains("`spotatui plugin add https://gitlab.com/owner/gone.git`"),
-      "{error}"
-    );
+      let error = update_plugins(dir.path(), Some(&name)).unwrap_err();
+      let message = error.to_string();
+      assert!(
+        message.contains("plugin 'gone' is missing on disk"),
+        "{error}"
+      );
+      assert!(
+        message.contains(&format!("`spotatui plugin add {url}`")),
+        "{error}"
+      );
+    }
+  }
+
+  #[test]
+  fn updating_a_missing_plugin_keeps_url_credentials_out_of_the_hint() {
+    if ensure_git().is_err() {
+      return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let name = "gone".to_string();
+    for url in [
+      "https://fixture-user:fixture-token@gitlab.com/owner/gone.git",
+      "https://fixture-token@gitlab.com/owner/gone.git",
+      "https://fixture-user:fixture-token@[invalid]/owner/gone.git",
+    ] {
+      let mut lock = PluginLock::default();
+      lock.upsert(LockedPlugin {
+        url: url.into(),
+        ..locked(&name, "abcdef1")
+      });
+      save_lock(&lock_path(dir.path()), &lock).unwrap();
+
+      let error = update_plugins(dir.path(), Some(&name)).unwrap_err();
+      let message = error.to_string();
+      assert!(
+        message.contains("`spotatui plugin add <repo-url>`"),
+        "{message}"
+      );
+      assert!(!message.contains("fixture-user") && !message.contains("fixture-token"));
+      assert!(update_plugins(dir.path(), None).is_ok());
+    }
   }
 }
