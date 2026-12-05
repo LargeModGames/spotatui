@@ -774,8 +774,16 @@ fn classifiable_text(e: &anyhow::Error) -> String {
 }
 
 pub fn is_rate_limited_error(e: &anyhow::Error) -> bool {
-  let text = classifiable_text(e);
-  text.contains("429") || text.contains("Too Many Requests") || text.contains("Too many requests")
+  // Only the typed status decides for a Spotify response: a `429` anywhere
+  // else in the text (a speaker named "Studio 429" in a 502's body, a track
+  // id in an error message) is not a rate limit (#1184). Transport layers
+  // that surface a 429 without a typed error still say so in words.
+  e.downcast_ref::<SpotifyApiError>()
+    .is_some_and(|error| error.status == reqwest::StatusCode::TOO_MANY_REQUESTS)
+    || {
+      let text = classifiable_text(e);
+      text.contains("Too Many Requests") || text.contains("Too many requests")
+    }
 }
 
 /// Whether an error is the exact 403 response returned by Spotify.
@@ -867,6 +875,19 @@ fn parse_spotify_response<T: DeserializeOwned>(mut value: Value) -> anyhow::Resu
 }
 #[cfg(test)]
 mod tests {
+
+  #[test]
+  fn a_number_in_a_failed_speakers_name_does_not_make_it_rate_limited() {
+    let error = anyhow::Error::new(SpotifyApiError {
+      status: StatusCode::BAD_GATEWAY,
+      body: "Studio 429: speaker did not respond".into(),
+      localized_body: None,
+      detail: None,
+      endpoint: None,
+    });
+
+    assert!(!is_rate_limited_error(&error), "misclassified {error}");
+  }
 
   #[test]
   fn localized_speaker_errors_keep_their_english_diagnostics_and_http_classification() {
