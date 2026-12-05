@@ -77,6 +77,7 @@ pub enum IoEvent {
   #[cfg(feature = "streaming")]
   SpotifyQueueSeek {
     generation: u64,
+    request_id: u64,
     position_ms: u32,
   },
   /// A seek that belongs to one occurrence of a decoded queue slot.
@@ -2635,6 +2636,7 @@ mod tests {
   async fn a_current_deferred_seek_or_skip_is_sent_to_its_original_item() {
     use crate::core::test_helpers::playing_with_art;
     use reqwest::Method;
+    use std::{cell::Cell, rc::Rc};
 
     let item_id = "0000000000000000000001";
     for (position_ms, method, path) in [
@@ -2651,8 +2653,11 @@ mod tests {
       network.handle_network_event(rx.try_recv().unwrap()).await;
       network.rate_gate = requests::RateLimitGate::default();
       network.flush_deferred().await;
+      let calls = Rc::new(Cell::new(0));
+      let calls_in_fake = Rc::clone(&calls);
       let _fake =
         requests::fake::use_scripted_spotify(move |actual_method, actual_path, query, _| {
+          calls_in_fake.set(calls_in_fake.get() + 1);
           assert_eq!(actual_method, &method);
           assert_eq!(actual_path, path);
           assert!(query.contains(&("device_id", "external".to_string())));
@@ -2661,6 +2666,7 @@ mod tests {
           Ok(serde_json::Value::Null)
         });
       network.handle_network_event(rx.try_recv().unwrap()).await;
+      assert_eq!(calls.get(), 1, "the replay must send exactly one {path}");
       assert!(app.lock().await.command_poll_at().is_some());
     }
   }
@@ -3044,6 +3050,42 @@ mod tests {
         ));
       }
     }
+  }
+
+  #[tokio::test]
+  async fn a_new_start_prevents_an_idle_poll_from_retrying_a_bound_resume() {
+    use crate::core::action::Action;
+
+    let (app, rx) = app_with_a_paused_phone();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    let app_during_poll = Arc::clone(&app);
+    let _fake = requests::fake::use_scripted_spotify(move |method, path, _, _| {
+      assert_eq!(*method, reqwest::Method::GET);
+      assert_eq!(path, "me/player");
+      let mut app = app_during_poll.try_lock().unwrap();
+      app.apply(Action::Play);
+      app.dispatch(IoEvent::StartPlayback(
+        Some("spotify:album:0000000000000000000002".into()),
+        None,
+        None,
+      ));
+      Ok(serde_json::Value::Null)
+    });
+
+    network
+      .handle_network_event(IoEvent::GetCurrentPlayback)
+      .await;
+
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(request))
+      if request.device_id() == Some("external") && request.enabled));
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::StartPlayback(Some(_), None, None))
+    ));
+    assert!(
+      rx.try_recv().is_err(),
+      "an old Play was queued behind the new start"
+    );
   }
 
   #[tokio::test]

@@ -359,6 +359,9 @@ pub struct App {
   /// Pending seek position to send to player (throttled to avoid overwhelming librespot)
   #[cfg(feature = "streaming")]
   pending_native_seek: Option<seek::PendingNativeSeek>,
+  /// Request identity for seeks queued within the same Spotify slot.
+  #[cfg(feature = "streaming")]
+  spotify_queue_seek_sequence: u64,
   api_seek: Option<seek::ApiSeek>,
   /// Last time a decoded-source seek was dispatched (for throttling drags)
   last_source_seek: Option<Instant>,
@@ -779,7 +782,7 @@ impl App {
     );
     if self.try_dispatch(action) && changes_playback {
       self.api_seek = None;
-      self.discard_idle_spotify_resume();
+      self.pending_spotify_playing = None;
     }
   }
 

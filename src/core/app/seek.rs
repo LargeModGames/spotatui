@@ -14,7 +14,7 @@ const NATIVE_SEEK_THROTTLE: Duration = Duration::from_millis(50);
 pub(super) enum PendingNativeSeek {
   Direct(u32),
   Queue(u32),
-  DispatchedToQueue(u32),
+  DispatchedToQueue { request_id: u64, position_ms: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,22 +71,34 @@ impl App {
     if let Some(target) = self.spotify_seek_target() {
       self.queue_api_seek(target, command, seek_ms, false);
     } else {
-      self.try_dispatch(match command {
-        SpotifySeekCommand::Position(position_ms) => self.spotify_seek_event(position_ms),
+      let event = match command {
+        #[cfg(feature = "streaming")]
+        SpotifySeekCommand::Position(position_ms) if self.queue_now_is_spotify() => {
+          self.dispatch_spotify_queue_seek(position_ms);
+          return;
+        }
+        SpotifySeekCommand::Position(position_ms) => IoEvent::Seek(position_ms),
         SpotifySeekCommand::NextTrack => IoEvent::NextTrack,
-      });
+      };
+      self.try_dispatch(event);
     }
   }
 
-  fn spotify_seek_event(&self, position_ms: u32) -> IoEvent {
-    #[cfg(feature = "streaming")]
-    if self.queue_now_is_spotify() {
-      return IoEvent::SpotifyQueueSeek {
-        generation: self.spotify_queue_slot_generation,
+  #[cfg(feature = "streaming")]
+  fn dispatch_spotify_queue_seek(&mut self, position_ms: u32) {
+    self.spotify_queue_seek_sequence = self.spotify_queue_seek_sequence.wrapping_add(1);
+    let request_id = self.spotify_queue_seek_sequence;
+    if self.try_dispatch(IoEvent::SpotifyQueueSeek {
+      generation: self.spotify_queue_slot_generation,
+      request_id,
+      position_ms,
+    }) {
+      self.last_native_seek = Some(Instant::now());
+      self.pending_native_seek = Some(PendingNativeSeek::DispatchedToQueue {
+        request_id,
         position_ms,
-      };
+      });
     }
-    IoEvent::Seek(position_ms)
   }
 
   /// The length of the Spotify item that plays, or `None` under another owner.
@@ -205,7 +217,11 @@ impl App {
     #[cfg(feature = "streaming")]
     if self.queue_now_is_spotify() {
       if let Some(
-        PendingNativeSeek::Queue(position) | PendingNativeSeek::DispatchedToQueue(position),
+        PendingNativeSeek::Queue(position)
+        | PendingNativeSeek::DispatchedToQueue {
+          position_ms: position,
+          ..
+        },
       ) = self.pending_native_seek
       {
         return position;
@@ -452,9 +468,8 @@ impl App {
     if self.queue_now_is_spotify() {
       if self.streaming_player.is_none() {
         self.refuse_parked_gesture();
-      } else if self.try_dispatch(self.spotify_seek_event(position_ms)) {
-        self.last_native_seek = Some(Instant::now());
-        self.pending_native_seek = Some(PendingNativeSeek::DispatchedToQueue(position_ms));
+      } else {
+        self.dispatch_spotify_queue_seek(position_ms);
       }
     } else {
       self.seek_native_player(position_ms);
@@ -462,19 +477,22 @@ impl App {
   }
 
   #[cfg(feature = "streaming")]
-  pub(crate) fn apply_spotify_queue_seek(&mut self, position_ms: u32, generation: u64) {
+  pub(crate) fn apply_spotify_queue_seek(
+    &mut self,
+    position_ms: u32,
+    generation: u64,
+    request_id: u64,
+  ) {
     if self.playback_owner() != PlaybackOwner::Queue
-      || !self.queue_now_is_spotify()
-      || generation != self.spotify_queue_slot_generation
+      || self.spotify_queue_slot_generation() != Some(generation)
     {
       return;
     }
-    if matches!(self.pending_native_seek, Some(PendingNativeSeek::DispatchedToQueue(position)) if position == position_ms)
+    if matches!(self.pending_native_seek, Some(PendingNativeSeek::DispatchedToQueue { request_id: pending, .. }) if pending == request_id)
     {
       self.pending_native_seek = None;
     }
     if !self.seek_native_player(position_ms) {
-      self.pending_native_seek = None;
       self.refuse_parked_gesture();
     }
   }
@@ -506,7 +524,7 @@ impl App {
     let position = match seek {
       PendingNativeSeek::Direct(position) if !queue_slot && self.native_should_drive() => position,
       PendingNativeSeek::Queue(position) if queue_slot => position,
-      PendingNativeSeek::DispatchedToQueue(_) if queue_slot => return,
+      PendingNativeSeek::DispatchedToQueue { .. } if queue_slot => return,
       _ => {
         self.pending_native_seek = None;
         return;
@@ -810,12 +828,15 @@ mod tests {
     assert!(rx.try_recv().is_err());
   }
 
-  #[test]
-  fn a_dispatched_spotify_queue_seek_keeps_its_target_until_the_pump_handles_it() {
+  #[tokio::test]
+  async fn a_dispatched_spotify_queue_seek_keeps_its_target_until_the_pump_handles_it() {
+    use crate::infra::queue::dispatch::route_queue_event;
+
     let (mut app, rx) = app_with_spotify_queue_slot();
     app.anchor_native_position(100, false);
     app.song_progress_ms = 100;
-    app.pending_native_seek = Some(PendingNativeSeek::DispatchedToQueue(500));
+    app.apply_seek(500);
+    let seek = rx.try_recv().unwrap();
 
     app.flush_pending_native_seek();
 
@@ -823,10 +844,55 @@ mod tests {
     assert_eq!(app.spotify_seek_position_ms(), 500);
     assert_eq!(app.native_position_ms(Instant::now()), Some(100));
 
-    app.apply_spotify_queue_seek(500, app.spotify_queue_slot_generation);
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+    assert!(route_queue_event(&app, &seek).await);
 
+    let app = app.lock().await;
     assert_eq!(app.spotify_seek_position_ms(), 100);
     assert_eq!(app.song_progress_ms, 100);
+  }
+
+  #[tokio::test]
+  async fn a_spotify_queue_seek_only_clears_its_own_pending_target() {
+    use crate::infra::queue::dispatch::route_queue_event;
+
+    let (mut app, rx) = app_with_spotify_queue_slot();
+    let mut track = queue_track(Some("spotify:track:queued"), "Queued");
+    track.duration_ms = 180_000;
+    app.publish_spotify_queue_slot(track);
+    for position in [10_000, 20_000, 10_000] {
+      app.apply_seek(position);
+    }
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+    assert!(route_queue_event(&app, &rx.try_recv().unwrap()).await);
+    assert!(route_queue_event(&app, &rx.try_recv().unwrap()).await);
+    {
+      let mut guard = app.lock().await;
+      // Simulate the playbar reflecting the second seek while the third waits.
+      guard.song_progress_ms = 20_000;
+      assert_eq!(guard.spotify_seek_position_ms(), 10_000);
+    }
+    assert!(route_queue_event(&app, &rx.try_recv().unwrap()).await);
+    assert!(app.lock().await.pending_native_seek.is_none());
+  }
+
+  #[tokio::test]
+  async fn replaying_a_playing_spotify_slot_preserves_its_queued_seek() {
+    use crate::infra::queue::dispatch::route_queue_event;
+
+    let (mut app, rx) = app_with_spotify_queue_slot();
+    app.seed_native_parked();
+    app.apply_seek(500);
+    let seek = rx.try_recv().unwrap();
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+
+    // Exercise the replay's playing path without a player or a recovery worker.
+    assert!(route_queue_event(&app, &IoEvent::ReplayPublishedSpotifyQueueSlot).await);
+    assert_eq!(app.lock().await.spotify_seek_position_ms(), 500);
+    assert!(route_queue_event(&app, &seek).await);
+    let guard = app.lock().await;
+    assert!(guard.pending_native_seek.is_none());
+    assert_eq!(guard.status_message(), Some("Press play to resume Spotify"));
   }
 
   #[tokio::test]
@@ -837,8 +903,8 @@ mod tests {
     app.apply_seek(500);
     let stale = rx.try_recv().unwrap();
     app.publish_spotify_queue_slot(queue_track(Some("spotify:track:queued"), "Queued again"));
-    app.pending_native_seek = Some(PendingNativeSeek::DispatchedToQueue(500));
-    let current = app.spotify_seek_event(500);
+    app.apply_seek(500);
+    let current = rx.try_recv().unwrap();
     let app = Arc::new(tokio::sync::Mutex::new(app));
 
     assert!(route_queue_event(&app, &stale).await);

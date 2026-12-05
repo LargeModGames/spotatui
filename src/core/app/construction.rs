@@ -108,6 +108,8 @@ impl Default for App {
       last_native_seek: None,
       #[cfg(feature = "streaming")]
       pending_native_seek: None,
+      #[cfg(feature = "streaming")]
+      spotify_queue_seek_sequence: 0,
       api_seek: None,
       last_source_seek: None,
       pending_source_seek: None,

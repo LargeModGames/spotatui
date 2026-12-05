@@ -638,18 +638,8 @@ pub(super) async fn apply_spotify_seek(network: &mut Network, request: &Arc<Spot
       return;
     }
     #[cfg(feature = "soloist")]
-    if let Some(link) = app.soloist_link().filter(|_| app.soloist_is_target()) {
-      use crate::infra::soloist::protocol::Command;
-      let expected_uri = match request.expected_item() {
-        SpotifySeekItem::Track(id) => Some(id.uri()),
-        SpotifySeekItem::Episode(id) => Some(id.uri()),
-        SpotifySeekItem::Unidentified(_) => None,
-      };
-      let command = match request.command {
-        SpotifySeekCommand::Position(position_ms) => Command::Seek(position_ms.into()),
-        SpotifySeekCommand::NextTrack => Command::SkipNext,
-      };
-      let sent = expected_uri.is_some_and(|uri| link.send_for_item(command, uri));
+    if app.soloist_is_target() {
+      let sent = app.queue_soloist_seek(request);
       app.finish_spotify_seek(request, sent.then(Instant::now));
       return;
     }
@@ -1352,6 +1342,7 @@ impl PlaybackNetwork for Network {
         None,
       )
       .await;
+    let received_at = Instant::now();
     let context_name = response.as_ref().ok().and_then(player_context_name);
     let context = response.and_then(|mut value| {
       super::requests::normalize_spotify_payload(&mut value);
@@ -1370,7 +1361,7 @@ impl PlaybackNetwork for Network {
     match context {
       #[allow(unused_mut)]
       Ok(Some(mut c)) => {
-        app.instant_since_last_current_playback_poll = Instant::now();
+        app.instant_since_last_current_playback_poll = received_at;
         self.consecutive_playback_auth_failures = 0;
 
         // Detect whether the native spotatui streaming device is the active Spotify device.
@@ -1518,7 +1509,6 @@ impl PlaybackNetwork for Network {
         if !stale_api_item_for_native {
           // Cover art (Spotify album/episode image) is fetched by the shared
           // track-change detector in `core/driver/`, from the snapshot's image URL.
-          let received_at = app.instant_since_last_current_playback_poll;
           app.apply_playback_poll(c, requested_at, received_at);
           app.set_spotify_context_name(context_name);
         }
@@ -1560,7 +1550,7 @@ impl PlaybackNetwork for Network {
             &mut self.native_idle_recovery,
           );
         }
-        app.instant_since_last_current_playback_poll = Instant::now();
+        app.instant_since_last_current_playback_poll = received_at;
         // Idle is still a poll the API answered: the session is fine.
         self.consecutive_playback_auth_failures = 0;
       }
@@ -3281,6 +3271,49 @@ mod tests {
     PlayableId::Track(TrackId::from_id(id).unwrap().into_static())
   }
 
+  #[tokio::test]
+  async fn a_playback_poll_is_timestamped_before_waiting_for_the_app_lock() {
+    use crate::core::test_helpers::playing_with_art;
+    use std::{
+      cell::RefCell,
+      future::{poll_fn, Future},
+      rc::Rc,
+      task::Poll,
+      time::Duration,
+    };
+
+    const TRACK: &str = "0000000000000000000001";
+    let app = Arc::new(tokio::sync::Mutex::new(App::default()));
+    let held_lock = Rc::new(RefCell::new(None));
+    let lock_in_fake = Rc::clone(&held_lock);
+    let app_in_fake = Arc::clone(&app);
+    let _fake = super::super::requests::fake::use_scripted_spotify(move |method, path, _, _| {
+      assert_eq!(*method, Method::GET);
+      assert_eq!(path, "me/player");
+      *lock_in_fake.borrow_mut() = Some(Arc::clone(&app_in_fake).try_lock_owned().unwrap());
+      Ok(serde_json::to_value(playing_with_art(TRACK, "")).unwrap())
+    });
+    let mut network = Network::new(None, &app);
+    let mut poll = std::pin::pin!(network.get_current_playback());
+    poll_fn(|cx| {
+      assert!(poll.as_mut().poll(cx).is_pending());
+      Poll::Ready(())
+    })
+    .await;
+    let guard = held_lock
+      .borrow_mut()
+      .take()
+      .expect("the response has arrived");
+    let response_has_arrived_at = Instant::now();
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    drop(guard);
+    poll.await;
+
+    let app = app.lock().await;
+    assert_eq!(app.last_track_id.as_deref(), Some(TRACK));
+    assert!(app.instant_since_last_current_playback_poll <= response_has_arrived_at);
+  }
+
   #[cfg(feature = "soloist")]
   #[tokio::test]
   async fn a_soloist_seek_to_track_end_only_skips_the_live_target() {
@@ -3291,10 +3324,12 @@ mod tests {
     const DEVICE: &str = "soloist-device";
     const TRACK: &str = "0000000000000000000001";
     let expected_uri = format!("spotify:track:{TRACK}");
-    for live_uri in [
-      None,
-      Some("spotify:track:0000000000000000000002"),
-      Some(expected_uri.as_str()),
+    let other_uri = "spotify:track:0000000000000000000002";
+    for (changed, live_uri) in [
+      (true, None),
+      (true, Some(other_uri)),
+      (true, Some(expected_uri.as_str())),
+      (false, Some(expected_uri.as_str())),
     ] {
       let (tx, rx) = std::sync::mpsc::channel();
       let mut app = App::new(
@@ -3303,6 +3338,12 @@ mod tests {
         Some(std::time::SystemTime::now()),
       );
       let (link, mut commands) = SoloistLink::test_pair(DEVICE);
+      let track = |uri: Option<&str>| Event::Track {
+        uri: uri.map(str::to_string),
+        is_episode: false,
+      };
+      link.apply(&Event::Device { is_active: true });
+      link.apply(&track(Some(&expected_uri)));
       app.install_soloist_link(link.clone());
       let mut context = playing_with_art(TRACK, "https://example.invalid/art");
       context.device.id = Some(DEVICE.to_string());
@@ -3314,22 +3355,21 @@ mod tests {
       assert!(matches!(request.command, SpotifySeekCommand::NextTrack));
       assert!(app.spotify_seek_request_is_current(&request));
 
-      // The link hears the track change before the next Connect poll.
-      link.apply(&Event::Track {
-        uri: live_uri.map(str::to_string),
-        is_episode: false,
-      });
+      // The link can report A -> B -> A before the pump or the next Connect poll.
+      if changed {
+        link.apply(&track(Some(other_uri)));
+        link.apply(&track(live_uri));
+      }
       let app = Arc::new(tokio::sync::Mutex::new(app));
       let mut network = Network::new(None, &app);
       apply_spotify_seek(&mut network, &request).await;
 
-      let matches = live_uri == Some(expected_uri.as_str());
       assert_eq!(
         commands.try_recv().ok().map(|queued| queued.command),
-        matches.then_some(Command::SkipNext)
+        (!changed).then_some(Command::SkipNext)
       );
       let app = app.lock().await;
-      assert_eq!(app.spotify_seek_request_is_current(&request), matches);
+      assert_eq!(app.spotify_seek_request_is_current(&request), !changed);
       assert!(app.command_poll_at().is_some());
     }
   }

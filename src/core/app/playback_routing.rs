@@ -127,11 +127,18 @@ impl SpotifySeekRequest {
   pub(crate) fn expected_item(&self) -> &SpotifySeekItem {
     &self.target.item
   }
+
+  #[cfg(feature = "soloist")]
+  pub(super) fn soloist_item_generation(&self) -> Option<soloist::ItemGeneration> {
+    self.target.soloist_item_generation
+  }
 }
 
 pub(super) struct SpotifySeekTarget {
   device: SpotifyDevice,
   item: SpotifySeekItem,
+  #[cfg(feature = "soloist")]
+  soloist_item_generation: Option<soloist::ItemGeneration>,
 }
 
 pub(crate) enum SpotifySeekItem {
@@ -550,16 +557,6 @@ impl App {
     self.spotify_control_is_current(request) && !started.swap(true, Ordering::Relaxed)
   }
 
-  pub(super) fn discard_idle_spotify_resume(&mut self) {
-    if self
-      .pending_spotify_playing
-      .as_ref()
-      .is_some_and(|request| request.device_id().is_none())
-    {
-      self.pending_spotify_playing = None;
-    }
-  }
-
   /// Commit a remote command's result while its request is still current.
   pub(crate) fn apply_spotify_control_result(&mut self, request: &SpotifyControlRequest) {
     let duration_ms = self.playing_duration_ms();
@@ -634,6 +631,12 @@ impl App {
     Some(SpotifySeekTarget {
       device: SpotifyDevice::from_context(context),
       item,
+      #[cfg(feature = "soloist")]
+      soloist_item_generation: if self.soloist_is_target() {
+        self.active_soloist_item_generation()
+      } else {
+        None
+      },
     })
   }
 
@@ -641,6 +644,13 @@ impl App {
     let Some(context) = self.external_spotify_context() else {
       return false;
     };
+    #[cfg(feature = "soloist")]
+    if target
+      .soloist_item_generation
+      .is_some_and(|expected| self.active_soloist_item_generation() != Some(expected))
+    {
+      return false;
+    }
     target.device.matches(context)
       && match (&target.item, context.item.as_ref()) {
         (SpotifySeekItem::Track(id), Some(PlayableItem::Track(track))) => {

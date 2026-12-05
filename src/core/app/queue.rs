@@ -191,6 +191,13 @@ impl App {
   }
 
   #[cfg(feature = "streaming")]
+  pub(crate) fn spotify_queue_slot_generation(&self) -> Option<u64> {
+    self
+      .queue_now_is_spotify()
+      .then_some(self.spotify_queue_slot_generation)
+  }
+
+  #[cfg(feature = "streaming")]
   pub(crate) fn publish_spotify_queue_slot(&mut self, track: TrackInfo) {
     self.spotify_queue_slot_generation = self.spotify_queue_slot_generation.wrapping_add(1);
     self.queue_now = Some(QueueNowPlaying::Spotify { track });
