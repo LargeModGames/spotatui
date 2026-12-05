@@ -1,0 +1,1 @@
+- **The back key now clears a confirmation dialog's state when it closes it**: closing a dialog with `q` only removed it from the screen, so on macOS the keep-shortcut prompt came back every time `,` was pressed. `q` now does what Esc does ([#1036](https://github.com/LargeModGames/spotatui/issues/1036)).

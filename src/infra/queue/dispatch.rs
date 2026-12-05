@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
@@ -37,39 +37,50 @@ use std::time::Duration;
 /// return `false` (the per-source teardowns/starts still run) but first clear
 /// the queue slot so a new play cleanly takes over.
 pub async fn route_queue_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
+  let mut guard = app.lock().await;
   #[cfg(feature = "streaming")]
   if let IoEvent::SpotifyQueueSeek {
     generation,
     position_ms,
   } = event
   {
-    app
-      .lock()
-      .await
-      .apply_spotify_queue_seek(*position_ms, Some(*generation));
+    guard.apply_spotify_queue_seek(*position_ms, Some(*generation));
     return true;
   }
 
+  #[cfg(feature = "queue-download")]
+  if let IoEvent::AdvanceNativeQueueAfterFetchFailure(fetch_id) = event {
+    use crate::infra::queue::QueueNowPlaying;
+    // A skip may have been queued before the failure was reported. Check the
+    // slot again under the same lock that removes the next item.
+    if !guard.apple_music_owns_playback()
+      && matches!(
+        guard.queue_now.as_ref(),
+        Some(QueueNowPlaying::Decoded(slot)) if slot.fetch_id == *fetch_id
+      )
+    {
+      advance_native_queue(app, guard).await;
+    }
+    return true;
+  }
   // Music owns playback: the queue slot was cleared by the claim, and an
   // advance must not start a second player under it.
-  if app.lock().await.apple_music_owns_playback() {
+  if guard.apple_music_owns_playback() {
     if matches!(
       event,
       IoEvent::AdvanceNativeQueue | IoEvent::FinishNativeQueue
     ) {
-      {
-        let mut guard = app.lock().await;
-        let message = guard.strings().status.infra.music_queue_unsupported;
-        guard.set_status_message(message, 4);
-      }
+      let message = guard.strings().status.infra.music_queue_unsupported;
+      guard.set_status_message(message, 4);
       return true;
     }
     return false;
   }
   if let IoEvent::AdvanceNativeQueue = event {
-    advance_native_queue(app).await;
+    advance_native_queue(app, guard).await;
     return true;
   }
+  drop(guard);
 
   // The slot is done, with the rest of the queue left where it is: the driver's
   // tick sends this when the slot's device died and would not reopen.
@@ -178,8 +189,9 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
     // skip while paused plays the next item, like the Spotify slot.
     IoEvent::NextTrack => {
       drop(player);
-      app.lock().await.queue_slot_desired_playing = true;
-      advance_native_queue(app).await;
+      let mut guard = app.lock().await;
+      guard.queue_slot_desired_playing = true;
+      advance_native_queue(app, guard).await;
       Some(true)
     }
     // A forward-only queue has no "previous"; restart the current queued track.
@@ -227,8 +239,9 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
     }
     // A skip while paused plays the next item, decoded or not.
     IoEvent::NextTrack => {
-      app.lock().await.queue_slot_desired_playing = true;
-      advance_native_queue(app).await;
+      let mut guard = app.lock().await;
+      guard.queue_slot_desired_playing = true;
+      advance_native_queue(app, guard).await;
       Some(true)
     }
     IoEvent::Seek(position_ms) => {
@@ -286,25 +299,17 @@ async fn clear_queue_playback(app: &Arc<Mutex<App>>) {
 /// Pop the head of the native queue and play it, skipping unplayable items with
 /// a status message (bounded by the queue length — never unbounded recursion).
 /// When the queue drains, resume the suspended context (or finish).
-async fn advance_native_queue(app: &Arc<Mutex<App>>) {
-  loop {
-    let track = {
-      let mut guard = app.lock().await;
-      if guard.native_queue.is_empty() {
-        None
-      } else {
-        Some(guard.native_queue.remove(0))
-      }
-    };
-    let Some(track) = track else {
-      resume_or_finish(app, QueueEnd::Drained).await;
-      return;
-    };
+async fn advance_native_queue<'a>(app: &'a Arc<Mutex<App>>, mut guard: MutexGuard<'a, App>) {
+  while !guard.native_queue.is_empty() {
+    let track = guard.native_queue.remove(0);
+    drop(guard);
     if try_play_queued(app, &track).await {
       return; // now playing this track
     }
-    // Unplayable / skipped — loop to the next item.
+    guard = app.lock().await;
   }
+  drop(guard);
+  resume_or_finish(app, QueueEnd::Drained).await;
 }
 
 /// Try to play one queued track. Returns `true` if it is now playing, `false`
@@ -745,8 +750,8 @@ fn report_fetch_failure(app: &mut App, track_name: &str, err: &anyhow::Error) {
 /// stage the downloaded file and finalize the slot (with the delivered format
 /// label, when the source reports one); otherwise (skipped, torn down, or
 /// replaced meanwhile) drop the result silently. On a download or decode
-/// failure the queue advances past the item, exactly like the old inline
-/// path. The stage runs off the `App` lock (its clear waits on the audio
+/// failure, the pump advances only if this fetch still owns the slot when it
+/// handles the event. The stage runs off the `App` lock (its clear waits on the audio
 /// thread, and the runner takes the lock on every frame); the slot is
 /// re-checked before the finalize, and a stage that a newer fetch superseded
 /// is left paused in the sink for that fetch's own stage to clear.
@@ -767,7 +772,7 @@ async fn finish_decoded_fetch(
     Ok(fetched) => fetched,
     Err(e) => {
       report_fetch_failure(&mut guard, track_name, &e);
-      guard.dispatch(IoEvent::AdvanceNativeQueue);
+      guard.dispatch(IoEvent::AdvanceNativeQueueAfterFetchFailure(fetch_id));
       return;
     }
   };
@@ -796,7 +801,7 @@ async fn finish_decoded_fetch(
         4,
       )
     };
-    guard.dispatch(IoEvent::AdvanceNativeQueue);
+    guard.dispatch(IoEvent::AdvanceNativeQueueAfterFetchFailure(fetch_id));
     return;
   }
   player.set_volume(guard.runtime_state.volume_percent);
@@ -1547,6 +1552,42 @@ mod tests {
       ))),
       rx,
     )
+  }
+
+  #[cfg(all(
+    feature = "queue-download",
+    feature = "streaming",
+    feature = "local-files",
+    feature = "internet-radio"
+  ))]
+  #[tokio::test]
+  async fn a_late_queue_fetch_failure_cannot_skip_a_new_fetch_on_the_same_player() {
+    let (app, rx) = test_app_with_rx();
+    let (player, mut output) = LocalPlayer::playing_for_test();
+    for _ in output.by_ref().take(44_102) {}
+    let item = track("youtube:failed", "Failed");
+    let fetch_id = publish_pending_decoded(&app, &player, &item).await;
+    {
+      let mut guard = app.lock().await;
+      guard.seed_native_parked();
+      guard.native_queue.push(track("spotify:track:next", "Next"));
+    }
+    finish_decoded_fetch(
+      &app,
+      fetch_id,
+      Err(anyhow::anyhow!("download failed")),
+      "Failed",
+    )
+    .await;
+    let failure = rx.try_recv().expect("the fetch was current when it failed");
+    let new_fetch_id = publish_pending_decoded(&app, &player, &item).await;
+
+    assert!(route_queue_event(&app, &failure).await);
+    let guard = app.lock().await;
+    assert!(
+      matches!(guard.queue_now.as_ref(), Some(crate::infra::queue::QueueNowPlaying::Decoded(slot)) if slot.fetch_id == new_fetch_id)
+    );
+    assert_eq!(guard.native_queue.len(), 1);
   }
 
   /// A queued item whose source feature is off in this build must be skipped
