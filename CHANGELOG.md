@@ -6,6 +6,10 @@
 
 - **Unused GUI strings removed**: removed 11 unused GUI strings left from the old Discover range picker ([#1051](https://github.com/LargeModGames/spotatui/issues/1051)).
 
+### Internal
+
+- **Tests for the Spotify router's error statuses**: a test now pins the HTTP status each librespot error kind maps to, and which errors a read retries ([#1025](https://github.com/LargeModGames/spotatui/issues/1025)).
+
 ## [v0.49.0] 2026-11-25
 
 ### Added
