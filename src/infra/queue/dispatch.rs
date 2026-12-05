@@ -1472,6 +1472,7 @@ mod tests {
 
   #[cfg(any(
     feature = "streaming",
+    feature = "local-files",
     not(all(feature = "qobuz", feature = "subsonic"))
   ))]
   fn track(uri: &str, name: &str) -> TrackInfo {
