@@ -952,7 +952,10 @@ mod tests {
       return;
     };
     let config = PathBuf::from(config);
+    // The assertion below matches Git's English diagnostic.
     let blocked = git_command(Path::new("."))
+      .env("LC_ALL", "C")
+      .env("LANGUAGE", "en")
       .args(["ls-remote", "ext::git --version"])
       .output()
       .unwrap();

@@ -105,7 +105,12 @@ mod tests {
   #[test]
   fn a_lock_file_left_by_an_exited_holder_does_not_block_the_next_launch() {
     let dir = tempfile::tempdir().unwrap();
-    drop(acquire_in(dir.path()).unwrap());
+    let first = acquire_in(dir.path())
+      .unwrap()
+      .expect("the first launch takes the lock");
+    // A forked child can briefly retain the descriptor after this one closes.
+    first.unlock().unwrap();
+    drop(first);
 
     assert!(acquire_in(dir.path()).unwrap().is_some());
   }
