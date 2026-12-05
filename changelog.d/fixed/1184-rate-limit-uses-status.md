@@ -1,0 +1,1 @@
+- **Classify rate limits by HTTP status first**: Spotify API errors whose message happens to contain `429` (such as a speaker name on a 502) are no longer handled as rate limits ([#1184](https://github.com/LargeModGames/spotatui/issues/1184)).
