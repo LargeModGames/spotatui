@@ -987,6 +987,15 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "jseiden12",
+      "name": "John Sides",
+      "avatar_url": "https://avatars.githubusercontent.com/u/101155957?v=4",
+      "profile": "https://github.com/jseiden12",
+      "contributions": [
+        "test"
+      ]
     }
   ],
   "contributorsPerLine": 7,
