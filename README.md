@@ -314,6 +314,9 @@ Everyone who helped, with code or without. To get on this list, see [Recognition
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/maxwarren929-png"><img src="https://avatars.githubusercontent.com/u/264936309?v=4&size=100" width="100px" height="100px" alt="Ko"/><br /><sub><b>Ko</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=maxwarren929-png" title="Code">💻</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://dani-google.github.io/"><img src="https://avatars.githubusercontent.com/u/112775035?v=4&size=100" width="100px" height="100px" alt="Danish Dev"/><br /><sub><b>Danish Dev</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=Dani-Google" title="Code">💻</a></td>
     </tr>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/jseiden12"><img src="https://avatars.githubusercontent.com/u/101155957?v=4&size=100" width="100px" height="100px" alt="John Sides"/><br /><sub><b>John Sides</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=jseiden12" title="Tests">⚠️</a></td>
+    </tr>
   </tbody>
 </table>
 
