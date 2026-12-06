@@ -290,63 +290,7 @@ impl UtilsNetwork for Network {
       Err(_) => return,
     };
 
-    let now = Utc::now();
-    let mut feed_ids_seen = HashSet::new();
-    let mut announcements = Vec::new();
-
-    for record in feed.announcements {
-      let id = record.id.trim().to_string();
-      if id.is_empty() || !feed_ids_seen.insert(id.clone()) {
-        continue;
-      }
-
-      let body = record.body.trim().to_string();
-      if body.is_empty() {
-        continue;
-      }
-
-      let starts_at = match record.starts_at.as_deref().map(parse_announcement_datetime) {
-        Some(Some(value)) => Some(value),
-        Some(None) => continue,
-        None => None,
-      };
-
-      let ends_at = match record.ends_at.as_deref().map(parse_announcement_datetime) {
-        Some(Some(value)) => Some(value),
-        Some(None) => continue,
-        None => None,
-      };
-
-      if let Some(start) = starts_at {
-        if now < start {
-          continue;
-        }
-      }
-
-      if let Some(end) = ends_at {
-        if now > end {
-          continue;
-        }
-      }
-
-      let url = record
-        .url
-        .map(|url| url.trim().to_string())
-        .filter(|url| !url.is_empty() && url.starts_with("https://"));
-
-      announcements.push(Announcement {
-        id,
-        title: record
-          .title
-          .map(|title| title.trim().to_string())
-          .filter(|title| !title.is_empty())
-          .unwrap_or_else(|| "Announcement".to_string()),
-        body,
-        level: parse_announcement_level(record.level.as_deref()),
-        url,
-        received_at: Instant::now(),
-      });
-    }
+    let announcements = announcements_from_feed(feed, Utc::now());
 
     self
       .app
@@ -578,6 +522,70 @@ fn synthesize_plain_lyrics(text: &str, duration_secs: f64) -> Vec<(u128, String)
     .collect()
 }
 
+fn announcements_from_feed(
+  feed: AnnouncementFeedResponse,
+  now: DateTime<Utc>,
+) -> Vec<Announcement> {
+  let mut feed_ids_seen = HashSet::new();
+  let mut announcements = Vec::new();
+
+  for record in feed.announcements {
+    let id = record.id.trim().to_string();
+    if id.is_empty() || !feed_ids_seen.insert(id.clone()) {
+      continue;
+    }
+
+    let body = record.body.trim().to_string();
+    if body.is_empty() {
+      continue;
+    }
+
+    let starts_at = match record.starts_at.as_deref().map(parse_announcement_datetime) {
+      Some(Some(value)) => Some(value),
+      Some(None) => continue,
+      None => None,
+    };
+
+    let ends_at = match record.ends_at.as_deref().map(parse_announcement_datetime) {
+      Some(Some(value)) => Some(value),
+      Some(None) => continue,
+      None => None,
+    };
+
+    if let Some(start) = starts_at {
+      if now < start {
+        continue;
+      }
+    }
+
+    if let Some(end) = ends_at {
+      if now > end {
+        continue;
+      }
+    }
+
+    let url = record
+      .url
+      .map(|url| url.trim().to_string())
+      .filter(|url| !url.is_empty() && url.starts_with("https://"));
+
+    announcements.push(Announcement {
+      id,
+      title: record
+        .title
+        .map(|title| title.trim().to_string())
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| "Announcement".to_string()),
+      body,
+      level: parse_announcement_level(record.level.as_deref()),
+      url,
+      received_at: Instant::now(),
+    });
+  }
+
+  announcements
+}
+
 fn parse_announcement_datetime(value: &str) -> Option<DateTime<Utc>> {
   DateTime::parse_from_rfc3339(value)
     .ok()
@@ -595,10 +603,11 @@ fn parse_announcement_level(level: Option<&str>) -> AnnouncementLevel {
 #[cfg(test)]
 mod tests {
   use super::{
-    apply_lyrics_response, artist_query_candidates, parse_synced_lyrics, pick_search_result,
-    synthesize_plain_lyrics, LrcResponse,
+    announcements_from_feed, apply_lyrics_response, artist_query_candidates,
+    parse_announcement_datetime, parse_synced_lyrics, pick_search_result, synthesize_plain_lyrics,
+    AnnouncementFeedResponse, LrcResponse,
   };
-  use crate::core::app::{App, DisplayDomain, LyricsStatus};
+  use crate::core::app::{Announcement, AnnouncementLevel, App, DisplayDomain, LyricsStatus};
 
   #[test]
   fn artist_candidates_single_artist_has_no_fallback() {
@@ -927,6 +936,308 @@ mod tests {
       vec![
         (12_000u128, "[ar:x] text".to_string()),
         (13_000u128, "[00:xx] more".to_string()),
+      ]
+    );
+  }
+
+  fn fixed_now() -> chrono::DateTime<chrono::Utc> {
+    parse_announcement_datetime("2026-06-01T12:00:00Z").unwrap()
+  }
+
+  fn parse_feed(json: &str) -> AnnouncementFeedResponse {
+    serde_json::from_str::<AnnouncementFeedResponse>(json).unwrap()
+  }
+
+  fn announcement_fields(
+    announcement: &Announcement,
+  ) -> (&str, &str, &str, AnnouncementLevel, Option<&str>) {
+    (
+      &announcement.id,
+      &announcement.title,
+      &announcement.body,
+      announcement.level,
+      announcement.url.as_deref(),
+    )
+  }
+
+  #[test]
+  fn feed_skips_blank_and_duplicate_ids() {
+    let feed = parse_feed(
+      r#"{"announcements":[
+        {"id":"","body":"empty id"},
+        {"id":"   \t ","body":"whitespace id"},
+        {"id":"  a1  ","title":"First","body":"first body"},
+        {"id":"a1","title":"Second","body":"duplicate exact"},
+        {"id":" a1 ","title":"Third","body":"duplicate trimmed"},
+        {"id":"a2","title":"Other","body":"second body"}
+      ]}"#,
+    );
+
+    let items = announcements_from_feed(feed, fixed_now());
+    let summary: Vec<_> = items.iter().map(announcement_fields).collect();
+    assert_eq!(
+      summary,
+      vec![
+        ("a1", "First", "first body", AnnouncementLevel::Info, None),
+        ("a2", "Other", "second body", AnnouncementLevel::Info, None),
+      ]
+    );
+  }
+
+  #[test]
+  fn feed_skips_a_record_with_a_blank_body() {
+    let feed = parse_feed(
+      r#"{"announcements":[
+        {"id":"b1","title":"Empty","body":""},
+        {"id":"b2","title":"Spaces","body":" \t\n "},
+        {"id":"b3","title":"Kept","body":"  hello world  "}
+      ]}"#,
+    );
+
+    let items = announcements_from_feed(feed, fixed_now());
+    let summary: Vec<_> = items.iter().map(announcement_fields).collect();
+    assert_eq!(
+      summary,
+      vec![("b3", "Kept", "hello world", AnnouncementLevel::Info, None)]
+    );
+  }
+
+  #[test]
+  fn feed_drops_a_record_with_an_unparseable_date() {
+    let feed = parse_feed(
+      r#"{"announcements":[
+        {"id":"d1","body":"bad start","starts_at":"not-a-date"},
+        {"id":"d2","body":"bad end","ends_at":"2026-13-45"},
+        {"id":"d3","body":"empty start","starts_at":""},
+        {"id":"d4","body":"empty end","ends_at":""},
+        {"id":"d5","body":"valid window","starts_at":"2026-06-01T11:00:00Z","ends_at":"2026-06-01T13:00:00Z"},
+        {"id":"d6","body":"no dates","starts_at":null,"ends_at":null}
+      ]}"#,
+    );
+
+    let items = announcements_from_feed(feed, fixed_now());
+    let summary: Vec<_> = items.iter().map(announcement_fields).collect();
+    assert_eq!(
+      summary,
+      vec![
+        (
+          "d5",
+          "Announcement",
+          "valid window",
+          AnnouncementLevel::Info,
+          None
+        ),
+        (
+          "d6",
+          "Announcement",
+          "no dates",
+          AnnouncementLevel::Info,
+          None
+        ),
+      ]
+    );
+  }
+
+  #[test]
+  fn feed_keeps_only_records_inside_their_time_window() {
+    let feed = parse_feed(
+      r#"{"announcements":[
+        {"id":"w1","body":"starts in future","starts_at":"2026-06-01T12:00:01Z"},
+        {"id":"w2","body":"already ended","ends_at":"2026-06-01T11:59:59Z"},
+        {"id":"w3","body":"exact start","starts_at":"2026-06-01T12:00:00Z"},
+        {"id":"w4","body":"exact end","ends_at":"2026-06-01T12:00:00Z"},
+        {"id":"w5","body":"offset bounds","starts_at":"2026-06-01T11:00:00+00:00","ends_at":"2026-06-01T15:00:00+02:00"},
+        {"id":"w6","body":"open ended"}
+      ]}"#,
+    );
+
+    let items = announcements_from_feed(feed, fixed_now());
+    let summary: Vec<_> = items.iter().map(announcement_fields).collect();
+    assert_eq!(
+      summary,
+      vec![
+        (
+          "w3",
+          "Announcement",
+          "exact start",
+          AnnouncementLevel::Info,
+          None
+        ),
+        (
+          "w4",
+          "Announcement",
+          "exact end",
+          AnnouncementLevel::Info,
+          None
+        ),
+        (
+          "w5",
+          "Announcement",
+          "offset bounds",
+          AnnouncementLevel::Info,
+          None
+        ),
+        (
+          "w6",
+          "Announcement",
+          "open ended",
+          AnnouncementLevel::Info,
+          None
+        ),
+      ]
+    );
+  }
+
+  #[test]
+  fn feed_drops_a_url_that_is_not_https() {
+    let feed = parse_feed(
+      r#"{"announcements":[
+        {"id":"u1","body":"http url","url":"http://example.com"},
+        {"id":"u2","body":"js url","url":"javascript:alert(1)"},
+        {"id":"u3","body":"blank url","url":"   "},
+        {"id":"u4","body":"omitted url"},
+        {"id":"u5","body":"https url","url":"  https://spotatui.com/news  "}
+      ]}"#,
+    );
+
+    let items = announcements_from_feed(feed, fixed_now());
+    let summary: Vec<_> = items.iter().map(announcement_fields).collect();
+    assert_eq!(
+      summary,
+      vec![
+        (
+          "u1",
+          "Announcement",
+          "http url",
+          AnnouncementLevel::Info,
+          None
+        ),
+        (
+          "u2",
+          "Announcement",
+          "js url",
+          AnnouncementLevel::Info,
+          None
+        ),
+        (
+          "u3",
+          "Announcement",
+          "blank url",
+          AnnouncementLevel::Info,
+          None
+        ),
+        (
+          "u4",
+          "Announcement",
+          "omitted url",
+          AnnouncementLevel::Info,
+          None
+        ),
+        (
+          "u5",
+          "Announcement",
+          "https url",
+          AnnouncementLevel::Info,
+          Some("https://spotatui.com/news"),
+        ),
+      ]
+    );
+  }
+
+  #[test]
+  fn feed_gives_a_missing_title_the_default_title() {
+    let feed = parse_feed(
+      r#"{"announcements":[
+        {"id":"t1","body":"omitted title"},
+        {"id":"t2","title":null,"body":"null title"},
+        {"id":"t3","title":"   \t ","body":"blank title"},
+        {"id":"t4","title":"  Release 1.0  ","body":"custom title"}
+      ]}"#,
+    );
+
+    let items = announcements_from_feed(feed, fixed_now());
+    let summary: Vec<_> = items.iter().map(announcement_fields).collect();
+    assert_eq!(
+      summary,
+      vec![
+        (
+          "t1",
+          "Announcement",
+          "omitted title",
+          AnnouncementLevel::Info,
+          None
+        ),
+        (
+          "t2",
+          "Announcement",
+          "null title",
+          AnnouncementLevel::Info,
+          None
+        ),
+        (
+          "t3",
+          "Announcement",
+          "blank title",
+          AnnouncementLevel::Info,
+          None
+        ),
+        (
+          "t4",
+          "Release 1.0",
+          "custom title",
+          AnnouncementLevel::Info,
+          None
+        ),
+      ]
+    );
+  }
+
+  #[test]
+  fn feed_reads_the_level_ignoring_case_and_whitespace() {
+    let feed = parse_feed(
+      r#"{"announcements":[
+        {"id":"l1","body":"critical","level":"  CrItIcAl  "},
+        {"id":"l2","body":"warning","level":"\tWARNING\n"},
+        {"id":"l3","body":"info","level":"info"},
+        {"id":"l4","body":"unknown","level":"urgent"},
+        {"id":"l5","body":"missing"}
+      ]}"#,
+    );
+
+    let items = announcements_from_feed(feed, fixed_now());
+    let summary: Vec<_> = items.iter().map(announcement_fields).collect();
+    assert_eq!(
+      summary,
+      vec![
+        (
+          "l1",
+          "Announcement",
+          "critical",
+          AnnouncementLevel::Critical,
+          None
+        ),
+        (
+          "l2",
+          "Announcement",
+          "warning",
+          AnnouncementLevel::Warning,
+          None
+        ),
+        ("l3", "Announcement", "info", AnnouncementLevel::Info, None),
+        (
+          "l4",
+          "Announcement",
+          "unknown",
+          AnnouncementLevel::Info,
+          None
+        ),
+        (
+          "l5",
+          "Announcement",
+          "missing",
+          AnnouncementLevel::Info,
+          None
+        ),
       ]
     );
   }
