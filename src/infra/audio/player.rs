@@ -311,24 +311,21 @@ impl LocalPlayer {
     }
   }
 
-  #[cfg(all(test, any(feature = "audio-decode-queue", feature = "internet-radio")))]
-  pub(crate) fn without_audio_device(device_removed: bool) -> Self {
-    let (player, _output) = Player::new();
-    let (_keepalive, _shutdown) = mpsc::channel();
-    player.pause();
-    Self {
-      sink: Mutex::new(Sink {
-        player: Arc::new(player),
-        _keepalive,
-        lost: Arc::new(AtomicBool::new(device_removed)),
-        device_name: None,
-      }),
-      volume_percent: AtomicU8::new(100),
-      device_check: Mutex::new(None),
-      reopen: Mutex::new(ReopenState::default()),
-      stage_generation: AtomicU64::new(0),
-      stage_transition: Mutex::new(()),
-    }
+  #[cfg(all(test, feature = "youtube"))]
+  pub(crate) fn without_audio_device() -> Self {
+    let (mixer, _) = rodio::mixer::mixer(
+      std::num::NonZeroU16::new(1).unwrap(),
+      std::num::NonZeroU32::new(44_100).unwrap(),
+    );
+    let (keepalive, _) = mpsc::channel();
+    Self::from_sink(Sink::new(Arc::new(Output {
+      mixer,
+      _keepalive: keepalive,
+      lost: Arc::new(AtomicBool::new(false)),
+      device_name: None,
+      #[cfg(all(feature = "local-files", feature = "internet-radio"))]
+      seek_probe: Mutex::new(None),
+    })))
   }
 
   /// Start a stage: the generation it must still hold at each sink transition.

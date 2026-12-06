@@ -1306,7 +1306,7 @@ mod tests {
     let mut state = test_app();
     state.user_config.behavior.ytdlp_path = Some(missing.clone());
     state.youtube_playback = Some(YouTubePlaybackState {
-      player: Arc::new(LocalPlayer::without_audio_device(false)),
+      player: Arc::new(LocalPlayer::without_audio_device()),
       source: Arc::new(YouTubeSource::new(Some(missing))),
       tracks: vec![row],
       index: 0,
@@ -1465,7 +1465,7 @@ mod tests {
         guard.clear_status_message();
       }
       play_index(&app, 0, None).await;
-      let mut guard = app.lock().await;
+      let guard = app.lock().await;
       assert!(guard.youtube_playback.is_none());
       assert_eq!(
         guard.status_message(),
