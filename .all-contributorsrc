@@ -978,6 +978,15 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "Dani-Google",
+      "name": "Danish Dev",
+      "avatar_url": "https://avatars.githubusercontent.com/u/112775035?v=4",
+      "profile": "https://dani-google.github.io/",
+      "contributions": [
+        "code"
+      ]
     }
   ],
   "contributorsPerLine": 7,
