@@ -83,7 +83,7 @@ bytes = { version = "1", optional = true }
 # (ICY) stream, without seeking; Qobuz uses it on its segment transport, with
 # seeking. icy-metadata parses in-band StreamTitle now-playing metadata and is
 # only compiled under the opt-in `internet-radio` feature.
-stream-download = { version = "0.24", optional = true, default-features = false, features = ["reqwest-rustls"] }
+stream-download = { version = "0.25", optional = true, default-features = false, features = ["reqwest-rustls"] }
 icy-metadata = { version = "0.6", optional = true, default-features = false }
 
 # Local-files media source dependencies
