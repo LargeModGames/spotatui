@@ -1,0 +1,1 @@
+- **Selecting the spotatui device under Soloist 2.0 no longer fails with `403 Restriction violated`**: Soloist 2.0 refuses a Connect transfer from itself to itself, which is what picking spotatui in the device list sent once Soloist was playing. spotatui now activates and resumes Soloist over its local WebSocket instead.
