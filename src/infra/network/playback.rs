@@ -493,6 +493,16 @@ async fn soloist_target(network: &Network) -> Option<Arc<crate::infra::soloist::
   app.soloist_link().filter(|_| app.soloist_is_target())
 }
 
+/// Activate Soloist when it is not the active device yet, then play.
+#[cfg(feature = "soloist")]
+fn soloist_activate_and_play(link: &crate::infra::soloist::SoloistLink) {
+  use crate::infra::soloist::protocol::Command;
+  if !link.snapshot().is_active {
+    link.send(Command::Activate);
+  }
+  link.send(Command::Play);
+}
+
 /// The saved device to retry a player command on, or `None` to surface the
 /// original error. Sending `device_id` with `me/player/*` both targets and
 /// activates the device, which a bare command cannot do — without it every
@@ -1548,11 +1558,7 @@ impl PlaybackNetwork for Network {
     // A restored Soloist is paused and inactive: activate it, then play.
     #[cfg(feature = "soloist")]
     if let (Some(link), None, None, None) = (&soloist, &context_id, &uris, offset) {
-      use crate::infra::soloist::protocol::Command;
-      if !link.snapshot().is_active {
-        link.send(Command::Activate);
-      }
-      link.send(Command::Play);
+      soloist_activate_and_play(link);
       return;
     }
     // A handed-off device holds no track: a bare resume pulls the last playback
@@ -2632,6 +2638,21 @@ impl PlaybackNetwork for Network {
           4,
         )
         .await;
+      return;
+    }
+    // A connect-state transfer to Soloist while it is the target goes from Soloist
+    // to itself, which Soloist 2.0 refuses with "Restriction violated".
+    #[cfg(feature = "soloist")]
+    if let Some(link) = soloist_target(self)
+      .await
+      .filter(|link| link.device_id() == device_id)
+    {
+      soloist_activate_and_play(&link);
+      let mut app = self.app.lock().await;
+      if persist_device_id {
+        app.remember_spotify_device(&device_id);
+      }
+      app.poll_playback_soon();
       return;
     }
     // Enter on the parked spotatui row is the explicit rebuild.
@@ -4312,6 +4333,43 @@ mod tests {
       app.lock().await.status_message(),
       Some("Reconnecting native streaming…")
     );
+  }
+
+  #[cfg(feature = "soloist")]
+  #[tokio::test]
+  async fn a_transfer_to_soloist_while_it_is_the_target_plays_over_its_websocket() {
+    use crate::core::app::App;
+    use crate::core::user_config::UserConfig;
+    use crate::infra::soloist::protocol::{Command, Event};
+    use crate::infra::soloist::SoloistLink;
+    use std::sync::mpsc::channel;
+    use std::time::SystemTime;
+
+    let (io_tx, _rx) = channel();
+    let mut seeded = App::new(io_tx, UserConfig::new(), Some(SystemTime::now()));
+    let (link, mut commands) = SoloistLink::test_pair("soloist-device");
+    seeded.spotify_connected = true;
+    seeded.install_soloist_link(link.clone());
+    seeded.apply_soloist_event(
+      &link,
+      &Event::Auth {
+        logged_in: true,
+        is_active: false,
+      },
+    );
+    let app = std::sync::Arc::new(tokio::sync::Mutex::new(seeded));
+    // No Spotify client: reaching the `me/player` PUT panics in `spotify()`.
+    let mut network = Network::new(None, &app);
+
+    network
+      .transfert_playback_to_device("soloist-device".to_string(), false)
+      .await;
+
+    let sent: Vec<Command> = std::iter::from_fn(|| commands.try_recv().ok())
+      .map(|queued| queued.command)
+      .collect();
+    assert_eq!(sent, [Command::Activate, Command::Play]);
+    assert!(app.lock().await.api_error().is_empty());
   }
 
   #[tokio::test]
