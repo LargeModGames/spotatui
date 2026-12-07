@@ -2809,6 +2809,9 @@ mod tests {
 
   #[test]
   fn a_missing_login_or_rejected_credentials_stop_the_rebuild_retries() {
+    use librespot_core::login5::Login5Error;
+    use librespot_protocol::login5::LoginError;
+
     assert!(!StreamingBuildError::Setup(anyhow::anyhow!("No cached Spotify login")).is_retryable());
     assert!(
       !StreamingBuildError::Spirc(LibrespotError::unauthenticated(anyhow::anyhow!(
@@ -2821,14 +2824,16 @@ mod tests {
         .is_retryable()
     );
     // login5 answers a bad stored credential with FailedPrecondition.
-    for detail in [
-      "Login request was denied: INVALID_CREDENTIALS",
-      "Login request was denied: UNKNOWN_IDENTIFIER",
+    for code in [
+      LoginError::INVALID_CREDENTIALS,
+      LoginError::UNKNOWN_IDENTIFIER,
     ] {
       assert!(
-        !StreamingBuildError::Spirc(LibrespotError::failed_precondition(anyhow::anyhow!(detail)))
-          .is_retryable(),
-        "{detail} is a rejected login, not a transient failure"
+        !StreamingBuildError::Spirc(LibrespotError::failed_precondition(
+          Login5Error::FaultyRequest(code)
+        ))
+        .is_retryable(),
+        "{code:?} is a rejected login, not a transient failure"
       );
     }
     // FailedPrecondition is also librespot's generic local-state error, which a
@@ -2845,10 +2850,13 @@ mod tests {
   /// a retryable cause, not a rejected login.
   #[test]
   fn an_exhausted_access_point_list_is_not_a_rejected_login() {
+    use librespot_core::AuthenticationError;
+    use librespot_protocol::keyexchange::ErrorCode;
+
     assert!(
-      StreamingBuildError::Spirc(LibrespotError::permission_denied(anyhow::anyhow!(
-        "Login failed with reason: Try another access point"
-      )))
+      StreamingBuildError::Spirc(LibrespotError::permission_denied(
+        AuthenticationError::LoginFailed(ErrorCode::TryAnotherAP)
+      ))
       .is_retryable()
     );
   }
@@ -2857,6 +2865,8 @@ mod tests {
   #[tokio::test]
   async fn a_login5_rejected_login_ends_the_recovery_chain_without_retrying() {
     use crate::core::user_config::UserConfig;
+    use librespot_core::login5::Login5Error;
+    use librespot_protocol::login5::LoginError;
     use std::sync::mpsc::channel;
     use std::time::SystemTime;
 
@@ -2876,8 +2886,8 @@ mod tests {
           return Ok(());
         }
         Err(StreamingBuildError::Spirc(
-          LibrespotError::failed_precondition(anyhow::anyhow!(
-            "Login request was denied: INVALID_CREDENTIALS"
+          LibrespotError::failed_precondition(Login5Error::FaultyRequest(
+            LoginError::INVALID_CREDENTIALS,
           )),
         ))
       })
