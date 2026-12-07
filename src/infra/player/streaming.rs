@@ -15,9 +15,10 @@ use librespot_core::{
   config::{DeviceType, SessionConfig},
   error::ErrorKind,
   http_client::HttpClientError,
+  login5::Login5Error,
   session::Session,
   spclient::TransferRequest,
-  SpotifyUri,
+  AuthenticationError, SpotifyUri,
 };
 use librespot_playback::{
   audio_backend,
@@ -27,6 +28,7 @@ use librespot_playback::{
   mixer::{softmixer::SoftMixer, Mixer, MixerConfig},
   player::{Player, PlayerEventChannel},
 };
+use librespot_protocol::{keyexchange::ErrorCode, login5::LoginError};
 use log::{error, info, warn};
 use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -62,11 +64,10 @@ impl StreamingBuildError {
   }
 }
 
-/// Whether Spotify rejected the stored login. login5 answers a bad stored
-/// credential with `FailedPrecondition` (`INVALID_CREDENTIALS` or
-/// `UNKNOWN_IDENTIFIER` in the private `Login5Error`'s `Display`); its plain
-/// form is a retryable local-state error. Six access points answering
-/// `TryAnotherAP` surface as `PermissionDenied`, which stays retryable.
+/// Whether Spotify rejected the stored login. A login5 `FaultyRequest` with
+/// `INVALID_CREDENTIALS`/`UNKNOWN_IDENTIFIER`, or an access-point login failure
+/// other than `TryAnotherAP`, is a real rejection. When every access point
+/// answers `TryAnotherAP` that is an outage, so it stays retryable.
 fn login_was_rejected(error: &librespot_core::error::Error) -> bool {
   // librespot maps client-token HTTP failures (403 -> PermissionDenied,
   // 401/407/511 -> Unauthenticated) into these kinds. Keep them retryable.
@@ -78,23 +79,28 @@ fn login_was_rejected(error: &librespot_core::error::Error) -> bool {
   }
   match error.kind {
     ErrorKind::Unauthenticated => true,
-    ErrorKind::PermissionDenied => !error.error.to_string().contains("Try another access point"),
-    ErrorKind::FailedPrecondition => {
-      let detail = error.error.to_string();
-      detail.contains("INVALID_CREDENTIALS") || detail.contains("UNKNOWN_IDENTIFIER")
-    }
+    ErrorKind::PermissionDenied => match error.error.downcast_ref::<AuthenticationError>() {
+      Some(AuthenticationError::LoginFailed(code)) => *code != ErrorCode::TryAnotherAP,
+      _ => true,
+    },
+    ErrorKind::FailedPrecondition => matches!(
+      error.error.downcast_ref::<Login5Error>(),
+      Some(Login5Error::FaultyRequest(
+        LoginError::INVALID_CREDENTIALS | LoginError::UNKNOWN_IDENTIFIER
+      ))
+    ),
     _ => false,
   }
 }
 
-/// librespot 0.8.7 surfaces an unanswerable login5 code challenge as
-/// `Unimplemented`. It is terminal, but the cached login is still valid.
+/// An unanswerable login5 code challenge is terminal, but the cached login is
+/// still valid.
 fn unsupported_login_challenge(error: &librespot_core::error::Error) -> bool {
   error.kind == ErrorKind::Unimplemented
-    && error
-      .error
-      .to_string()
-      .contains("Code challenge is not supported")
+    && matches!(
+      error.error.downcast_ref::<Login5Error>(),
+      Some(Login5Error::CodeChallenge)
+    )
 }
 
 impl From<anyhow::Error> for StreamingBuildError {
@@ -1505,8 +1511,9 @@ mod tests {
   fn an_unsupported_login5_challenge_is_terminal_but_not_a_credential_rejection() {
     use anyhow::anyhow;
     use librespot_core::error::Error as LibrespotError;
+    use librespot_core::login5::Login5Error;
 
-    let challenge = LibrespotError::unimplemented(anyhow!("Code challenge is not supported"));
+    let challenge = LibrespotError::unimplemented(Login5Error::CodeChallenge);
     assert!(
       !super::login_was_rejected(&challenge),
       "the cached login is still valid"
@@ -1521,6 +1528,40 @@ mod tests {
       StreamingBuildError::Spirc(LibrespotError::unavailable(anyhow!("dns error"))).is_retryable()
     );
     assert!(StreamingBuildError::Timeout { secs: 45 }.is_retryable());
+  }
+
+  #[test]
+  fn access_point_exhaustion_is_retryable_but_a_rejected_login_is_not() {
+    use librespot_core::error::Error as LibrespotError;
+    use librespot_core::AuthenticationError;
+    use librespot_protocol::keyexchange::ErrorCode;
+
+    let exhausted =
+      LibrespotError::permission_denied(AuthenticationError::LoginFailed(ErrorCode::TryAnotherAP));
+    assert!(!super::login_was_rejected(&exhausted));
+    assert!(StreamingBuildError::Spirc(exhausted).is_retryable());
+
+    let rejected = LibrespotError::permission_denied(AuthenticationError::LoginFailed(
+      ErrorCode::BadCredentials,
+    ));
+    assert!(super::login_was_rejected(&rejected));
+    assert!(!StreamingBuildError::Spirc(rejected).is_retryable());
+  }
+
+  #[test]
+  fn a_login5_credential_rejection_is_terminal() {
+    use librespot_core::error::Error as LibrespotError;
+    use librespot_core::login5::Login5Error;
+    use librespot_protocol::login5::LoginError;
+
+    for code in [
+      LoginError::INVALID_CREDENTIALS,
+      LoginError::UNKNOWN_IDENTIFIER,
+    ] {
+      let rejected = LibrespotError::failed_precondition(Login5Error::FaultyRequest(code));
+      assert!(super::login_was_rejected(&rejected));
+      assert!(!StreamingBuildError::Spirc(rejected).is_retryable());
+    }
   }
 
   #[test]
