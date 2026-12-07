@@ -1,0 +1,1 @@
+- **Stop After Current Track is hidden without a Spotify session**: the setting only works with native Spotify streaming, so the row no longer shows when you have no Spotify login ([#1032](https://github.com/LargeModGames/spotatui/issues/1032)).

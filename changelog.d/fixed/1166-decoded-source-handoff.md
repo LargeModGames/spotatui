@@ -1,0 +1,1 @@
+- Keep the current decoded audio playing if a new local file or internet radio station fails to start ([#1166](https://github.com/LargeModGames/spotatui/issues/1166)).

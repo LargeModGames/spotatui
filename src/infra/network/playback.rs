@@ -1,4 +1,4 @@
-use super::requests::is_transient_network_error;
+use super::requests::{is_not_found_error, is_transient_network_error};
 use super::{IoEvent, Network};
 use crate::core::app::PlaybackOwner;
 #[cfg(feature = "streaming")]
@@ -52,7 +52,9 @@ pub type StartPlaybackCarry = crate::core::app::StartPlaybackRequest;
 pub type StartPlaybackCarry = ();
 
 pub trait PlaybackNetwork {
-  async fn get_current_playback(&mut self);
+  /// Refresh the cached state and return any read failure, including failures
+  /// a background poll handles by showing a retry status.
+  async fn get_current_playback(&mut self) -> anyhow::Result<()>;
   async fn start_playback(
     &mut self,
     context_id: Option<PlayContextId<'static>>,
@@ -1111,7 +1113,7 @@ fn player_context_name(value: &Value) -> Option<(String, String)> {
 }
 
 impl PlaybackNetwork for Network {
-  async fn get_current_playback(&mut self) {
+  async fn get_current_playback(&mut self) -> anyhow::Result<()> {
     // When using native streaming, the Spotify API returns stale server-side state
     // that doesn't reflect recent local changes (volume, shuffle, repeat, play/pause).
     // We need to preserve these local states and restore them after getting the API response.
@@ -1367,10 +1369,8 @@ impl PlaybackNetwork for Network {
         // Idle is still a poll the API answered: the session is fine.
         self.consecutive_playback_auth_failures = 0;
       }
-      Err(e) => {
+      Err(err) => {
         app.is_fetching_current_playback = false;
-
-        let err = anyhow!(e);
 
         if err.to_string().contains("429")
           || err.to_string().contains("Too Many Requests")
@@ -1379,14 +1379,14 @@ impl PlaybackNetwork for Network {
           let strings = app.strings();
           app.set_status_message(strings.status.infra.spotify_rate_retry, 6);
           app.instant_since_last_current_playback_poll = Instant::now();
-          return;
+          return Err(err);
         }
 
         if current_playback_poll_is_transient(&err) {
           let strings = app.strings();
           app.set_status_message(strings.status.infra.spotify_poll_retry, 5);
           app.instant_since_last_current_playback_poll = Instant::now();
-          return;
+          return Err(err);
         }
 
         if err.to_string().contains("504")
@@ -1399,7 +1399,7 @@ impl PlaybackNetwork for Network {
           let strings = app.strings();
           app.set_status_message(strings.status.infra.spotify_server_retry, 10);
           app.instant_since_last_current_playback_poll = Instant::now();
-          return;
+          return Err(err);
         }
 
         // A 401 here is usually not a broken session: Spotify's player service
@@ -1429,7 +1429,7 @@ impl PlaybackNetwork for Network {
               app.set_status_message(strings.status.infra.spotify_poll_rejected.to_string(), 5);
             }
             app.instant_since_last_current_playback_poll = Instant::now();
-            return;
+            return Err(err);
           }
 
           // Sustained failure: surface it, and start counting again so a still
@@ -1437,8 +1437,9 @@ impl PlaybackNetwork for Network {
           self.consecutive_playback_auth_failures = 0;
         }
 
-        // 404 = no active device/player; treat as idle, not an error
-        if err.to_string().contains("404") || err.to_string().contains("Not Found") {
+        // The player route returns null when idle. A 404 can also come from
+        // its observer or metadata reads, so require an explicit device error.
+        if is_not_found_error(&err) && is_no_active_device_error(&err) {
           app.current_playback_context = None;
           // The API answered, so the token is good.
           self.consecutive_playback_auth_failures = 0;
@@ -1452,16 +1453,17 @@ impl PlaybackNetwork for Network {
           }
           app.instant_since_last_current_playback_poll = Instant::now();
           app.is_fetching_current_playback = false;
-          return;
+          return Ok(());
         }
 
-        super::report_request_error(&mut app, err);
-        return;
+        super::report_request_error(&mut app, &err);
+        return Err(err);
       }
     }
 
     app.seek_ms.take();
     app.is_fetching_current_playback = false;
+    Ok(())
   }
 
   /// Fetch and decode the current track's cover art, then store it. Runs entirely
@@ -3155,9 +3157,7 @@ mod tests {
     let text = error.to_string();
 
     assert!(is_no_active_device_error(&error), "{text}");
-    // `get_current_playback` classifies inline on the same string.
-    assert!(text.contains("404"), "{text}");
-    assert!(text.contains("Not Found"), "{text}");
+    assert!(is_not_found_error(&error), "{text}");
     assert!(
       !crate::infra::network::requests::is_rate_limited_error(&error),
       "{text}"
@@ -3246,6 +3246,41 @@ mod tests {
     assert!(app.api_error().is_empty());
     assert!(current_playback_snapshot(&app).is_none());
     assert!(!app.spotify_external_device_active());
+  }
+
+  #[tokio::test]
+  async fn an_unrelated_playback_404_keeps_the_original_error_and_context() {
+    use crate::core::app::App;
+    use crate::core::test_helpers::playing_with_art;
+    use crate::infra::media_metadata::current_playback_snapshot;
+    use crate::infra::network::requests::{fake::use_scripted_spotify, SpotifyApiError};
+    use tokio::sync::Mutex;
+
+    let mut app = App::default();
+    app.current_playback_context = Some(playing_with_art("a", "https://example.invalid/art"));
+    let app = Arc::new(Mutex::new(app));
+    let mut network = Network::new(Some(crate::core::auth::SpotifyLogin::new()), &app);
+    let _spotify = use_scripted_spotify(|method, path| {
+      assert_eq!(*method, Method::GET);
+      assert_eq!(path, "me/player");
+      Err(
+        SpotifyApiError {
+          status: reqwest::StatusCode::NOT_FOUND,
+          body: "Playback metadata not found".into(),
+          localized_body: None,
+          detail: None,
+          endpoint: None,
+        }
+        .into(),
+      )
+    });
+
+    let error = network.get_current_playback().await.unwrap_err();
+
+    assert!(is_not_found_error(&error), "{error}");
+    let app = app.lock().await;
+    assert!(current_playback_snapshot(&app).is_some());
+    assert!(app.api_error().contains("Playback metadata not found"));
   }
 
   #[tokio::test]
@@ -3641,7 +3676,7 @@ mod tests {
       let mut network = Network::new(Some(spotify), &app);
 
       // The paused phone still holds the playback: Space must leave it there.
-      network.get_current_playback().await;
+      network.get_current_playback().await.unwrap();
       {
         let app = app.lock().await;
         assert!(!handoff_resume_may_pull_back(
@@ -3651,7 +3686,7 @@ mod tests {
       }
 
       // The phone left: Spotify reports no playback, so Space may pull back.
-      network.get_current_playback().await;
+      network.get_current_playback().await.unwrap();
       server.await.unwrap();
       let app = app.lock().await;
       assert!(handoff_resume_may_pull_back(

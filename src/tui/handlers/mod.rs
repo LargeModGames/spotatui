@@ -686,6 +686,16 @@ pub(crate) fn clear_active_track_filter(app: &mut App) -> bool {
   }
 }
 
+/// Closes the open dialog without acting on it: Esc and the runner's back key
+/// both end here, so the two keys clear the same state.
+pub(crate) fn dismiss_dialog(app: &mut App, dialog_context: crate::core::app::DialogContext) {
+  if dialog_context == crate::core::app::DialogContext::PersistKeybindingFallback {
+    app.set_status_message(app.strings().status.app.shortcut_session_only, 4);
+  }
+  app.pop_navigation_stack();
+  app.clear_dialog_state();
+}
+
 fn handle_escape(app: &mut App) {
   match app.get_current_route().active_block {
     // Delegated rather than duplicated, the way `ActiveBlock::Friends` is below.
@@ -705,13 +715,7 @@ fn handle_escape(app: &mut App) {
     ActiveBlock::Error => {
       app.pop_navigation_stack();
     }
-    ActiveBlock::Dialog(dialog_context) => {
-      if dialog_context == crate::core::app::DialogContext::PersistKeybindingFallback {
-        app.set_status_message(app.strings().status.app.shortcut_session_only, 4);
-      }
-      app.pop_navigation_stack();
-      app.clear_dialog_state();
-    }
+    ActiveBlock::Dialog(dialog_context) => dismiss_dialog(app, dialog_context),
     ActiveBlock::HelpMenu => {
       if app.view.help_filter_editing || !app.view.help_filter.is_empty() {
         help_menu::clear_filter(app);
@@ -1459,13 +1463,30 @@ mod tests {
     assert_eq!(app.status_message(), Some("Nothing is playing"));
 
     // A Spotify track playing under the Local scope still copies; with no
-    // clipboard in a test App the copy exits without a message.
+    // clipboard the copy says the clipboard is not available.
     let mut app = App::default_connected()
       .under_source(Source::Local)
-      .with_playback(spotify_track_context());
+      .with_playback(spotify_track_context())
+      .without_clipboard();
     app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
     handle_app(app.user_config.keys.copy_album_url, &mut app);
-    assert_eq!(app.status_message(), None);
+    assert_eq!(app.status_message(), Some("Clipboard not available"));
+  }
+
+  #[test]
+  fn copy_url_keys_without_a_clipboard_say_the_clipboard_is_not_available() {
+    let mut app = App::default_connected()
+      .under_source(Source::Local)
+      .with_playback(spotify_track_context())
+      .without_clipboard();
+    app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
+
+    handle_app(app.user_config.keys.copy_song_url, &mut app);
+    assert_eq!(app.status_message(), Some("Clipboard not available"));
+
+    app.set_status_message("cleared", 1);
+    handle_app(app.user_config.keys.copy_album_url, &mut app);
+    assert_eq!(app.status_message(), Some("Clipboard not available"));
   }
 
   #[test]

@@ -748,7 +748,8 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/97598943?v=4",
       "profile": "https://www.abdulkarimmia.in/",
       "contributions": [
-        "doc"
+        "doc",
+        "code"
       ]
     },
     {
@@ -974,6 +975,42 @@
       "name": "Ko",
       "avatar_url": "https://avatars.githubusercontent.com/u/264936309?v=4",
       "profile": "https://github.com/maxwarren929-png",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "Dani-Google",
+      "name": "Danish Dev",
+      "avatar_url": "https://avatars.githubusercontent.com/u/112775035?v=4",
+      "profile": "https://dani-google.github.io/",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "jseiden12",
+      "name": "John Sides",
+      "avatar_url": "https://avatars.githubusercontent.com/u/101155957?v=4",
+      "profile": "https://github.com/jseiden12",
+      "contributions": [
+        "test"
+      ]
+    },
+    {
+      "login": "hieuvu0611",
+      "name": "watermelon",
+      "avatar_url": "https://avatars.githubusercontent.com/u/162115380?v=4",
+      "profile": "https://github.com/hieuvu0611",
+      "contributions": [
+        "test"
+      ]
+    },
+    {
+      "login": "GGGODLIN",
+      "name": "GGGODLIN",
+      "avatar_url": "https://avatars.githubusercontent.com/u/26342074?v=4",
+      "profile": "https://github.com/GGGODLIN",
       "contributions": [
         "code"
       ]

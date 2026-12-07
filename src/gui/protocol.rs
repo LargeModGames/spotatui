@@ -364,6 +364,7 @@ const GUI_SETTINGS: &[(&str, &str)] = &[
   ("behavior.enable_discord_rpc", "integrations"),
   ("behavior.enable_global_song_count", "integrations"),
   ("behavior.enable_lyrics", "integrations"),
+  ("behavior.enable_announcements", "integrations"),
   ("behavior.default_sort_playlist_tracks", "library"),
   ("behavior.default_sort_saved_albums", "library"),
   ("behavior.default_sort_saved_artists", "library"),
@@ -2790,7 +2791,7 @@ mod tests {
 
     assert!(matches!(
       rx.try_recv(),
-      Ok(IoEvent::GetSearchResults(query, _)) if query == "kygo"
+      Ok(IoEvent::GetSearchResults(query, _, _)) if query == "kygo"
     ));
   }
 
@@ -2831,6 +2832,33 @@ mod tests {
       app.display_revisions().get(DisplayDomain::Search),
       marked.get(DisplayDomain::Search)
     );
+  }
+
+  #[test]
+  fn selecting_a_different_source_clears_stale_search_results_over_the_wire() {
+    let (mut app, _rx) = app();
+    let dir = tempfile::tempdir().unwrap();
+    app.state_path = Some(dir.path().join("state.yml"));
+    apply_from_page(
+      &mut app,
+      &action_frame(Action::SelectSource(Source::YouTube)),
+    );
+    app.set_search_results(crate::core::app::SearchResult {
+      tracks: Some(liked_page(0, 1, 1, false)),
+      query: Some("kygo".to_string()),
+      ..Default::default()
+    });
+
+    let messages = apply_from_page(
+      &mut app,
+      &action_frame(Action::SelectSource(Source::Spotify)),
+    );
+
+    assert_eq!(pushed(&messages, "source")["payload"]["active"], "Spotify");
+    let search = &pushed(&messages, "search")["payload"];
+    assert_eq!(search["ran"], false);
+    assert_eq!(search["query"], serde_json::Value::Null);
+    assert_eq!(search["tracks"], serde_json::json!([]));
   }
 
   fn stats_data() -> crate::infra::history::StatsData {
@@ -3433,6 +3461,7 @@ mod tests {
       .iter()
       .any(|id| id.starts_with("behavior.tick_rate")));
     assert!(!without.contains(&"behavior.disable_auto_update".to_string()));
+    assert!(without.contains(&"behavior.enable_announcements".to_string()));
     let rows = &pushed(&diff(&before, &app, Language::En), "settings")["payload"]["rows"];
     assert!(rows
       .as_array()
@@ -3441,6 +3470,55 @@ mod tests {
       .any(|row| row["id"] == "behavior.disable_auto_update"
         && row["group"] == "updates"
         && row["value"]["kind"] == "bool"));
+    assert!(rows
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|row| row["id"] == "behavior.enable_announcements"
+        && row["group"] == "integrations"
+        && row["value"]["kind"] == "bool"));
+  }
+
+  #[test]
+  fn the_settings_channel_offers_the_remote_announcements_switch_and_saves_changes() {
+    use crate::core::action::SettingInput;
+    use crate::core::user_config::UserConfigPaths;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.yml");
+    let (mut app, _rx) = app();
+    app.user_config.path_to_config = Some(UserConfigPaths {
+      config_file_path: config_path.clone(),
+    });
+
+    let initial = settings(&app);
+    let row = initial
+      .iter()
+      .find(|row| row.id == "behavior.enable_announcements")
+      .expect("Remote Announcements row must be offered to the GUI");
+    assert_eq!(row.group, "integrations");
+    assert!(matches!(row.value, SettingRowValue::Bool { value: true }));
+
+    let before = app.display_revisions();
+    apply_page_action(
+      &mut app,
+      Action::SetSetting {
+        id: "behavior.enable_announcements".to_string(),
+        value: SettingInput::Bool(false),
+      },
+    );
+
+    assert!(!app.user_config.behavior.enable_announcements);
+    let written = std::fs::read_to_string(&config_path).unwrap();
+    assert!(written.contains("enable_announcements: false"));
+    let rows = &pushed(&diff(&before, &app, Language::En), "settings")["payload"]["rows"];
+    assert!(rows
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|row| row["id"] == "behavior.enable_announcements"
+        && row["group"] == "integrations"
+        && row["value"] == serde_json::json!({ "kind": "bool", "value": false })));
   }
 
   #[cfg(all(feature = "subsonic", feature = "local-files", feature = "youtube"))]

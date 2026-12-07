@@ -54,8 +54,8 @@ enum Direction {
 /// the Spotify network), `false` to let the normal dispatch run.
 pub async fn route_youtube_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
   match event {
-    IoEvent::GetYouTubeSearchResults(query) => {
-      run_youtube_search(app, query).await;
+    IoEvent::GetYouTubeSearchResults(query, source_rev) => {
+      run_youtube_search(app, query, *source_rev).await;
       true
     }
     IoEvent::GetYouTubePlaylists => {
@@ -175,20 +175,37 @@ pub(crate) async fn build_source(app: &Arc<Mutex<App>>) -> YouTubeSource {
 /// Run a YouTube search and populate `app.search_results`. Like the Subsonic
 /// M2 search, only the songs block is populated — each row is a video; Enter
 /// dispatches the `youtube:` URIs back through this module.
-async fn run_youtube_search(app: &Arc<Mutex<App>>, query: &str) {
+async fn run_youtube_search(app: &Arc<Mutex<App>>, query: &str, source_rev: u64) {
+  if app.lock().await.source_revision() != source_rev {
+    return;
+  }
   let source = build_source(app).await;
-  match source.search(query).await {
-    Ok(results) => app
-      .lock()
-      .await
-      .show_source_search_tracks(query, results.tracks),
+  if app.lock().await.source_revision() != source_rev {
+    return;
+  }
+  run_youtube_search_with(app, source_rev, query, source.search(query)).await;
+}
+
+async fn run_youtube_search_with<F>(app: &Arc<Mutex<App>>, source_rev: u64, query: &str, search: F)
+where
+  F: std::future::Future<Output = Result<super::SearchResults>>,
+{
+  match search.await {
+    Ok(results) => {
+      app
+        .lock()
+        .await
+        .show_source_search_tracks_if_current(source_rev, query, results.tracks);
+    }
     Err(e) => {
-      let strings = &crate::infra::app_strings(app).await.status.infra;
-      set_error(
-        app,
-        strings.youtube_search_failed(&super::error_detail(strings, &e)),
-      )
-      .await
+      let mut guard = app.lock().await;
+      if guard.source_revision() == source_rev {
+        let message = {
+          let strings = &guard.strings().status.infra;
+          strings.youtube_search_failed(&super::error_detail(strings, &e))
+        };
+        guard.set_status_message(message, 6);
+      }
     }
   }
 }
@@ -289,7 +306,7 @@ async fn load_playlist_tracks(app: &Arc<Mutex<App>>, uri: &str, epoch: u64) {
       .infra
       .youtube_playlists_failed(&e.to_string()),
   };
-  app.set_status_message(message, 6);
+  app.set_error_status_message(message, 6);
 }
 
 /// Create a playlist and refresh the sidebar.
@@ -528,7 +545,7 @@ async fn release_other_backends(app: &Arc<Mutex<App>>) {
   let players = app
     .lock()
     .await
-    .take_decoded_sessions_except(Source::YouTube);
+    .take_decoded_sessions_except(Some(Source::YouTube));
   for player in players {
     player.stop_detached();
   }
@@ -1002,7 +1019,7 @@ pub async fn teardown_youtube(app: &Arc<Mutex<App>>) {
 }
 
 async fn set_error(app: &Arc<Mutex<App>>, message: String) {
-  app.lock().await.set_status_message(message, 6);
+  app.lock().await.set_error_status_message(message, 6);
 }
 
 #[cfg(test)]
@@ -1289,7 +1306,7 @@ mod tests {
     assert!(
       route_youtube_event(
         &app,
-        &IoEvent::GetYouTubeSearchResults("daft punk get lucky".to_string())
+        &IoEvent::GetYouTubeSearchResults("daft punk get lucky".to_string(), 0)
       )
       .await
     );
@@ -1352,5 +1369,111 @@ mod tests {
       app.lock().await.youtube_playback.is_none(),
       "a foreign start must tear down the YouTube session (device handoff)"
     );
+  }
+
+  #[tokio::test]
+  async fn missing_playlist_tracks_marks_status_as_error() {
+    let (tx, rx) = channel();
+    let app = Arc::new(Mutex::new(App::new(
+      tx,
+      UserConfig::new(),
+      Some(SystemTime::now()),
+    )));
+    app
+      .lock()
+      .await
+      .open_source_playlist_tracks("youtube:playlist:missing-test-1204".into());
+    let event = rx
+      .try_recv()
+      .expect("opening a youtube playlist dispatches its load");
+
+    assert!(route_youtube_event(&app, &event).await);
+
+    let app = app.lock().await;
+    assert!(app.track_table.tracks.is_empty());
+    assert!(app.status_message().is_some());
+    assert!(app.status_message_is_error());
+  }
+
+  #[tokio::test]
+  async fn set_error_marks_status_as_error() {
+    let app = Arc::new(Mutex::new(test_app()));
+    set_error(&app, "YouTube playlist error".into()).await;
+    let app = app.lock().await;
+    assert_eq!(app.status_message(), Some("YouTube playlist error"));
+    assert!(app.status_message_is_error());
+  }
+
+  #[tokio::test]
+  async fn stale_youtube_search_is_dropped_after_source_switch() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let dir = tempfile::tempdir().unwrap();
+    {
+      let mut guard = app.lock().await;
+      guard.state_path = Some(dir.path().join("state.yml"));
+      guard.set_active_source(crate::core::source::Source::YouTube);
+    }
+
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+    let (finish_tx, finish_rx) = tokio::sync::oneshot::channel::<()>();
+    let task_app = Arc::clone(&app);
+    let task = tokio::spawn(async move {
+      let source_rev = task_app.lock().await.source_revision();
+      run_youtube_search_with(&task_app, source_rev, "Kygo Firestone", async move {
+        let _ = ready_tx.send(());
+        let _ = finish_rx.await;
+        Ok(super::super::SearchResults {
+          tracks: vec![video("youtube:vid1", "Firestone")],
+          ..Default::default()
+        })
+      })
+      .await;
+    });
+
+    ready_rx.await.unwrap();
+    app
+      .lock()
+      .await
+      .set_active_source(crate::core::source::Source::Spotify);
+    let _ = finish_tx.send(());
+    task.await.unwrap();
+
+    let guard = app.lock().await;
+    assert_eq!(guard.active_source, crate::core::source::Source::Spotify);
+    assert!(guard.search_results().tracks.is_none());
+    assert!(guard.search_results().query.is_none());
+  }
+
+  #[tokio::test]
+  async fn queued_youtube_search_superseded_before_start_is_dropped() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let dir = tempfile::tempdir().unwrap();
+    let (_tx, _rx) = std::sync::mpsc::channel();
+    let stale_rev = {
+      let mut guard = App::new(_tx, crate::core::user_config::UserConfig::new(), None);
+      guard.state_path = Some(dir.path().join("state.yml"));
+      guard.user_config.behavior.ytdlp_path =
+        Some(dir.path().join("missing-yt-dlp").display().to_string());
+      guard.set_active_source(Source::YouTube);
+      let rev = guard.source_revision();
+      guard.set_active_source(Source::Spotify);
+      *app.lock().await = guard;
+      rev
+    };
+
+    assert!(
+      route_youtube_event(
+        &app,
+        &IoEvent::GetYouTubeSearchResults("Kygo".to_string(), stale_rev)
+      )
+      .await
+    );
+    let guard = app.lock().await;
+    assert_eq!(guard.active_source, Source::Spotify);
+    assert!(
+      guard.status_message().is_none(),
+      "superseded search must exit before spawning yt-dlp or setting status"
+    );
+    assert!(guard.search_results().tracks.is_none());
   }
 }

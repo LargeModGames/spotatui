@@ -94,6 +94,22 @@ fn write_private_file_with(
   contents: &[u8],
   publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<()> {
+  let target = resolve_file_target(path)?;
+  let tmp = unique_temp_path(&target);
+  // Clean up on either failure (write or publish). Each attempt uses a fresh
+  // unique name, so a leaked temp from a partial write would otherwise persist.
+  if let Err(error) = create_private_file_exclusive(&tmp)
+    .and_then(|mut file| std::io::Write::write_all(&mut file, contents))
+    .and_then(|()| publish(&tmp, &target))
+  {
+    let _ = fs::remove_file(&tmp);
+    return Err(error.into());
+  }
+  Ok(())
+}
+
+/// Resolve the target for an atomic replacement, even if it does not exist yet.
+pub(crate) fn resolve_file_target(path: &Path) -> Result<std::path::PathBuf> {
   // Follow the link chain by hand: `canonicalize` fails on a dangling link and
   // would let the rename replace the link itself. The bound stops a link loop.
   // `join` keeps an absolute link and resolves a relative one against the
@@ -111,17 +127,7 @@ fn write_private_file_with(
       path.display()
     ));
   }
-  let tmp = unique_temp_path(&target);
-  // Clean up on either failure (write or publish). Each attempt uses a fresh
-  // unique name, so a leaked temp from a partial write would otherwise persist.
-  if let Err(error) = create_private_file_exclusive(&tmp)
-    .and_then(|mut file| std::io::Write::write_all(&mut file, contents))
-    .and_then(|()| publish(&tmp, &target))
-  {
-    let _ = std::fs::remove_file(&tmp);
-    return Err(error.into());
-  }
-  Ok(())
+  Ok(target)
 }
 
 /// Create a new private file; an existing path, a symlink included, is refused.

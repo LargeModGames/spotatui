@@ -131,6 +131,25 @@ pub(crate) fn play_context_id(uri: &str) -> Option<PlayContextId<'static>> {
   None
 }
 
+/// Match the streaming client's 22-digit Base62 encoding of a 128-bit ID.
+/// The CLI needs this check even in builds without a Spotify session.
+pub(crate) fn is_spotify_base62_id(id: &str) -> bool {
+  if id.len() != 22 {
+    return false;
+  }
+  id.bytes()
+    .try_fold(0u128, |value, byte| {
+      let digit = match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'z' => byte - b'a' + 10,
+        b'A'..=b'Z' => byte - b'A' + 36,
+        _ => return None,
+      };
+      value.checked_mul(62)?.checked_add(u128::from(digit))
+    })
+    .is_some()
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

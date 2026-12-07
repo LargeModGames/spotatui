@@ -33,7 +33,7 @@ use anyhow::Result;
 use log::info;
 use std::sync::Arc;
 // Used by `restore_playback_session`'s per-source position seeks.
-#[cfg(any(feature = "local-files", feature = "subsonic", feature = "youtube"))]
+#[cfg(any(feature = "subsonic", feature = "youtube"))]
 use std::time::Duration;
 use tokio::sync::Mutex;
 
@@ -685,11 +685,12 @@ pub(super) async fn prepare_frontend(boot: Boot) -> FrontendHandles {
           }
         }
         session => {
-          // Keep slow sources off the event pump during initial UI loads.
-          let restore_app = Arc::clone(&network.app);
-          tokio::spawn(async move {
-            restore_playback_session(&restore_app, session, initial_startup_behavior).await;
-          });
+          // Keep slow sources off the event pump during startup. The local
+          // restore reserves its generation here and publishes on the pump.
+          let restore =
+            prepare_playback_restore(Arc::clone(&network.app), session, initial_startup_behavior)
+              .await;
+          tokio::spawn(restore);
         }
       }
     } else if network.spotify.is_some() {
@@ -898,12 +899,29 @@ pub(super) async fn shutdown_frontend(
   }
 }
 
+pub(super) async fn prepare_playback_restore(
+  app: Arc<Mutex<App>>,
+  session: crate::core::persisted_playback::PersistedPlayback,
+  startup_behavior: StartupBehavior,
+) -> impl std::future::Future<Output = ()> {
+  #[cfg(feature = "local-files")]
+  let generation = app.lock().await.begin_decoded_start();
+  async move {
+    restore_playback_session(
+      &app,
+      session,
+      startup_behavior,
+      #[cfg(feature = "local-files")]
+      generation,
+    )
+    .await;
+  }
+}
+
 /// Resume a persisted non-Spotify playback session at launch.
 ///
-/// Drives the source's existing, tested start path (seeding the browse table
-/// with the persisted metadata so the snapshot resolves, then dispatching the
-/// same `StartPlayback` the keyboard would), and afterwards applies the saved
-/// position and the play/pause decision. That decision follows `startup_behavior`:
+/// Drives the source's start path and applies the saved position and the
+/// play/pause decision. That decision follows `startup_behavior`:
 /// `Play` forces playing, `Pause` forces paused, and `Continue` restores the
 /// exact state the session had when it was saved.
 ///
@@ -916,6 +934,7 @@ async fn restore_playback_session(
   app: &Arc<Mutex<App>>,
   session: crate::core::persisted_playback::PersistedPlayback,
   startup_behavior: StartupBehavior,
+  #[cfg(feature = "local-files")] generation: u64,
 ) {
   #[cfg(any(
     feature = "local-files",
@@ -943,32 +962,17 @@ async fn restore_playback_session(
         return;
       }
       // Local reads tags from disk, so the URI queue alone drives the start.
-      crate::infra::local::dispatch::route_local_event(
-        app,
-        &IoEvent::StartPlayback(None, Some(queue), Some(index)),
-      )
-      .await;
-      let mut guard = app.lock().await;
-      // Only adopt the persisted modes if the source actually started; a decode
-      // failure would otherwise leave the player-global flags set with no source.
-      // Trust the persisted intent (`shuffle_on`) for the flag and restore the
-      // backup as-is (the start path above did not re-shuffle because
-      // `decoded_shuffle` is still off). When the two disagree — a toggle deferred
-      // at exit — the driver's `reconcile_decoded_shuffle` re-syncs the queue
-      // order to the flag on the next tick.
-      if guard.local_playback.is_some() {
-        guard.decoded_repeat = repeat;
-        guard.decoded_shuffle = shuffle_on;
-      }
-      if let Some(s) = guard.local_playback.as_mut() {
-        if position_ms > 0 {
-          let _ = s.player.seek(Duration::from_millis(position_ms));
-        }
-        if resolve_paused(paused) {
-          s.player.pause();
-        }
-        s.shuffle_backup = shuffle;
-      }
+      let restore = crate::infra::local::dispatch::LocalRestore {
+        generation,
+        resume: crate::infra::queue::ResumePoint {
+          position_ms,
+          paused: resolve_paused(paused),
+        },
+        repeat,
+        shuffle_on,
+        shuffle,
+      };
+      crate::infra::local::dispatch::start_local_queue(app, queue, index, Some(restore)).await;
     }
     #[cfg(feature = "subsonic")]
     PersistedPlayback::Subsonic {

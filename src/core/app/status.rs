@@ -265,7 +265,7 @@ impl App {
 
   /// Keep the original diagnostic in the log while presenting a localized
   /// message through the same error route, lifetime, and display revision.
-  pub fn handle_error_with_message(&mut self, e: anyhow::Error, message: String) {
+  pub fn handle_error_with_message(&mut self, e: impl std::fmt::Display, message: String) {
     info!("error occurred: {}", e);
     self.push_navigation_stack(RouteId::Error, ActiveBlock::Error);
     self.api_error = message;

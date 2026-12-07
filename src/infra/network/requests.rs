@@ -254,7 +254,7 @@ pub struct SpotifyApiError {
 /// Several call sites classify a failure by matching substrings of this
 /// output — `is_rate_limited_error`/`is_transient_network_error` here,
 /// `is_no_active_device_error`/`is_restriction_violated_error` and the
-/// playback poll's inline `contains("404")`/`contains("401")` checks in
+/// playback poll's inline `contains("401")` check in
 /// `playback.rs`. Their own tests hand-build the string, so a change here
 /// breaks them *silently*. The endpoint is therefore appended at the end,
 /// behind `detail`, leaving every existing substring in place; and the two
@@ -455,6 +455,10 @@ async fn answer(
   body: Option<&Value>,
 ) -> anyhow::Result<Value> {
   #[cfg(test)]
+  if let Some(result) = fake::scripted_answer(method, path) {
+    return result;
+  }
+  #[cfg(test)]
   if let Some(value) = fake::in_memory_response(method, path, query).await {
     return Ok(value);
   }
@@ -480,8 +484,11 @@ pub(crate) mod fake {
 
   type Reply = (&'static str, Option<&'static str>, Value);
 
+  type ScriptedAnswer = Box<dyn Fn(&Method, &str) -> anyhow::Result<Value>>;
+
   thread_local! {
     static BASE_URL: RefCell<Option<String>> = const { RefCell::new(None) };
+    static SCRIPT: RefCell<Option<ScriptedAnswer>> = const { RefCell::new(None) };
     static IN_MEMORY_REPLIES: RefCell<Option<VecDeque<Reply>>> = const { RefCell::new(None) };
   }
 
@@ -529,11 +536,24 @@ pub(crate) mod fake {
     FakeSpotify
   }
 
+  /// Answer requests on this test thread without opening a socket.
+  pub(crate) fn use_scripted_spotify(
+    answer: impl Fn(&Method, &str) -> anyhow::Result<Value> + 'static,
+  ) -> FakeSpotify {
+    SCRIPT.with(|script| *script.borrow_mut() = Some(Box::new(answer)));
+    FakeSpotify
+  }
+
+  pub(super) fn scripted_answer(method: &Method, path: &str) -> Option<anyhow::Result<Value>> {
+    SCRIPT.with(|script| script.borrow().as_ref().map(|answer| answer(method, path)))
+  }
+
   pub(crate) struct FakeSpotify;
 
   impl Drop for FakeSpotify {
     fn drop(&mut self) {
       BASE_URL.with(|url| *url.borrow_mut() = None);
+      SCRIPT.with(|script| *script.borrow_mut() = None);
     }
   }
 
@@ -754,6 +774,9 @@ fn classifiable_text(e: &anyhow::Error) -> String {
 }
 
 pub fn is_rate_limited_error(e: &anyhow::Error) -> bool {
+  if let Some(error) = e.downcast_ref::<SpotifyApiError>() {
+    return error.status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+  }
   let text = classifiable_text(e);
   text.contains("429") || text.contains("Too Many Requests") || text.contains("Too many requests")
 }
@@ -1250,6 +1273,18 @@ mod tests {
     });
 
     assert!(is_rate_limited_error(&error), "{error}");
+  }
+
+  #[test]
+  fn a_number_in_a_failed_speakers_name_does_not_make_it_rate_limited() {
+    let error = anyhow::Error::new(SpotifyApiError {
+      status: StatusCode::BAD_GATEWAY,
+      body: "Studio 429: speaker did not respond".into(),
+      localized_body: None,
+      detail: None,
+      endpoint: None,
+    });
+    assert!(!is_rate_limited_error(&error), "misclassified {error}");
   }
 
   #[test]
