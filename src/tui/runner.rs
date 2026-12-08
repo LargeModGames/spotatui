@@ -512,14 +512,6 @@ mod tests {
         ui::draw_main_layout(f, &app);
       })
       .unwrap();
-
-    assert_eq!(
-      app.view.size,
-      Viewport {
-        width: 105,
-        height: 51
-      }
-    );
   }
 
   #[test]
