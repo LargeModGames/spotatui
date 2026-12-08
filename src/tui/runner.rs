@@ -373,12 +373,6 @@ pub async fn start_ui(
       route_depth = app.navigation_depth();
 
       let active_block = app.get_current_route().active_block;
-      let current_tick_rate = if animation_active(&app) {
-        app.user_config.behavior.animation_tick_rate_milliseconds
-      } else {
-        app.user_config.behavior.tick_rate_milliseconds
-      };
-      events.set_tick_rate(current_tick_rate);
 
       // Drop protocol caches for art the store no longer holds; rebuilds are
       // lazy, so this is a no-op whenever the art is unchanged.
@@ -398,6 +392,13 @@ pub async fn start_ui(
         let route = format!("{:?}/{:?}", app.get_current_route().id, active_block);
         inspector.write_frame(&snapshot, &route, frame.buffer);
       }
+
+      let current_tick_rate = if animation_active(&app) {
+        app.user_config.behavior.animation_tick_rate_milliseconds
+      } else {
+        app.user_config.behavior.tick_rate_milliseconds
+      };
+      events.set_tick_rate(current_tick_rate);
 
       driver.next_window_title(&app)
     };
