@@ -125,13 +125,13 @@ impl App {
     #[cfg(feature = "youtube")]
     #[allow(clippy::needless_return)]
     if let Some(s) = self.youtube_playback.as_mut() {
-      let (index, position_ms) = s.resume_point();
+      let (index, point) = s.restore_point();
       s.cancel_fetch();
       s.resume_at = None;
       s.advancing = true;
       self.queue_suspended = Some(crate::core::queue::SuspendedContext::YouTube {
         resume_index: Some(index),
-        resume_position_ms: position_ms,
+        resume_position_ms: point.position_ms,
       });
       return;
     }
