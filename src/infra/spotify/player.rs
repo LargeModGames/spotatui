@@ -522,11 +522,18 @@ fn is_playing_on(cluster: &Cluster, device_id: &str) -> bool {
   cluster.active_device_id == device_id && state.is_playing && !state.is_paused
 }
 
+fn is_soloist_device(cluster: &Cluster, device_id: &str) -> bool {
+  cluster
+    .device
+    .get(device_id)
+    .is_some_and(|info| info.model.to_ascii_lowercase().contains("soloist"))
+}
+
 /// The `play` command for a Web API play body; `None` for a bare resume.
-fn play_command(body: Option<&Value>) -> Option<Value> {
+fn play_command(body: Option<&Value>, soloist: bool) -> Option<Value> {
   let body = body.filter(|body| body.is_object())?;
   let offset = &body["offset"];
-  let skip_to = match (offset["uri"].as_str(), offset["position"].as_u64()) {
+  let mut skip_to = match (offset["uri"].as_str(), offset["position"].as_u64()) {
     (Some(uri), _) => json!({ "track_uri": uri }),
     (None, Some(position)) => json!({ "track_index": position }),
     (None, None) => json!({}),
@@ -534,13 +541,29 @@ fn play_command(body: Option<&Value>) -> Option<Value> {
   let context = if let Some(uri) = body["context_uri"].as_str() {
     json!({ "uri": uri, "url": format!("context://{uri}"), "metadata": {} })
   } else {
-    let tracks: Vec<Value> = body["uris"]
+    let uris: Vec<&str> = body["uris"]
       .as_array()?
       .iter()
       .filter_map(Value::as_str)
-      .map(|uri| json!({ "uri": uri }))
       .collect();
-    json!({ "uri": "", "url": "", "metadata": {}, "pages": [{ "tracks": tracks }] })
+    if soloist {
+      // Soloist 2.0 rejects pages-only contexts with an empty/missing uri;
+      // resolve the requested track into a single-track context instead.
+      let target_uri = offset["uri"]
+        .as_str()
+        .or_else(|| {
+          offset["position"]
+            .as_u64()
+            .and_then(|pos| usize::try_from(pos).ok())
+            .and_then(|idx| uris.get(idx).copied())
+        })
+        .or_else(|| uris.first().copied())?;
+      skip_to = json!({});
+      json!({ "uri": target_uri, "url": format!("context://{target_uri}"), "metadata": {} })
+    } else {
+      let tracks: Vec<Value> = uris.iter().map(|uri| json!({ "uri": uri })).collect();
+      json!({ "uri": "", "url": "", "metadata": {}, "pages": [{ "tracks": tracks }] })
+    }
   };
   Some(json!({
     "endpoint": "play",
@@ -559,11 +582,13 @@ pub async fn play(
   query: &[(&str, String)],
   body: Option<&Value>,
 ) -> anyhow::Result<Value> {
-  match play_command(body) {
+  let cluster = observer(session).await?.cluster();
+  let to = target(&cluster, query)?;
+  let soloist = is_soloist_device(&cluster, &to);
+  match play_command(body, soloist) {
     Some(play) => command(session, query, play).await,
     None => {
-      let cluster = observer(session).await?.cluster();
-      if is_playing_on(&cluster, &target(&cluster, query)?) {
+      if is_playing_on(&cluster, &to) {
         return Ok(Value::Null);
       }
       command(session, query, json!({ "endpoint": "resume" })).await
@@ -757,29 +782,101 @@ mod tests {
 
   #[test]
   fn a_play_body_becomes_a_play_command() {
-    let context = play_command(Some(&json!({
-      "context_uri": "spotify:playlist:x",
-      "offset": { "uri": "spotify:track:y" },
-    })))
-    .unwrap();
-    assert_eq!(context["context"]["uri"], "spotify:playlist:x");
-    assert_eq!(
-      context["options"]["skip_to"]["track_uri"],
-      "spotify:track:y"
-    );
+    for soloist in [false, true] {
+      let context = play_command(
+        Some(&json!({
+          "context_uri": "spotify:playlist:x",
+          "offset": { "uri": "spotify:track:y" },
+        })),
+        soloist,
+      )
+      .unwrap();
+      assert_eq!(context["context"]["uri"], "spotify:playlist:x");
+      assert_eq!(context["context"]["url"], "context://spotify:playlist:x");
+      assert_eq!(
+        context["options"]["skip_to"]["track_uri"],
+        "spotify:track:y"
+      );
+      assert!(play_command(None, soloist).is_none(), "no body is a resume");
+    }
 
-    let list = play_command(Some(&json!({
-      "uris": ["spotify:track:a", "spotify:track:b"],
-      "offset": { "position": 1 },
-    })))
+    let list = play_command(
+      Some(&json!({
+        "uris": ["spotify:track:a", "spotify:track:b"],
+        "offset": { "position": 1 },
+      })),
+      false,
+    )
     .unwrap();
     assert_eq!(
       list["context"]["pages"][0]["tracks"][1]["uri"],
       "spotify:track:b"
     );
     assert_eq!(list["options"]["skip_to"]["track_index"], 1);
+  }
 
-    assert!(play_command(None).is_none(), "no body is a resume");
+  #[test]
+  fn soloist_flat_uris_resolve_to_single_track_context() {
+    let by_position = play_command(
+      Some(&json!({
+        "uris": ["spotify:track:a", "spotify:track:b"],
+        "offset": { "position": 1 },
+      })),
+      true,
+    )
+    .unwrap();
+    assert_eq!(by_position["context"]["uri"], "spotify:track:b");
+    assert_eq!(by_position["context"]["url"], "context://spotify:track:b");
+    assert!(by_position["context"].get("pages").is_none());
+    assert_eq!(by_position["options"]["skip_to"], json!({}));
+
+    let by_uri = play_command(
+      Some(&json!({
+        "uris": ["spotify:track:a", "spotify:track:b"],
+        "offset": { "uri": "spotify:track:b" },
+      })),
+      true,
+    )
+    .unwrap();
+    assert_eq!(by_uri["context"]["uri"], "spotify:track:b");
+    assert_eq!(by_uri["context"]["url"], "context://spotify:track:b");
+    assert_eq!(by_uri["options"]["skip_to"], json!({}));
+
+    let no_offset = play_command(
+      Some(&json!({
+        "uris": ["spotify:track:a", "spotify:track:b"],
+      })),
+      true,
+    )
+    .unwrap();
+    assert_eq!(no_offset["context"]["uri"], "spotify:track:a");
+
+    let out_of_bounds = play_command(
+      Some(&json!({
+        "uris": ["spotify:track:a", "spotify:track:b"],
+        "offset": { "position": 99 },
+      })),
+      true,
+    )
+    .unwrap();
+    assert_eq!(out_of_bounds["context"]["uri"], "spotify:track:a");
+
+    assert!(play_command(Some(&json!({ "uris": [] })), true).is_none());
+  }
+
+  #[test]
+  fn is_soloist_device_matches_soloist_model() {
+    let mut cluster = Cluster::new();
+    let mut soloist = device("spotatui", DeviceType::SPEAKER, false);
+    soloist.model = "Soloist".to_string();
+    let mut other = device("Desktop", DeviceType::COMPUTER, false);
+    other.model = "librespot".to_string();
+    cluster.device.insert("soloist-id".to_string(), soloist);
+    cluster.device.insert("other-id".to_string(), other);
+
+    assert!(is_soloist_device(&cluster, "soloist-id"));
+    assert!(!is_soloist_device(&cluster, "other-id"));
+    assert!(!is_soloist_device(&cluster, "missing-id"));
   }
 
   #[test]
