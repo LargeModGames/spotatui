@@ -15,6 +15,7 @@ use crate::core::user_config::UserConfig;
 
 const CDN: &str = "https://soloist-builds.spotifycdn.com/";
 const BUILD_MARKER: &str = ".spotatui-managed-download";
+const RETIRED_PREFIX: &str = ".spotatui-retired-";
 /// A cap on the archive, far above a real build, so a bad response cannot fill the disk.
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 const BINARY: &str = if cfg!(windows) {
@@ -148,7 +149,10 @@ fn build_stamp(name: &OsStr) -> Option<u64> {
 /// Reserve a fresh path newer than the builds already on disk, even if the clock went back.
 async fn reserve_build_dir(root: &Path, now: u64) -> std::io::Result<PathBuf> {
   tokio::fs::create_dir_all(root).await?;
-  let mut entries = tokio::fs::read_dir(root).await?;
+  // The state directory can have a symlinked ancestor. Save the same path
+  // spelling that the managed-build check uses later.
+  let root = tokio::fs::canonicalize(root).await?;
+  let mut entries = tokio::fs::read_dir(&root).await?;
   let mut stamp = now;
   while let Some(entry) = entries.next_entry().await? {
     if let Some(existing) = build_stamp(&entry.file_name()) {
@@ -260,20 +264,28 @@ pub(super) async fn prune_after_start(
       )
     };
 
-    let Some((root, older)) = older_managed_builds(&root, &binary) else {
+    let Ok(real_root) = root.canonicalize() else {
       return;
     };
-    if older.is_empty()
-      || UserConfig::saved_soloist_path(&config_path)
-        .as_deref()
-        .map(Path::new)
-        != Some(&binary)
+    let Some(current) = current_managed_build(&root, &real_root, &binary) else {
+      return;
+    };
+    if UserConfig::saved_soloist_path(&config_path)
+      .as_deref()
+      .map(Path::new)
+      != Some(&binary)
     {
       return;
     }
 
+    sweep_retired_builds(&real_root);
+    let older = older_managed_builds(&real_root, current);
+    if older.is_empty() {
+      return;
+    }
+
     // Reserve a sibling directory so retirement never overwrites another path.
-    let retired = root.join(format!(".spotatui-retired-{:016x}", rand::random::<u64>()));
+    let retired = real_root.join(format!("{RETIRED_PREFIX}{:016x}", rand::random::<u64>()));
     if let Err(error) = std::fs::create_dir(&retired) {
       log::warn!("soloist: could not stage old builds for cleanup: {error}");
       return;
@@ -298,12 +310,7 @@ pub(super) async fn prune_after_start(
       }
     }
     // Settings may take the App lock again while the retired files are removed.
-    if let Err(error) = std::fs::remove_dir_all(&retired) {
-      log::warn!(
-        "soloist: could not remove retired builds in {}: {error}",
-        retired.display()
-      );
-    }
+    remove_retired_builds(&retired);
   })
   .await
   {
@@ -323,26 +330,77 @@ fn is_selected(app: &App, binary: &Path, link: &Arc<super::SoloistLink>) -> bool
       == Some(binary)
 }
 
-fn older_managed_builds(root: &Path, binary: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
+fn current_managed_build(root: &Path, real_root: &Path, binary: &Path) -> Option<u64> {
   if binary.file_name() != Some(OsStr::new(BINARY)) {
     return None;
   }
-  let real_root = root.canonicalize().ok()?;
-  let (current, relative) = build_location(root, &real_root, binary)?;
+  let (current, relative) = build_location(root, real_root, binary)?;
   // A configured symlink may depend on older directories along its chain.
   if binary.canonicalize().ok()? != real_root.join(relative)
     || !managed_build_dir(&real_root.join(current.to_string()))
   {
     return None;
   }
-  let older = std::fs::read_dir(&real_root)
-    .ok()?
+  Some(current)
+}
+
+fn older_managed_builds(root: &Path, current: u64) -> Vec<PathBuf> {
+  let Ok(entries) = std::fs::read_dir(root) else {
+    return Vec::new();
+  };
+  entries
     .flatten()
     .filter(|entry| build_stamp(&entry.file_name()).is_some_and(|stamp| stamp < current))
     .map(|entry| entry.path())
     .filter(|dir| managed_build_dir(dir))
-    .collect();
-  Some((real_root, older))
+    .collect()
+}
+
+fn sweep_retired_builds(root: &Path) {
+  let Ok(entries) = std::fs::read_dir(root) else {
+    return;
+  };
+  for entry in entries.flatten() {
+    let name = entry.file_name();
+    let Some(suffix) = name
+      .to_str()
+      .and_then(|name| name.strip_prefix(RETIRED_PREFIX))
+    else {
+      continue;
+    };
+    if suffix.len() != 16
+      || !suffix
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+      || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+    {
+      continue;
+    }
+    let dir = entry.path();
+    // Only numbered build directories enter retirement. A partial removal
+    // may already have unlinked their markers or removed every child.
+    if std::fs::read_dir(&dir).is_ok_and(|mut builds| {
+      builds.all(|build| {
+        build.is_ok_and(|build| {
+          build_stamp(&build.file_name()).is_some()
+            && build.file_type().is_ok_and(|kind| kind.is_dir())
+        })
+      })
+    }) {
+      remove_retired_builds(&dir);
+    }
+  }
+}
+
+fn remove_retired_builds(dir: &Path) {
+  if let Err(error) = std::fs::remove_dir_all(dir) {
+    if error.kind() != std::io::ErrorKind::NotFound {
+      log::warn!(
+        "soloist: could not remove retired builds in {}: {error}",
+        dir.display()
+      );
+    }
+  }
 }
 
 fn managed_build_dir(dir: &Path) -> bool {
@@ -508,6 +566,42 @@ mod tests {
 
   #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
   #[tokio::test]
+  async fn starting_a_managed_build_sweeps_retired_builds_even_without_older_downloads() {
+    let root = tempfile::tempdir().unwrap();
+    let current = build(root.path(), "200", true);
+    let manual = build(root.path(), "100", false);
+    let retired = root.path().join(".spotatui-retired-0000000000000001");
+    let empty = root.path().join(".spotatui-retired-0000000000000002");
+    let unrelated = root.path().join(".spotatui-retired-backup");
+    let unrelated_contents = root.path().join(".spotatui-retired-0000000000000003");
+    for dir in [&retired, &empty, &unrelated, &unrelated_contents] {
+      std::fs::create_dir(dir).unwrap();
+    }
+    build(&retired, "50", true);
+    build(&retired, "75", false); // Removal already reached this build's marker.
+    let backup = unrelated_contents.join("backup");
+    std::fs::write(&backup, "keep").unwrap();
+    #[cfg(unix)]
+    let symlink = {
+      let symlink = root.path().join(".spotatui-retired-0000000000000004");
+      std::os::unix::fs::symlink(&unrelated, &symlink).unwrap();
+      symlink
+    };
+
+    prune_saved_selection(root.path(), &current).await;
+
+    assert!(!retired.exists());
+    assert!(!empty.exists());
+    assert!(current.is_file());
+    assert!(manual.is_file());
+    assert!(unrelated.is_dir());
+    assert!(backup.is_file());
+    #[cfg(unix)]
+    assert!(symlink.is_symlink());
+  }
+
+  #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+  #[tokio::test]
   async fn starting_an_unmarked_numeric_build_leaves_managed_downloads_alone() {
     let root = tempfile::tempdir().unwrap();
     let older = build(root.path(), "100", true);
@@ -548,10 +642,27 @@ mod tests {
   #[tokio::test]
   async fn new_build_paths_do_not_reuse_existing_paths_when_the_clock_goes_back() {
     let root = tempfile::tempdir().unwrap();
-    let previous = reserve_build_dir(root.path(), 200).await.unwrap();
-    let newer = reserve_build_dir(root.path(), 100).await.unwrap();
-    assert_eq!(previous, root.path().join("200"));
-    assert_eq!(newer, root.path().join("201"));
+    let root = root.path().canonicalize().unwrap();
+    let previous = reserve_build_dir(&root, 200).await.unwrap();
+    let newer = reserve_build_dir(&root, 100).await.unwrap();
+    assert_eq!(previous, root.join("200"));
+    assert_eq!(newer, root.join("201"));
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn reserving_a_build_through_a_symlink_uses_the_canonical_root() {
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().canonicalize().unwrap().join("real");
+    let alias = root.path().join("alias");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+
+    let build = reserve_build_dir(&alias.join("soloist-bin"), 200)
+      .await
+      .unwrap();
+
+    assert_eq!(build, real.join("soloist-bin/200"));
   }
 
   #[cfg(all(unix, not(all(target_os = "macos", target_arch = "x86_64"))))]
@@ -720,9 +831,10 @@ mod tests {
       .unwrap();
     assert!(packed.success());
     let root = tempfile::tempdir().unwrap();
-    let previous = build(root.path(), "100", true);
+    let root = root.path().canonicalize().unwrap();
+    let previous = build(&root, "100", true);
 
-    let installed = install_from(root.path(), "build.tar.gz", 200, async |to| {
+    let installed = install_from(&root, "build.tar.gz", 200, async |to| {
       tokio::fs::copy(&archive, to).await.map_err(failed)?;
       Ok(())
     })
