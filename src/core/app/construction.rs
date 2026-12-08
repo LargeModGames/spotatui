@@ -74,6 +74,7 @@ impl Default for App {
       current_playback_context: None,
       spotify_context_name: None,
       last_track_id: None,
+      native_item_id: None,
       pending_stop_after_track: false,
       devices: None,
       queue: None,

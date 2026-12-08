@@ -93,6 +93,7 @@ impl App {
     self.clear_native_shuffle_session();
     self.native_track_info = None;
     self.last_track_id = None;
+    self.set_native_item_id(None);
     self.native_playback_origin = None;
     self.native_activation_pending = false;
     self.last_device_activation = None;

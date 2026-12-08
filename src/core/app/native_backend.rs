@@ -136,6 +136,7 @@ impl App {
     self.native_playback_origin = None;
     self.song_progress_ms = 0;
     self.last_track_id = None;
+    self.set_native_item_id(None);
     self.last_device_activation = None;
     self.seek_ms = None;
     self.native_load_watchdog = None;
@@ -175,6 +176,8 @@ impl App {
       .get_or_insert_with(|| player.device_id());
     self.native_backend_pending = false;
     self.native_restore_pending = None;
+    self.last_track_id = None;
+    self.set_native_item_id(None);
     player.shutdown();
     // The last handle joins librespot's player thread: drop it off the lock.
     tokio::task::spawn_blocking(move || drop(player));
@@ -954,5 +957,19 @@ mod tests {
 
     app.mark_native_handed_off();
     assert!(app.native_handoff_resume_pending());
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn force_native_streaming_recovery_clears_native_item_id() {
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.last_track_id = Some("spotify:track:4uLU6hMCjMI75M1A2tKUQC".to_string());
+    app.set_native_item_id(Some("4uLU6hMCjMI75M1A2tKUQC".to_string()));
+
+    app.force_native_streaming_recovery(false);
+
+    assert!(app.last_track_id.is_none());
+    assert!(app.native_item_id().is_none());
   }
 }
