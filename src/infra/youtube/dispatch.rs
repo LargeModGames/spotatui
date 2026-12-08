@@ -1585,6 +1585,35 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn submitting_a_youtube_search_aborts_the_running_one_at_once() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let dir = tempfile::tempdir().unwrap();
+    {
+      let mut guard = app.lock().await;
+      guard.state_path = Some(dir.path().join("state.yml"));
+      guard.set_active_source(Source::YouTube);
+    }
+    let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
+    let signal = SignalOnDrop(Some(dropped_tx));
+    track_youtube_search(&app, async move {
+      let _signal = signal;
+      std::future::pending::<()>().await;
+    })
+    .await;
+
+    app
+      .lock()
+      .await
+      .apply(crate::core::action::Action::SearchActiveSource("b".into()));
+
+    assert!(!app.lock().await.is_source_search_running());
+    tokio::time::timeout(Duration::from_secs(5), dropped_rx)
+      .await
+      .expect("the older search was aborted before the pump saw the new one")
+      .unwrap();
+  }
+
+  #[tokio::test]
   async fn a_source_switch_aborts_the_running_youtube_search() {
     let app = Arc::new(Mutex::new(test_app()));
     let dir = tempfile::tempdir().unwrap();

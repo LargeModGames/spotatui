@@ -100,6 +100,8 @@ impl App {
             self.dispatch(IoEvent::GetRadioSearchResults(query, source_rev));
           }
           crate::core::source::Source::YouTube => {
+            // The older search must not publish while this one waits for the pump.
+            self.cancel_youtube_search();
             self.dispatch(IoEvent::GetYouTubeSearchResults(query, source_rev));
           }
           crate::core::source::Source::Qobuz => {

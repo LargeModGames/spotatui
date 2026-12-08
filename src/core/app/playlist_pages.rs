@@ -260,7 +260,7 @@ impl App {
   }
 
   /// Abort the YouTube search that runs off the pump, if any.
-  pub(super) fn cancel_youtube_search(&mut self) {
+  pub(crate) fn cancel_youtube_search(&mut self) {
     #[cfg(feature = "youtube")]
     if let Some(search) = self.youtube_search.take() {
       search.abort();
