@@ -508,6 +508,8 @@ impl LocalPlayer {
       .player
       .set_volume(volume_gain(self.volume_percent.load(Ordering::Relaxed)));
     *self.sink.lock().unwrap() = fresh;
+    // A stage on the old sink no longer owns the one that plays.
+    self.begin_stage();
     *self.device_check.lock().unwrap() = None;
     Ok(())
   }

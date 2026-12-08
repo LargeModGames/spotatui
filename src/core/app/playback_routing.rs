@@ -870,9 +870,22 @@ impl App {
   #[cfg(feature = "audio-decode")]
   #[cfg_attr(
     not(any(
-      test,
-      all(feature = "mpris", target_os = "linux"),
-      all(feature = "macos-media", target_os = "macos")
+      all(
+        test,
+        feature = "youtube",
+        feature = "local-files",
+        feature = "internet-radio"
+      ),
+      all(
+        any(feature = "tui", feature = "gui"),
+        feature = "mpris",
+        target_os = "linux"
+      ),
+      all(
+        any(feature = "tui", feature = "gui"),
+        feature = "macos-media",
+        target_os = "macos"
+      )
     )),
     allow(dead_code)
   )]
@@ -880,11 +893,12 @@ impl App {
     &self,
     player: &std::sync::Arc<crate::infra::audio::LocalPlayer>,
   ) -> bool {
+    // A queue slot on the suspended session's player has its own pause state.
     #[cfg(feature = "youtube")]
     if let Some(s) = self
       .youtube_playback
       .as_ref()
-      .filter(|s| std::sync::Arc::ptr_eq(&s.player, player))
+      .filter(|s| !self.queue_owns_playback() && std::sync::Arc::ptr_eq(&s.player, player))
     {
       return s.is_paused();
     }

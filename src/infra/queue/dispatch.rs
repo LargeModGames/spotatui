@@ -1462,6 +1462,8 @@ async fn resume_youtube(
     match guard.youtube_playback.as_mut() {
       Some(s) if index == s.index => {
         s.advancing = true;
+        // The queue's restore point replaces one a device recovery left.
+        s.resume_at = None;
         Some((Arc::clone(&s.player), s.tempfile.path().to_path_buf()))
       }
       Some(s) => {

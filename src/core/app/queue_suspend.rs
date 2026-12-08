@@ -50,6 +50,16 @@ impl App {
       });
       return;
     }
+    // A second press before the queue starts keeps the first press's resume row.
+    #[cfg(feature = "youtube")]
+    if self.youtube_playback.is_some()
+      && matches!(
+        self.queue_suspended,
+        Some(crate::core::queue::SuspendedContext::YouTube { .. })
+      )
+    {
+      return;
+    }
     #[cfg(feature = "youtube")]
     #[allow(clippy::needless_return)]
     if let Some(s) = self.youtube_playback.as_mut() {
@@ -61,6 +71,7 @@ impl App {
       // and the queue's resume brings its own restore point.
       s.cancel_fetch();
       s.resume_at = None;
+      s.staging = None;
       s.advancing = true;
       self.queue_suspended = Some(crate::core::queue::SuspendedContext::YouTube {
         resume_index,
@@ -122,12 +133,23 @@ impl App {
       });
       return;
     }
+    // A second press before the queue starts keeps the first press's resume row.
+    #[cfg(feature = "youtube")]
+    if self.youtube_playback.is_some()
+      && matches!(
+        self.queue_suspended,
+        Some(crate::core::queue::SuspendedContext::YouTube { .. })
+      )
+    {
+      return;
+    }
     #[cfg(feature = "youtube")]
     #[allow(clippy::needless_return)]
     if let Some(s) = self.youtube_playback.as_mut() {
       let (index, point) = s.restore_point();
       s.cancel_fetch();
       s.resume_at = None;
+      s.staging = None;
       s.advancing = true;
       self.queue_suspended = Some(crate::core::queue::SuspendedContext::YouTube {
         resume_index: Some(index),

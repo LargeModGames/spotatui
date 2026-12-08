@@ -165,12 +165,16 @@ impl YouTubePlaybackState {
     self.fetch_id = next_fetch_id();
     let pending = self.pending_index.take();
     // Only a change stages; a replay in flight keeps its stage. The change keeps
-    // its restore point for a restart, and a later press writes it.
+    // its restore point for a restart, and a later press writes it. A claimed
+    // stage keeps `staging` and a silent sink, so a press leaves the sink alone
+    // whether or not the stage cleared it.
     if pending.is_some() {
       self.player.begin_stage();
       self.resume_at = Some(self.resume_at.or(self.staging).unwrap_or_default());
+      if self.staging.is_some() {
+        self.player.pause();
+      }
     }
-    self.staging = None;
     self.replay_waits = false;
     pending
   }
@@ -207,16 +211,17 @@ impl YouTubePlaybackState {
   }
 
   /// Where a restore starts: the row a change downloads at its restore point,
-  /// else the playing row at the live position.
+  /// else the playing row at a replay's waiting restore point or the live
+  /// position.
   pub(crate) fn restore_point(&self) -> (usize, ResumePoint) {
     match self.pending_index {
       Some(row) => (row, self.resume_at.or(self.staging).unwrap_or_default()),
       None => (
         self.index,
-        ResumePoint {
+        self.resume_at.unwrap_or_else(|| ResumePoint {
           position_ms: self.player.position().as_millis() as u64,
           paused: self.player.is_paused(),
-        },
+        }),
       ),
     }
   }
