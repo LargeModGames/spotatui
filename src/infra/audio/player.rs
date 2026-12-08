@@ -56,7 +56,6 @@
 //! holds only the `Send + Sync` [`rodio::Player`] plus a keepalive channel whose
 //! drop tells the thread to release the device.
 
-use std::io::BufReader;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -583,8 +582,10 @@ impl LocalPlayer {
   pub fn prepare_file(path: &Path) -> Result<PreparedStream> {
     let file = std::fs::File::open(path)
       .with_context(|| format!("opening audio file {}", path.display()))?;
-    let decoder = Decoder::new(BufReader::new(file))
-      .with_context(|| format!("decoding audio file {}", path.display()))?;
+    // `try_from` gives the decoder the byte length and a seekable reader;
+    // `Decoder::new` does not, so every backward seek failed.
+    let decoder =
+      Decoder::try_from(file).with_context(|| format!("decoding audio file {}", path.display()))?;
     Ok(PreparedStream {
       source: Box::new(decoder),
       cancel: None,
@@ -917,6 +918,21 @@ pub(super) mod tests {
     f.write_all(b"data").unwrap();
     f.write_all(&data_size.to_le_bytes()).unwrap();
     f.write_all(&vec![0u8; data_size as usize]).unwrap();
+  }
+
+  #[test]
+  fn a_prepared_file_seeks_back_to_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("long.wav");
+    write_wav(&wav, 44_100, 44_100 * 2);
+
+    let mut prepared = LocalPlayer::prepare_file(&wav).unwrap();
+    for _ in 0..44_100 {
+      prepared.source.next().unwrap();
+    }
+
+    prepared.source.try_seek(Duration::ZERO).unwrap();
+    assert!(prepared.source.next().is_some());
   }
 
   /// End-to-end smoke test: open the default device, play a generated WAV, and
