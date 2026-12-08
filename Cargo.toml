@@ -122,8 +122,8 @@ librespot-protocol = { version = "=0.8.9", package = "spotatui-librespot-protoco
 protobuf = { version = "3.7", optional = true }
 # Google Cast speakers on the local network: the mDNS browse and the CASTV2 TLS link.
 mdns-sd = { version = "0.22", optional = true }
-rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
-tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["aws_lc_rs", "tls12"] }
 futures = "0.3.32"
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 # The GUI page server's request-head parser.
