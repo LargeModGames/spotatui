@@ -53,10 +53,14 @@ impl App {
     #[cfg(feature = "youtube")]
     #[allow(clippy::needless_return)]
     if let Some(s) = self.youtube_playback.as_mut() {
+      // Like Next, a skip during a download moves on from the row it downloads.
+      let from = s.pending_index.unwrap_or(s.index);
       let resume_index =
-        crate::infra::queue::resume_index_after_queue(s.index, s.tracks.len(), repeat, cause);
-      // The queue takes the sink: a download in flight must not commit onto it.
+        crate::infra::queue::resume_index_after_queue(from, s.tracks.len(), repeat, cause);
+      // The queue takes the sink: a download in flight must not commit onto it,
+      // and the queue's resume brings its own restore point.
       s.cancel_fetch();
+      s.resume_at = None;
       s.advancing = true;
       self.queue_suspended = Some(crate::core::queue::SuspendedContext::YouTube {
         resume_index,
@@ -121,9 +125,9 @@ impl App {
     #[cfg(feature = "youtube")]
     #[allow(clippy::needless_return)]
     if let Some(s) = self.youtube_playback.as_mut() {
-      let position_ms = s.player.position().as_millis() as u64;
-      let index = s.index;
+      let (index, position_ms) = s.resume_point();
       s.cancel_fetch();
+      s.resume_at = None;
       s.advancing = true;
       self.queue_suspended = Some(crate::core::queue::SuspendedContext::YouTube {
         resume_index: Some(index),

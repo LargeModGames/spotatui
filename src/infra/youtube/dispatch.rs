@@ -101,13 +101,7 @@ pub async fn route_youtube_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool
       true
     }
     // Bare "resume current" — ours only while YouTube owns the session.
-    IoEvent::StartPlayback(None, None, None) => match player(app).await {
-      Some(p) => {
-        p.resume();
-        true
-      }
-      None => false,
-    },
+    IoEvent::StartPlayback(None, None, None) => set_paused(app, false).await,
     // Any other start is a local/Subsonic/radio/Spotify play: relinquish the
     // device, then let the normal dispatch run.
     IoEvent::StartPlayback(..) => {
@@ -125,13 +119,7 @@ pub async fn route_youtube_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool
       teardown_youtube(app).await;
       false
     }
-    IoEvent::PausePlayback => match player(app).await {
-      Some(p) => {
-        p.pause();
-        true
-      }
-      None => false,
-    },
+    IoEvent::PausePlayback => set_paused(app, true).await,
     IoEvent::Seek(position_ms) => match player(app).await {
       Some(p) => {
         let _ = p.seek(Duration::from_millis(*position_ms as u64));
@@ -568,6 +556,28 @@ async fn player(app: &Arc<Mutex<App>>) -> Option<Arc<LocalPlayer>> {
     .map(|s| Arc::clone(&s.player))
 }
 
+/// Pause or resume the session's player. A press during a track change also
+/// decides how the new track starts. While that change stages, only the
+/// decision is recorded: the sink holds the half-staged new track.
+async fn set_paused(app: &Arc<Mutex<App>>, paused: bool) -> bool {
+  let mut guard = app.lock().await;
+  let Some(s) = guard.youtube_playback.as_mut() else {
+    return false;
+  };
+  if !s.file_is_current() {
+    s.start_paused = Some(paused);
+    if s.fetch.is_none() {
+      return true;
+    }
+  }
+  if paused {
+    s.player.pause();
+  } else {
+    s.player.resume();
+  }
+  true
+}
+
 /// Release the other backends so only YouTube holds the output device.
 async fn release_other_backends(app: &Arc<Mutex<App>>) {
   // Take the sink from native Spotify so no rebuild resumes it under this
@@ -723,14 +733,15 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
   let source = Arc::new(build_source(app).await);
 
   // Only one backend owns the device at a time.
-  {
+  let cancelled = {
     let mut guard = app.lock().await;
     guard.claim_decoded_sink(Source::YouTube);
     // A track change of the previous session must not stage over this start.
-    if let Some(s) = guard.youtube_playback.as_mut() {
-      s.cancel_fetch();
-    }
-  }
+    guard
+      .youtube_playback
+      .as_mut()
+      .is_some_and(|s| s.cancel_fetch())
+  };
   release_other_backends(app).await;
 
   let Some(player) = acquire_player(app).await else {
@@ -755,6 +766,9 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
         download_error_message(&crate::infra::app_strings(app).await.status.infra, &e),
       )
       .await;
+      if cancelled {
+        resume_after_failed_start(app).await;
+      }
       return;
     }
   };
@@ -786,6 +800,8 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
         fetch_id: next_fetch_id(),
         fetch: None,
         pending_index: None,
+        start_paused: None,
+        replay_waits: false,
       };
       // Honor the player-global decoded shuffle for the freshly-built queue.
       if guard.decoded_shuffle {
@@ -793,6 +809,7 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
       }
       guard.youtube_playback = Some(state);
       guard.set_status_message(format!("\u{266a} {display}"), 4);
+      return;
     }
     Ok(Err(e)) => set_error(app, decode_hint(app, e).await).await,
     Err(e) => {
@@ -807,6 +824,24 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
       .await
     }
   }
+  if cancelled {
+    resume_after_failed_start(app).await;
+  }
+}
+
+/// A failed start keeps the previous session: give the latch of the change it
+/// cancelled back to the tick, or replay the restore point a device recovery
+/// left for that change.
+async fn resume_after_failed_start(app: &Arc<Mutex<App>>) {
+  let mut guard = app.lock().await;
+  let Some(s) = guard.youtube_playback.as_mut() else {
+    return;
+  };
+  if s.resume_at.is_none() {
+    s.advancing = false;
+    return;
+  }
+  guard.dispatch_decoded_followup(IoEvent::ReplayCurrentTrack);
 }
 
 /// Move the YouTube queue index in `direction` and play the new track. Returns
@@ -852,9 +887,11 @@ async fn replay_current(app: &Arc<Mutex<App>>) -> bool {
       return false; // not ours
     };
     s.advancing = true;
-    // A track change still downloads: its commit applies `resume_at`, clears
-    // `advancing` and starts playback. `tempfile` is the previous track.
+    // A track change still downloads: its stage applies `resume_at`, or its
+    // commit hands the restore point back to a replay. `tempfile` is the
+    // previous track.
     if !s.file_is_current() {
+      s.replay_waits = true;
       return true;
     }
     (
@@ -908,6 +945,10 @@ enum Plan {
 /// speed would spray error toasts, so one failure ends playback instead.
 pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize, resume: Option<ResumePoint>) {
   let mut guard = app.lock().await;
+  // A press queued before a native queue suspend: the queue holds the sink.
+  if guard.queue_suspended.is_some() {
+    return;
+  }
   let Some(s) = guard.youtube_playback.as_mut() else {
     return; // session torn down between dispatch and here
   };
@@ -970,11 +1011,21 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize, resume: Opt
   guard.set_status_message(message, 30);
 }
 
-/// Claim a finished download while the session still waits for it, and stage
-/// it on a task of its own, so an abort of this fetch cannot drop the file
-/// while the blocking stage reads it. A stale download is dropped with its
-/// file, and so is one that ends under the native queue: the queue's resume
-/// downloads again.
+/// A downloaded track and the stage it holds on the player.
+struct StagedTrack {
+  fetch_id: u64,
+  stage: u64,
+  row: usize,
+  uri: String,
+  paused: bool,
+  tmp: NamedTempFile,
+  resolved: Option<TrackInfo>,
+}
+
+/// Claim a finished download while the session still waits for it, then stage
+/// it paused. From the claim on, a newer change no longer aborts this task: it
+/// supersedes the stage through the player's stage generation, and a cancel
+/// does the same. A stale download is dropped with its file.
 async fn finish_fetch(
   app: &Arc<Mutex<App>>,
   fetch_id: u64,
@@ -989,8 +1040,7 @@ async fn finish_fetch(
       return;
     }
   };
-  let resolved = resolved.map(|track| (uri_for_video_id(video_id), track));
-  let (player, resume) = {
+  let (player, resume, track) = {
     let mut guard = app.lock().await;
     if guard.queue_owns_playback() {
       return;
@@ -1000,7 +1050,7 @@ async fn finish_fetch(
       .as_mut()
       .filter(|s| s.fetch_id == fetch_id)
     else {
-      return; // a newer change, a queue suspend or a teardown replaced this download
+      return; // a newer change, a cancel or a teardown replaced this download
     };
     // A pause pressed during the download applies to the previous track's
     // sink, so the new track starts paused as well.
@@ -1009,47 +1059,48 @@ async fn finish_fetch(
       position_ms: 0,
       paused,
     });
-    (Arc::clone(&s.player), resume)
+    s.replay_waits = false;
+    s.fetch = None;
+    let track = StagedTrack {
+      fetch_id,
+      stage: s.player.begin_stage(),
+      row: s.pending_index.unwrap_or(s.index),
+      uri: uri_for_video_id(video_id),
+      paused: resume.paused,
+      tmp,
+      resolved,
+    };
+    (Arc::clone(&s.player), resume, track)
   };
-  tokio::spawn(stage_and_commit(
-    Arc::clone(app),
-    fetch_id,
-    player,
-    resume,
-    tmp,
-    resolved,
-  ));
-}
 
-async fn stage_and_commit(
-  app: Arc<Mutex<App>>,
-  fetch_id: u64,
-  player: Arc<LocalPlayer>,
-  resume: ResumePoint,
-  tmp: NamedTempFile,
-  resolved: Option<(String, TrackInfo)>,
-) {
-  let path = tmp.path().to_path_buf();
-  let staged =
-    tokio::task::spawn_blocking(move || crate::infra::queue::restage(&player, &path, Some(resume)))
-      .await;
+  let (stage, path) = (track.stage, track.tmp.path().to_path_buf());
+  let staged = tokio::task::spawn_blocking(move || {
+    player.stage_file_at(stage, &path)?;
+    if resume.position_ms > 0 && player.stage_is_current(stage) {
+      let _ = player.seek(Duration::from_millis(resume.position_ms));
+    }
+    Ok::<(), anyhow::Error>(())
+  })
+  .await;
   match staged {
     Ok(Ok(())) => {
-      commit_index(&app, fetch_id, tmp, resolved, true).await;
+      commit_index(app, track, true).await;
     }
     Ok(Err(e)) => {
-      if !commit_index(&app, fetch_id, tmp, resolved, false).await {
-        let message = decode_hint(&app, e).await;
-        fail_fetch(&app, fetch_id, message).await;
+      if !commit_index(app, track, false).await {
+        let message = decode_hint(app, e).await;
+        fail_fetch(app, fetch_id, message).await;
       }
     }
     Err(e) => {
-      let message = crate::infra::app_strings(&app)
-        .await
-        .status
-        .infra
-        .youtube_task_failed(&e.to_string());
-      fail_fetch(&app, fetch_id, message).await;
+      if !commit_index(app, track, false).await {
+        let message = crate::infra::app_strings(app)
+          .await
+          .status
+          .infra
+          .youtube_task_failed(&e.to_string());
+        fail_fetch(app, fetch_id, message).await;
+      }
     }
   }
 }
@@ -1082,53 +1133,72 @@ async fn fail_fetch(app: &Arc<Mutex<App>>, fetch_id: u64, message: String) {
   }
 }
 
-/// Commit the download of the change `fetch_id`: `index` moves to its row and
-/// `tempfile` to its file. The previous file is dropped here, which is safe:
-/// the stage already cleared it from the sink. `resolved` replaces the row
-/// only while that row is the URI's placeholder (#716).
+/// The row that holds `uri`: `hint` while it still does (a shuffle moves rows).
+fn row_of(tracks: &[TrackInfo], hint: usize, uri: &str) -> usize {
+  if tracks.get(hint).and_then(|t| t.uri.as_deref()) == Some(uri) {
+    return hint;
+  }
+  tracks
+    .iter()
+    .position(|t| t.uri.as_deref() == Some(uri))
+    .unwrap_or(hint)
+}
+
+/// Commit a staged download: `index` moves to its row and `tempfile` to its
+/// file, then the track plays unless it starts paused. The previous file is
+/// dropped here, which is safe: the stage already cleared it from the sink.
+/// A stage that a newer change superseded is committed while the session
+/// still waits for that change, because its track is the one in the sink.
+/// `resolved` replaces the row only while that row is the URI's placeholder
+/// (#716).
 ///
-/// Returns `false` when nothing was committed: a stale download, or a stage
-/// that failed with no device recovery to retry it on the new sink.
-async fn commit_index(
-  app: &Arc<Mutex<App>>,
-  fetch_id: u64,
-  tmp: NamedTempFile,
-  resolved: Option<(String, TrackInfo)>,
-  staged: bool,
-) -> bool {
+/// Returns `false` when nothing was committed: a stale or cancelled stage, or
+/// one that failed with no device recovery to replay it.
+async fn commit_index(app: &Arc<Mutex<App>>, track: StagedTrack, staged: bool) -> bool {
   let mut guard = app.lock().await;
   let Some(s) = guard.youtube_playback.as_mut() else {
     return false;
   };
-  if s.fetch_id != fetch_id {
-    // A superseded stage that still reached the sink plays until the newer
-    // download stages, so its file must live until then.
-    if staged && !s.file_is_current() {
-      s.tempfile = tmp;
+  let current = s.fetch_id == track.fetch_id;
+  // A device recovery during the stage reopened the sink and left a restore point.
+  let recovered = current && s.resume_at.is_some();
+  let committed = current || (staged && !s.file_is_current());
+  if !committed || !(staged || recovered) {
+    return false;
+  }
+  let row = if current {
+    s.pending_index.unwrap_or(track.row)
+  } else {
+    row_of(&s.tracks, track.row, &track.uri)
+  };
+  s.index = row;
+  s.tempfile = track.tmp;
+  if let Some(resolved) = track.resolved {
+    apply_resolved(&mut s.tracks, row, &track.uri, resolved);
+  }
+  let play = !s.start_paused.unwrap_or(track.paused) && s.player.stage_is_current(track.stage);
+  if !current {
+    // The newer change keeps the latch; this track plays until it stages.
+    if play {
+      s.player.resume();
     }
-    return false;
-  }
-  // A device recovery during the stage reopened the sink and left a restore
-  // point. Its replay found this change in flight and left it to this commit.
-  let recovered = s.resume_at.is_some();
-  if !staged && !recovered {
-    return false;
-  }
-  if let Some(target) = s.pending_index.take() {
-    s.index = target;
-  }
-  s.fetch = None;
-  s.tempfile = tmp;
-  let index = s.index;
-  if let Some((uri, track)) = resolved {
-    apply_resolved(&mut s.tracks, index, &uri, track);
-  }
-  if recovered {
-    guard.dispatch_decoded_followup(IoEvent::ReplayCurrentTrack);
     return true;
   }
+  s.pending_index = None;
+  s.start_paused = None;
+  if recovered {
+    // The recovery's replay restages this file on the new sink. A replay that
+    // already ran found the change in flight and waits for this commit.
+    if std::mem::take(&mut s.replay_waits) {
+      guard.dispatch_decoded_followup(IoEvent::ReplayCurrentTrack);
+    }
+    return true;
+  }
+  if play {
+    s.player.resume();
+  }
   s.advancing = false;
-  let display = s.tracks.get(index).map(|t| t.name.clone());
+  let display = s.tracks.get(row).map(|t| t.name.clone());
   if let Some(display) = display {
     guard.set_status_message(format!("\u{266a} {display}"), 4);
   }
@@ -1492,12 +1562,18 @@ mod tests {
       .is_some_and(|s| s.player.is_paused()));
     assert!(route_youtube_event(&app, &IoEvent::StartPlayback(None, None, None)).await);
 
-    // Advance: the index moves at once, the download runs off the pump.
+    // Advance: the download runs off the pump, and the index moves when the
+    // new file is staged.
     assert!(route_youtube_event(&app, &IoEvent::NextTrack).await);
     assert_eq!(
-      app.lock().await.youtube_playback.as_ref().map(|s| s.index),
+      app
+        .lock()
+        .await
+        .youtube_playback
+        .as_ref()
+        .and_then(|s| s.pending_index),
       Some(1),
-      "Next should advance the queue index"
+      "Next should download the next row"
     );
     tokio::time::timeout(Duration::from_secs(60), async {
       while app
@@ -1517,7 +1593,7 @@ mod tests {
       .await
       .youtube_playback
       .as_ref()
-      .is_some_and(|s| s.file_is_current()));
+      .is_some_and(|s| s.file_is_current() && s.index == 1));
 
     // A foreign (Spotify) start tears the session down and falls through.
     assert!(
@@ -1857,6 +1933,11 @@ mod tests {
   mod session {
     use super::*;
 
+    /// Download stamps above any that `next_fetch_id` hands out in a test run.
+    const OLDER: u64 = u64::MAX - 2;
+    const CURRENT: u64 = u64::MAX - 1;
+    const NEWER: u64 = u64::MAX;
+
     pub(super) fn session(
       player: Arc<LocalPlayer>,
       tracks: Vec<TrackInfo>,
@@ -1876,28 +1957,9 @@ mod tests {
         fetch_id: 0,
         fetch: None,
         pending_index: None,
+        start_paused: None,
+        replay_waits: false,
       }
-    }
-
-    #[test]
-    fn a_track_change_in_flight_is_not_reported_as_playing() {
-      let mut app = test_app();
-      let (player, _output) = LocalPlayer::playing_for_test();
-      app.youtube_playback = Some(session(
-        player,
-        vec![video("youtube:vid1", "One"), video("youtube:vid2", "Two")],
-        0,
-      ));
-      let playing = |app: &App| {
-        crate::infra::media_metadata::current_playback_snapshot(app)
-          .unwrap()
-          .is_playing
-      };
-      assert!(playing(&app));
-
-      app.youtube_playback.as_mut().unwrap().advancing = true;
-
-      assert!(!playing(&app));
     }
 
     /// Pulls the test output on a thread, as an audio device does, until dropped.
@@ -1929,13 +1991,13 @@ mod tests {
       ]
     }
 
-    /// A session at `index` whose track change `fetch_id` to `pending` still downloads.
-    fn fetching_app(
+    /// `app` with a session at `index` whose change `fetch_id` to `pending` still downloads.
+    fn fetching(
+      mut app: App,
       index: usize,
       pending: usize,
       fetch_id: u64,
     ) -> (Arc<Mutex<App>>, Arc<LocalPlayer>, Driven) {
-      let mut app = test_app();
       let (player, output) = LocalPlayer::playing_for_test();
       let mut s = session(Arc::clone(&player), three_videos(), index);
       s.advancing = true;
@@ -1946,28 +2008,70 @@ mod tests {
       (Arc::new(Mutex::new(app)), player, drive(output))
     }
 
+    fn fetching_app(
+      index: usize,
+      pending: usize,
+      fetch_id: u64,
+    ) -> (Arc<Mutex<App>>, Arc<LocalPlayer>, Driven) {
+      fetching(test_app(), index, pending, fetch_id)
+    }
+
+    fn app_with_events() -> (App, std::sync::mpsc::Receiver<IoEvent>) {
+      let (tx, rx) = channel();
+      (App::new(tx, UserConfig::new(), Some(SystemTime::now())), rx)
+    }
+
     fn wav_file() -> NamedTempFile {
       let tmp = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
       crate::infra::audio::write_wav(tmp.path(), 44_100, 4_410);
       tmp
     }
 
-    /// Wait until the staged download is committed.
-    async fn committed(app: &Arc<Mutex<App>>) {
-      tokio::time::timeout(Duration::from_secs(5), async {
-        while !app
-          .lock()
-          .await
-          .youtube_playback
-          .as_ref()
-          .unwrap()
-          .file_is_current()
-        {
-          tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-      })
-      .await
-      .expect("the download was committed");
+    /// The download of `fetch_id` for row `row` (`youtube:vid{row + 1}`), staged under `stage`.
+    fn staged_track(fetch_id: u64, stage: u64, row: usize, tmp: NamedTempFile) -> StagedTrack {
+      StagedTrack {
+        fetch_id,
+        stage,
+        row,
+        uri: format!("youtube:vid{}", row + 1),
+        paused: false,
+        tmp,
+        resolved: None,
+      }
+    }
+
+    async fn set_resume_at(app: &Arc<Mutex<App>>, point: ResumePoint) {
+      app
+        .lock()
+        .await
+        .youtube_playback
+        .as_mut()
+        .unwrap()
+        .resume_at = Some(point);
+    }
+
+    fn replay_followups(rx: &std::sync::mpsc::Receiver<IoEvent>) -> usize {
+      rx.try_iter()
+        .filter(|event| {
+          matches!(event, IoEvent::DecodedFollowup(_, inner)
+            if matches!(**inner, IoEvent::ReplayCurrentTrack))
+        })
+        .count()
+    }
+
+    #[test]
+    fn the_playing_track_is_reported_during_a_track_change() {
+      let mut app = test_app();
+      let (player, _output) = LocalPlayer::playing_for_test();
+      let mut s = session(player, three_videos(), 0);
+      s.advancing = true;
+      s.pending_index = Some(1);
+      app.youtube_playback = Some(s);
+
+      let snapshot = crate::infra::media_metadata::current_playback_snapshot(&app).unwrap();
+
+      assert!(snapshot.is_playing);
+      assert_eq!(snapshot.item_uri.as_deref(), Some("youtube:vid1"));
     }
 
     #[tokio::test]
@@ -2014,29 +2118,43 @@ mod tests {
 
     #[tokio::test]
     async fn next_during_a_download_moves_on_from_the_row_it_downloads() {
-      let (app, _player, _output) = fetching_app(0, 1, 7);
+      let (app, _player, _output) = fetching_app(0, 1, CURRENT);
 
       assert!(skip(&app, Direction::Next).await);
 
       let guard = app.lock().await;
       let s = guard.youtube_playback.as_ref().unwrap();
       assert_eq!(s.pending_index, Some(2));
-      assert_ne!(s.fetch_id, 7);
+      assert_ne!(s.fetch_id, CURRENT);
+    }
+
+    #[tokio::test]
+    async fn a_press_queued_before_a_queue_suspend_starts_no_download() {
+      let (app, _player, _output) = fetching_app(0, 1, CURRENT);
+      app.lock().await.queue_suspended = Some(crate::core::queue::SuspendedContext::YouTube {
+        resume_index: Some(1),
+        resume_position_ms: 0,
+      });
+
+      play_index(&app, 2, None).await;
+
+      let guard = app.lock().await;
+      let s = guard.youtube_playback.as_ref().unwrap();
+      assert_eq!(s.pending_index, Some(1));
+      assert_eq!(s.fetch_id, CURRENT);
     }
 
     #[tokio::test]
     async fn a_restore_point_of_the_previous_track_keeps_only_its_pause() {
-      let (app, _player, _output) = fetching_app(0, 1, 7);
-      app
-        .lock()
-        .await
-        .youtube_playback
-        .as_mut()
-        .unwrap()
-        .resume_at = Some(ResumePoint {
-        position_ms: 5_000,
-        paused: true,
-      });
+      let (app, _player, _output) = fetching_app(0, 1, CURRENT);
+      set_resume_at(
+        &app,
+        ResumePoint {
+          position_ms: 5_000,
+          paused: true,
+        },
+      )
+      .await;
 
       play_index(&app, 2, None).await;
 
@@ -2058,21 +2176,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_stale_download_neither_stages_nor_ends_the_session() {
-      let (app, _player, _output) = fetching_app(0, 2, 7);
-      let restore = ResumePoint {
-        position_ms: 5_000,
-        paused: true,
-      };
-      app
-        .lock()
-        .await
-        .youtube_playback
-        .as_mut()
-        .unwrap()
-        .resume_at = Some(restore);
+      let (app, _player, _output) = fetching_app(0, 2, CURRENT);
+      set_resume_at(
+        &app,
+        ResumePoint {
+          position_ms: 5_000,
+          paused: true,
+        },
+      )
+      .await;
 
-      finish_fetch(&app, 6, "vid2", Ok((wav_file(), None))).await;
-      finish_fetch(&app, 6, "vid2", Err(anyhow::anyhow!("boom"))).await;
+      finish_fetch(&app, OLDER, "vid2", Ok((wav_file(), None))).await;
+      finish_fetch(&app, OLDER, "vid2", Err(anyhow::anyhow!("boom"))).await;
 
       let guard = app.lock().await;
       let s = guard.youtube_playback.as_ref().expect("the session stays");
@@ -2088,9 +2203,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_current_download_ends_the_session_and_stops_its_player() {
-      let (app, player, _output) = fetching_app(0, 1, 7);
+      let (app, player, _output) = fetching_app(0, 1, CURRENT);
 
-      finish_fetch(&app, 7, "vid2", Err(anyhow::anyhow!("boom"))).await;
+      finish_fetch(&app, CURRENT, "vid2", Err(anyhow::anyhow!("boom"))).await;
 
       {
         let guard = app.lock().await;
@@ -2108,16 +2223,16 @@ mod tests {
 
     #[tokio::test]
     async fn the_current_download_is_staged_and_committed() {
-      let (app, player, _output) = fetching_app(0, 1, 7);
+      let (app, player, _output) = fetching_app(0, 1, CURRENT);
       let tmp = wav_file();
       let path = tmp.path().to_path_buf();
 
-      finish_fetch(&app, 7, "vid2", Ok((tmp, None))).await;
-      committed(&app).await;
+      finish_fetch(&app, CURRENT, "vid2", Ok((tmp, None))).await;
 
       let guard = app.lock().await;
       let s = guard.youtube_playback.as_ref().unwrap();
       assert_eq!(s.index, 1);
+      assert!(s.file_is_current());
       assert!(!s.advancing);
       assert!(s.fetch.is_none());
       assert_eq!(s.tempfile.path(), path);
@@ -2125,32 +2240,256 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pause_during_the_download_carries_over_to_the_new_track() {
-      let (app, player, _output) = fetching_app(0, 1, 7);
-      player.pause();
+    async fn a_pause_during_the_download_pauses_the_playing_track_and_the_new_one() {
+      let (app, player, _output) = fetching_app(0, 1, CURRENT);
 
-      finish_fetch(&app, 7, "vid2", Ok((wav_file(), None))).await;
-      committed(&app).await;
+      assert!(set_paused(&app, true).await);
+      assert!(player.is_paused());
+      finish_fetch(&app, CURRENT, "vid2", Ok((wav_file(), None))).await;
 
+      assert_eq!(app.lock().await.youtube_playback.as_ref().unwrap().index, 1);
       assert!(player.is_paused());
     }
 
     #[tokio::test]
-    async fn a_queue_suspend_cancels_the_track_change_and_resumes_after_the_playing_row() {
-      let (app, _player, _output) = fetching_app(0, 1, 7);
+    async fn a_pause_during_a_queue_resume_download_overrides_its_restore_point() {
+      let (app, player, _output) = fetching_app(0, 1, CURRENT);
+      set_resume_at(
+        &app,
+        ResumePoint {
+          position_ms: 0,
+          paused: false,
+        },
+      )
+      .await;
+
+      assert!(set_paused(&app, true).await);
+      finish_fetch(&app, CURRENT, "vid2", Ok((wav_file(), None))).await;
+
+      assert_eq!(app.lock().await.youtube_playback.as_ref().unwrap().index, 1);
+      assert!(player.is_paused());
+    }
+
+    #[tokio::test]
+    async fn a_press_during_the_stage_is_recorded_without_touching_the_sink() {
+      let (app, player, _output) = fetching_app(0, 1, CURRENT);
+      app.lock().await.youtube_playback.as_mut().unwrap().fetch = None;
+
+      assert!(set_paused(&app, true).await);
+
+      assert!(!player.is_paused(), "the sink holds the half-staged track");
+      let stage = player.begin_stage();
+      let tmp = wav_file();
+      player.stage_file_at(stage, tmp.path()).unwrap();
+      assert!(commit_index(&app, staged_track(CURRENT, stage, 1, tmp), true).await);
+      assert!(player.is_paused());
+    }
+
+    #[tokio::test]
+    async fn a_stage_superseded_by_a_newer_change_is_committed_while_that_change_waits() {
+      let (app, _player, _output) = fetching_app(0, 2, NEWER);
+      let tmp = wav_file();
+      let path = tmp.path().to_path_buf();
+
+      assert!(commit_index(&app, staged_track(CURRENT, 0, 1, tmp), true).await);
+
+      let guard = app.lock().await;
+      let s = guard.youtube_playback.as_ref().unwrap();
+      assert_eq!(s.index, 1);
+      assert_eq!(s.tempfile.path(), path);
+      assert_eq!(s.pending_index, Some(2));
+      assert!(s.advancing, "the newer change keeps the latch");
+    }
+
+    #[tokio::test]
+    async fn a_superseded_stage_finds_its_row_after_a_shuffle() {
+      let (app, _player, _output) = fetching_app(0, 2, NEWER);
+      app
+        .lock()
+        .await
+        .youtube_playback
+        .as_mut()
+        .unwrap()
+        .tracks
+        .swap(1, 2);
+
+      assert!(commit_index(&app, staged_track(CURRENT, 0, 1, wav_file()), true).await);
+
+      let guard = app.lock().await;
+      let s = guard.youtube_playback.as_ref().unwrap();
+      assert_eq!(s.tracks[s.index].uri.as_deref(), Some("youtube:vid2"));
+    }
+
+    #[tokio::test]
+    async fn a_stage_after_a_cancel_is_not_committed() {
+      let (app, _player, _output) = fetching_app(0, 1, CURRENT);
+      app
+        .lock()
+        .await
+        .youtube_playback
+        .as_mut()
+        .unwrap()
+        .cancel_fetch();
+
+      assert!(!commit_index(&app, staged_track(CURRENT, 0, 1, wav_file()), true).await);
+
+      let guard = app.lock().await;
+      let s = guard.youtube_playback.as_ref().unwrap();
+      assert_eq!(s.index, 0);
+      assert!(s.file_is_current());
+    }
+
+    #[tokio::test]
+    async fn a_cancel_keeps_a_started_stage_off_the_sink() {
+      let (app, player, _output) = fetching_app(0, 1, CURRENT);
+      let stage = player.begin_stage();
+      app
+        .lock()
+        .await
+        .youtube_playback
+        .as_mut()
+        .unwrap()
+        .cancel_fetch();
+
+      let path = wav_file();
+      let staged = player.stage_file_at(stage, path.path());
+
+      assert!(staged.is_err(), "a later stage started");
+      assert!(!player.stage_is_current(stage));
+    }
+
+    #[tokio::test]
+    async fn a_failed_stage_after_a_device_recovery_commits_the_file_for_the_replay() {
+      let (app, rx) = app_with_events();
+      let (app, _player, _output) = fetching(app, 0, 1, CURRENT);
+      set_resume_at(
+        &app,
+        ResumePoint {
+          position_ms: 0,
+          paused: false,
+        },
+      )
+      .await;
+      app
+        .lock()
+        .await
+        .youtube_playback
+        .as_mut()
+        .unwrap()
+        .replay_waits = true;
+      let tmp = wav_file();
+      let path = tmp.path().to_path_buf();
+
+      assert!(commit_index(&app, staged_track(CURRENT, 0, 1, tmp), false).await);
+
+      {
+        let guard = app.lock().await;
+        let s = guard.youtube_playback.as_ref().unwrap();
+        assert_eq!(s.index, 1);
+        assert!(s.file_is_current());
+        assert_eq!(s.tempfile.path(), path);
+        assert!(s.advancing, "the replay clears the latch");
+        assert!(!s.replay_waits);
+      }
+      assert_eq!(replay_followups(&rx), 1);
+    }
+
+    #[tokio::test]
+    async fn a_recovery_replay_still_queued_is_not_sent_twice() {
+      let (app, rx) = app_with_events();
+      let (app, _player, _output) = fetching(app, 0, 1, CURRENT);
+      set_resume_at(
+        &app,
+        ResumePoint {
+          position_ms: 0,
+          paused: false,
+        },
+      )
+      .await;
+
+      assert!(commit_index(&app, staged_track(CURRENT, 0, 1, wav_file()), true).await);
+
+      assert_eq!(replay_followups(&rx), 0);
+      assert!(
+        app
+          .lock()
+          .await
+          .youtube_playback
+          .as_ref()
+          .unwrap()
+          .advancing
+      );
+    }
+
+    #[tokio::test]
+    async fn a_failed_stage_with_no_recovery_commits_nothing() {
+      let (app, _player, _output) = fetching_app(0, 1, CURRENT);
+
+      assert!(!commit_index(&app, staged_track(CURRENT, 0, 1, wav_file()), false).await);
+
+      let guard = app.lock().await;
+      let s = guard.youtube_playback.as_ref().unwrap();
+      assert_eq!(s.index, 0);
+      assert_eq!(s.pending_index, Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_replay_during_a_download_waits_for_the_commit() {
+      let (app, _player, _output) = fetching_app(0, 1, CURRENT);
+
+      assert!(replay_current(&app).await);
+
+      let guard = app.lock().await;
+      let s = guard.youtube_playback.as_ref().expect("the session stays");
+      assert!(s.advancing);
+      assert!(s.replay_waits);
+      assert!(!s.file_is_current());
+    }
+
+    #[tokio::test]
+    async fn a_queue_suspend_cancels_the_track_change_and_resumes_after_the_row_it_downloads() {
+      let (app, _player, _output) = fetching_app(0, 1, CURRENT);
+      set_resume_at(
+        &app,
+        ResumePoint {
+          position_ms: 0,
+          paused: true,
+        },
+      )
+      .await;
       app
         .lock()
         .await
         .suspend_active_decoded_context_for_skip(crate::infra::queue::SuspendCause::ManualSkip);
 
-      finish_fetch(&app, 7, "vid2", Ok((wav_file(), None))).await;
-      tokio::task::yield_now().await;
+      finish_fetch(&app, CURRENT, "vid2", Ok((wav_file(), None))).await;
 
       let guard = app.lock().await;
       let s = guard.youtube_playback.as_ref().unwrap();
       assert_eq!(s.index, 0);
       assert!(s.file_is_current());
       assert!(s.fetch.is_none());
+      assert!(s.resume_at.is_none(), "the queue's resume brings its own");
+      assert!(matches!(
+        guard.queue_suspended,
+        Some(crate::core::queue::SuspendedContext::YouTube {
+          resume_index: Some(2),
+          resume_position_ms: 0,
+        })
+      ));
+    }
+
+    #[tokio::test]
+    async fn a_mid_track_queue_suspend_during_a_download_resumes_the_row_it_downloads() {
+      let (app, _player, _output) = fetching_app(0, 1, CURRENT);
+      app.lock().await.suspend_active_decoded_context_mid_track();
+
+      finish_fetch(&app, CURRENT, "vid2", Ok((wav_file(), None))).await;
+
+      let guard = app.lock().await;
+      let s = guard.youtube_playback.as_ref().unwrap();
+      assert_eq!(s.index, 0);
+      assert!(s.file_is_current());
       assert!(matches!(
         guard.queue_suspended,
         Some(crate::core::queue::SuspendedContext::YouTube {
@@ -2161,93 +2500,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_mid_track_queue_suspend_pairs_the_playing_row_with_its_position() {
-      let (app, _player, _output) = fetching_app(0, 1, 7);
-      app.lock().await.suspend_active_decoded_context_mid_track();
+    async fn a_session_saved_during_a_download_restores_the_row_it_downloads() {
+      let (app, _player, _output) = fetching_app(0, 1, CURRENT);
 
-      finish_fetch(&app, 7, "vid2", Ok((wav_file(), None))).await;
+      let saved = app.lock().await.current_persisted_playback();
 
-      let guard = app.lock().await;
-      let s = guard.youtube_playback.as_ref().unwrap();
-      assert_eq!(s.index, 0);
-      assert!(s.file_is_current());
       assert!(matches!(
-        guard.queue_suspended,
-        Some(crate::core::queue::SuspendedContext::YouTube {
-          resume_index: Some(0),
-          ..
-        })
+        saved,
+        Some(
+          crate::core::persisted_playback::PersistedPlayback::YouTube {
+            index: 1,
+            position_ms: 0,
+            ..
+          }
+        )
       ));
     }
 
     #[tokio::test]
-    async fn a_superseded_stage_keeps_its_file_while_the_newer_change_downloads() {
-      let (app, _player, _output) = fetching_app(0, 2, 8);
-      let tmp = wav_file();
-      let path = tmp.path().to_path_buf();
+    async fn a_failed_start_gives_the_cancelled_change_latch_back() {
+      let (app, _player, _output) = fetching_app(0, 1, CURRENT);
+      app.lock().await.user_config.behavior.ytdlp_path =
+        Some("spotatui-test-missing-yt-dlp".into());
 
-      assert!(!commit_index(&app, 7, tmp, None, true).await);
+      start_youtube_queue(&app, &["youtube:newvideo01".to_string()], 0).await;
 
       let guard = app.lock().await;
-      let s = guard.youtube_playback.as_ref().unwrap();
-      assert_eq!(s.index, 0);
-      assert_eq!(s.pending_index, Some(2));
-      assert_eq!(s.tempfile.path(), path);
-    }
-
-    #[tokio::test]
-    async fn a_failed_stage_after_a_device_recovery_commits_the_file_for_the_replay() {
-      let (app, _player, _output) = fetching_app(0, 1, 7);
-      app
-        .lock()
-        .await
+      let s = guard
         .youtube_playback
-        .as_mut()
-        .unwrap()
-        .resume_at = Some(ResumePoint {
-        position_ms: 0,
-        paused: false,
-      });
-      let tmp = wav_file();
-      let path = tmp.path().to_path_buf();
-
-      assert!(commit_index(&app, 7, tmp, None, false).await);
-
-      let guard = app.lock().await;
-      let s = guard.youtube_playback.as_ref().unwrap();
-      assert_eq!(s.index, 1);
-      assert!(s.file_is_current());
-      assert_eq!(s.tempfile.path(), path);
-      assert!(s.advancing, "the replay clears the latch");
-    }
-
-    #[tokio::test]
-    async fn a_failed_stage_with_no_recovery_commits_nothing() {
-      let (app, _player, _output) = fetching_app(0, 1, 7);
-
-      assert!(!commit_index(&app, 7, wav_file(), None, false).await);
-
-      let guard = app.lock().await;
-      let s = guard.youtube_playback.as_ref().unwrap();
+        .as_ref()
+        .expect("the old session stays");
       assert_eq!(s.index, 0);
-      assert_eq!(s.pending_index, Some(1));
-    }
-
-    #[tokio::test]
-    async fn a_replay_during_a_download_leaves_the_change_in_flight() {
-      let (app, _player, _output) = fetching_app(0, 1, 7);
-
-      assert!(replay_current(&app).await);
-
-      let guard = app.lock().await;
-      let s = guard.youtube_playback.as_ref().expect("the session stays");
-      assert!(s.advancing);
-      assert!(!s.file_is_current());
+      assert!(s.file_is_current());
+      assert!(
+        !s.advancing,
+        "the tick handles the end of the playing track"
+      );
+      assert!(guard.status_message_is_error());
     }
 
     #[tokio::test]
     async fn next_at_the_last_row_keeps_the_latch_of_a_change_in_flight() {
-      let (app, _player, _output) = fetching_app(1, 2, 7);
+      let (app, _player, _output) = fetching_app(1, 2, CURRENT);
 
       assert!(skip(&app, Direction::Next).await);
 
@@ -2255,6 +2549,25 @@ mod tests {
       let s = guard.youtube_playback.as_ref().unwrap();
       assert!(s.advancing);
       assert_eq!(s.pending_index, Some(2));
+    }
+
+    #[test]
+    fn a_shuffle_toggle_during_a_download_keeps_the_row_it_downloads() {
+      let (player, _output) = LocalPlayer::playing_for_test();
+      let tracks = (0..20)
+        .map(|i| video(&format!("youtube:vid{i}"), "Row"))
+        .collect();
+      let mut s = session(player, tracks, 0);
+      s.pending_index = Some(2);
+      let pending_uri = |s: &YouTubePlaybackState| s.tracks[s.pending_index.unwrap()].uri.clone();
+
+      s.set_shuffle(true);
+      assert_eq!(pending_uri(&s).as_deref(), Some("youtube:vid2"));
+      assert_eq!(s.tracks[s.index].uri.as_deref(), Some("youtube:vid0"));
+
+      s.set_shuffle(false);
+      assert_eq!(s.pending_index, Some(2));
+      assert_eq!(s.index, 0);
     }
 
     #[tokio::test]

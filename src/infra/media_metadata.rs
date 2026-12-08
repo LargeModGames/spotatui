@@ -334,8 +334,7 @@ fn source_playback_snapshot(
       track.uri.clone(),
       track.image_url.clone(),
       youtube.player.position().as_millis(),
-      // Until the new download commits, the sink still holds the old track.
-      !youtube.player.is_paused() && !youtube.advancing,
+      !youtube.player.is_paused(),
       app,
     ));
   }

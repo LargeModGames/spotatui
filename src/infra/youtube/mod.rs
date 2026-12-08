@@ -122,10 +122,15 @@ pub struct YouTubePlaybackState {
   pub resume_at: Option<crate::infra::queue::ResumePoint>,
   /// Stamp of the download in flight; a finished download with another stamp is dropped.
   pub fetch_id: u64,
-  /// The download task in flight; aborted when the session is replaced or restamped.
+  /// The download task in flight, until its stage starts; aborted when the
+  /// session is replaced or restamped.
   pub fetch: Option<tokio::task::AbortHandle>,
   /// The row a track change downloads. `index` moves to it when its file is staged.
   pub pending_index: Option<usize>,
+  /// The last Pause or Play pressed during a track change: how the new track starts.
+  pub start_paused: Option<bool>,
+  /// A device recovery's replay found a change in flight and left it to the commit.
+  pub replay_waits: bool,
 }
 
 impl Drop for YouTubePlaybackState {
@@ -149,13 +154,27 @@ impl YouTubePlaybackState {
     self.pending_index.is_none()
   }
 
-  /// Cancel the track change in flight, so a download that ends later is stale.
-  pub(crate) fn cancel_fetch(&mut self) {
+  /// Cancel the track change in flight: a download that ends later is stale,
+  /// and a stage already started cannot reach the sink or resume it. Returns
+  /// `true` when a change was pending.
+  pub(crate) fn cancel_fetch(&mut self) -> bool {
     if let Some(fetch) = self.fetch.take() {
       fetch.abort();
     }
     self.fetch_id = next_fetch_id();
-    self.pending_index = None;
+    self.player.begin_stage();
+    self.start_paused = None;
+    self.replay_waits = false;
+    self.pending_index.take().is_some()
+  }
+
+  /// Where a restore starts: the row a change downloads at its restore point
+  /// (or the top), else the playing row at the live position.
+  pub(crate) fn resume_point(&self) -> (usize, u64) {
+    match self.pending_index {
+      Some(row) => (row, self.resume_at.map_or(0, |point| point.position_ms)),
+      None => (self.index, self.player.position().as_millis() as u64),
+    }
   }
 
   /// The currently playing video, if `index` is in range.
@@ -169,12 +188,18 @@ impl YouTubePlaybackState {
   /// semantics (current track stays playing at the front; un-shuffle restores
   /// order + index; idempotent).
   pub fn set_shuffle(&mut self, on: bool) {
-    crate::infra::queue::toggle_shuffle(
-      &mut self.tracks,
-      &mut self.index,
-      &mut self.shuffle_backup,
-      on,
-    );
+    // The row a change downloads moves with the reorder.
+    let pending = self.pending_index;
+    let mut rows: Vec<(TrackInfo, bool)> = std::mem::take(&mut self.tracks)
+      .into_iter()
+      .enumerate()
+      .map(|(i, track)| (track, Some(i) == pending))
+      .collect();
+    crate::infra::queue::toggle_shuffle(&mut rows, &mut self.index, &mut self.shuffle_backup, on);
+    if pending.is_some() {
+      self.pending_index = rows.iter().position(|(_, is_pending)| *is_pending);
+    }
+    self.tracks = rows.into_iter().map(|(track, _)| track).collect();
   }
 }
 
