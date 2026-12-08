@@ -39,8 +39,9 @@ pub fn draw_input_and_help_box(
     current_route.hovered_block == ActiveBlock::Input,
   );
 
-  let show_loading = (app.is_loading || app.is_source_track_table_loading())
-    && app.user_config.behavior.show_loading_indicator;
+  let show_loading =
+    (app.is_loading || app.is_source_track_table_loading() || app.is_source_search_running())
+      && app.user_config.behavior.show_loading_indicator;
   let border_type = if show_loading {
     BorderType::Double
   } else {

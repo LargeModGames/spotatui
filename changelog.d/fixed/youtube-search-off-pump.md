@@ -1,0 +1,1 @@
+- **A YouTube search held up playback controls and every other request**: pause, seek, volume, Next and Spotify browsing waited the 3 to 45 seconds of the search, then ran all at once. The search now runs beside them, and a new search stops the one before it.

@@ -241,6 +241,29 @@ impl App {
     true
   }
 
+  /// Keep the handle of a new YouTube search and abort the one before it.
+  #[cfg(feature = "youtube")]
+  pub(crate) fn replace_youtube_search(&mut self, search: tokio::task::AbortHandle) {
+    if let Some(previous) = self.youtube_search.replace(search) {
+      previous.abort();
+    }
+  }
+
+  /// A source search that runs off the pump has not finished yet.
+  pub fn is_source_search_running(&self) -> bool {
+    #[cfg(feature = "youtube")]
+    {
+      self
+        .youtube_search
+        .as_ref()
+        .is_some_and(|search| !search.is_finished())
+    }
+    #[cfg(not(feature = "youtube"))]
+    {
+      false
+    }
+  }
+
   pub fn reset_playlist_tracks_view(
     &mut self,
     playlist_id: PlaylistId<'static>,

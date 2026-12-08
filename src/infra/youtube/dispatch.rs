@@ -55,7 +55,12 @@ enum Direction {
 pub async fn route_youtube_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
   match event {
     IoEvent::GetYouTubeSearchResults(query, source_rev) => {
-      run_youtube_search(app, query, *source_rev).await;
+      let task_app = Arc::clone(app);
+      let (query, source_rev) = (query.clone(), *source_rev);
+      track_youtube_search(app, async move {
+        run_youtube_search(&task_app, &query, source_rev).await;
+      })
+      .await;
       true
     }
     IoEvent::GetYouTubePlaylists => {
@@ -175,6 +180,15 @@ pub(crate) async fn build_source(app: &Arc<Mutex<App>>) -> YouTubeSource {
 /// Run a YouTube search and populate `app.search_results`. Like the Subsonic
 /// M2 search, only the songs block is populated — each row is a video; Enter
 /// dispatches the `youtube:` URIs back through this module.
+/// Run a search on its own task, so a yt-dlp search never holds up the pump.
+async fn track_youtube_search<F>(app: &Arc<Mutex<App>>, search: F)
+where
+  F: std::future::Future<Output = ()> + Send + 'static,
+{
+  let mut guard = app.lock().await;
+  guard.replace_youtube_search(tokio::spawn(search).abort_handle());
+}
+
 async fn run_youtube_search(app: &Arc<Mutex<App>>, query: &str, source_rev: u64) {
   if app.lock().await.source_revision() != source_rev {
     return;
@@ -1310,6 +1324,13 @@ mod tests {
       )
       .await
     );
+    tokio::time::timeout(Duration::from_secs(60), async {
+      while app.lock().await.is_source_search_running() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+      }
+    })
+    .await
+    .expect("the search finished");
     let uris: Vec<String> = app
       .lock()
       .await
@@ -1461,13 +1482,7 @@ mod tests {
       rev
     };
 
-    assert!(
-      route_youtube_event(
-        &app,
-        &IoEvent::GetYouTubeSearchResults("Kygo".to_string(), stale_rev)
-      )
-      .await
-    );
+    run_youtube_search(&app, "Kygo", stale_rev).await;
     let guard = app.lock().await;
     assert_eq!(guard.active_source, Source::Spotify);
     assert!(
@@ -1475,5 +1490,56 @@ mod tests {
       "superseded search must exit before spawning yt-dlp or setting status"
     );
     assert!(guard.search_results().tracks.is_none());
+  }
+
+  struct SignalOnDrop(Option<tokio::sync::oneshot::Sender<()>>);
+
+  impl Drop for SignalOnDrop {
+    fn drop(&mut self) {
+      if let Some(tx) = self.0.take() {
+        let _ = tx.send(());
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn a_newer_youtube_search_aborts_the_older_one() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
+    let signal = SignalOnDrop(Some(dropped_tx));
+    track_youtube_search(&app, async move {
+      let _signal = signal;
+      std::future::pending::<()>().await;
+    })
+    .await;
+    assert!(app.lock().await.is_source_search_running());
+
+    track_youtube_search(&app, std::future::pending()).await;
+
+    tokio::time::timeout(Duration::from_secs(5), dropped_rx)
+      .await
+      .expect("the older search was aborted")
+      .unwrap();
+    assert!(app.lock().await.is_source_search_running());
+  }
+
+  #[tokio::test]
+  async fn a_finished_youtube_search_stops_showing_as_running() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let (finish_tx, finish_rx) = tokio::sync::oneshot::channel::<()>();
+    track_youtube_search(&app, async move {
+      let _ = finish_rx.await;
+    })
+    .await;
+    assert!(app.lock().await.is_source_search_running());
+
+    finish_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+      while app.lock().await.is_source_search_running() {
+        tokio::task::yield_now().await;
+      }
+    })
+    .await
+    .expect("the search stops showing as running once it ends");
   }
 }
