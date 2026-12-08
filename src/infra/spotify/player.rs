@@ -498,6 +498,25 @@ fn target(cluster: &Cluster, query: &[(&str, String)]) -> anyhow::Result<String>
   }
 }
 
+async fn send_command(
+  session: &SpotifySession,
+  observer: &Observer,
+  to: &str,
+  explicit_device: bool,
+  command: Value,
+) -> anyhow::Result<Value> {
+  session
+    .session()
+    .spclient()
+    .send_player_command(to, command)
+    .await
+    .map_err(command_error)?;
+  if explicit_device {
+    observer.assume_active(to, None);
+  }
+  Ok(Value::Null)
+}
+
 async fn command(
   session: &SpotifySession,
   query: &[(&str, String)],
@@ -505,16 +524,14 @@ async fn command(
 ) -> anyhow::Result<Value> {
   let observer = observer(session).await?;
   let to = target(&observer.cluster(), query)?;
-  session
-    .session()
-    .spclient()
-    .send_player_command(&to, command)
-    .await
-    .map_err(command_error)?;
-  if query_value(query, "device_id").is_some() {
-    observer.assume_active(&to, None);
-  }
-  Ok(Value::Null)
+  send_command(
+    session,
+    &observer,
+    &to,
+    query_value(query, "device_id").is_some(),
+    command,
+  )
+  .await
 }
 
 fn is_playing_on(cluster: &Cluster, device_id: &str) -> bool {
@@ -582,16 +599,25 @@ pub async fn play(
   query: &[(&str, String)],
   body: Option<&Value>,
 ) -> anyhow::Result<Value> {
-  let cluster = observer(session).await?.cluster();
+  let observer = observer(session).await?;
+  let cluster = observer.cluster();
   let to = target(&cluster, query)?;
+  let explicit_device = query_value(query, "device_id").is_some();
   let soloist = is_soloist_device(&cluster, &to);
   match play_command(body, soloist) {
-    Some(play) => command(session, query, play).await,
+    Some(play) => send_command(session, &observer, &to, explicit_device, play).await,
     None => {
       if is_playing_on(&cluster, &to) {
         return Ok(Value::Null);
       }
-      command(session, query, json!({ "endpoint": "resume" })).await
+      send_command(
+        session,
+        &observer,
+        &to,
+        explicit_device,
+        json!({ "endpoint": "resume" }),
+      )
+      .await
     }
   }
 }
