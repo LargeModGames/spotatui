@@ -16,7 +16,6 @@ use crossterm::{
   terminal::{supports_keyboard_enhancement, SetTitle},
 };
 use log::info;
-use ratatui::backend::Backend;
 use ratatui::DefaultTerminal;
 use std::{
   cmp::{max, min},
@@ -154,17 +153,13 @@ fn animation_active(app: &App) -> bool {
     || app.theme_fade_active()
 }
 
-fn frame_viewport(f: &ratatui::Frame<'_>) -> crate::core::geometry::Viewport {
-  let area = f.area();
-  crate::core::geometry::Viewport {
+/// Store the size of the frame to draw and update what depends on it.
+fn sync_viewport(app: &mut App, area: ratatui::layout::Rect) {
+  let size = crate::core::geometry::Viewport {
     width: area.width,
     height: area.height,
-  }
-}
-
-/// Store a new terminal size and update what depends on it.
-fn sync_viewport(app: &mut App, size: crate::core::geometry::Viewport, force: bool) {
-  if !force && app.view.size == size {
+  };
+  if app.view.size == size {
     return;
   }
   app.view.help_menu_offset = 0;
@@ -310,27 +305,9 @@ pub async fn start_ui(
   let mut is_first_render = true;
 
   loop {
-    let terminal_size =
-      terminal
-        .backend()
-        .size()
-        .ok()
-        .map(|size| crate::core::geometry::Viewport {
-          width: size.width,
-          height: size.height,
-        });
     let title_update = {
       let mut app = app.lock().await;
 
-      if let Some(size) = terminal_size {
-        sync_viewport(&mut app, size, is_first_render);
-      };
-
-      // Rebuild the formatted Help rows before drawing so the render path
-      // below reads immutable App state only.
-      if app.get_current_route().active_block == ActiveBlock::HelpMenu {
-        ui::ensure_help_menu_model(&mut app);
-      }
       handlers::show_main_for_new_screen(&mut app, route_depth);
       route_depth = app.navigation_depth();
 
@@ -357,9 +334,11 @@ pub async fn start_ui(
 
       let frame = terminal.draw(|f| {
         use ratatui::{prelude::Style, widgets::Block};
-        // `draw` reads the terminal size again, and a resize in between makes the
-        // frame differ from the size read above; the layout must fit the frame.
-        sync_viewport(&mut app, frame_viewport(f), false);
+        // The layout reads `app.view.size`, so it must be the size of this frame.
+        sync_viewport(&mut app, f.area());
+        if active_block == ActiveBlock::HelpMenu {
+          ui::ensure_help_menu_model(&mut app);
+        }
         f.render_widget(
           Block::default().style(Style::default().bg(app.user_config.theme.background.into())),
           f.area(),
@@ -529,7 +508,7 @@ mod tests {
 
     terminal
       .draw(|f| {
-        sync_viewport(&mut app, frame_viewport(f), false);
+        sync_viewport(&mut app, f.area());
         ui::draw_main_layout(f, &app);
       })
       .unwrap();
