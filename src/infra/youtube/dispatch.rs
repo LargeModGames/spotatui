@@ -1727,4 +1727,48 @@ mod tests {
     .await
     .expect("the search stops showing as running once it ends");
   }
+
+  /// Sessions over a device-free player.
+  #[cfg(all(feature = "local-files", feature = "internet-radio"))]
+  mod session {
+    use super::*;
+
+    pub(super) fn session(
+      player: Arc<LocalPlayer>,
+      tracks: Vec<TrackInfo>,
+      index: usize,
+    ) -> YouTubePlaybackState {
+      YouTubePlaybackState {
+        player,
+        source: Arc::new(YouTubeSource::new(None)),
+        tracks,
+        index,
+        advancing: false,
+        tempfile: NamedTempFile::new().unwrap(),
+        shuffle_backup: None,
+        resume_at: None,
+      }
+    }
+
+    #[test]
+    fn a_track_change_in_flight_is_not_reported_as_playing() {
+      let mut app = test_app();
+      let (player, _output) = LocalPlayer::playing_for_test();
+      app.youtube_playback = Some(session(
+        player,
+        vec![video("youtube:vid1", "One"), video("youtube:vid2", "Two")],
+        0,
+      ));
+      let playing = |app: &App| {
+        crate::infra::media_metadata::current_playback_snapshot(app)
+          .unwrap()
+          .is_playing
+      };
+      assert!(playing(&app));
+
+      app.youtube_playback.as_mut().unwrap().advancing = true;
+
+      assert!(!playing(&app));
+    }
+  }
 }
