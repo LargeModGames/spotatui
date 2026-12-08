@@ -865,6 +865,32 @@ impl App {
     self.decoded_context_player()
   }
 
+  /// Whether `player` is paused as the user sees it: a YouTube track change in
+  /// its stage reports how the new track starts, not the sink the stage paused.
+  #[cfg(feature = "audio-decode")]
+  #[cfg_attr(
+    not(any(
+      test,
+      all(feature = "mpris", target_os = "linux"),
+      all(feature = "macos-media", target_os = "macos")
+    )),
+    allow(dead_code)
+  )]
+  pub(crate) fn decoded_player_paused(
+    &self,
+    player: &std::sync::Arc<crate::infra::audio::LocalPlayer>,
+  ) -> bool {
+    #[cfg(feature = "youtube")]
+    if let Some(s) = self
+      .youtube_playback
+      .as_ref()
+      .filter(|s| std::sync::Arc::ptr_eq(&s.player, player))
+    {
+      return s.is_paused();
+    }
+    player.is_paused()
+  }
+
   /// The decoded context's player, including when a Spotify queue slot suspended it.
   #[cfg(feature = "audio-decode")]
   pub(crate) fn decoded_context_player(
