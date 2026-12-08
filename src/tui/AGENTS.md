@@ -9,7 +9,7 @@ Six places, not four:
    compiled. A handler writes shared `App` state only through an `App` method or
    `app.apply(Action::…)`; its cursors and focus are `app.view` fields.
 3. A draw fn in `src/tui/ui/<screen>.rs`, wired into `ui::draw_route_content`
-   (content-pane screens) **or** the `terminal.draw` match in `tui/runner.rs`
+   (content-pane screens) **or** the `draw_frame` match in `tui/runner.rs`
    (full-screen/overlay screens), which also needs an explicit no-op arm in
    `draw_route_content`.
 4. An arm in `handlers::handle_escape`.

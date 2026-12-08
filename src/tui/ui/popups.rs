@@ -17,10 +17,10 @@ use super::help::{get_filtered_help_docs, help_match_ranges};
 use crate::tui::theme::{EmphasisExt, ThemeExt};
 
 /// Rebuild [`App::help_menu_model`] if the terminal width, keybindings, or
-/// filter changed since the last build. Called from the event loop (and tests)
-/// before drawing, so [`draw_help_menu`] renders from immutable `App` state
-/// instead of rebuilding ~80 owned Strings (plus per-cell char-count
-/// truncation) on every redraw while Help is open.
+/// filter changed since the last build. Called from `runner::draw_frame` (and
+/// tests) before Help renders, so [`draw_help_menu`] renders from immutable
+/// `App` state instead of rebuilding ~80 owned Strings (plus per-cell
+/// char-count truncation) on every redraw while Help is open.
 pub fn ensure_help_menu_model(app: &mut App) {
   // Mirrors draw_help_menu's layout: a margin of 2 on each side of the frame.
   let total_width = (app.view.size.width as usize).saturating_sub(4);
@@ -125,7 +125,7 @@ pub fn draw_help_menu(f: &mut Frame<'_>, app: &App) {
     Constraint::Length(1),
   ]));
 
-  // The runner (and tests) call `ensure_help_menu_model` before drawing;
+  // The runner (and tests) call `ensure_help_menu_model` before this function;
   // rendering itself never rebuilds the model, only reads it.
   let Some(model) = app.view.help_menu_model.as_ref() else {
     return;
