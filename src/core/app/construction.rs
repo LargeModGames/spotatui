@@ -124,6 +124,8 @@ impl Default for App {
       command_poll_at: None,
       pending_spotify_playing: None,
       pending_spotify_shuffle: None,
+      spotify_control_sequence: 0,
+      confirmed_spotify_shuffle_sequence: 0,
       clipboard: Clipboard::new().ok(),
       is_loading: false,
       io_tx: None,

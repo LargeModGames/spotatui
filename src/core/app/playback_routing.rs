@@ -96,6 +96,7 @@ enum SpotifyControlTarget {
 pub(crate) struct SpotifyControlRequest {
   pub(crate) control: SpotifyControl,
   pub(crate) enabled: bool,
+  sequence: u64,
   target: SpotifyControlTarget,
 }
 
@@ -510,9 +511,11 @@ impl App {
     enabled: bool,
     target: SpotifyControlTarget,
   ) {
+    self.spotify_control_sequence += 1;
     let request = Arc::new(SpotifyControlRequest {
       control,
       enabled,
+      sequence: self.spotify_control_sequence,
       target,
     });
     if self.try_dispatch(IoEvent::SpotifyControl(Arc::clone(&request))) {
@@ -557,8 +560,24 @@ impl App {
     self.spotify_control_is_current(request) && !started.swap(true, Ordering::Relaxed)
   }
 
-  /// Commit a remote command's result while its request is still current.
-  pub(crate) fn apply_spotify_control_result(&mut self, request: &SpotifyControlRequest) {
+  /// Keep the latest confirmed shuffle on the same device, even when a newer
+  /// toggle is pending. Play and pause still need the current request.
+  pub(crate) fn apply_spotify_control_result(&mut self, request: &Arc<SpotifyControlRequest>) {
+    match request.control {
+      SpotifyControl::Playing if !self.spotify_control_is_current(request) => return,
+      SpotifyControl::Shuffle => {
+        if request.sequence <= self.confirmed_spotify_shuffle_sequence
+          || !request.device_id().is_some_and(|id| {
+            self.spotify_control_context().and_then(spotify_device_id) == Some(id)
+          })
+        {
+          return;
+        }
+        self.confirmed_spotify_shuffle_sequence = request.sequence;
+      }
+      SpotifyControl::Playing => {}
+    }
+
     let duration_ms = self.playing_duration_ms();
     let Some(context) = self.current_playback_context.as_mut() else {
       return;
@@ -994,7 +1013,7 @@ impl App {
   #[cfg(feature = "soloist")]
   pub(super) fn overlay_soloist_snapshot(&mut self, source: SoloistSnapshotSource) {
     let (polled, allow_progress) = match source {
-      SoloistSnapshotSource::Live => (false, !self.api_seek_holds_soloist_progress()),
+      SoloistSnapshotSource::Live => (false, !self.api_seek_holds_progress()),
       SoloistSnapshotSource::Poll { suppress_progress } => (true, !suppress_progress),
     };
     let Some(link) = self.soloist_link.as_ref() else {
@@ -1628,6 +1647,34 @@ mod tests {
       ),
       None
     );
+  }
+
+  #[test]
+  fn an_older_shuffle_success_cannot_overwrite_a_newer_confirmed_preference() {
+    use crate::core::action::Action;
+
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.set_polled_playback(make_external_context(), Instant::now());
+    app.apply(Action::SetShuffle(true));
+    let Ok(IoEvent::SpotifyControl(on)) = rx.try_recv() else {
+      panic!("expected shuffle on");
+    };
+    app.apply(Action::SetShuffle(false));
+    let Ok(IoEvent::SpotifyControl(off)) = rx.try_recv() else {
+      panic!("expected shuffle off");
+    };
+
+    app.apply_spotify_control_result(&off);
+    app.finish_spotify_control(&off);
+    app.apply_spotify_control_result(&on);
+
+    assert_eq!(
+      app.spotify_control_state(SpotifyControl::Shuffle),
+      Some(false)
+    );
+    assert!(!app.runtime_state.shuffle_enabled);
+    assert_eq!(app.pending_state_save_patch.shuffle_enabled, Some(false));
   }
 
   #[cfg(feature = "streaming")]

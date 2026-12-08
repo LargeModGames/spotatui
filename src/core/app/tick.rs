@@ -291,10 +291,10 @@ impl App {
         // No recent native update - fall through to API-based calculation as fallback
       }
 
-      let seek_settles_at = self.api_seek_settles_at();
-      if seek_settles_at.is_some_and(|until| Instant::now() < until) {
+      if self.api_seek_holds_progress() {
         return;
       }
+      let seek_settles_at = self.api_seek_settles_at();
 
       let duration_ms = match item {
         PlayableItem::Track(track) => track.duration.num_milliseconds() as u128,

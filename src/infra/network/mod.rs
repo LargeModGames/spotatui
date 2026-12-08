@@ -2709,6 +2709,7 @@ mod tests {
   #[tokio::test]
   async fn a_previous_restart_reaches_spotify_without_a_device_id() {
     use crate::core::{action::Action, test_helpers::playing_with_art};
+    use std::{cell::Cell, rc::Rc};
 
     for device_id in [None, Some(String::new())] {
       let (app, rx) = app_with_a_session_and_channel();
@@ -2725,7 +2726,10 @@ mod tests {
         if request.device_id().is_none()
           && matches!(request.command, crate::core::app::SpotifySeekCommand::Position(0))));
 
-      let _fake = requests::fake::use_scripted_spotify(|method, path, query, body| {
+      let calls = Rc::new(Cell::new(0));
+      let seen = calls.clone();
+      let _fake = requests::fake::use_scripted_spotify(move |method, path, query, body| {
+        seen.set(seen.get() + 1);
         assert_eq!(*method, reqwest::Method::PUT);
         assert_eq!(path, "me/player/seek");
         assert_eq!(query, &[("position_ms", "0".to_string())]);
@@ -2734,6 +2738,7 @@ mod tests {
       });
       let mut network = Network::new(Some(SpotifyLogin::new()), &app);
       network.handle_network_event(event).await;
+      assert_eq!(calls.get(), 1, "each ID-less restart must send one seek");
       assert!(app.lock().await.command_poll_at().is_some());
     }
   }
@@ -2802,6 +2807,57 @@ mod tests {
     state.runtime_state.spotify_device_id = Some("saved".into());
     drop(state);
     (app, rx)
+  }
+
+  #[tokio::test]
+  async fn a_successful_remote_shuffle_is_kept_when_the_newer_toggle_fails() {
+    use crate::core::{action::Action, app::SpotifyControl};
+
+    let (app, rx) = app_with_a_paused_phone();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    app.lock().await.apply(Action::SetShuffle(true));
+    let on = rx.try_recv().expect("expected the on request");
+    let app_during_on = app.clone();
+    let mut toggles = ["true", "false"].into_iter();
+    let _fake = requests::fake::use_scripted_spotify(move |method, path, query, _| {
+      assert_eq!(*method, reqwest::Method::PUT);
+      assert_eq!(path, "me/player/shuffle");
+      let enabled = toggles.next().expect("unexpected shuffle request");
+      assert!(query.contains(&("state", enabled.to_owned())));
+      if enabled == "true" {
+        app_during_on
+          .try_lock()
+          .unwrap()
+          .apply(Action::SetShuffle(false));
+        Ok(serde_json::Value::Null)
+      } else {
+        Err(player_api_error(
+          reqwest::StatusCode::BAD_REQUEST,
+          "rejected",
+        ))
+      }
+    });
+
+    network.handle_network_event(on).await;
+    {
+      let state = app.lock().await;
+      assert!(state.runtime_state.shuffle_enabled);
+      assert_eq!(
+        state.spotify_control_state(SpotifyControl::Shuffle),
+        Some(false)
+      );
+    }
+    network
+      .handle_network_event(rx.try_recv().expect("expected the off request"))
+      .await;
+
+    let state = app.lock().await;
+    assert!(state.api_error().contains("rejected"));
+    assert!(state.runtime_state.shuffle_enabled);
+    assert_eq!(
+      state.spotify_control_state(SpotifyControl::Shuffle),
+      Some(true)
+    );
   }
 
   fn player_api_error(status: reqwest::StatusCode, body: &str) -> anyhow::Error {

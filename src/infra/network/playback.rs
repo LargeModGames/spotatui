@@ -613,22 +613,21 @@ pub(super) async fn apply_spotify_control(
     None
   };
   let mut app = network.app.lock().await;
-  if app.spotify_control_is_current(request) {
-    match (result, idle) {
-      (Ok(_), _) => app.apply_spotify_control_result(request),
-      (Err(_), Some(Ok(true))) => {
-        app.clear_idle_spotify_playback();
-        app.poll_playback_soon();
-      }
-      (Err(_), Some(Err(error))) => {
-        network.handle_error_with_app(&mut app, error);
-        app.poll_playback_soon();
-      }
-      (Err(error), _) if path == "me/player/pause" && is_no_active_device_error(&error) => {
-        app.poll_playback_soon();
-      }
-      (Err(error), _) => report_bound_player_error(&mut app, error),
+  match (result, idle) {
+    (Ok(_), _) => app.apply_spotify_control_result(request),
+    (Err(_), _) if !app.spotify_control_is_current(request) => {}
+    (Err(_), Some(Ok(true))) => {
+      app.clear_idle_spotify_playback();
+      app.poll_playback_soon();
     }
+    (Err(_), Some(Err(error))) => {
+      network.handle_error_with_app(&mut app, error);
+      app.poll_playback_soon();
+    }
+    (Err(error), _) if path == "me/player/pause" && is_no_active_device_error(&error) => {
+      app.poll_playback_soon();
+    }
+    (Err(error), _) => report_bound_player_error(&mut app, error),
   }
 }
 

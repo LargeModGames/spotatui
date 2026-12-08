@@ -204,6 +204,8 @@ pub struct App {
   command_poll_at: Option<Instant>,
   pending_spotify_playing: Option<Arc<SpotifyControlRequest>>,
   pending_spotify_shuffle: Option<Arc<SpotifyControlRequest>>,
+  spotify_control_sequence: u64,
+  confirmed_spotify_shuffle_sequence: u64,
   navigation_stack: Vec<Route>,
   pub spectrum_data: Option<crate::infra::audio::SpectrumData>,
   pub audio_capture_active: bool,

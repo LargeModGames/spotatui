@@ -437,8 +437,7 @@ impl App {
     }
   }
 
-  #[cfg(feature = "soloist")]
-  pub(super) fn api_seek_holds_soloist_progress(&self) -> bool {
+  pub(super) fn api_seek_holds_progress(&self) -> bool {
     self.api_seek.is_some()
       && self
         .api_seek_settles_at()
@@ -684,6 +683,31 @@ mod remote_seek_tests {
     app.update_on_tick(Duration::from_millis(250));
 
     assert_eq!(app.song_progress_ms, 60_250);
+  }
+
+  #[test]
+  fn the_playbar_holds_the_seek_target_while_debouncing_and_in_flight() {
+    let (mut app, rx) = app_with_debounced_seek(60_000);
+    app.user_config.behavior.keepawake_enabled = false;
+    let elapsed = Duration::from_millis(500);
+
+    app.update_on_tick(elapsed);
+    assert_eq!(app.song_progress_ms, 60_000);
+
+    app.flush_pending_api_seek();
+    let Ok(IoEvent::SpotifySeek(request)) = rx.try_recv() else {
+      panic!("expected the debounced seek to go in flight");
+    };
+    assert!(matches!(
+      request.command,
+      SpotifySeekCommand::Position(60_000)
+    ));
+    app.update_on_tick(elapsed);
+    assert_eq!(app.song_progress_ms, 60_000);
+
+    app.finish_spotify_seek(&request, Some(Instant::now() - API_SEEK_SETTLE));
+    app.update_on_tick(elapsed);
+    assert_eq!(app.song_progress_ms, 60_500);
   }
 
   #[test]
