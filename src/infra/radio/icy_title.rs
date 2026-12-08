@@ -16,7 +16,7 @@ pub(super) fn charset_from_content_type(content_type: &str) -> Option<String> {
     false
   });
   parameters.skip(1).find_map(|parameter| {
-    let (key, value) = parameter.split_once('=')?;
+    let (key, value) = parameter.split_once('=').unwrap_or((parameter, ""));
     key.trim().eq_ignore_ascii_case("charset").then(|| {
       let value = value.trim();
       // Keep malformed declarations as unknown labels, so they cannot enable guessing.

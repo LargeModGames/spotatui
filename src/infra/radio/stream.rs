@@ -377,6 +377,20 @@ mod tests {
   }
 
   #[test]
+  fn bare_icy_charset_preserves_the_previous_title_for_non_utf8_metadata() {
+    for content_type in ["audio/mpeg; charset", "audio/mpeg; ChArSeT ; name=Radio"] {
+      check_icy_titles_in_memory(
+        content_type,
+        &[
+          (b"StreamTitle='Previous';", Some("Previous")),
+          (b"StreamTitle='Beyonc\xe9';", Some("Previous")),
+          ("StreamTitle='Beyoncé';".as_bytes(), Some("Beyoncé")),
+        ],
+      );
+    }
+  }
+
+  #[test]
   fn icy_charset_ignores_parameters_inside_quoted_mime_values() {
     for content_type in [
       r#"audio/mpeg; name="Radio; charset=UTF-8; live"; charset=GBK"#,
