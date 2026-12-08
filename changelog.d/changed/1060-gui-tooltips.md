@@ -1,0 +1,1 @@
+- **GUI tooltips on the player bar and history buttons**: the player bar's icon buttons and the Back/Forward arrows show their name on hover; the lyrics, queue, mini player and full screen tooltips also name their key ([#1060](https://github.com/LargeModGames/spotatui/issues/1060)).
