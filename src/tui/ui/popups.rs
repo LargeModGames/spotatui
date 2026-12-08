@@ -125,7 +125,7 @@ pub fn draw_help_menu(f: &mut Frame<'_>, app: &App) {
     Constraint::Length(1),
   ]));
 
-  // The runner (and tests) call `ensure_help_menu_model` before drawing;
+  // The runner (and tests) call `ensure_help_menu_model` before this function;
   // rendering itself never rebuilds the model, only reads it.
   let Some(model) = app.view.help_menu_model.as_ref() else {
     return;
