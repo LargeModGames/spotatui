@@ -249,6 +249,24 @@ impl App {
     }
   }
 
+  /// The calling task is the current YouTube search. An abort cannot stop a task
+  /// in the middle of a poll, so a search checks this before it writes.
+  #[cfg(feature = "youtube")]
+  pub(crate) fn is_current_youtube_search(&self) -> bool {
+    match (self.youtube_search.as_ref(), tokio::task::try_id()) {
+      (Some(search), Some(task)) => search.id() == task,
+      _ => false,
+    }
+  }
+
+  /// Abort the YouTube search that runs off the pump, if any.
+  pub(super) fn cancel_youtube_search(&mut self) {
+    #[cfg(feature = "youtube")]
+    if let Some(search) = self.youtube_search.take() {
+      search.abort();
+    }
+  }
+
   /// A source search that runs off the pump has not finished yet.
   pub fn is_source_search_running(&self) -> bool {
     #[cfg(feature = "youtube")]

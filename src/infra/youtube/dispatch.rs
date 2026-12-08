@@ -177,18 +177,20 @@ pub(crate) async fn build_source(app: &Arc<Mutex<App>>) -> YouTubeSource {
   YouTubeSource::new(ytdlp_path)
 }
 
-/// Run a YouTube search and populate `app.search_results`. Like the Subsonic
-/// M2 search, only the songs block is populated — each row is a video; Enter
-/// dispatches the `youtube:` URIs back through this module.
 /// Run a search on its own task, so a yt-dlp search never holds up the pump.
-async fn track_youtube_search<F>(app: &Arc<Mutex<App>>, search: F)
+async fn track_youtube_search<F>(app: &Arc<Mutex<App>>, search: F) -> tokio::task::JoinHandle<()>
 where
   F: std::future::Future<Output = ()> + Send + 'static,
 {
   let mut guard = app.lock().await;
-  guard.replace_youtube_search(tokio::spawn(search).abort_handle());
+  let task = tokio::spawn(search);
+  guard.replace_youtube_search(task.abort_handle());
+  task
 }
 
+/// Run a YouTube search and populate `app.search_results`. Like the Subsonic
+/// M2 search, only the songs block is populated — each row is a video; Enter
+/// dispatches the `youtube:` URIs back through this module.
 async fn run_youtube_search(app: &Arc<Mutex<App>>, query: &str, source_rev: u64) {
   if app.lock().await.source_revision() != source_rev {
     return;
@@ -206,14 +208,14 @@ where
 {
   match search.await {
     Ok(results) => {
-      app
-        .lock()
-        .await
-        .show_source_search_tracks_if_current(source_rev, query, results.tracks);
+      let mut guard = app.lock().await;
+      if guard.is_current_youtube_search() {
+        guard.show_source_search_tracks_if_current(source_rev, query, results.tracks);
+      }
     }
     Err(e) => {
       let mut guard = app.lock().await;
-      if guard.source_revision() == source_rev {
+      if guard.is_current_youtube_search() && guard.source_revision() == source_rev {
         let message = {
           let strings = &guard.strings().status.infra;
           strings.youtube_search_failed(&super::error_detail(strings, &e))
@@ -1438,7 +1440,7 @@ mod tests {
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
     let (finish_tx, finish_rx) = tokio::sync::oneshot::channel::<()>();
     let task_app = Arc::clone(&app);
-    let task = tokio::spawn(async move {
+    let task = track_youtube_search(&app, async move {
       let source_rev = task_app.lock().await.source_revision();
       run_youtube_search_with(&task_app, source_rev, "Kygo Firestone", async move {
         let _ = ready_tx.send(());
@@ -1449,7 +1451,8 @@ mod tests {
         })
       })
       .await;
-    });
+    })
+    .await;
 
     ready_rx.await.unwrap();
     app
@@ -1457,7 +1460,8 @@ mod tests {
       .await
       .set_active_source(crate::core::source::Source::Spotify);
     let _ = finish_tx.send(());
-    task.await.unwrap();
+    // The switch aborts the search, so the task may end cancelled.
+    let _ = task.await;
 
     let guard = app.lock().await;
     assert_eq!(guard.active_source, crate::core::source::Source::Spotify);
@@ -1521,6 +1525,89 @@ mod tests {
       .expect("the older search was aborted")
       .unwrap();
     assert!(app.lock().await.is_source_search_running());
+  }
+
+  fn one_result() -> Result<super::super::SearchResults> {
+    Ok(super::super::SearchResults {
+      tracks: vec![video("youtube:vid1", "Firestone")],
+      ..Default::default()
+    })
+  }
+
+  #[tokio::test]
+  async fn only_the_current_youtube_search_publishes_its_results() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let rev = app.lock().await.source_revision();
+
+    let stale_app = Arc::clone(&app);
+    tokio::spawn(async move {
+      run_youtube_search_with(&stale_app, rev, "Kygo", async { one_result() }).await;
+    })
+    .await
+    .unwrap();
+    assert!(app.lock().await.search_results().tracks.is_none());
+
+    let task_app = Arc::clone(&app);
+    track_youtube_search(&app, async move {
+      run_youtube_search_with(&task_app, rev, "Kygo", async { one_result() }).await;
+    })
+    .await
+    .await
+    .unwrap();
+    assert!(app.lock().await.search_results().tracks.is_some());
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn a_youtube_search_does_not_hold_up_the_pump() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("yt-dlp");
+    std::fs::write(&script, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let app = Arc::new(Mutex::new(test_app()));
+    let rev = {
+      let mut guard = app.lock().await;
+      guard.state_path = Some(dir.path().join("state.yml"));
+      guard.user_config.behavior.ytdlp_path = Some(script.display().to_string());
+      guard.set_active_source(Source::YouTube);
+      guard.source_revision()
+    };
+
+    let event = IoEvent::GetYouTubeSearchResults("Kygo".to_string(), rev);
+    let handled = tokio::time::timeout(Duration::from_secs(5), route_youtube_event(&app, &event))
+      .await
+      .expect("the router returns while yt-dlp still runs");
+
+    assert!(handled);
+    assert!(app.lock().await.is_source_search_running());
+    app.lock().await.set_active_source(Source::Spotify);
+  }
+
+  #[tokio::test]
+  async fn a_source_switch_aborts_the_running_youtube_search() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let dir = tempfile::tempdir().unwrap();
+    {
+      let mut guard = app.lock().await;
+      guard.state_path = Some(dir.path().join("state.yml"));
+      guard.set_active_source(Source::YouTube);
+    }
+    let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
+    let signal = SignalOnDrop(Some(dropped_tx));
+    track_youtube_search(&app, async move {
+      let _signal = signal;
+      std::future::pending::<()>().await;
+    })
+    .await;
+
+    app.lock().await.set_active_source(Source::Spotify);
+
+    assert!(!app.lock().await.is_source_search_running());
+    tokio::time::timeout(Duration::from_secs(5), dropped_rx)
+      .await
+      .expect("the search was aborted")
+      .unwrap();
   }
 
   #[tokio::test]
