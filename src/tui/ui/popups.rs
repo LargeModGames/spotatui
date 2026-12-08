@@ -17,8 +17,8 @@ use super::help::{get_filtered_help_docs, help_match_ranges};
 use crate::tui::theme::{EmphasisExt, ThemeExt};
 
 /// Rebuild [`App::help_menu_model`] if the terminal width, keybindings, or
-/// filter changed since the last build. Called from the event loop (and tests)
-/// before drawing, so [`draw_help_menu`] renders from immutable `App` state
+/// filter changed since the last build. Called in the runner's draw closure (and
+/// tests) before Help renders, so [`draw_help_menu`] renders from immutable `App` state
 /// instead of rebuilding ~80 owned Strings (plus per-cell char-count
 /// truncation) on every redraw while Help is open.
 pub fn ensure_help_menu_model(app: &mut App) {
