@@ -1,0 +1,1 @@
+- **Next, Previous and the end of a YouTube track held up every other control**: pause, seek and volume waited for the download of the next video, and three quick presses downloaded all three videos in turn. The next video now downloads beside them, a newer press stops the older download, and a pause during the download stays.
