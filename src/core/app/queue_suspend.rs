@@ -55,6 +55,8 @@ impl App {
     if let Some(s) = self.youtube_playback.as_mut() {
       let resume_index =
         crate::infra::queue::resume_index_after_queue(s.index, s.tracks.len(), repeat, cause);
+      // The queue takes the sink: a download in flight must not commit onto it.
+      s.cancel_fetch();
       s.advancing = true;
       self.queue_suspended = Some(crate::core::queue::SuspendedContext::YouTube {
         resume_index,
@@ -121,6 +123,7 @@ impl App {
     if let Some(s) = self.youtube_playback.as_mut() {
       let position_ms = s.player.position().as_millis() as u64;
       let index = s.index;
+      s.cancel_fetch();
       s.advancing = true;
       self.queue_suspended = Some(crate::core::queue::SuspendedContext::YouTube {
         resume_index: Some(index),

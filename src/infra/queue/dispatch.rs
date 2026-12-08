@@ -1460,9 +1460,7 @@ async fn resume_youtube(
   let replay = {
     let mut guard = app.lock().await;
     match guard.youtube_playback.as_mut() {
-      // Only a file that belongs to the row replays; a track change cut off by
-      // the queue downloads again.
-      Some(s) if index == s.index && s.file_is_current() => {
+      Some(s) if index == s.index => {
         s.advancing = true;
         Some((Arc::clone(&s.player), s.tempfile.path().to_path_buf()))
       }
@@ -1470,7 +1468,7 @@ async fn resume_youtube(
         s.advancing = true;
         None
       }
-      None => return,
+      None => None,
     }
   };
   let _ = queue_player;

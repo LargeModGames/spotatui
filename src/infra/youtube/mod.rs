@@ -22,6 +22,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -123,6 +124,8 @@ pub struct YouTubePlaybackState {
   pub fetch_id: u64,
   /// The download task in flight; aborted when the session is replaced or restamped.
   pub fetch: Option<tokio::task::AbortHandle>,
+  /// The row a track change downloads. `index` moves to it when its file is staged.
+  pub pending_index: Option<usize>,
 }
 
 impl Drop for YouTubePlaybackState {
@@ -133,10 +136,26 @@ impl Drop for YouTubePlaybackState {
   }
 }
 
+static FETCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// A fresh stamp for a YouTube download.
+pub(crate) fn next_fetch_id() -> u64 {
+  FETCH_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
 impl YouTubePlaybackState {
-  /// `tempfile` holds the track at `index`: no track change waits for its file.
+  /// No track change waits for its download: `tempfile` holds the track at `index`.
   pub(crate) fn file_is_current(&self) -> bool {
-    self.fetch.is_none()
+    self.pending_index.is_none()
+  }
+
+  /// Cancel the track change in flight, so a download that ends later is stale.
+  pub(crate) fn cancel_fetch(&mut self) {
+    if let Some(fetch) = self.fetch.take() {
+      fetch.abort();
+    }
+    self.fetch_id = next_fetch_id();
+    self.pending_index = None;
   }
 
   /// The currently playing video, if `index` is in range.
