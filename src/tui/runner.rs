@@ -154,6 +154,36 @@ fn animation_active(app: &App) -> bool {
     || app.theme_fade_active()
 }
 
+fn frame_viewport(f: &ratatui::Frame<'_>) -> crate::core::geometry::Viewport {
+  let area = f.area();
+  crate::core::geometry::Viewport {
+    width: area.width,
+    height: area.height,
+  }
+}
+
+/// Store a new terminal size and update what depends on it.
+fn sync_viewport(app: &mut App, size: crate::core::geometry::Viewport, force: bool) {
+  if !force && app.view.size == size {
+    return;
+  }
+  app.view.help_menu_offset = 0;
+  app.view.help_menu_page = 0;
+  app.view.size = size;
+
+  let potential_limit = max((size.height as i32) - 13, 0) as u32;
+  let max_limit = min(potential_limit, 50);
+  let large_search_limit = min((f32::from(size.height) / 1.4) as u32, max_limit);
+  let small_search_limit = min((f32::from(size.height) / 2.85) as u32, max_limit / 2);
+
+  app.dispatch(IoEvent::UpdateSearchLimits(
+    large_search_limit,
+    small_search_limit,
+  ));
+
+  app.view.help_menu_max_lines = (size.height as u32).saturating_sub(8);
+}
+
 /// One keypress, from the runner's event loop. Returns `true` when the user asked
 /// to quit and the loop must break.
 ///
@@ -293,23 +323,7 @@ pub async fn start_ui(
       let mut app = app.lock().await;
 
       if let Some(size) = terminal_size {
-        if is_first_render || app.view.size != size {
-          app.view.help_menu_offset = 0;
-          app.view.help_menu_page = 0;
-          app.view.size = size;
-
-          let potential_limit = max((size.height as i32) - 13, 0) as u32;
-          let max_limit = min(potential_limit, 50);
-          let large_search_limit = min((f32::from(size.height) / 1.4) as u32, max_limit);
-          let small_search_limit = min((f32::from(size.height) / 2.85) as u32, max_limit / 2);
-
-          app.dispatch(IoEvent::UpdateSearchLimits(
-            large_search_limit,
-            small_search_limit,
-          ));
-
-          app.view.help_menu_max_lines = (size.height as u32).saturating_sub(8);
-        }
+        sync_viewport(&mut app, size, is_first_render);
       };
 
       // Rebuild the formatted Help rows before drawing so the render path
@@ -320,7 +334,7 @@ pub async fn start_ui(
       handlers::show_main_for_new_screen(&mut app, route_depth);
       route_depth = app.navigation_depth();
 
-      let current_route = app.get_current_route();
+      let active_block = app.get_current_route().active_block;
       let current_tick_rate = if animation_active(&app) {
         app.user_config.behavior.animation_tick_rate_milliseconds
       } else {
@@ -343,12 +357,15 @@ pub async fn start_ui(
 
       let frame = terminal.draw(|f| {
         use ratatui::{prelude::Style, widgets::Block};
+        // `draw` reads the terminal size again, and a resize in between makes the
+        // frame differ from the size read above; the layout must fit the frame.
+        sync_viewport(&mut app, frame_viewport(f), false);
         f.render_widget(
           Block::default().style(Style::default().bg(app.user_config.theme.background.into())),
           f.area(),
         );
 
-        match current_route.active_block {
+        match active_block {
           ActiveBlock::HelpMenu => ui::draw_help_menu(f, &app),
           ActiveBlock::Queue => ui::draw_queue(f, &app),
           ActiveBlock::Party => {
@@ -391,12 +408,12 @@ pub async fn start_ui(
         // none does. The old post-draw hide/show pair ran on every animation
         // frame (16 ms on Home), and the alternating toggle reset the
         // terminal's blink phase each frame, so the cursor strobed.
-        if let Some(position) = frame_cursor_position(&app, current_route.active_block) {
+        if let Some(position) = frame_cursor_position(&app, active_block) {
           f.set_cursor_position(position);
         }
       })?;
       if let (Some(inspector), Some(snapshot)) = (&inspector, pending_snapshot.take()) {
-        let route = format!("{:?}/{:?}", current_route.id, current_route.active_block);
+        let route = format!("{:?}/{:?}", app.get_current_route().id, active_block);
         inspector.write_frame(&snapshot, &route, frame.buffer);
       }
 
@@ -498,6 +515,32 @@ mod tests {
     app.view.input_cursor_position = 7;
     app.view.input_scroll_offset.set(2);
     app
+  }
+
+  #[test]
+  fn a_frame_narrower_than_the_last_known_size_draws_without_a_panic() {
+    let mut app = app();
+    app.view.size = Viewport {
+      width: 110,
+      height: 51,
+    };
+    app.current_playback_context = Some(crate::core::test_helpers::playing_with_art("a", "u"));
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(105, 51)).unwrap();
+
+    terminal
+      .draw(|f| {
+        sync_viewport(&mut app, frame_viewport(f), false);
+        ui::draw_main_layout(f, &app);
+      })
+      .unwrap();
+
+    assert_eq!(
+      app.view.size,
+      Viewport {
+        width: 105,
+        height: 51
+      }
+    );
   }
 
   #[test]
