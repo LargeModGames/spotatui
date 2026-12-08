@@ -657,6 +657,9 @@ pub struct App {
   /// The YouTube search that runs off the pump; a newer search aborts it.
   #[cfg(feature = "youtube")]
   youtube_search: Option<tokio::task::AbortHandle>,
+  /// The number of the newest YouTube search the user submitted.
+  #[cfg(feature = "youtube")]
+  youtube_search_generation: u64,
   /// The decoded source that claimed the audio sink: set when its start path
   /// pauses librespot, kept when the session dies with nothing to replace it
   /// (a failed start, a lost output device), cleared when an explicit Spotify

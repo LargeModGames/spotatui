@@ -231,6 +231,8 @@ impl Default for App {
       youtube_playback: None,
       #[cfg(feature = "youtube")]
       youtube_search: None,
+      #[cfg(feature = "youtube")]
+      youtube_search_generation: 0,
       #[cfg(any(test, feature = "audio-decode"))]
       decoded_sink_claim: None,
       #[cfg(any(feature = "local-files", feature = "internet-radio"))]

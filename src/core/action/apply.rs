@@ -101,8 +101,10 @@ impl App {
           }
           crate::core::source::Source::YouTube => {
             // The older search must not publish while this one waits for the pump.
-            self.cancel_youtube_search();
-            self.dispatch(IoEvent::GetYouTubeSearchResults(query, source_rev));
+            let generation = self.begin_youtube_search();
+            self.dispatch(IoEvent::GetYouTubeSearchResults(
+              query, source_rev, generation,
+            ));
           }
           crate::core::source::Source::Qobuz => {
             self.dispatch(IoEvent::GetQobuzSearchResults(query, source_rev));
