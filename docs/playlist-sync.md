@@ -51,17 +51,20 @@ candidate that is the same recording:
    one call.
 2. **Title, first artist and duration.** Title and first artist have to be equal
    once lowercased with punctuation collapsed, and the two durations have to be
-   within two seconds. The search and comparison forgive trailing `(feat. X)`,
-   `[Remastered]` or ` - Radio Edit` on the master title. Recording labels such
-   as `(2024 Live Version)` and ` - Wembley Acoustic Version` stay part of the
-   title. A candidate that reports no duration matches on title and artist alone.
+   within two seconds. The search and comparison can drop trailing parentheses,
+   brackets or ` - …` suffixes from the master title, including collaborator
+   credits, `- Mono` and `(Bonus Track)`. A suffix stays when it contains one
+   of the full words `live`, `acoustic`, `demo`, `instrumental`, `remix` or
+   `mix`, regardless of case. Collaborator credits are still stripped when a
+   name contains one of those words. A candidate that reports no duration
+   matches on title and artist alone.
 3. **Nothing else.** A live version or a cover carrying the same title is left
    unmatched rather than silently substituted.
 
 YouTube carries no ISRC, so it has its own rule. The video title has to contain
-the master title, with a trailing `(feat. X)` or ` - Radio Edit` suffix on the
-master forgiven. A video on the artist's own channel (spaces, case and symbols
-in the channel name ignored) wins when its known duration is within three
+the master title, with the same trailing suffixes optional. A video on the
+artist's own channel (spaces, case and symbols in the channel name ignored)
+wins when its known duration is within three
 seconds. Failing that, a video on any other channel is taken only when both
 durations are known and within two seconds, which is what a re-upload of the
 same audio looks like.

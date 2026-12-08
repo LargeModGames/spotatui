@@ -233,8 +233,7 @@ pub fn pick_candidate(target: &SyncTrack, candidates: &[SyncTrack]) -> Option<us
   })
 }
 
-/// The title without catalog annotations such as `(feat. X)`, `[Remastered]`
-/// or ` - Radio Edit`. Keep suffixes that may identify a different recording.
+/// The title without trailing annotations, except labels for a different recording.
 pub fn strip_title_suffix(title: &str) -> String {
   let mut out = title.trim();
   loop {
@@ -267,29 +266,12 @@ fn is_ignorable_title_suffix(suffix: &str) -> bool {
   if let Some("feat" | "ft" | "featuring" | "with") = words.clone().next() {
     return words.nth(1).is_some();
   }
-  if words
-    .clone()
-    .any(|word| matches!(word, "live" | "acoustic"))
-  {
-    return false;
-  }
-  if words.next() == Some("from") {
-    return suffix.contains(['"', '“']) && words.next().is_some();
-  }
-  if normalized == "radio edit" {
-    return true;
-  }
-  let mut words = normalized
-    .split_whitespace()
-    .filter(|word| !(word.len() == 4 && word.bytes().all(|byte| byte.is_ascii_digit())));
-  matches!(
-    (words.next(), words.next(), words.next()),
-    (
-      Some("remaster" | "remastered"),
-      None | Some("version"),
-      None
+  !words.any(|word| {
+    matches!(
+      word,
+      "live" | "acoustic" | "demo" | "instrumental" | "remix" | "mix"
     )
-  )
+  })
 }
 
 /// Uppercase an ISRC and drop its separators, so `gb-aaa-00-00001` is canonical.
@@ -914,15 +896,21 @@ mod tests {
   }
 
   #[test]
-  fn live_and_acoustic_titles_do_not_match_the_studio_recording() {
+  fn recording_suffixes_do_not_match_the_studio_recording() {
     let studio = track("studio", "Creep", "Radiohead", 238_000);
     for title in [
       "Creep - Live",
+      "Creep (Live)",
       "Creep (LIVE at Wembley)",
       "Creep (2024 Live Version)",
+      "Creep - Acoustic",
       "Creep [Acoustic] - Radio Edit",
       "Creep - Wembley Acoustic Version",
-      "Creep (Piano Version)",
+      "Creep (Demo)",
+      "Creep (Instrumental)",
+      "Creep (Remix)",
+      "Creep - Extended Mix",
+      "Creep - RADIO MIX",
     ] {
       let version = track("master", title, "Radiohead", 238_000);
       assert_eq!(
@@ -934,6 +922,29 @@ mod tests {
     let live = track("master", "Creep - Live", "Radiohead", 238_000);
     let same = track("mirror", "Creep (Live)", "Radiohead", 238_000);
     assert_eq!(pick_candidate(&live, &[studio, same]), Some(1));
+  }
+
+  #[test]
+  fn other_title_suffixes_match_the_plain_catalog_title_within_the_duration_window() {
+    let studio = track("studio", "Creep", "Radiohead", 238_000);
+    let longer = track("longer", "Creep", "Radiohead", 241_000);
+    for title in [
+      "Creep - Mono",
+      "Creep - Single Version",
+      "Creep - 2009 Digital Remaster",
+      "Creep (Bonus Track)",
+      "Creep (Piano Version)",
+      "Creep (Livewire)",
+      "Creep - Mixtape Edition",
+    ] {
+      let version = track("master", title, "Radiohead", 238_000);
+      assert_eq!(strip_title_suffix(title), "Creep", "{title}");
+      assert_eq!(
+        pick_candidate(&version, &[longer.clone(), studio.clone()]),
+        Some(1),
+        "{title}"
+      );
+    }
   }
 
   #[test]
