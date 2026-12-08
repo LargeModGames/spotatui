@@ -1854,5 +1854,202 @@ mod tests {
 
       assert!(!playing(&app));
     }
+
+    /// Pulls the test output on a thread, as an audio device does, until dropped.
+    struct Driven(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for Driven {
+      fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+      }
+    }
+
+    fn drive(mut output: rodio::mixer::MixerSource) -> Driven {
+      let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+      let flag = Arc::clone(&stop);
+      std::thread::spawn(move || {
+        while !flag.load(Ordering::Relaxed) {
+          for _ in output.by_ref().take(441) {}
+          std::thread::sleep(Duration::from_millis(1));
+        }
+      });
+      Driven(stop)
+    }
+
+    fn three_videos() -> Vec<TrackInfo> {
+      vec![
+        video("youtube:vid1", "One"),
+        video("youtube:vid2", "Two"),
+        video("youtube:vid3", "Three"),
+      ]
+    }
+
+    /// A session at `index` whose track change `fetch_id` still downloads.
+    fn fetching_app(index: usize, fetch_id: u64) -> (Arc<Mutex<App>>, Arc<LocalPlayer>, Driven) {
+      let mut app = test_app();
+      let (player, output) = LocalPlayer::playing_for_test();
+      let mut s = session(Arc::clone(&player), three_videos(), index);
+      s.advancing = true;
+      s.fetch_id = fetch_id;
+      s.fetch = Some(tokio::spawn(std::future::pending::<()>()).abort_handle());
+      app.youtube_playback = Some(s);
+      (Arc::new(Mutex::new(app)), player, drive(output))
+    }
+
+    fn wav_file() -> NamedTempFile {
+      let tmp = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+      crate::infra::audio::write_wav(tmp.path(), 44_100, 4_410);
+      tmp
+    }
+
+    #[tokio::test]
+    async fn a_track_change_moves_the_index_before_its_download() {
+      let mut app = test_app();
+      let (player, _output) = LocalPlayer::playing_for_test();
+      app.youtube_playback = Some(session(player, three_videos(), 0));
+      let app = Arc::new(Mutex::new(app));
+
+      play_index(&app, 1, None).await;
+
+      let guard = app.lock().await;
+      let s = guard.youtube_playback.as_ref().unwrap();
+      assert_eq!(s.index, 1);
+      assert!(s.advancing);
+      assert!(!s.file_is_current());
+    }
+
+    #[tokio::test]
+    async fn a_newer_track_change_aborts_the_older_download() {
+      let mut app = test_app();
+      let (player, _output) = LocalPlayer::playing_for_test();
+      app.youtube_playback = Some(session(player, three_videos(), 0));
+      let app = Arc::new(Mutex::new(app));
+
+      play_index(&app, 1, None).await;
+      let older = app
+        .lock()
+        .await
+        .youtube_playback
+        .as_ref()
+        .and_then(|s| s.fetch.clone())
+        .unwrap();
+      play_index(&app, 2, None).await;
+      tokio::task::yield_now().await;
+
+      assert!(older.is_finished(), "the older download was aborted");
+      assert_eq!(app.lock().await.youtube_playback.as_ref().unwrap().index, 2);
+    }
+
+    #[tokio::test]
+    async fn a_stale_download_neither_stages_nor_ends_the_session() {
+      let (app, _player, _output) = fetching_app(2, 7);
+      let restore = ResumePoint {
+        position_ms: 5_000,
+        paused: true,
+      };
+      app
+        .lock()
+        .await
+        .youtube_playback
+        .as_mut()
+        .unwrap()
+        .resume_at = Some(restore);
+
+      finish_fetch(&app, 6, "vid2", Ok((wav_file(), None))).await;
+      finish_fetch(&app, 6, "vid2", Err(anyhow::anyhow!("boom"))).await;
+
+      let guard = app.lock().await;
+      let s = guard.youtube_playback.as_ref().expect("the session stays");
+      assert_eq!(s.index, 2);
+      assert!(s.advancing);
+      assert!(!s.file_is_current());
+      assert!(
+        s.resume_at.is_some(),
+        "the restore point waits for the current download"
+      );
+      assert!(guard.status_message().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_current_download_ends_the_session_and_stops_its_player() {
+      let (app, player, _output) = fetching_app(1, 7);
+
+      finish_fetch(&app, 7, "vid2", Err(anyhow::anyhow!("boom"))).await;
+
+      {
+        let guard = app.lock().await;
+        assert!(guard.youtube_playback.is_none());
+        assert!(guard.status_message_is_error());
+      }
+      tokio::time::timeout(Duration::from_secs(5), async {
+        while player.stop_calls() == 0 || !player.is_finished() {
+          tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+      })
+      .await
+      .expect("the player was stopped");
+    }
+
+    #[tokio::test]
+    async fn the_current_download_is_staged_and_committed() {
+      let (app, player, _output) = fetching_app(1, 7);
+      let tmp = wav_file();
+      let path = tmp.path().to_path_buf();
+
+      finish_fetch(&app, 7, "vid2", Ok((tmp, None))).await;
+
+      let guard = app.lock().await;
+      let s = guard.youtube_playback.as_ref().unwrap();
+      assert!(!s.advancing);
+      assert!(s.file_is_current());
+      assert_eq!(s.tempfile.path(), path);
+      assert!(!player.is_paused());
+    }
+
+    #[tokio::test]
+    async fn a_pause_during_the_download_carries_over_to_the_new_track() {
+      let (app, player, _output) = fetching_app(1, 7);
+      player.pause();
+
+      finish_fetch(&app, 7, "vid2", Ok((wav_file(), None))).await;
+
+      assert!(app
+        .lock()
+        .await
+        .youtube_playback
+        .as_ref()
+        .unwrap()
+        .file_is_current());
+      assert!(player.is_paused());
+    }
+
+    #[tokio::test]
+    async fn a_replay_during_a_download_leaves_the_change_in_flight() {
+      let (app, _player, _output) = fetching_app(1, 7);
+
+      assert!(replay_current(&app).await);
+
+      let guard = app.lock().await;
+      let s = guard.youtube_playback.as_ref().expect("the session stays");
+      assert!(s.advancing);
+      assert!(!s.file_is_current());
+    }
+
+    #[tokio::test]
+    async fn next_at_the_last_row_keeps_the_latch_of_a_change_in_flight() {
+      let (app, _player, _output) = fetching_app(2, 7);
+
+      assert!(skip(&app, Direction::Next).await);
+
+      assert!(
+        app
+          .lock()
+          .await
+          .youtube_playback
+          .as_ref()
+          .unwrap()
+          .advancing
+      );
+    }
   }
 }
