@@ -22,6 +22,7 @@
 //! tears the session down rather than skipping past, so a broken extractor or
 //! dead network can't cascade error toasts across the whole queue.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,7 +39,7 @@ use crate::core::source::{Searcher, Source};
 use crate::infra::audio::LocalPlayer;
 use crate::infra::network::IoEvent;
 use crate::infra::queue::{
-  advance_index, apply_resolved, is_placeholder, replay_file, snapshot_tracks,
+  advance_index, apply_resolved, is_placeholder, replay_file, snapshot_tracks, ResumePoint,
 };
 
 /// Skip direction within the YouTube queue.
@@ -775,6 +776,8 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
         tempfile: tmp,
         shuffle_backup: None,
         resume_at: None,
+        fetch_id: next_fetch_id(),
+        fetch: None,
       };
       // Honor the player-global decoded shuffle for the freshly-built queue.
       if guard.decoded_shuffle {
@@ -808,21 +811,18 @@ async fn skip(app: &Arc<Mutex<App>>, direction: Direction) -> bool {
     let Some(s) = guard.youtube_playback.as_mut() else {
       return false; // not ours
     };
-    // Guard the empty-sink download window from spurious auto-advance.
-    s.advancing = true;
     let forward = matches!(direction, Direction::Next);
-    advance_index(s.index, s.tracks.len(), mode, forward)
+    let target = advance_index(s.index, s.tracks.len(), mode, forward);
+    // Guard the window before `play_index` from a spurious auto-advance. At the
+    // queue boundary the latch stays as it is: a change in flight still holds it.
+    if target.is_some() {
+      s.advancing = true;
+    }
+    target
   };
 
-  match target {
-    Some(idx) => play_index(app, idx).await,
-    None => {
-      // Queue boundary: clear the optimistic guard so it doesn't wedge
-      // auto-advance off for the rest of the track.
-      if let Some(s) = app.lock().await.youtube_playback.as_mut() {
-        s.advancing = false;
-      }
-    }
+  if let Some(idx) = target {
+    play_index(app, idx, None).await;
   }
   true
 }
@@ -839,6 +839,11 @@ async fn replay_current(app: &Arc<Mutex<App>>) -> bool {
       return false; // not ours
     };
     s.advancing = true;
+    // A track change still downloads: its commit applies `resume_at`, clears
+    // `advancing` and starts playback. `tempfile` is the previous track.
+    if !s.file_is_current() {
+      return true;
+    }
     (
       Arc::clone(&s.player),
       s.tempfile.path().to_path_buf(),
@@ -872,169 +877,228 @@ async fn replay_current(app: &Arc<Mutex<App>>) -> bool {
 
 /// What the locked snapshot in [`play_index`] decided to do.
 enum Plan {
-  Play(Arc<LocalPlayer>, Arc<YouTubeSource>, String, String),
-  OutOfRange,
+  Play(String, String),
   BadUri,
   /// The target row is a livestream (duration 0) — its download never ends.
   Live,
 }
 
-/// Play the queued track at `target`, reusing the published session. Used by
-/// Next/Previous and the runner tick's auto-advance.
+static FETCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_fetch_id() -> u64 {
+  FETCH_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Play the queued track at `target` in the published session: the index moves
+/// at once and the download runs off the pump, so the next press advances from
+/// the new index and a newer change aborts this one. Used by Next/Previous, the
+/// tick's auto-advance, and the native queue's resume, which passes how the
+/// track starts as `resume`.
 ///
 /// A download failure tears the session down (same rationale as Subsonic): on
 /// a network outage or a broken extractor, walking the whole queue at tick
 /// speed would spray error toasts, so one failure ends playback instead.
-pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize) {
-  let plan = {
-    let guard = app.lock().await;
-    match guard.youtube_playback.as_ref() {
-      None => return, // session torn down between dispatch and here
-      Some(s) => match s.tracks.get(target) {
-        None => Plan::OutOfRange,
-        Some(track) if track.duration_ms == 0 && !is_placeholder(track) => Plan::Live,
-        Some(track) => match track.uri.as_deref().map(video_id_from_uri) {
-          Some(Ok(id)) => Plan::Play(
-            Arc::clone(&s.player),
-            Arc::clone(&s.source),
-            id.to_string(),
-            track.name.clone(),
-          ),
-          _ => Plan::BadUri,
-        },
-      },
+pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize, resume: Option<ResumePoint>) {
+  let mut guard = app.lock().await;
+  let Some(s) = guard.youtube_playback.as_mut() else {
+    return; // session torn down between dispatch and here
+  };
+  let Some(track) = s.tracks.get(target) else {
+    // A change in flight keeps the latch until its own commit.
+    if s.file_is_current() {
+      s.advancing = false;
+    }
+    return;
+  };
+  let plan = if track.duration_ms == 0 && !is_placeholder(track) {
+    Plan::Live
+  } else {
+    match track.uri.as_deref().map(video_id_from_uri) {
+      Some(Ok(id)) => Plan::Play(id.to_string(), track.name.clone()),
+      _ => Plan::BadUri,
     }
   };
-
-  let (player, source, video_id, name) = match plan {
-    Plan::Play(p, s, id, name) => (p, s, id, name),
-    Plan::OutOfRange => {
-      if let Some(s) = app.lock().await.youtube_playback.as_mut() {
-        s.advancing = false;
-      }
-      return;
-    }
+  let (video_id, name) = match plan {
+    Plan::Play(id, name) => (id, name),
     Plan::BadUri => {
-      teardown_youtube(app).await;
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .youtube_uri_invalid
-          .to_string(),
-      )
-      .await;
+      drop(guard);
+      end_with_error(app, |infra| infra.youtube_uri_invalid.to_string()).await;
       return;
     }
     Plan::Live => {
       // Same semantics as a download failure: end the session rather than
       // leave an empty sink + unmoved index, which would make auto-advance
       // re-dispatch onto the same livestream row every tick.
-      teardown_youtube(app).await;
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .youtube_no_live
-          .to_string(),
-      )
-      .await;
+      drop(guard);
+      end_with_error(app, |infra| infra.youtube_no_live.to_string()).await;
       return;
     }
   };
 
-  {
-    let mut guard = app.lock().await;
-    {
-      let strings = guard.strings();
-      guard.set_status_message(strings.status.infra.fetching(&name), 30)
-    };
+  // Cancel a superseded download. The previous file stays until the new one
+  // is staged, because it still plays.
+  if let Some(fetch) = s.fetch.take() {
+    fetch.abort();
   }
+  if resume.is_some() {
+    s.resume_at = resume;
+  }
+  s.index = target;
+  s.advancing = true;
+  s.fetch_id = next_fetch_id();
+  let fetch_id = s.fetch_id;
+  let source = Arc::clone(&s.source);
+  let task_app = Arc::clone(app);
+  let task = tokio::spawn(async move {
+    let downloaded = download_audio(&source, &video_id).await;
+    finish_fetch(&task_app, fetch_id, &video_id, downloaded).await;
+  });
+  s.fetch = Some(task.abort_handle());
+  let message = guard.strings().status.infra.fetching(&name);
+  guard.set_status_message(message, 30);
+}
 
-  let (tmp, resolved) = match download_audio(&source, &video_id).await {
-    Ok(t) => t,
+/// Stage a finished download while the session still waits for it. A stale
+/// download is dropped with its file. Under the native queue the file is kept
+/// without staging, because the queue's resume replays it.
+async fn finish_fetch(
+  app: &Arc<Mutex<App>>,
+  fetch_id: u64,
+  video_id: &str,
+  downloaded: Result<(NamedTempFile, Option<TrackInfo>)>,
+) {
+  let (tmp, resolved) = match downloaded {
+    Ok(downloaded) => downloaded,
     Err(e) => {
-      teardown_youtube(app).await;
-      set_error(
-        app,
-        download_error_message(&crate::infra::app_strings(app).await.status.infra, &e),
-      )
-      .await;
+      let message = download_error_message(&crate::infra::app_strings(app).await.status.infra, &e);
+      fail_fetch(app, fetch_id, message).await;
       return;
     }
   };
-  let path = tmp.path().to_path_buf();
-  // Taken after the download: a device recovery during it leaves the pause
-  // to apply here.
-  let resume = {
+  let resolved = resolved.map(|track| (uri_for_video_id(video_id), track));
+  let (player, resume) = {
     let mut guard = app.lock().await;
-    guard
+    let queue_owns = guard.queue_owns_playback();
+    let Some(s) = guard
       .youtube_playback
       .as_mut()
-      .and_then(|s| s.resume_at.take())
-  };
-  let decode_player = Arc::clone(&player);
-  let result = tokio::task::spawn_blocking(move || {
-    crate::infra::queue::restage(&decode_player, &path, resume)
-  })
-  .await;
-
-  match result {
-    Ok(Ok(())) => {
-      let resolved = resolved.map(|track| (uri_for_video_id(&video_id), track));
-      commit_index(app, target, tmp, resolved).await
+      .filter(|s| s.fetch_id == fetch_id)
+    else {
+      return; // a newer change or a teardown replaced this download
+    };
+    if queue_owns {
+      take_file(s, tmp, resolved);
+      return;
     }
+    // A pause pressed during the download applies to the previous track's
+    // sink, so the new track starts paused as well.
+    let paused = s.player.is_paused();
+    let resume = s.resume_at.take().unwrap_or(ResumePoint {
+      position_ms: 0,
+      paused,
+    });
+    (Arc::clone(&s.player), resume)
+  };
+
+  let path = tmp.path().to_path_buf();
+  let staged =
+    tokio::task::spawn_blocking(move || crate::infra::queue::restage(&player, &path, Some(resume)))
+      .await;
+  match staged {
+    Ok(Ok(())) => commit_index(app, fetch_id, tmp, resolved).await,
     Ok(Err(e)) => {
-      teardown_youtube(app).await;
-      set_error(app, decode_hint(app, e).await).await;
+      let message = decode_hint(app, e).await;
+      fail_fetch(app, fetch_id, message).await;
     }
     Err(e) => {
-      teardown_youtube(app).await;
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .youtube_task_failed(&e.to_string()),
-      )
-      .await;
+      let message = crate::infra::app_strings(app)
+        .await
+        .status
+        .infra
+        .youtube_task_failed(&e.to_string());
+      fail_fetch(app, fetch_id, message).await;
     }
   }
 }
 
-/// Commit `target` as the live index, clear the auto-advance guard, and swap
-/// in the new track's tempfile (dropping the previous one). Ordering is safe:
-/// the blocking `play_file` already cleared the old source from the sink, so
-/// rodio no longer holds the old file by the time it is dropped here.
-///
-/// `resolved` is the metadata the download printed for the URI it fetched;
-/// it replaces the row only while that row is the URI's placeholder (#716).
+/// Make `tmp` the file of the track at `s.index`; the previous file is
+/// dropped. `resolved` replaces the row only while that row is the URI's
+/// placeholder (#716).
+fn take_file(
+  s: &mut YouTubePlaybackState,
+  tmp: NamedTempFile,
+  resolved: Option<(String, TrackInfo)>,
+) {
+  s.fetch = None;
+  s.tempfile = tmp;
+  if let Some((uri, track)) = resolved {
+    let index = s.index;
+    apply_resolved(&mut s.tracks, index, &uri, track);
+  }
+}
+
+/// A failed download: tear the session down only if it still waits for this
+/// download, and report the error. Under the native queue the session stays
+/// for the queue's resume, which downloads again.
+async fn fail_fetch(app: &Arc<Mutex<App>>, fetch_id: u64, message: String) {
+  let mut guard = app.lock().await;
+  if guard
+    .youtube_playback
+    .as_ref()
+    .is_none_or(|s| s.fetch_id != fetch_id)
+  {
+    return;
+  }
+  if guard.queue_owns_playback() {
+    log::warn!("[youtube] {message}");
+    return;
+  }
+  let mut session = guard.youtube_playback.take();
+  // This task is the fetch, and it ends here: the session drop must not abort it.
+  if let Some(s) = session.as_mut() {
+    s.fetch = None;
+  }
+  guard.set_error_status_message(message, 6);
+  drop(guard);
+  if let Some(s) = session {
+    Arc::clone(&s.player).stop_detached_holding(s);
+  }
+}
+
+/// Commit a staged download: clear the auto-advance guard and swap in the new
+/// track's tempfile (dropping the previous one). Ordering is safe: the
+/// blocking stage already cleared the old source from the sink, so rodio no
+/// longer holds the old file by the time it is dropped here.
 async fn commit_index(
   app: &Arc<Mutex<App>>,
-  target: usize,
+  fetch_id: u64,
   tmp: NamedTempFile,
   resolved: Option<(String, TrackInfo)>,
 ) {
   let mut guard = app.lock().await;
-  let display = if let Some(s) = guard.youtube_playback.as_mut() {
-    s.index = target;
-    s.advancing = false;
-    s.tempfile = tmp;
-    if let Some((uri, track)) = resolved {
-      apply_resolved(&mut s.tracks, target, &uri, track);
-    }
-    s.tracks.get(target).map(|t| t.name.clone())
-  } else {
-    None
+  let Some(s) = guard
+    .youtube_playback
+    .as_mut()
+    .filter(|s| s.fetch_id == fetch_id)
+  else {
+    return;
   };
+  take_file(s, tmp, resolved);
+  s.advancing = false;
+  let display = s.tracks.get(s.index).map(|t| t.name.clone());
   if let Some(display) = display {
     guard.set_status_message(format!("\u{266a} {display}"), 4);
   }
+}
+
+/// Tear the session down and report `message`, picked from the localized strings.
+async fn end_with_error(
+  app: &Arc<Mutex<App>>,
+  message: impl FnOnce(&crate::core::i18n::status_infra::InfraStatusStrings) -> String,
+) {
+  teardown_youtube(app).await;
+  let message = message(&crate::infra::app_strings(app).await.status.infra);
+  set_error(app, message).await;
 }
 
 /// End the YouTube session, releasing the output device and cleaning up the
@@ -1384,16 +1448,32 @@ mod tests {
       .is_some_and(|s| s.player.is_paused()));
     assert!(route_youtube_event(&app, &IoEvent::StartPlayback(None, None, None)).await);
 
-    // Advance — downloads + plays the next video, moving the index.
+    // Advance: the index moves at once, the download runs off the pump.
     assert!(route_youtube_event(&app, &IoEvent::NextTrack).await);
-    {
-      let guard = app.lock().await;
-      let s = guard
+    assert_eq!(
+      app.lock().await.youtube_playback.as_ref().map(|s| s.index),
+      Some(1),
+      "Next should advance the queue index"
+    );
+    tokio::time::timeout(Duration::from_secs(60), async {
+      while app
+        .lock()
+        .await
         .youtube_playback
         .as_ref()
-        .expect("session still active");
-      assert_eq!(s.index, 1, "Next should advance the queue index");
-    }
+        .is_some_and(|s| s.advancing)
+      {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+      }
+    })
+    .await
+    .expect("the next video was staged");
+    assert!(app
+      .lock()
+      .await
+      .youtube_playback
+      .as_ref()
+      .is_some_and(|s| s.file_is_current()));
 
     // A foreign (Spotify) start tears the session down and falls through.
     assert!(
@@ -1740,13 +1820,17 @@ mod tests {
     ) -> YouTubePlaybackState {
       YouTubePlaybackState {
         player,
-        source: Arc::new(YouTubeSource::new(None)),
+        source: Arc::new(YouTubeSource::new(Some(
+          "spotatui-test-missing-yt-dlp".into(),
+        ))),
         tracks,
         index,
         advancing: false,
         tempfile: NamedTempFile::new().unwrap(),
         shuffle_backup: None,
         resume_at: None,
+        fetch_id: 0,
+        fetch: None,
       }
     }
 

@@ -119,9 +119,26 @@ pub struct YouTubePlaybackState {
   /// A seek and pause to apply when the next track is staged (device
   /// recovery, the native queue's resume).
   pub resume_at: Option<crate::infra::queue::ResumePoint>,
+  /// Stamp of the download in flight; a finished download with another stamp is dropped.
+  pub fetch_id: u64,
+  /// The download task in flight; aborted when the session is replaced or restamped.
+  pub fetch: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for YouTubePlaybackState {
+  fn drop(&mut self) {
+    if let Some(fetch) = self.fetch.take() {
+      fetch.abort();
+    }
+  }
 }
 
 impl YouTubePlaybackState {
+  /// `tempfile` holds the track at `index`: no track change waits for its file.
+  pub(crate) fn file_is_current(&self) -> bool {
+    self.fetch.is_none()
+  }
+
   /// The currently playing video, if `index` is in range.
   #[cfg(feature = "tui")]
   pub fn current(&self) -> Option<&TrackInfo> {

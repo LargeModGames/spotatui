@@ -1460,17 +1460,17 @@ async fn resume_youtube(
   let replay = {
     let mut guard = app.lock().await;
     match guard.youtube_playback.as_mut() {
-      Some(s) if index == s.index => {
+      // Only a file that belongs to the row replays; a track change cut off by
+      // the queue downloads again.
+      Some(s) if index == s.index && s.file_is_current() => {
         s.advancing = true;
         Some((Arc::clone(&s.player), s.tempfile.path().to_path_buf()))
       }
       Some(s) => {
-        s.index = index;
         s.advancing = true;
-        s.resume_at = Some(resume);
         None
       }
-      None => None,
+      None => return,
     }
   };
   let _ = queue_player;
@@ -1483,7 +1483,7 @@ async fn resume_youtube(
         s.advancing = false;
       }
     }
-    None => crate::infra::youtube::dispatch::play_index(app, index).await,
+    None => crate::infra::youtube::dispatch::play_index(app, index, Some(resume)).await,
   }
 }
 
