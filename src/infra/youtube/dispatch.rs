@@ -1528,8 +1528,33 @@ mod tests {
 
     let event = IoEvent::GetYouTubeSearchResults("a".to_string(), rev, older);
     assert!(route_youtube_event(&app, &event).await);
-
     assert!(!app.lock().await.is_source_search_running());
+
+    let (dropped_tx, mut dropped_rx) = tokio::sync::oneshot::channel();
+    let signal = SignalOnDrop(Some(dropped_tx));
+    let started = track_youtube_search(&app, older, rev, async move {
+      let _signal = signal;
+    })
+    .await;
+    assert!(started.is_none());
+    assert!(
+      dropped_rx.try_recv().is_ok(),
+      "the stale search was dropped unrun"
+    );
+  }
+
+  #[tokio::test]
+  async fn a_spotify_search_supersedes_the_running_youtube_search() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let (generation, rev) = submit(&app).await;
+
+    app
+      .lock()
+      .await
+      .apply(crate::core::action::Action::Search("b".into()));
+
+    run_youtube_search_with(&app, rev, generation, "a", async { one_result() }).await;
+    assert!(app.lock().await.search_results().tracks.is_none());
   }
 
   struct SignalOnDrop(Option<tokio::sync::oneshot::Sender<()>>);

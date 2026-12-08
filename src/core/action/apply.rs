@@ -88,6 +88,8 @@ impl App {
       Action::Search(query) => {
         let country = self.get_user_country();
         let source_rev = self.source_revision();
+        // A YouTube search writes the same results, so it must not publish after this one.
+        self.begin_youtube_search();
         self.dispatch(IoEvent::GetSearchResults(query, country, source_rev));
       }
       Action::SearchActiveSource(query) => {
