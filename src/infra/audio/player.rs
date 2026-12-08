@@ -925,14 +925,22 @@ pub(super) mod tests {
     let dir = tempfile::tempdir().unwrap();
     let wav = dir.path().join("long.wav");
     write_wav(&wav, 44_100, 44_100 * 2);
+    // Mark the first sample, so the test sees where the seek landed.
+    {
+      use std::io::{Seek, SeekFrom};
+      let mut f = std::fs::OpenOptions::new().write(true).open(&wav).unwrap();
+      f.seek(SeekFrom::Start(44)).unwrap();
+      f.write_all(&16_384i16.to_le_bytes()).unwrap();
+    }
 
     let mut prepared = LocalPlayer::prepare_file(&wav).unwrap();
+    assert_eq!(prepared.source.next(), Some(0.5));
     for _ in 0..44_100 {
       prepared.source.next().unwrap();
     }
 
     prepared.source.try_seek(Duration::ZERO).unwrap();
-    assert!(prepared.source.next().is_some());
+    assert_eq!(prepared.source.next(), Some(0.5));
   }
 
   /// End-to-end smoke test: open the default device, play a generated WAV, and
