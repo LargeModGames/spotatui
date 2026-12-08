@@ -489,6 +489,11 @@ fn external_http_status(downloader: &str, diagnostic: &str) -> Option<u16> {
         .1
     }
     "ffmpeg" => diagnostic.rsplit_once("http error ")?.1,
+    "httpie" => diagnostic.strip_prefix("http ").or_else(|| {
+      diagnostic
+        .split_once(": warning: http ")
+        .map(|(_, status)| status)
+    })?,
     _ => return None,
   };
   response
@@ -1227,6 +1232,47 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
 "#;
+
+    #[tokio::test]
+    async fn httpie_download_uses_the_latest_http_status_to_decide_whether_to_retry() {
+      for (earlier, latest, code, retry) in [
+        ("503 Service Unavailable", "403 Forbidden", 4, true),
+        ("403 Forbidden", "503 Service Unavailable", 5, false),
+      ] {
+        let (dir, mut source) = fake_ytdlp(&format!(
+          r#"
+for arg do
+  if [ "$arg" = "{EMBEDDED_PLAYER_CLIENTS}" ]; then
+    printf 'retried\n' > "$0.retried"
+    printf '%s\n' 'ERROR: Requested format is not available' >&2
+    exit 1
+  fi
+done
+printf '%s\n' 'http: warning: HTTP {earlier}' 'http: warning: HTTP {latest}' >&2
+printf '%s\n' 'ERROR: httpie exited with code {code}' >&2
+exit 1
+"#
+        ));
+        source.extra_args = Some(r#"["--downloader","httpie"]"#.into());
+        let error = source
+          .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
+          .await
+          .unwrap_err()
+          .to_string();
+        let argv = std::fs::read_to_string(dir.path().join("yt-dlp.args")).unwrap();
+        assert!(argv.contains("--downloader\nhttpie\n"), "{argv}");
+        assert_eq!(
+          dir.path().join("yt-dlp.retried").is_file(),
+          retry,
+          "{error}"
+        );
+        assert!(error.contains(&format!("HTTP {latest}")), "{error}");
+        assert!(
+          error.contains(&format!("httpie exited with code {code}")),
+          "{error}"
+        );
+      }
+    }
 
     #[tokio::test]
     async fn a_timeout_does_not_include_the_configuration_hint() {
