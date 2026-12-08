@@ -1,0 +1,1 @@
+- **Announcement feed filtering is tested**: the rules that decide which announcements show are now a pure function with tests. No behavior change ([#1026](https://github.com/LargeModGames/spotatui/issues/1026)).

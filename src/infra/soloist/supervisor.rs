@@ -801,6 +801,14 @@ async fn run_once(
   if reactivate {
     link.send(Command::Activate);
   }
+  if let Some(root) = crate::core::paths::soloist_bin_dir() {
+    tokio::spawn(super::download::prune_after_start(
+      app.clone(),
+      root,
+      config.path.clone(),
+      link.clone(),
+    ));
+  }
 
   let outcome = watch_connected(
     app,
