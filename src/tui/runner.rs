@@ -153,6 +153,67 @@ fn animation_active(app: &App) -> bool {
     || app.theme_fade_active()
 }
 
+/// Draw one frame of the screen that `active_block` names.
+fn draw_frame(f: &mut ratatui::Frame<'_>, app: &mut App, active_block: ActiveBlock) {
+  use ratatui::{prelude::Style, widgets::Block};
+  // The layout reads `app.view.size`, so it must be the size of this frame.
+  sync_viewport(app, f.area());
+  if active_block == ActiveBlock::HelpMenu {
+    ui::ensure_help_menu_model(app);
+  }
+  f.render_widget(
+    Block::default().style(Style::default().bg(app.user_config.theme.background.into())),
+    f.area(),
+  );
+
+  match active_block {
+    ActiveBlock::HelpMenu => ui::draw_help_menu(f, app),
+    ActiveBlock::Queue => ui::draw_queue(f, app),
+    ActiveBlock::Party => {
+      ui::draw_main_layout(f, app);
+      ui::draw_party(f, app);
+    }
+    ActiveBlock::Error => ui::draw_error_screen(f, app),
+    ActiveBlock::SelectDevice => ui::draw_device_list(f, app),
+    ActiveBlock::Analysis => ui::audio_analysis::draw(f, app),
+    ActiveBlock::LyricsView => ui::draw_lyrics_view(f, app),
+    ActiveBlock::MiniPlayer => ui::draw_miniplayer(f, app),
+    #[cfg(feature = "cover-art")]
+    ActiveBlock::CoverArtView => ui::draw_cover_art_view(f, app),
+    ActiveBlock::AnnouncementPrompt => ui::draw_announcement_prompt(f, app),
+    ActiveBlock::RecapPrompt => {
+      ui::draw_main_layout(f, app);
+      ui::draw_recap_prompt(f, app);
+    }
+    ActiveBlock::CommunityPinPrompt => {
+      ui::draw_main_layout(f, app);
+      ui::draw_community_pin_prompt(f, app);
+    }
+    ActiveBlock::ExitPrompt => ui::draw_exit_prompt(f, app),
+    ActiveBlock::Settings => ui::settings::draw_settings(f, app),
+    ActiveBlock::PluginScreen => ui::draw_plugin_screen(f, app),
+    ActiveBlock::CreatePlaylistForm => {
+      ui::draw_main_layout(f, app);
+      ui::draw_create_playlist_form(f, app);
+    }
+    _ => ui::draw_main_layout(f, app),
+  }
+
+  ui::draw_soloist_pairing(f, app);
+  ui::draw_soloist_offer(f, app);
+  // Plugin popup overlays every screen.
+  ui::draw_plugin_popup(f, app);
+
+  // Cursor management lives inside the frame: ratatui shows and moves the
+  // terminal cursor when a widget requests a position and hides it when
+  // none does. The old post-draw hide/show pair ran on every animation
+  // frame (16 ms on Home), and the alternating toggle reset the
+  // terminal's blink phase each frame, so the cursor strobed.
+  if let Some(position) = frame_cursor_position(app, active_block) {
+    f.set_cursor_position(position);
+  }
+}
+
 /// Store the size of the frame to draw and update what depends on it.
 fn sync_viewport(app: &mut App, area: ratatui::layout::Rect) {
   let size = crate::core::geometry::Viewport {
@@ -332,65 +393,7 @@ pub async fn start_ui(
       // position after the write.
       terminal.hide_cursor()?;
 
-      let frame = terminal.draw(|f| {
-        use ratatui::{prelude::Style, widgets::Block};
-        // The layout reads `app.view.size`, so it must be the size of this frame.
-        sync_viewport(&mut app, f.area());
-        if active_block == ActiveBlock::HelpMenu {
-          ui::ensure_help_menu_model(&mut app);
-        }
-        f.render_widget(
-          Block::default().style(Style::default().bg(app.user_config.theme.background.into())),
-          f.area(),
-        );
-
-        match active_block {
-          ActiveBlock::HelpMenu => ui::draw_help_menu(f, &app),
-          ActiveBlock::Queue => ui::draw_queue(f, &app),
-          ActiveBlock::Party => {
-            ui::draw_main_layout(f, &app);
-            ui::draw_party(f, &app);
-          }
-          ActiveBlock::Error => ui::draw_error_screen(f, &app),
-          ActiveBlock::SelectDevice => ui::draw_device_list(f, &app),
-          ActiveBlock::Analysis => ui::audio_analysis::draw(f, &app),
-          ActiveBlock::LyricsView => ui::draw_lyrics_view(f, &app),
-          ActiveBlock::MiniPlayer => ui::draw_miniplayer(f, &app),
-          #[cfg(feature = "cover-art")]
-          ActiveBlock::CoverArtView => ui::draw_cover_art_view(f, &app),
-          ActiveBlock::AnnouncementPrompt => ui::draw_announcement_prompt(f, &app),
-          ActiveBlock::RecapPrompt => {
-            ui::draw_main_layout(f, &app);
-            ui::draw_recap_prompt(f, &app);
-          }
-          ActiveBlock::CommunityPinPrompt => {
-            ui::draw_main_layout(f, &app);
-            ui::draw_community_pin_prompt(f, &app);
-          }
-          ActiveBlock::ExitPrompt => ui::draw_exit_prompt(f, &app),
-          ActiveBlock::Settings => ui::settings::draw_settings(f, &app),
-          ActiveBlock::PluginScreen => ui::draw_plugin_screen(f, &app),
-          ActiveBlock::CreatePlaylistForm => {
-            ui::draw_main_layout(f, &app);
-            ui::draw_create_playlist_form(f, &app);
-          }
-          _ => ui::draw_main_layout(f, &app),
-        }
-
-        ui::draw_soloist_pairing(f, &app);
-        ui::draw_soloist_offer(f, &app);
-        // Plugin popup overlays every screen.
-        ui::draw_plugin_popup(f, &app);
-
-        // Cursor management lives inside the frame: ratatui shows and moves the
-        // terminal cursor when a widget requests a position and hides it when
-        // none does. The old post-draw hide/show pair ran on every animation
-        // frame (16 ms on Home), and the alternating toggle reset the
-        // terminal's blink phase each frame, so the cursor strobed.
-        if let Some(position) = frame_cursor_position(&app, active_block) {
-          f.set_cursor_position(position);
-        }
-      })?;
+      let frame = terminal.draw(|f| draw_frame(f, &mut app, active_block))?;
       if let (Some(inspector), Some(snapshot)) = (&inspector, pending_snapshot.take()) {
         let route = format!("{:?}/{:?}", app.get_current_route().id, active_block);
         inspector.write_frame(&snapshot, &route, frame.buffer);
@@ -507,10 +510,7 @@ mod tests {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(105, 51)).unwrap();
 
     terminal
-      .draw(|f| {
-        sync_viewport(&mut app, f.area());
-        ui::draw_main_layout(f, &app);
-      })
+      .draw(|f| draw_frame(f, &mut app, ActiveBlock::Home))
       .unwrap();
   }
 
