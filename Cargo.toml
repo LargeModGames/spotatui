@@ -85,6 +85,7 @@ bytes = { version = "1", optional = true }
 # only compiled under the opt-in `internet-radio` feature.
 stream-download = { version = "0.24", optional = true, default-features = false, features = ["reqwest-rustls"] }
 icy-metadata = { version = "0.6", optional = true, default-features = false }
+encoding_rs = { version = "0.8", optional = true }
 
 # Local-files media source dependencies
 lofty = { version = "0.25", optional = true }
@@ -243,7 +244,7 @@ queue-download = ["audio-decode-queue", "dep:tempfile"]
 all-sources = ["local-files", "subsonic", "internet-radio", "youtube", "qobuz", "soloist"]
 local-files = ["audio-decode-queue", "queue", "dep:lofty"]
 subsonic = ["dep:md-5", "audio-decode-queue", "queue", "queue-download", "dep:tempfile", "reqwest/stream"]
-internet-radio = ["audio-decode", "dep:stream-download", "dep:icy-metadata"]
+internet-radio = ["audio-decode", "dep:stream-download", "dep:icy-metadata", "dep:encoding_rs"]
 # YouTube via an external `yt-dlp` binary (no new crates): search with
 # `--flat-playlist --dump-json`, download the AAC/M4A audio (format 140, which
 # rodio's default `mp4` feature decodes) to a tempfile, play through the shared
