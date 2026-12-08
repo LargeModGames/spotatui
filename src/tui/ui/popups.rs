@@ -18,9 +18,9 @@ use crate::tui::theme::{EmphasisExt, ThemeExt};
 
 /// Rebuild [`App::help_menu_model`] if the terminal width, keybindings, or
 /// filter changed since the last build. Called from `runner::draw_frame` (and
-/// tests) before Help renders, so [`draw_help_menu`] renders from immutable `App` state
-/// instead of rebuilding ~80 owned Strings (plus per-cell char-count
-/// truncation) on every redraw while Help is open.
+/// tests) before Help renders, so [`draw_help_menu`] renders from immutable
+/// `App` state instead of rebuilding ~80 owned Strings (plus per-cell
+/// char-count truncation) on every redraw while Help is open.
 pub fn ensure_help_menu_model(app: &mut App) {
   // Mirrors draw_help_menu's layout: a margin of 2 on each side of the frame.
   let total_width = (app.view.size.width as usize).saturating_sub(4);
