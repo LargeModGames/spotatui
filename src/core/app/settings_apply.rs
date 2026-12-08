@@ -42,10 +42,11 @@ impl App {
   }
 
   /// Set one Behavior row and write `config.yml`, past the Settings screen's staged rows.
+  /// The row is resolved independently of the visible settings category.
   pub(crate) fn set_setting(&mut self, id: &str, input: crate::core::action::SettingInput) -> bool {
     use crate::core::action::SettingInput;
-    let Some(mut item) = self
-      .behavior_setting_items()
+    let current = self.behavior_setting_items();
+    let Some(mut item) = current
       .into_iter()
       .find(|item| item.id == id && self.setting_offered(item))
     else {
@@ -95,25 +96,12 @@ impl App {
     }
   }
 
-  /// Cycles through every style in `VisualizerStyle::all()` order (Cava, Bar
-  /// Graph, Head Unit, Analog VU, Winamp, Phosphor Scope, Outrun, Rack EQ,
-  /// Cassette Deck), then the Spotify pitch view while a Spotify track plays.
-  /// Both the style and the pitch view choice are saved.
+  /// Restores the spectrum visualizer and clears any saved pitch-view choice.
   pub(crate) fn cycle_visualizer_style(&mut self) {
-    let style = self.user_config.behavior.visualizer_style;
-    let first = VisualizerStyle::all()[0];
-    let next = if self.pitch_view_shows() {
-      first
-    } else if self.pitch_view_available() && style.next() == first {
-      self.choose_pitch_view(true);
-      return;
-    } else {
-      style.next()
-    };
     self.choose_pitch_view(false);
-    if next != style {
-      self.user_config.behavior.visualizer_style = next;
-      // Save the config so the preference persists
+    let spectrum = VisualizerStyle::Cava;
+    if self.user_config.behavior.visualizer_style != spectrum {
+      self.user_config.behavior.visualizer_style = spectrum;
       let _ = self.user_config.save_config();
     }
   }
@@ -554,6 +542,18 @@ impl App {
           if let SettingValue::Number(v) = setting.value {
             self.user_config.behavior.playbar_cover_art_size_percent =
               crate::core::user_config::normalize_playbar_cover_art_size_percent(v);
+          }
+        }
+        #[cfg(feature = "cover-art")]
+        "behavior.show_song_selection_details" => {
+          if let SettingValue::Bool(v) = setting.value {
+            self.user_config.behavior.show_song_selection_details = v;
+          }
+        }
+        #[cfg(feature = "cover-art")]
+        "behavior.fade_song_selection_cover_art" => {
+          if let SettingValue::Bool(v) = setting.value {
+            self.user_config.behavior.fade_song_selection_cover_art = v;
           }
         }
         #[cfg(feature = "cover-art")]
@@ -1142,6 +1142,24 @@ mod tests {
     assert_eq!(app.view.settings_scroll_offset.get(), 1);
     assert!(app.view.settings_unsaved_prompt_visible);
     assert!(!app.view.settings_unsaved_prompt_save_selected);
+  }
+
+  #[test]
+  fn set_setting_resolves_a_behavior_row_while_another_category_is_visible() {
+    use crate::core::action::SettingInput;
+    use crate::core::user_config::UserConfigPaths;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = make_app_simple();
+    app.user_config.path_to_config = Some(UserConfigPaths {
+      config_file_path: dir.path().join("config.yml"),
+    });
+    app.view.settings_category = SettingsCategory::Icons;
+
+    let saved = app.set_setting("behavior.seek_milliseconds", SettingInput::Number(7000));
+
+    assert!(saved);
+    assert_eq!(app.user_config.behavior.seek_milliseconds, 7000);
   }
 
   #[test]
