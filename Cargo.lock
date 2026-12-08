@@ -6142,9 +6142,9 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stream-download"
-version = "0.24.7"
+version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9833e4baa88caaaac3411bdd5f57fa667eb3baa53ab55b89faa5483ac745b22c"
+checksum = "04c41630a3204c017cf85200941ae2118aa26201b8f79e25bf867c42dc929f47"
 dependencies = [
  "bytes",
  "educe",
