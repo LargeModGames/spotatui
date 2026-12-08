@@ -10,9 +10,9 @@ use ratatui::{
   Frame,
 };
 use ratatui_image::{
-  picker::{cap_parser::QueryStdioOptions, Capability, Picker, ProtocolType},
+  picker::{Capability, Picker, ProtocolType},
   protocol::StatefulProtocol,
-  FontSize, Resize, StatefulImage,
+  Resize, StatefulImage,
 };
 use std::cell::Cell;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -41,33 +41,15 @@ static RENDERER: OnceLock<CoverArtRenderer> = OnceLock::new();
 /// stdio round-trip and must not run during `App` construction.
 pub fn init_renderer() {
   RENDERER.get_or_init(|| {
-    let mut options = QueryStdioOptions::default();
-    let iterm2 = is_iterm2(
-      std::env::var("TERM_PROGRAM").ok().as_deref(),
-      std::env::var("LC_TERMINAL").ok().as_deref(),
-      tmux_client_termtype().as_deref(),
-    );
-    if iterm2 {
-      options.blacklist_protocols = vec![ProtocolType::Kitty, ProtocolType::Sixel];
-    }
-    let (picker, measured_cell) = match Picker::from_query_stdio_with_options(options) {
-      Ok(mut picker) => {
-        let measured = picker
-          .capabilities()
-          .iter()
-          .any(|cap| matches!(cap, Capability::CellSize(Some(_))));
-        let device_cell = (iterm2 && !picker.tmux_detected())
-          .then(iterm2_device_cell_size)
-          .flatten();
-        if let Some(cell) = device_cell {
-          #[allow(deprecated)]
-          let sized = Picker::from_fontsize(cell);
-          picker = sized;
-          picker.set_protocol_type(ProtocolType::Iterm2);
-        } else if iterm2 && measured {
-          picker.set_protocol_type(ProtocolType::Iterm2);
-        }
-        (picker, measured || device_cell.is_some())
+    let (picker, measured_cell) = match Picker::from_query_stdio() {
+      Ok(picker) => {
+        let measured = picker.capabilities().iter().any(|cap| {
+          matches!(
+            cap,
+            Capability::CellSize(..) | Capability::Iterm2CellSize(..)
+          )
+        });
+        (picker, measured)
       }
       Err(err) => {
         warn!("cover art renderer fallback to halfblocks: {err}");
@@ -89,82 +71,6 @@ pub fn init_renderer() {
       renderer
     }
   });
-}
-
-/// iTerm2 reports cells in points but draws one inline image pixel per device pixel.
-fn iterm2_device_cell_size() -> Option<FontSize> {
-  use std::io::{Read, Write};
-  let mut stdout = std::io::stdout();
-  stdout
-    .write_all(b"\x1b]1337;ReportCellSize\x07\x1b[5n")
-    .ok()?;
-  stdout.flush().ok()?;
-  let (sender, receiver) = mpsc::channel();
-  std::thread::spawn(move || {
-    let mut reply = Vec::new();
-    let mut chunk = [0_u8; 64];
-    while let Ok(read @ 1..) = std::io::stdin().read(&mut chunk) {
-      reply.extend_from_slice(&chunk[..read]);
-      let done = reply.windows(4).any(|window| window == b"\x1b[0n");
-      // A failed send means the wait timed out: stop before more keys are read.
-      if sender.send(done.then(|| reply.clone())).is_err() || done {
-        break;
-      }
-    }
-  });
-  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-  let reply = loop {
-    let left = deadline.checked_duration_since(std::time::Instant::now())?;
-    if let Some(reply) = receiver.recv_timeout(left).ok()? {
-      break reply;
-    }
-  };
-  parse_report_cell_size(&String::from_utf8_lossy(&reply))
-}
-
-/// The device-pixel cell from `ReportCellSize=height;width[;scale]`, whose sizes are in points.
-fn parse_report_cell_size(reply: &str) -> Option<FontSize> {
-  let fields = reply.split("ReportCellSize=").nth(1)?;
-  let fields = fields.split(['\x07', '\x1b']).next()?;
-  let mut values = fields.split(';').map(|value| value.parse::<f64>().ok());
-  let height = values.next()??;
-  let width = values.next()??;
-  let scale = values.next().flatten().unwrap_or(1.0);
-  let pixels = |points: f64| {
-    let pixels = (points * scale).round();
-    (1.0..=f64::from(u16::MAX))
-      .contains(&pixels)
-      .then_some(pixels as u16)
-  };
-  Some(FontSize::new(pixels(width)?, pixels(height)?))
-}
-
-/// iTerm2 answers the Kitty query but cannot draw Kitty placeholders, so skip Kitty and Sixel.
-fn is_iterm2(
-  term_program: Option<&str>,
-  lc_terminal: Option<&str>,
-  tmux_client: Option<&str>,
-) -> bool {
-  if let Some(client) = tmux_client {
-    return client.contains("iTerm");
-  }
-  [term_program, lc_terminal]
-    .into_iter()
-    .flatten()
-    .any(|name| name.contains("iTerm"))
-}
-
-/// The attached tmux client's terminal, which stays current when `LC_TERMINAL` goes stale.
-fn tmux_client_termtype() -> Option<String> {
-  std::env::var_os("TMUX")?;
-  let output = std::process::Command::new("tmux")
-    .args(["display-message", "-p", "#{client_termtype}"])
-    .stdin(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null())
-    .output()
-    .ok()?;
-  let termtype = String::from_utf8_lossy(&output.stdout).trim().to_string();
-  (!termtype.is_empty()).then_some(termtype)
 }
 
 /// Install a halfblocks renderer without probing stdio, so `TestBackend`
@@ -742,55 +648,6 @@ mod tests {
   use super::*;
   use image::{DynamicImage, Rgb, RgbImage};
   use ratatui::{backend::TestBackend, Terminal};
-
-  #[test]
-  fn iterm2_is_found_by_term_program_or_by_lc_terminal_inside_tmux() {
-    assert!(is_iterm2(Some("iTerm.app"), None, None));
-    assert!(is_iterm2(Some("tmux"), Some("iTerm2"), None));
-    assert!(is_iterm2(
-      Some("tmux"),
-      Some("iTerm2"),
-      Some("iTerm2 3.5.10")
-    ));
-  }
-
-  #[test]
-  fn other_terminals_are_not_taken_for_iterm2() {
-    assert!(!is_iterm2(Some("ghostty"), None, None));
-    assert!(!is_iterm2(Some("tmux"), None, None));
-    assert!(!is_iterm2(None, None, None));
-  }
-
-  fn cell(reply: &str) -> Option<(u16, u16)> {
-    parse_report_cell_size(reply).map(|size| (size.width, size.height))
-  }
-
-  #[test]
-  fn iterm2_cell_points_are_scaled_to_device_pixels() {
-    let reply = "\x1b]1337;ReportCellSize=17.0;8.0;2.0\x1b\\\x1b[0n";
-    assert_eq!(cell(reply), Some((16, 34)));
-  }
-
-  #[test]
-  fn an_iterm2_reply_without_a_scale_keeps_the_points() {
-    let reply = "\x1b]1337;ReportCellSize=17.5;8.25\x07\x1b[0n";
-    assert_eq!(cell(reply), Some((8, 18)));
-  }
-
-  #[test]
-  fn a_terminal_without_report_cell_size_gives_no_cell() {
-    assert_eq!(cell("\x1b[0n"), None);
-    assert_eq!(cell("\x1b]1337;ReportCellSize=0;0;2\x07"), None);
-  }
-
-  #[test]
-  fn a_stale_iterm_env_yields_to_the_attached_tmux_client() {
-    assert!(!is_iterm2(
-      Some("tmux"),
-      Some("iTerm2"),
-      Some("kitty(0.36.4)")
-    ));
-  }
 
   #[test]
   fn dither_grid_matches_braille_and_graphics_pixels() {
