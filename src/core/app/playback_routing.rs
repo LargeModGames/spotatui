@@ -432,7 +432,9 @@ impl App {
   pub(crate) fn decoded_playing_state(&self) -> Option<bool> {
     #[cfg(feature = "audio-decode")]
     {
-      self.active_decoded_player().map(|p| !p.is_paused())
+      self
+        .active_decoded_player()
+        .map(|p| !self.decoded_player_paused(p))
     }
     #[cfg(not(feature = "audio-decode"))]
     {
@@ -868,27 +870,6 @@ impl App {
   /// Whether `player` is paused as the user sees it: a YouTube track change in
   /// its stage reports how the new track starts, not the sink the stage paused.
   #[cfg(feature = "audio-decode")]
-  #[cfg_attr(
-    not(any(
-      all(
-        test,
-        feature = "youtube",
-        feature = "local-files",
-        feature = "internet-radio"
-      ),
-      all(
-        any(feature = "tui", feature = "gui"),
-        feature = "mpris",
-        target_os = "linux"
-      ),
-      all(
-        any(feature = "tui", feature = "gui"),
-        feature = "macos-media",
-        target_os = "macos"
-      )
-    )),
-    allow(dead_code)
-  )]
   pub(crate) fn decoded_player_paused(
     &self,
     player: &std::sync::Arc<crate::infra::audio::LocalPlayer>,

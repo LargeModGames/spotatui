@@ -3018,6 +3018,17 @@ mod tests {
       assert!(!guard.decoded_player_paused(&player));
     }
 
+    #[tokio::test]
+    async fn keep_awake_reads_how_a_staging_track_starts() {
+      let (app, player, _output) = fetching_app(0, 1, CURRENT);
+      let tmp = wav_file();
+      let path = tmp.path().to_path_buf();
+      let track = claim(&app, CURRENT, 1, tmp).await;
+      player.stage_file_at(track.stage, &path).unwrap();
+
+      assert_eq!(app.lock().await.decoded_playing_state(), Some(true));
+    }
+
     #[test]
     fn the_media_keys_read_a_queue_slot_on_the_shared_player() {
       let mut app = test_app();
