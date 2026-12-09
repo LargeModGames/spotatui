@@ -22,6 +22,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,6 +35,7 @@ use crate::core::playlist_sync::SyncTrack;
 use crate::core::plugin_api::{SearchResults, TrackInfo};
 use crate::core::source::Searcher;
 use crate::infra::audio::LocalPlayer;
+use crate::infra::queue::ResumePoint;
 
 pub mod dispatch;
 pub mod playlists;
@@ -118,10 +120,112 @@ pub struct YouTubePlaybackState {
   pub shuffle_backup: Option<crate::infra::queue::ShuffleBackup>,
   /// A seek and pause to apply when the next track is staged (device
   /// recovery, the native queue's resume).
-  pub resume_at: Option<crate::infra::queue::ResumePoint>,
+  pub resume_at: Option<ResumePoint>,
+  /// Stamp of the download in flight; a finished download with another stamp is dropped.
+  pub fetch_id: u64,
+  /// The download task in flight, until its stage starts; aborted when the
+  /// session is replaced or restamped.
+  pub fetch: Option<tokio::task::AbortHandle>,
+  /// The row a track change downloads. `index` moves to it when its file is staged.
+  pub pending_index: Option<usize>,
+  /// How a claimed track change starts, from its claim until its commit.
+  pub staging: Option<ResumePoint>,
+  /// A device recovery's replay found a change in flight and left it to the commit.
+  pub replay_waits: bool,
+}
+
+impl Drop for YouTubePlaybackState {
+  fn drop(&mut self) {
+    if let Some(fetch) = self.fetch.take() {
+      fetch.abort();
+    }
+  }
+}
+
+static FETCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// A fresh stamp for a YouTube download.
+pub(crate) fn next_fetch_id() -> u64 {
+  FETCH_SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
 impl YouTubePlaybackState {
+  /// No track change waits for its download: `tempfile` holds the track at `index`.
+  pub(crate) fn file_is_current(&self) -> bool {
+    self.pending_index.is_none()
+  }
+
+  /// Cancel the track change in flight: a download that ends later is stale,
+  /// and a stage already started cannot reach the sink or resume it. Returns
+  /// the row the change downloaded.
+  pub(crate) fn cancel_fetch(&mut self) -> Option<usize> {
+    if let Some(fetch) = self.fetch.take() {
+      fetch.abort();
+    }
+    self.fetch_id = next_fetch_id();
+    let pending = self.pending_index.take();
+    // Only a change stages; a replay in flight keeps its stage. The change keeps
+    // its restore point for a restart, and a later press writes it. A claimed
+    // stage keeps `staging` and a silent sink, so a press leaves the sink alone
+    // whether or not the stage cleared it.
+    if pending.is_some() {
+      self.player.begin_stage();
+      self.resume_at = Some(self.resume_at.or(self.staging).unwrap_or_default());
+      if self.staging.is_some() {
+        self.player.pause();
+      }
+    }
+    self.replay_waits = false;
+    pending
+  }
+
+  /// Paused as the user sees it: how the next restore or track change starts
+  /// when one waits, not a sink that a stage, a queue or a reopen paused.
+  pub(crate) fn is_paused(&self) -> bool {
+    self
+      .resume_at
+      .or(self.staging)
+      .map_or_else(|| self.player.is_paused(), |point| point.paused)
+  }
+
+  /// Pause or resume. A press during a track change also decides how the new
+  /// track starts, and while its stage runs that is all it changes.
+  pub(crate) fn set_paused(&mut self, paused: bool) {
+    if let Some(point) = self.resume_at.as_mut() {
+      point.paused = paused;
+    } else if self.fetch.is_some() {
+      self.resume_at = Some(ResumePoint {
+        position_ms: 0,
+        paused,
+      });
+    }
+    if let Some(point) = self.staging.as_mut() {
+      point.paused = paused;
+      return;
+    }
+    if paused {
+      self.player.pause();
+    } else {
+      self.player.resume();
+    }
+  }
+
+  /// Where a restore starts: the row a change downloads at its restore point,
+  /// else the playing row at a replay's waiting restore point or the live
+  /// position.
+  pub(crate) fn restore_point(&self) -> (usize, ResumePoint) {
+    match self.pending_index {
+      Some(row) => (row, self.resume_at.or(self.staging).unwrap_or_default()),
+      None => (
+        self.index,
+        self.resume_at.unwrap_or_else(|| ResumePoint {
+          position_ms: self.player.position().as_millis() as u64,
+          paused: self.player.is_paused(),
+        }),
+      ),
+    }
+  }
+
   /// The currently playing video, if `index` is in range.
   #[cfg(feature = "tui")]
   pub fn current(&self) -> Option<&TrackInfo> {
@@ -133,12 +237,18 @@ impl YouTubePlaybackState {
   /// semantics (current track stays playing at the front; un-shuffle restores
   /// order + index; idempotent).
   pub fn set_shuffle(&mut self, on: bool) {
-    crate::infra::queue::toggle_shuffle(
-      &mut self.tracks,
-      &mut self.index,
-      &mut self.shuffle_backup,
-      on,
-    );
+    // The row a change downloads moves with the reorder.
+    let pending = self.pending_index;
+    let mut rows: Vec<(TrackInfo, bool)> = std::mem::take(&mut self.tracks)
+      .into_iter()
+      .enumerate()
+      .map(|(i, track)| (track, Some(i) == pending))
+      .collect();
+    crate::infra::queue::toggle_shuffle(&mut rows, &mut self.index, &mut self.shuffle_backup, on);
+    if pending.is_some() {
+      self.pending_index = rows.iter().position(|(_, is_pending)| *is_pending);
+    }
+    self.tracks = rows.into_iter().map(|(track, _)| track).collect();
   }
 }
 

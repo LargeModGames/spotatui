@@ -82,11 +82,12 @@ impl App {
         }
         Some((None, _)) => {}
         None => {
+          let (index, point) = s.restore_point();
           return Some(PersistedPlayback::YouTube {
             tracks: s.tracks.clone(),
-            index: s.index,
-            position_ms: s.player.position().as_millis() as u64,
-            paused: s.player.is_paused(),
+            index,
+            position_ms: point.position_ms,
+            paused: point.paused,
             repeat: self.decoded_repeat,
             shuffle_on: self.decoded_shuffle,
             shuffle: s.shuffle_backup.clone(),
