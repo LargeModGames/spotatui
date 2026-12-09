@@ -497,8 +497,9 @@ fn render_with(buf: &mut Buffer, area: Rect, protocol: Option<(Protocol, (u32, u
     }
     for row in 0..rows {
       for col in 0..cols {
+        // The engine can clamp the frame below the area; then its last pixels repeat.
         let pixel = |y: usize| {
-          let at = (y * width + usize::from(col)) * 4;
+          let at = (y.min(height - 1) * width + usize::from(col).min(width - 1)) * 4;
           Color::Rgb(state.rgba[at], state.rgba[at + 1], state.rgba[at + 2])
         };
         let top = pixel(usize::from(row) * 2);
@@ -696,6 +697,15 @@ mod tests {
     assert!(is_preset_file(Path::new("a/Double.MILK2")));
     assert!(!is_preset_file(Path::new("a/texture.jpg")));
     assert!(!is_preset_file(Path::new("a/milk")));
+  }
+
+  #[test]
+  fn an_area_taller_than_the_largest_frame_repeats_the_last_pixels() {
+    // 2049 rows ask for 4098 pixel rows; the engine gives 4096 at most.
+    let area = Rect::new(0, 0, 2, 2049);
+    let mut buf = Buffer::empty(area);
+    render_with(&mut buf, area, None);
+    assert_eq!(buf[(1, 2048)].symbol(), "\u{2580}");
   }
 
   #[test]
