@@ -382,9 +382,9 @@ impl YouTubeResolver {
         return None;
       }
     };
-    // A YouTube title is free text ("Radiohead - Weird Fishes [HQ]"), so the
-    // strict scoring used for Spotify would reject nearly everything. Require
-    // the normalised title to appear somewhere in the video title instead.
+    // A row from the yt-dlp fallback has a free-text title ("Radiohead - Weird
+    // Fishes [HQ]"), so the strict scoring used for Spotify would reject nearly
+    // everything. Require the normalised title to appear somewhere in the row.
     let wanted = normalize(title);
     results.tracks.into_iter().find(|track| {
       let haystack = normalize(&format!("{} {}", track.name, track.artists.join(" ")));

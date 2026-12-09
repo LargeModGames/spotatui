@@ -188,10 +188,11 @@ behavior:
   ytdlp_path: "/opt/yt-dlp/yt-dlp"
 ```
 
-Search and playback use `--ignore-config` and `--no-download-archive`.
+yt-dlp downloads and the fallback search use `--ignore-config` and `--no-download-archive`.
 This prevents personal download settings from skipping a video or changing its audio output.
 
 Set `SPOTATUI_YTDLP_ARGS` to pass required yt-dlp options such as cookies, a proxy, a JS runtime or an ffmpeg path.
+These options do not apply to YouTube search, which asks YouTube Music directly. For a proxy there, set `HTTPS_PROXY`.
 Use a JSON array with each option and value as a separate string. On macOS or Linux, run
 
 ```sh

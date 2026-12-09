@@ -1,4 +1,4 @@
-//! YouTube media source (via the external `yt-dlp` binary).
+//! YouTube media source (YouTube Music search, the external `yt-dlp` binary for audio).
 //!
 //! Deliberately the thinnest possible wrapper: no YouTube crates, no API keys —
 //! [`YouTubeSource`] shells out to `yt-dlp`, which owns the extraction
@@ -291,7 +291,7 @@ pub fn uri_for_video_id(id: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// YouTubeSource — yt-dlp wrapper
+// YouTubeSource
 // ---------------------------------------------------------------------------
 
 #[derive(Debug)]
@@ -333,7 +333,7 @@ pub(super) fn ytdlp_error_detail(
     .map(|error| error.message(strings))
 }
 
-/// Client for YouTube backed by an external `yt-dlp` binary.
+/// Client for YouTube: YouTube Music for search, an external `yt-dlp` binary for the rest.
 pub struct YouTubeSource {
   /// Path or name of the `yt-dlp` binary (name is resolved via `$PATH`).
   ytdlp: String,
@@ -651,7 +651,6 @@ fn video_to_track_info(v: &YtVideo) -> TrackInfo {
     vec![channel],
     video_summary(v.view_count),
     v.duration.map(|s| (s * 1000.0) as u64).unwrap_or(0),
-    // Flat extraction often omits the top-level `thumbnail`.
     v.thumbnail.clone(),
   )
 }
