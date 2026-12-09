@@ -385,21 +385,49 @@ fn frame_protocol() -> Option<(Protocol, (u32, u32))> {
 /// on this machine can. Call it after the cover art's probe and before the event thread
 /// reads stdin.
 pub fn probe_frame_files(out: &mut impl Write) {
-  // The Windows console cuts the reply. Inside tmux the protocol is not Kitty.
-  if !cfg!(unix) || !matches!(frame_protocol(), Some((Protocol::Kitty, _))) {
+  // Only Linux has the read with a deadline. Inside tmux the protocol is not Kitty.
+  if !cfg!(target_os = "linux") || !matches!(frame_protocol(), Some((Protocol::Kitty, _))) {
     return;
   }
-  let reads = terminal_reads_files(out, io::stdin(), Duration::from_secs(1));
-  KITTY_FILES.store(reads, Ordering::Relaxed);
+  let input = StdinUntil(Instant::now() + Duration::from_secs(1));
+  KITTY_FILES.store(terminal_reads_files(out, input), Ordering::Relaxed);
 }
 
-/// Sends the query for a frame file to `out` and waits up to `timeout` for the reply
-/// from `input`.
-fn terminal_reads_files(
-  out: &mut impl Write,
-  mut input: impl Read + Send + 'static,
-  timeout: Duration,
-) -> bool {
+/// Stdin until a deadline: a read gives no bytes when none come in time, so nothing
+/// reads the terminal after the probe.
+struct StdinUntil(Instant);
+
+impl Read for StdinUntil {
+  fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    #[cfg(target_os = "linux")]
+    {
+      let left = self.0.saturating_duration_since(Instant::now());
+      let timeout = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+      let mut stdin = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+      };
+      // `stdin` is one valid `pollfd`, and `buf` is writable for `buf.len()` bytes.
+      let read = unsafe {
+        if libc::poll(&mut stdin, 1, timeout) <= 0 {
+          return Ok(0);
+        }
+        libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len())
+      };
+      usize::try_from(read).map_err(|_| io::Error::last_os_error())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+      let _ = (self.0, buf);
+      Ok(0)
+    }
+  }
+}
+
+/// Sends the query for a frame file to `out` and reads the reply from `input`, until
+/// the reply is complete or `input` gives no more bytes.
+fn terminal_reads_files(out: &mut impl Write, mut input: impl Read) -> bool {
   // Kept until the reply is in, so the query file exists while the terminal reads it.
   let mut files = kitty::FileFrames::default();
   let mut query = Vec::new();
@@ -411,20 +439,15 @@ fn terminal_reads_files(
   if out.write_all(&query).and_then(|()| out.flush()).is_err() {
     return false;
   }
-  let (tx, rx) = std::sync::mpsc::channel();
-  std::thread::spawn(move || {
-    let mut reply = Vec::new();
-    // At least the buffer size of stdin, so no byte stays behind in its buffer.
-    let mut buf = [0u8; 8192];
-    while !has_device_attributes(&reply) {
-      match input.read(&mut buf) {
-        Ok(0) | Err(_) => break,
-        Ok(n) => reply.extend_from_slice(&buf[..n]),
-      }
+  let mut reply = Vec::new();
+  let mut buf = [0u8; 1024];
+  while !has_device_attributes(&reply) {
+    match input.read(&mut buf) {
+      Ok(0) | Err(_) => break,
+      Ok(n) => reply.extend_from_slice(&buf[..n]),
     }
-    let _ = tx.send(reply);
-  });
-  reads_files(&rx.recv_timeout(timeout).unwrap_or_default())
+  }
+  reads_files(&reply)
 }
 
 /// True when `reply` holds the reply to the device attributes query, `ESC [ ? ... c`.
@@ -670,11 +693,7 @@ mod tests {
   fn the_probe_sends_the_file_query_and_reads_the_reply_of_the_terminal() {
     let ask = |reply: String| {
       let mut out = Vec::new();
-      let reads = terminal_reads_files(
-        &mut out,
-        io::Cursor::new(reply.into_bytes()),
-        Duration::from_secs(5),
-      );
+      let reads = terminal_reads_files(&mut out, io::Cursor::new(reply.into_bytes()));
       (reads, String::from_utf8_lossy(&out).into_owned())
     };
     let (reads, out) = ask(format!("\x1b_Gi={FILE_QUERY_ID};OK\x1b\\\x1b[?62;c"));
