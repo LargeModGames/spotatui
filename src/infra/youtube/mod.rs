@@ -57,8 +57,8 @@ const YOUTUBE_PREFIX: &str = "youtube:";
 const DEFAULT_YTDLP: &str = "yt-dlp";
 const YTDLP_ARGS_ENV: &str = "SPOTATUI_YTDLP_ARGS";
 
-/// Result page size for searches. Each flat-search page is one remote request
-/// for yt-dlp, so this is also the dominant term in search latency (~3-6 s).
+/// Result page size of the yt-dlp fallback search. Each flat-search page is one
+/// remote request for yt-dlp, so this is also the dominant term in its latency (~3-6 s).
 const SEARCH_LIMIT: usize = 20;
 
 /// Audio format selector: itag 140 (AAC/M4A ~128 kbps) first — the format the

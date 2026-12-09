@@ -356,9 +356,8 @@ fn artist_key(name: &str) -> String {
 
 /// YouTube fallback for tracks Spotify does not have (or cannot license).
 ///
-/// Holds a built source rather than building one per lookup, because
-/// `YouTubeSource::search` shells out to `yt-dlp` and the config read behind
-/// `build_source` needs the `App` lock.
+/// Holds a built source rather than building one per lookup, because the
+/// config read behind `build_source` needs the `App` lock.
 pub struct YouTubeResolver {
   #[cfg(feature = "youtube")]
   source: crate::infra::youtube::YouTubeSource,
