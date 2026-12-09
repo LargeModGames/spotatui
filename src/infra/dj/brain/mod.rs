@@ -423,18 +423,34 @@ fn last_fenced_block(raw: &str) -> Option<&str> {
 fn last_step(mut rest: &str) -> Option<DjStep> {
   let mut last = None;
   while let Some(start) = rest.find('{') {
+    let tool_arguments = follows_arguments_key(&rest[..start]);
     rest = &rest[start..];
     let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
     if let Some(Ok(value)) = values.next() {
+      rest = &rest[values.byte_offset()..];
+      // Arguments may be complete even when their enclosing tool call is cut off.
+      if tool_arguments {
+        continue;
+      }
       if let Ok(step) = step_from_value(&value) {
         last = Some(step);
       }
-      rest = &rest[values.byte_offset()..];
     } else {
       rest = &rest[1..];
     }
   }
   last
+}
+
+fn follows_arguments_key(prefix: &str) -> bool {
+  let Some(before_colon) = prefix.trim_end().strip_suffix(':') else {
+    return false;
+  };
+  let key = before_colon.trim_end();
+  let Some(opening_quote) = key.strip_suffix('"').and_then(|body| body.rfind('"')) else {
+    return false;
+  };
+  serde_json::from_str::<String>(&key[opening_quote..]).is_ok_and(|key| key == "arguments")
 }
 
 #[cfg(test)]
@@ -691,6 +707,46 @@ mod tests {
     assert!(
       err.contains("no JSON object") || err.contains("not valid JSON"),
       "{err}"
+    );
+  }
+
+  const TRUNCATED_QUEUE_REPLY: &str = r#"{"tool_calls":[{"name":"queue_tracks","arguments":{"tracks":[{"title":"Nude","artist":"Radiohead"}],"exclude_owned":true}"#;
+
+  #[test]
+  fn truncated_queue_arguments_do_not_become_a_standalone_tracks_step() {
+    let escaped_key = TRUNCATED_QUEUE_REPLY.replace("arguments", r#"arg\u0075ments"#);
+    for raw in [TRUNCATED_QUEUE_REPLY, escaped_key.as_str()] {
+      assert!(parse_step(raw).is_err());
+      let error = parse_step_or_token_limit(Some(raw), true, 4096, "missing")
+        .unwrap_err()
+        .to_string();
+      assert!(error.contains("cut off at the 4096 token limit"), "{error}");
+    }
+  }
+
+  #[test]
+  fn a_later_complete_step_is_recovered_after_truncated_queue_arguments() {
+    let raw = format!(
+      "{TRUNCATED_QUEUE_REPLY}\n{}",
+      r#"{"say":"Continuing.","tool_calls":[{"name":"get_queue"}]}"#
+    );
+    let step = parse_step(&raw).unwrap();
+    assert_eq!(step.say.as_deref(), Some("Continuing."));
+    assert_eq!(step.calls[0].name, "get_queue");
+  }
+
+  #[test]
+  fn a_later_standalone_tracks_reply_is_recovered_after_truncated_queue_arguments() {
+    let raw = format!(
+      "{TRUNCATED_QUEUE_REPLY}\n{}",
+      r#"{"tracks":[{"title":"Weird Fishes","artist":"Radiohead"}]}"#
+    );
+    let step = parse_step(&raw).unwrap();
+    assert_eq!(step.calls.len(), 1);
+    assert_eq!(step.calls[0].name, "queue_tracks");
+    assert_eq!(
+      step.calls[0].arguments["tracks"][0]["title"],
+      json!("Weird Fishes")
     );
   }
 
