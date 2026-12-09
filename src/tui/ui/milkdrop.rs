@@ -6,9 +6,10 @@
 //! writes the encoded image with [`flush`] after ratatui drew the frame.
 
 use std::cell::RefCell;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crossterm::{cursor::MoveTo, queue, terminal};
 use ratatui::{
@@ -30,6 +31,11 @@ const SECONDS_PER_PRESET: f64 = 30.0;
 const BLEND_SECONDS: f64 = 5.0;
 /// The id of the MilkDrop Kitty image, apart from the cover art's images.
 const KITTY_ID: u32 = 0x6d69_6c6b;
+/// The id of the query for Kitty frames through temporary files.
+const FILE_QUERY_ID: u32 = KITTY_ID + 1;
+
+/// The terminal answered that it reads Kitty frames from temporary files.
+static KITTY_FILES: AtomicBool = AtomicBool::new(false);
 
 /// Where a preset's text comes from.
 enum Source {
@@ -65,14 +71,29 @@ struct State {
   rgba: Vec<u8>,
   /// The engine size the last render asked for.
   size: (u32, u32),
-  /// The encoded image of the last render and the area it covers, for [`flush`].
+  /// The frame the last render left for [`flush`], and the buffer it is encoded into.
+  pending: Option<Pending>,
   image: Vec<u8>,
-  pending: Option<(Rect, Protocol)>,
   sixel: sixel::Encoder,
+  /// Sends Kitty frames as temporary files, when the terminal reads them.
+  files: Option<kitty::FileFrames>,
   /// A Kitty image is on the screen; it stays above the text until it is deleted.
   kitty_shown: bool,
   /// The images in the preset folder that presets sample by name.
   textures: TextureFolder,
+}
+
+/// A rendered frame that waits for [`flush`]: the cells it covers and how to encode it.
+#[derive(Clone, Copy)]
+struct Pending {
+  covered: Rect,
+  protocol: Protocol,
+  /// The size of the frame in pixels.
+  rendered: (u32, u32),
+  /// The columns and rows a Kitty image is scaled to.
+  cells: (u16, u16),
+  /// The enlargement of a Sixel image.
+  scale: u32,
 }
 
 /// A `.milk` preset or a `.milk2` double preset.
@@ -151,9 +172,12 @@ impl State {
       written: 0,
       rgba: Vec::new(),
       size: (0, 0),
-      image: Vec::new(),
       pending: None,
+      image: Vec::new(),
       sixel: sixel::Encoder::default(),
+      files: KITTY_FILES
+        .load(Ordering::Relaxed)
+        .then(kitty::FileFrames::default),
       kitty_shown: false,
       textures,
     };
@@ -188,6 +212,47 @@ impl State {
       }
       self.current = index;
       return;
+    }
+  }
+
+  /// Encodes the rendered frame into `image`. A Kitty frame goes through a temporary
+  /// file when the terminal reads them, so its pixels stay out of the terminal stream.
+  fn encode(&mut self, pending: Pending) {
+    self.image.clear();
+    match pending.protocol {
+      Protocol::Kitty => {
+        let sent = self.files.as_mut().is_some_and(|files| {
+          files
+            .encode(
+              &self.rgba,
+              pending.rendered,
+              pending.cells,
+              KITTY_ID,
+              &mut self.image,
+            )
+            .is_ok()
+        });
+        if !sent {
+          // A file that cannot be written ends the file path for this run.
+          self.files = None;
+          kitty::encode(
+            &self.rgba,
+            pending.rendered,
+            pending.cells,
+            KITTY_ID,
+            &mut self.image,
+          );
+        }
+      }
+      Protocol::Sixel => {
+        self.sixel.encode(
+          &self.rgba,
+          pending.rendered,
+          pending.scale,
+          256,
+          &mut self.image,
+        );
+      }
     }
   }
 
@@ -266,6 +331,72 @@ fn frame_protocol() -> Option<(Protocol, (u32, u32))> {
   }
 }
 
+/// Asks a Kitty terminal if it reads frames from temporary files, which only a terminal
+/// on this machine can. Call it after the cover art's probe and before the event thread
+/// reads stdin.
+pub fn probe_frame_files(out: &mut impl Write) {
+  // tmux and screen do not pass the query on, and the Windows console cuts the reply.
+  let multiplexer = ["TMUX", "STY"]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some());
+  if !cfg!(unix) || multiplexer || !matches!(frame_protocol(), Some((Protocol::Kitty, _))) {
+    return;
+  }
+  let reads = terminal_reads_files(out, io::stdin(), Duration::from_secs(1));
+  KITTY_FILES.store(reads, Ordering::Relaxed);
+}
+
+/// Sends the query for a frame file to `out` and waits up to `timeout` for the reply
+/// from `input`.
+fn terminal_reads_files(
+  out: &mut impl Write,
+  mut input: impl Read + Send + 'static,
+  timeout: Duration,
+) -> bool {
+  // Kept until the reply is in, so the query file exists while the terminal reads it.
+  let mut files = kitty::FileFrames::default();
+  let mut query = Vec::new();
+  if files.query(FILE_QUERY_ID, &mut query).is_err() {
+    return false;
+  }
+  // Every terminal answers the device attributes query, so its reply ends the wait.
+  query.extend_from_slice(b"\x1b[c");
+  if out.write_all(&query).and_then(|()| out.flush()).is_err() {
+    return false;
+  }
+  let (tx, rx) = std::sync::mpsc::channel();
+  std::thread::spawn(move || {
+    let mut reply = Vec::new();
+    // At least the buffer size of stdin, so no byte stays behind in its buffer.
+    let mut buf = [0u8; 8192];
+    while !has_device_attributes(&reply) {
+      match input.read(&mut buf) {
+        Ok(0) | Err(_) => break,
+        Ok(n) => reply.extend_from_slice(&buf[..n]),
+      }
+    }
+    let _ = tx.send(reply);
+  });
+  reads_files(&rx.recv_timeout(timeout).unwrap_or_default())
+}
+
+/// True when `reply` holds the reply to the device attributes query, `ESC [ ? ... c`.
+fn has_device_attributes(reply: &[u8]) -> bool {
+  reply.windows(3).enumerate().any(|(at, start)| {
+    start == b"\x1b[?"
+      && reply[at + 3..]
+        .iter()
+        .find(|byte| !byte.is_ascii_digit() && **byte != b';')
+        == Some(&b'c')
+  })
+}
+
+/// True when `reply` says that the terminal read the query file.
+fn reads_files(reply: &[u8]) -> bool {
+  let ok = format!("\x1b_Gi={FILE_QUERY_ID};OK");
+  reply.windows(ok.len()).any(|part| part == ok.as_bytes())
+}
+
 /// Renders the engine for the area: as an image that [`flush`] writes after the frame
 /// when the terminal has Kitty or Sixel, otherwise as half-block cells, two pixels each.
 pub fn render(buf: &mut Buffer, area: Rect) {
@@ -305,24 +436,11 @@ fn render_with(buf: &mut Buffer, area: Rect, protocol: Option<(Protocol, (u32, u
     }
     if let (Some((protocol, cell)), Some(fitted)) = (protocol, fitted) {
       let rendered = (width as u32, height as u32);
-      state.image.clear();
       // A Kitty image fills the area. A Sixel image is drawn pixel for pixel and can
       // end inside the last row or column, whose cells ratatui must still clear.
       let covered = match protocol {
-        Protocol::Kitty => {
-          kitty::encode(
-            &state.rgba,
-            rendered,
-            (cols, rows),
-            KITTY_ID,
-            &mut state.image,
-          );
-          area
-        }
+        Protocol::Kitty => area,
         Protocol::Sixel => {
-          state
-            .sixel
-            .encode(&state.rgba, rendered, fitted.scale, 256, &mut state.image);
           let whole = |pixels: u32, cell: u32| (pixels * fitted.scale / cell.max(1)) as u16;
           Rect {
             width: whole(rendered.0, cell.0).min(cols),
@@ -337,7 +455,13 @@ fn render_with(buf: &mut Buffer, area: Rect, protocol: Option<(Protocol, (u32, u
           cell.set_diff_option(CellDiffOption::Skip);
         }
       }
-      state.pending = Some((covered, protocol));
+      state.pending = Some(Pending {
+        covered,
+        protocol,
+        rendered,
+        cells: (cols, rows),
+        scale: fitted.scale,
+      });
       return;
     }
     for row in 0..rows {
@@ -356,10 +480,10 @@ fn render_with(buf: &mut Buffer, area: Rect, protocol: Option<(Protocol, (u32, u
   });
 }
 
-/// Writes the image the last render encoded at its area, after ratatui drew `buf`. An
-/// overlay that took cells of the area wins: the image waits, and a Kitty image, which
-/// stays above the text, is deleted. When MilkDrop is not shown, it deletes the Kitty
-/// image too. Without an engine, nothing happens.
+/// Encodes the frame of the last render and writes it at its area, after ratatui drew
+/// `buf`. An overlay that took cells of the area wins: the image waits, and a Kitty
+/// image, which stays above the text, is deleted. When MilkDrop is not shown, it deletes
+/// the Kitty image too. Without an engine, nothing happens.
 pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
   STATE.with(|cell| {
     let mut slot = cell.borrow_mut();
@@ -367,19 +491,19 @@ pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
       return Ok(());
     };
     let pending = state.pending.take();
-    let visible =
-      pending.filter(|(area, _)| area.positions().all(|position| skipped(buf, position)));
+    let visible = pending.filter(|p| p.covered.positions().all(|position| skipped(buf, position)));
     let mut bytes = Vec::new();
     match visible {
-      Some((area, protocol)) => {
+      Some(pending) => {
+        state.encode(pending);
         queue!(
           out,
           terminal::BeginSynchronizedUpdate,
-          MoveTo(area.x, area.y)
+          MoveTo(pending.covered.x, pending.covered.y)
         )?;
         out.write_all(&state.image)?;
         queue!(out, terminal::EndSynchronizedUpdate)?;
-        state.kitty_shown = protocol == Protocol::Kitty;
+        state.kitty_shown = pending.protocol == Protocol::Kitty;
       }
       None if state.kitty_shown => {
         kitty::delete(KITTY_ID, &mut bytes);
@@ -460,6 +584,58 @@ mod tests {
       .set_symbol("x");
     let out = String::from_utf8_lossy(&flushed(&buf)).into_owned();
     assert_eq!(out, format!("\x1b_Ga=d,d=I,i={KITTY_ID},q=2\x1b\\"));
+  }
+
+  #[test]
+  fn an_image_under_an_overlay_is_not_encoded() {
+    let area = Rect::new(0, 0, 6, 2);
+    let mut buf = Buffer::empty(area);
+    render_with(&mut buf, area, Some((Protocol::Sixel, (10, 20))));
+    buf[(1, 0)]
+      .set_diff_option(CellDiffOption::None)
+      .set_symbol("x");
+    assert!(flushed(&buf).is_empty());
+    assert!(with_state(|state| state.image.is_empty()));
+  }
+
+  #[test]
+  fn the_file_reply_and_the_device_attributes_are_found_in_a_reply() {
+    // kitty on this machine, then kitty over ssh, which does not find the file.
+    let local = format!("\x1b_Gi={FILE_QUERY_ID};OK\x1b\\\x1b[?62;52;c");
+    let remote = format!("\x1b_Gi={FILE_QUERY_ID};EBADF:Failed to open file\x1b\\\x1b[?62;c");
+    assert!(reads_files(local.as_bytes()) && has_device_attributes(local.as_bytes()));
+    assert!(!reads_files(remote.as_bytes()) && has_device_attributes(remote.as_bytes()));
+    // The reply is not complete before the device attributes end.
+    assert!(!has_device_attributes(b"\x1b_Gi=1;OK\x1b\\\x1b[?62;5"));
+    assert!(!has_device_attributes(b"\x1b[?2026;2$y"));
+  }
+
+  #[test]
+  fn the_probe_sends_the_file_query_and_reads_the_reply_of_the_terminal() {
+    let ask = |reply: String| {
+      let mut out = Vec::new();
+      let reads = terminal_reads_files(
+        &mut out,
+        io::Cursor::new(reply.into_bytes()),
+        Duration::from_secs(5),
+      );
+      (reads, String::from_utf8_lossy(&out).into_owned())
+    };
+    let (reads, out) = ask(format!("\x1b_Gi={FILE_QUERY_ID};OK\x1b\\\x1b[?62;c"));
+    assert!(reads);
+    let query = format!("\x1b_Gi={FILE_QUERY_ID},s=1,v=1,a=q,t=t,f=24;");
+    assert!(
+      out.starts_with(&query) && out.ends_with("\x1b\\\x1b[c"),
+      "{out:?}"
+    );
+    // Over ssh the terminal does not find the file; a terminal can also give no reply.
+    assert!(
+      !ask(format!(
+        "\x1b_Gi={FILE_QUERY_ID};EBADF:no file\x1b\\\x1b[?62;c"
+      ))
+      .0
+    );
+    assert!(!ask(String::new()).0);
   }
 
   #[test]
