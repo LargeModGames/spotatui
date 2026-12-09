@@ -71,8 +71,9 @@ same audio looks like.
 
 Every resolved pair is remembered per mirror. If an add fails, its search result
 is kept for retry. The pair follows the master once sync sees the track on the
-mirror or successfully adds it. On the first YouTube run, sync shells out to
-`yt-dlp` once per track it needs to place. The status line counts the progress.
+mirror or successfully adds it. On the first YouTube run, sync searches YouTube
+Music once per track it needs to place, and `yt-dlp` only when that search
+fails. The status line counts the progress.
 
 An upgrade from version 1 of `playlist_sync.yml` treats saved matches as
 candidates. A cached pair can follow a later master removal after a sync sees
@@ -134,9 +135,10 @@ One run at a time: a second trigger while a run is in flight answers
 
 A mirror receives its tracks in batches of ten as they resolve, and the file
 is saved after every batch, so a run cut short by quitting continues where it
-stopped on the next start. A YouTube mirror is the slow one: every unresolved
-track costs one `yt-dlp` search of several seconds, so a long playlist takes
-minutes on its first run. The status bar counts the progress every ten tracks.
+stopped on the next start. A YouTube mirror is the slow one: spotatui sends at
+most one YouTube Music search per second, so a long playlist takes minutes on
+its first run. When YouTube Music rate limits spotatui, the run stops and the
+next run continues. The status bar counts the progress every ten tracks.
 
 ## The CLI
 

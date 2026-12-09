@@ -246,8 +246,9 @@ all-sources = ["local-files", "subsonic", "internet-radio", "youtube", "qobuz", 
 local-files = ["audio-decode-queue", "queue", "dep:lofty"]
 subsonic = ["dep:md-5", "audio-decode-queue", "queue", "queue-download", "dep:tempfile", "reqwest/stream"]
 internet-radio = ["audio-decode", "dep:stream-download", "dep:icy-metadata", "dep:encoding_rs"]
-# YouTube via an external `yt-dlp` binary (no new crates): search with
-# `--flat-playlist --dump-json`, download the AAC/M4A audio (format 140, which
+# YouTube (no new crates): search YouTube Music's web API through reqwest, with
+# `yt-dlp --flat-playlist --dump-json` as the fallback; an external `yt-dlp`
+# binary downloads the AAC/M4A audio (format 140, which
 # rodio's default `mp4` feature decodes) to a tempfile, play through the shared
 # LocalPlayer. Unofficial-fragile by design — see plan-multi-source.md.
 youtube = ["audio-decode-queue", "queue", "queue-download"]

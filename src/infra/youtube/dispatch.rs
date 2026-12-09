@@ -166,7 +166,7 @@ pub(crate) async fn build_source(app: &Arc<Mutex<App>>) -> YouTubeSource {
   YouTubeSource::new(ytdlp_path)
 }
 
-/// Run the newest search on its own task, so a yt-dlp search never holds up
+/// Run the newest search on its own task, so a slow search never holds up
 /// the pump. A search that is no longer the newest does not start.
 async fn track_youtube_search<F>(
   app: &Arc<Mutex<App>>,
