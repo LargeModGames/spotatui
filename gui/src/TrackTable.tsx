@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
-  type MouseEvent,
 } from "react";
 import type { TrackInfo } from "./bindings/TrackInfo";
 import { clock, sourceOf } from "./format";
@@ -18,7 +17,7 @@ import { rowKeys } from "./sortModel";
 import { SourceBadge } from "./SourceBadge";
 import { TrackActionsContext, TrackMenu, type TrackActions } from "./TrackMenu";
 import { spotifyTrack, trackMenu, type RowContext } from "./trackMenuModel";
-import { Cover } from "./ui";
+import { Cover, inRow, stop } from "./ui";
 
 /** The `# / Title / Album / duration` table; the cursor row is `aria-selected`. */
 export const TrackTable = memo(function TrackTable({
@@ -283,17 +282,6 @@ function LinkButton({
       {children}
     </button>
   );
-}
-
-function inRow(action: (event: MouseEvent<HTMLButtonElement>) => void) {
-  return (event: MouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation();
-    action(event);
-  };
-}
-
-function stop(event: MouseEvent) {
-  event.stopPropagation();
 }
 
 /** The heart of a Spotify row: filled when liked; a click saves or removes the track. */

@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { Glyph, type GlyphName } from "./Icon";
@@ -211,4 +212,17 @@ export function PageHeader({
       </div>
     </header>
   );
+}
+
+/** A click handler for a button inside a row: the row never sees the click. */
+export function inRow(action: (event: MouseEvent<HTMLButtonElement>) => void) {
+  return (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    action(event);
+  };
+}
+
+/** Keeps an event from the row around the element. */
+export function stop(event: MouseEvent) {
+  event.stopPropagation();
 }
