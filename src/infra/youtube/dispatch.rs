@@ -2869,6 +2869,35 @@ mod tests {
       assert!(s.resume_at.is_none());
     }
 
+    #[test]
+    fn a_queue_resume_at_another_row_clears_the_skipped_queue_item() {
+      let (player, output) = LocalPlayer::playing_for_test();
+      let _driven = drive(output);
+      let queue_item = wav_file();
+      player.play_file(queue_item.path()).unwrap();
+      player.pause();
+      let mut app = test_app();
+      app.youtube_playback = Some(session(Arc::clone(&player), three_videos(), 0));
+      let app = Arc::new(Mutex::new(app));
+      let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+
+      runtime.block_on(crate::infra::queue::dispatch::resume_youtube(
+        &app,
+        Some(1),
+        0,
+        None,
+        false,
+      ));
+
+      assert!(player.is_finished(), "a press cannot resume the queue item");
+      let guard = app.try_lock().unwrap();
+      let s = guard.youtube_playback.as_ref().unwrap();
+      assert_eq!(s.pending_index, Some(1));
+      assert!(s.is_paused());
+    }
+
     #[tokio::test]
     async fn a_replay_under_a_queue_suspend_drops_the_recovery_point() {
       let mut app = test_app();

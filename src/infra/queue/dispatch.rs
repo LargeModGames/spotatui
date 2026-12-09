@@ -1432,7 +1432,7 @@ async fn resume_qobuz(
 }
 
 #[cfg(feature = "youtube")]
-async fn resume_youtube(
+pub(crate) async fn resume_youtube(
   app: &Arc<Mutex<App>>,
   resume_index: Option<usize>,
   resume_position_ms: u64,
@@ -1457,31 +1457,36 @@ async fn resume_youtube(
     position_ms: resume_position_ms,
     paused: !playing,
   };
-  let replay = {
+  let target = {
     let mut guard = app.lock().await;
-    match guard.youtube_playback.as_mut() {
-      Some(s) if index == s.index => {
-        s.advancing = true;
+    guard.youtube_playback.as_mut().map(|s| {
+      s.advancing = true;
+      let same_row = index == s.index;
+      if same_row {
         // The queue's restore point replaces one a device recovery left.
         s.resume_at = None;
-        Some((Arc::clone(&s.player), s.tempfile.path().to_path_buf()))
       }
-      Some(s) => {
-        s.advancing = true;
-        None
-      }
-      None => None,
-    }
+      (
+        Arc::clone(&s.player),
+        same_row.then(|| s.tempfile.path().to_path_buf()),
+      )
+    })
   };
   let _ = queue_player;
-  match replay {
-    Some((player, path)) => {
+  match target {
+    Some((player, Some(path))) => {
       super::replay_file(player, path, Some(resume)).await;
       // Clear the latch either way: on failure the sink is empty, so leaving
       // `advancing = true` would wedge the runner tick's advance off forever.
       if let Some(s) = app.lock().await.youtube_playback.as_mut() {
         s.advancing = false;
       }
+    }
+    Some((player, None)) => {
+      // The download runs off the pump: a press during it must not resume the
+      // queue item that the shared sink still holds.
+      player.stop();
+      crate::infra::youtube::dispatch::play_index(app, index, Some(resume)).await
     }
     None => crate::infra::youtube::dispatch::play_index(app, index, Some(resume)).await,
   }
