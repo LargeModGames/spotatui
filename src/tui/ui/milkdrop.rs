@@ -63,6 +63,8 @@ impl Entry {
 
 struct State {
   engine: Engine,
+  /// The engine renders on the GPU.
+  gpu: bool,
   entries: Vec<Entry>,
   current: usize,
   /// The preset that is playing; it is unloaded when the next one starts.
@@ -176,7 +178,10 @@ impl State {
       ..Config::default()
     };
     // Shader presets need the GPU; without one the CPU engine plays the others.
-    let mut engine = Engine::with_gpu(config.clone()).unwrap_or_else(|_| Engine::new(config));
+    let (mut engine, gpu) = match Engine::with_gpu(config.clone()) {
+      Ok(engine) => (engine, true),
+      Err(_) => (Engine::new(config), false),
+    };
     let mut entries: Vec<Entry> = presets::ALL
       .iter()
       .map(|p| Entry {
@@ -195,6 +200,7 @@ impl State {
     engine.set_texture_names(textures.names());
     let mut state = State {
       engine,
+      gpu,
       entries,
       current: 0,
       loaded: None,
@@ -244,6 +250,16 @@ impl State {
       self.current = index;
       return;
     }
+  }
+
+  /// Continues on the CPU after the GPU stopped, with the presets that need no shaders.
+  fn use_cpu(&mut self) {
+    let config = self.engine.config().clone();
+    self.engine = Engine::new(config);
+    self.engine.set_texture_names(self.textures.names());
+    self.gpu = false;
+    self.loaded = None;
+    self.show(self.current, 1, Transition::Cut);
   }
 
   /// Encodes the rendered frame into `image`. A Kitty frame goes through a temporary
@@ -458,12 +474,14 @@ fn render_with(buf: &mut Buffer, area: Rect, protocol: Option<(Protocol, (u32, u
     if now - state.switched_at > SECONDS_PER_PRESET {
       state.step(1);
     }
-    if state
-      .engine
-      .render_into(now, &mut state.rgba, width * 4)
-      .is_err()
-    {
-      return;
+    match state.engine.render_into(now, &mut state.rgba, width * 4) {
+      Ok(_) => {}
+      // A lost device does not come back; the next frame comes from the CPU engine.
+      Err(tidewarp::Error::Gpu(_)) if state.gpu => {
+        state.use_cpu();
+        return;
+      }
+      Err(_) => return,
     }
     if let (Some((protocol, cell)), Some(fitted)) = (protocol, fitted) {
       let rendered = (width as u32, height as u32);
@@ -697,6 +715,22 @@ mod tests {
     assert!(is_preset_file(Path::new("a/Double.MILK2")));
     assert!(!is_preset_file(Path::new("a/texture.jpg")));
     assert!(!is_preset_file(Path::new("a/milk")));
+  }
+
+  #[test]
+  fn after_the_gpu_stops_the_cpu_engine_plays_the_same_preset() {
+    step_preset(1);
+    let name = current_name();
+    with_state(|state| {
+      state.use_cpu();
+      assert!(!state.gpu);
+      assert!(state.loaded.is_some());
+    });
+    assert_eq!(current_name(), name);
+    let area = Rect::new(0, 0, 4, 2);
+    let mut buf = Buffer::empty(area);
+    render_with(&mut buf, area, None);
+    assert!(area.positions().all(|p| buf[p].symbol() == "\u{2580}"));
   }
 
   #[test]
