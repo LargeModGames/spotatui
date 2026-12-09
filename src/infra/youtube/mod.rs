@@ -648,10 +648,7 @@ fn video_to_track_info(v: &YtVideo) -> TrackInfo {
   youtube_track_info(
     &v.id,
     v.title.trim().to_string(),
-    Some(channel)
-      .filter(|c| !c.is_empty())
-      .into_iter()
-      .collect(),
+    vec![channel],
     video_summary(v.view_count),
     v.duration.map(|s| (s * 1000.0) as u64).unwrap_or(0),
     // Flat extraction often omits the top-level `thumbnail`.
@@ -674,11 +671,12 @@ fn song_to_track_info(song: MusicTrack) -> TrackInfo {
 pub(super) fn youtube_track_info(
   video_id: &str,
   name: String,
-  artists: Vec<String>,
+  mut artists: Vec<String>,
   album: String,
   duration_ms: u64,
   cover_url: Option<String>,
 ) -> TrackInfo {
+  artists.retain(|artist| !artist.is_empty());
   TrackInfo {
     generated_name: None,
     uri: Some(uri_for_video_id(video_id)),

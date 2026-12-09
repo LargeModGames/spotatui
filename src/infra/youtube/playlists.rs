@@ -268,11 +268,7 @@ pub fn stored_to_track_info(t: &StoredTrack) -> TrackInfo {
     .flatten()
     .unwrap_or((&t.channel, &t.title));
   let artists = if t.artists.is_empty() {
-    Some(artist)
-      .filter(|a| !a.is_empty())
-      .map(str::to_string)
-      .into_iter()
-      .collect()
+    vec![artist.to_string()]
   } else {
     t.artists.clone()
   };
