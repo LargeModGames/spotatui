@@ -247,6 +247,23 @@ impl App {
     self.dispatch_without_spinner(IoEvent::ApplyPlaybackEngine(self.soloist_engine_request));
   }
 
+  /// Restart Soloist in place via the engine switch's stop-then-start.
+  ///
+  /// Pending is set before the stop begins so repeat presses are ignored
+  /// while the restart is in flight.
+  pub(crate) fn restart_soloist(&mut self) {
+    if self.native_backend_pending
+      || !self.soloist_engine_selected()
+      || !self.user_config.behavior.enable_streaming
+    {
+      return;
+    }
+    self.native_backend_pending = true;
+    let message = self.strings().status.infra.soloist_restarting;
+    self.set_status_message(message, 6);
+    self.request_playback_engine_change();
+  }
+
   /// No later Playback Engine change superseded `request`.
   pub(crate) fn is_current_engine_request(&self, request: u64) -> bool {
     self.soloist_engine_request == request
@@ -667,6 +684,53 @@ mod tests {
       app.status_message(),
       Some(app.strings().status.infra.engine_switching_soloist)
     );
+  }
+
+  #[test]
+  fn reconnect_restarts_soloist_when_it_is_the_engine() {
+    let (mut app, rx) = session_free_app();
+    app.user_config.behavior.enable_streaming = true;
+    app.user_config.behavior.playback_engine = PlaybackEngine::Soloist;
+    let (link, _rx) = SoloistLink::test_pair("soloist-device");
+    app.install_soloist_link(link);
+
+    app.apply(Action::ReconnectNativeStreaming);
+
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::ApplyPlaybackEngine(_))));
+    assert!(app.native_backend_pending);
+    assert_eq!(
+      app.status_message(),
+      Some(app.strings().status.infra.soloist_restarting)
+    );
+
+    // Debounced: a second press while the restart is in flight asks for nothing.
+    app.apply(Action::ReconnectNativeStreaming);
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn reconnect_while_soloist_is_starting_is_ignored() {
+    let (mut app, rx) = session_free_app();
+    app.user_config.behavior.enable_streaming = true;
+    app.user_config.behavior.playback_engine = PlaybackEngine::Soloist;
+    app.soloist_starting();
+
+    app.apply(Action::ReconnectNativeStreaming);
+
+    assert!(rx.try_recv().is_err());
+    assert!(app.native_backend_pending);
+  }
+
+  #[test]
+  fn reconnect_does_not_restart_soloist_while_streaming_is_off() {
+    let (mut app, rx) = session_free_app();
+    app.user_config.behavior.enable_streaming = false;
+    app.user_config.behavior.playback_engine = PlaybackEngine::Soloist;
+
+    app.apply(Action::ReconnectNativeStreaming);
+
+    assert!(rx.try_recv().is_err());
+    assert!(!app.native_backend_pending);
   }
 
   #[test]

@@ -235,7 +235,9 @@ impl App {
 
   /// Rebuild the native backend on request: the way back after a start or a
   /// recovery that gave up, or for a session that looks live but is not.
-  /// Exists in every build so the `Action` arm needs no `#[cfg]`.
+  /// Under Soloist this restarts that engine instead (see
+  /// `App::restart_soloist`). Exists in every build so the `Action` arm
+  /// needs no `#[cfg]`.
   pub fn reconnect_native_streaming(&mut self) {
     if self.apple_music_owns_playback() || self.active_decoded_source() {
       self.set_status_message(self.strings().status.app.another_source_playing, 4);
@@ -243,8 +245,17 @@ impl App {
     }
     #[cfg(feature = "streaming")]
     {
+      // While a rebuild or a Soloist start or restart is in flight, a further request is ignored.
+      if self.native_backend_pending {
+        return;
+      }
       if self.streaming_recovery_tx.is_some() && !self.soloist_engine_installed() {
         self.reconnect_native_backend();
+        return;
+      }
+      #[cfg(feature = "soloist")]
+      if self.soloist_engine_selected() && self.user_config.behavior.enable_streaming {
+        self.restart_soloist();
         return;
       }
     }
