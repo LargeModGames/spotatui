@@ -2898,6 +2898,33 @@ mod tests {
       assert!(s.is_paused());
     }
 
+    #[test]
+    fn a_queue_resume_at_another_row_supersedes_a_staging_queue_item() {
+      let (player, output) = LocalPlayer::playing_for_test();
+      let _driven = drive(output);
+      let queue_stage = player.begin_stage();
+      let mut app = test_app();
+      app.youtube_playback = Some(session(Arc::clone(&player), three_videos(), 0));
+      let app = Arc::new(Mutex::new(app));
+      let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+
+      runtime.block_on(crate::infra::queue::dispatch::resume_youtube(
+        &app,
+        Some(1),
+        0,
+        None,
+        false,
+      ));
+
+      let queue_item = wav_file();
+      assert!(player
+        .stage_file_at(queue_stage, queue_item.path())
+        .is_err());
+      assert!(player.is_finished(), "a press cannot resume the queue item");
+    }
+
     #[tokio::test]
     async fn a_replay_under_a_queue_suspend_drops_the_recovery_point() {
       let mut app = test_app();

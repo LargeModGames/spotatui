@@ -697,6 +697,15 @@ impl LocalPlayer {
     self.bounded(move || sink.clear());
   }
 
+  /// [`stop`](Self::stop) that also supersedes every stage in flight, so none
+  /// of them appends its track after the clear.
+  #[cfg(feature = "youtube")]
+  pub(crate) fn stop_stages(&self) {
+    let stage = self.begin_stage();
+    let Ok(sink) = self.live_player() else { return };
+    let _ = self.clear_for_stage(stage, &sink);
+  }
+
   /// Stop on the blocking pool and return at once. `stop` waits for the audio
   /// thread, which a stalled network source holds until its stall timeout.
   pub fn stop_detached(self: std::sync::Arc<Self>) {

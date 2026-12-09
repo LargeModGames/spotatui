@@ -804,8 +804,8 @@ fn report_fetch_failure(app: &mut App, track_name: &str, err: &anyhow::Error) {
 /// failure, the pump advances only if this fetch still owns the slot when it
 /// handles the event. The stage runs off the `App` lock (its clear waits on the audio
 /// thread, and the runner takes the lock on every frame); the slot is
-/// re-checked before the finalize, and a stage that a newer fetch superseded
-/// is left paused in the sink for that fetch's own stage to clear.
+/// re-checked before the finalize, and a stage that a later owner of the sink
+/// superseded appends nothing.
 #[cfg(feature = "queue-download")]
 async fn finish_decoded_fetch(
   app: &Arc<Mutex<App>>,
@@ -829,8 +829,10 @@ async fn finish_decoded_fetch(
   };
   let path = tmp.path().to_path_buf();
   let decode_player = Arc::clone(&player);
+  // Reserved while the slot is ours: a later owner of the sink supersedes it.
+  let stage = player.begin_stage();
   drop(guard);
-  let staged = tokio::task::spawn_blocking(move || decode_player.stage_file(&path))
+  let staged = tokio::task::spawn_blocking(move || decode_player.stage_file_at(stage, &path))
     .await
     .map(|r| r.map_err(|e| e.to_string()))
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -1484,8 +1486,8 @@ pub(crate) async fn resume_youtube(
     }
     Some((player, None)) => {
       // The download runs off the pump: a press during it must not resume the
-      // queue item that the shared sink still holds.
-      player.stop();
+      // queue item that the shared sink still holds, or one still staging.
+      player.stop_stages();
       crate::infra::youtube::dispatch::play_index(app, index, Some(resume)).await
     }
     None => crate::infra::youtube::dispatch::play_index(app, index, Some(resume)).await,
