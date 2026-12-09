@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crossterm::{cursor::MoveTo, queue, terminal};
+use log::warn;
 use ratatui::{
   buffer::{Buffer, CellDiffOption},
   layout::Rect,
@@ -124,8 +125,16 @@ fn preset_files(dir: PathBuf) -> Vec<PathBuf> {
         .then(|| std::fs::read_dir(&dir))
         .transpose()
     });
-    let Ok(Some(entries)) = entries else {
-      continue;
+    let entries = match entries {
+      Ok(Some(entries)) => entries,
+      Ok(None) => continue,
+      Err(error) => {
+        warn!(
+          "MilkDrop: cannot read the folder {}: {error}",
+          dir.display()
+        );
+        continue;
+      }
     };
     for entry in entries.flatten() {
       let path = entry.path();
