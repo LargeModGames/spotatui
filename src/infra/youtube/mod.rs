@@ -2,7 +2,8 @@
 //!
 //! Deliberately the thinnest possible wrapper: no YouTube crates, no API keys —
 //! [`YouTubeSource`] shells out to `yt-dlp`, which owns the extraction
-//! treadmill (PO tokens, signature ciphers, throttling). Search uses
+//! treadmill (PO tokens, signature ciphers, throttling). Search asks YouTube
+//! Music for song rows first (`music.rs`) and falls back to
 //! `--flat-playlist --dump-json ytsearchN:`; playback downloads the AAC/M4A
 //! audio-only format (itag 140, decodable by rodio's default `mp4` feature) to
 //! a tempfile and plays it through the shared [`LocalPlayer`] — the same
@@ -38,9 +39,11 @@ use crate::infra::audio::LocalPlayer;
 use crate::infra::queue::ResumePoint;
 
 pub mod dispatch;
+mod music;
 pub mod playlists;
 mod types;
 
+use music::{MusicSearch, MusicTrack};
 use types::YtVideo;
 
 // ---------------------------------------------------------------------------
@@ -269,14 +272,17 @@ pub fn video_id_from_uri(uri: &str) -> Result<&str> {
   let id = uri
     .strip_prefix(YOUTUBE_PREFIX)
     .ok_or_else(|| anyhow!("Not a YouTube URI: {}", uri))?;
-  if id.is_empty()
-    || !id
-      .bytes()
-      .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-  {
+  if !is_valid_video_id(id) {
     bail!("Invalid YouTube video id: {id:?}");
   }
   Ok(id)
+}
+
+pub(super) fn is_valid_video_id(id: &str) -> bool {
+  !id.is_empty()
+    && id
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Build the `youtube:` URI for a video id.
@@ -332,6 +338,7 @@ pub struct YouTubeSource {
   /// Path or name of the `yt-dlp` binary (name is resolved via `$PATH`).
   ytdlp: String,
   extra_args: Option<OsString>,
+  music: Arc<MusicSearch>,
 }
 
 impl YouTubeSource {
@@ -340,7 +347,26 @@ impl YouTubeSource {
     YouTubeSource {
       ytdlp: ytdlp_path.unwrap_or_else(|| DEFAULT_YTDLP.to_string()),
       extra_args: std::env::var_os(YTDLP_ARGS_ENV),
+      music: MusicSearch::shared(),
     }
+  }
+
+  /// Song rows from YouTube Music, or yt-dlp's video rows when that search fails.
+  async fn search_tracks(&self, query: &str) -> Result<Vec<TrackInfo>> {
+    match self.music.search_songs(query).await {
+      Ok(songs) => return Ok(songs.iter().map(song_to_track_info).collect()),
+      // yt-dlp from the same address only adds load.
+      Err(error) if error.is::<music::RateLimited>() => return Err(error),
+      Err(error) => log::info!("YouTube Music search failed, searching with yt-dlp: {error:#}"),
+    }
+    Ok(
+      self
+        .search_videos(query)
+        .await?
+        .iter()
+        .map(video_to_track_info)
+        .collect(),
+    )
   }
 
   /// Search YouTube by keywords, returning up to [`SEARCH_LIMIT`] videos.
@@ -376,10 +402,10 @@ impl YouTubeSource {
   pub(crate) async fn sync_search(&self, query: &str) -> Result<Vec<SyncTrack>> {
     Ok(
       self
-        .search_videos(query)
+        .search_tracks(query)
         .await?
         .iter()
-        .map(video_to_sync_track)
+        .map(track_info_to_sync_track)
         .collect(),
     )
   }
@@ -396,10 +422,7 @@ impl YouTubeSource {
   pub async fn download_audio(&self, video_id: &str, dest: &Path) -> Result<Option<TrackInfo>> {
     // Belt-and-braces: the dispatch already validated the id, but this method
     // is also callable directly (tests, future callers).
-    if !video_id
-      .bytes()
-      .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
+    if !is_valid_video_id(video_id) {
       bail!("Invalid YouTube video id: {video_id:?}");
     }
     let dest = dest
@@ -594,9 +617,8 @@ fn download_args<'a>(dest: &'a str, url: &'a str, embedded_fallback: bool) -> Ve
 
 impl Searcher for YouTubeSource {
   async fn search(&self, query: &str) -> Result<SearchResults> {
-    let videos = self.search_videos(query).await?;
     Ok(SearchResults {
-      tracks: videos.iter().map(video_to_track_info).collect(),
+      tracks: self.search_tracks(query).await?,
       albums: vec![],
       artists: vec![],
       playlists: vec![],
@@ -624,31 +646,56 @@ fn video_to_track_info(v: &YtVideo) -> TrackInfo {
     .unwrap_or_default()
     .trim()
     .to_string();
-
-  TrackInfo {
-    generated_name: None,
-    uri: Some(uri_for_video_id(&v.id)),
-    name: v.title.trim().to_string(),
-    artists: if channel.is_empty() {
+  youtube_track_info(
+    &v.id,
+    v.title.trim().to_string(),
+    if channel.is_empty() {
       vec![]
     } else {
       vec![channel]
     },
-    album: video_summary(v.view_count),
-    duration_ms: v.duration.map(|s| (s * 1000.0) as u64).unwrap_or(0),
-    id: Some(v.id.clone()),
+    video_summary(v.view_count),
+    v.duration.map(|s| (s * 1000.0) as u64).unwrap_or(0),
+    // Flat extraction often omits the top-level `thumbnail`.
+    v.thumbnail.clone(),
+  )
+}
+
+fn song_to_track_info(song: &MusicTrack) -> TrackInfo {
+  youtube_track_info(
+    &song.video_id,
+    song.title.clone(),
+    song.artists.clone(),
+    song.album.clone().unwrap_or_default(),
+    song.duration_ms,
+    song.cover_url.clone(),
+  )
+}
+
+/// A YouTube row has no album or artist page, and without a cover it shows the video thumbnail.
+fn youtube_track_info(
+  video_id: &str,
+  name: String,
+  artists: Vec<String>,
+  album: String,
+  duration_ms: u64,
+  cover_url: Option<String>,
+) -> TrackInfo {
+  TrackInfo {
+    generated_name: None,
+    uri: Some(uri_for_video_id(video_id)),
+    name,
+    artists,
+    album,
+    duration_ms,
+    id: Some(video_id.to_string()),
     album_id: None,
     artist_refs: vec![],
     is_playable: true,
     is_local: false,
     track_number: 0,
     explicit: false,
-    // Flat extraction often omits the top-level `thumbnail`; every video id has
-    // a deterministic thumbnail URL, so fall back to that.
-    image_url: v
-      .thumbnail
-      .clone()
-      .or_else(|| Some(thumbnail_url_for_video_id(&v.id))),
+    image_url: cover_url.or_else(|| Some(thumbnail_url_for_video_id(video_id))),
     release_date: None,
   }
 }
@@ -671,20 +718,14 @@ fn track_from_download_output(stdout: &str, video_id: &str) -> Option<TrackInfo>
     .map(|v| video_to_track_info(&v))
 }
 
-/// Map a search row onto the sync currency; an absent duration stays absent.
-fn video_to_sync_track(v: &YtVideo) -> SyncTrack {
+/// Map a search row onto the sync currency with its first artist; an absent duration stays absent.
+fn track_info_to_sync_track(t: &TrackInfo) -> SyncTrack {
   SyncTrack {
-    key: v.id.clone(),
+    key: t.id.clone().unwrap_or_default(),
     isrc: None,
-    title: v.title.trim().to_string(),
-    artist: v
-      .channel
-      .as_deref()
-      .or(v.uploader.as_deref())
-      .unwrap_or_default()
-      .trim()
-      .to_string(),
-    duration_ms: v.duration.filter(|s| *s > 0.0).map(|s| (s * 1000.0) as u64),
+    title: t.name.clone(),
+    artist: t.artists.first().cloned().unwrap_or_default(),
+    duration_ms: (t.duration_ms > 0).then_some(t.duration_ms),
   }
 }
 
@@ -695,11 +736,14 @@ pub(crate) fn thumbnail_url_for_video_id(video_id: &str) -> String {
   format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
 }
 
+/// The album column of a video row, which has no album.
+const VIDEO_ALBUM: &str = "YouTube";
+
 /// `"YouTube • 863M views"`-style one-liner for the album column.
 fn video_summary(view_count: Option<u64>) -> String {
   match view_count {
-    Some(views) => format!("YouTube \u{2022} {} views", humanize_count(views)),
-    None => "YouTube".to_string(),
+    Some(views) => format!("{VIDEO_ALBUM} \u{2022} {} views", humanize_count(views)),
+    None => VIDEO_ALBUM.to_string(),
   }
 }
 
@@ -938,6 +982,7 @@ mod tests {
     let source = YouTubeSource {
       ytdlp: dir.path().join("yt-dlp").to_str().unwrap().into(),
       extra_args: None,
+      music: MusicSearch::shared(),
     };
     let err = source
       .search_videos("test")
@@ -946,6 +991,57 @@ mod tests {
     let message = error_detail(&status_infra::EN, &err);
     assert!(message.contains("install yt-dlp"), "{message}");
     assert!(!message.contains(YTDLP_ARGS_ENV), "{message}");
+  }
+
+  fn source_without_ytdlp(music_url: &str) -> (tempfile::TempDir, YouTubeSource) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = YouTubeSource {
+      ytdlp: dir.path().join("yt-dlp").to_str().unwrap().into(),
+      extra_args: None,
+      music: Arc::new(MusicSearch::new(music_url)),
+    };
+    (dir, source)
+  }
+
+  #[tokio::test]
+  async fn a_failed_music_search_falls_back_to_ytdlp() {
+    let (base_url, server) = music::tests::serve(vec![(
+      "500 Internal Server Error",
+      "application/json",
+      "{}",
+    )])
+    .await;
+    let (_dir, source) = source_without_ytdlp(&base_url);
+    let error = source.search("song").await.unwrap_err();
+    assert!(
+      error_detail(&status_infra::EN, &error).contains("install yt-dlp"),
+      "{error}"
+    );
+    server.await.unwrap();
+  }
+
+  #[tokio::test]
+  async fn a_rate_limited_music_search_does_not_fall_back_to_ytdlp() {
+    let (base_url, server) =
+      music::tests::serve(vec![("429 Too Many Requests", "text/html", "slow")]).await;
+    let (_dir, source) = source_without_ytdlp(&base_url);
+    let error = source.sync_search("song").await.unwrap_err();
+    assert!(error.is::<music::RateLimited>(), "{error}");
+    server.await.unwrap();
+  }
+
+  #[tokio::test]
+  async fn music_search_rows_carry_their_artists_album_and_duration() {
+    let (base_url, server) =
+      music::tests::serve(vec![("200 OK", "application/json", music::tests::FIXTURE)]).await;
+    let (_dir, source) = source_without_ytdlp(&base_url);
+    let tracks = source.search("song").await.unwrap().tracks;
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(tracks[0].uri.as_deref(), Some("youtube:fixtureVid1"));
+    assert_eq!(tracks[0].artists, ["Artist A", "Artist B"]);
+    assert_eq!(tracks[0].album, "Album X");
+    assert_eq!(tracks[0].duration_ms, 117_000);
+    server.await.unwrap();
   }
 
   #[cfg(unix)]
@@ -965,6 +1061,7 @@ mod tests {
       let source = YouTubeSource {
         ytdlp: script.to_str().unwrap().into(),
         extra_args: None,
+        music: MusicSearch::shared(),
       };
       (dir, source)
     }
