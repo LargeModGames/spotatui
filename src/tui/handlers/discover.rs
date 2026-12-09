@@ -21,12 +21,9 @@ pub fn handler(key: Key, app: &mut App) {
     k if common_key_events::up_event(k, &app.user_config.keys) && count > 0 => {
       app.view.discover_selected_index = (index + count - 1) % count;
     }
-    // The shelves are one flat list here, so H/M/L work on the summed count.
+    // The shelves are one flat list here, so H and L work on the summed count.
     k if common_key_events::high_event(k) && count > 0 => {
       app.view.discover_selected_index = 0;
-    }
-    k if common_key_events::middle_event(k) && count > 0 => {
-      app.view.discover_selected_index = (count - 1) / 2;
     }
     k if common_key_events::low_event(k) && count > 0 => {
       app.view.discover_selected_index = count - 1;
@@ -114,21 +111,6 @@ mod tests {
   }
 
   #[test]
-  fn m_selects_the_middle_playlist() {
-    let (mut app, _rx) = app_on_discover();
-
-    handler(Key::Char('M'), &mut app);
-
-    assert_eq!(app.view.discover_selected_index, 1);
-    assert_eq!(
-      app
-        .discover_playlist(app.view.discover_selected_index)
-        .map(|p| p.name.as_str()),
-      Some("Daily Mix 2")
-    );
-  }
-
-  #[test]
   fn h_selects_the_first_playlist() {
     let (mut app, _rx) = app_on_discover();
     handler(Key::Down, &mut app);
@@ -166,7 +148,6 @@ mod tests {
       Key::Down,
       Key::Up,
       Key::Char('H'),
-      Key::Char('M'),
       Key::Char('L'),
       Key::Enter,
       Key::Char('e'),
