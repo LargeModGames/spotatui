@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::plugin_api::{PlaylistInfo, TrackInfo};
 
-use super::{uri_for_video_id, video_id_from_uri};
+use super::video_id_from_uri;
 
 const PLAYLIST_PREFIX: &str = "youtube:playlist:";
 const FILE_NAME: &str = "youtube_playlists.yml";
@@ -63,14 +63,22 @@ pub struct StoredPlaylist {
 
 /// One saved video — enough metadata to render the track table without a
 /// network round-trip.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct StoredTrack {
   pub video_id: String,
   pub title: String,
+  /// The first artist, or the channel of a video.
   #[serde(default)]
   pub channel: String,
   #[serde(default)]
   pub duration_ms: u64,
+  /// Every artist of a song with more than one.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub artists: Vec<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub album: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub cover_url: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -254,29 +262,41 @@ pub fn playlist_to_info(p: &StoredPlaylist) -> PlaylistInfo {
 
 /// Map a stored track onto the shared track-table row type.
 pub fn stored_to_track_info(t: &StoredTrack) -> TrackInfo {
-  TrackInfo {
-    generated_name: None,
-    uri: Some(uri_for_video_id(&t.video_id)),
-    name: t.title.clone(),
-    artists: if t.channel.is_empty() {
-      vec![]
-    } else {
-      vec![t.channel.clone()]
-    },
-    album: "YouTube".to_string(),
-    duration_ms: t.duration_ms,
-    id: Some(t.video_id.clone()),
-    album_id: None,
-    artist_refs: vec![],
-    is_playable: true,
-    is_local: false,
-    track_number: 0,
-    explicit: false,
-    // StoredTrack persists no thumbnail (on-disk format stays stable); the
-    // video id alone yields a deterministic thumbnail URL.
-    image_url: Some(super::thumbnail_url_for_video_id(&t.video_id)),
-    release_date: None,
-  }
+  let is_song = t.album.is_some() || !t.artists.is_empty();
+  let (artist, name) = (!is_song)
+    .then(|| split_video_title(&t.title, &t.channel))
+    .flatten()
+    .unwrap_or((&t.channel, &t.title));
+  let artists = if !t.artists.is_empty() {
+    t.artists.clone()
+  } else if artist.is_empty() {
+    vec![]
+  } else {
+    vec![artist.to_string()]
+  };
+  super::youtube_track_info(
+    &t.video_id,
+    name.to_string(),
+    artists,
+    t.album
+      .clone()
+      .unwrap_or_else(|| super::VIDEO_ALBUM.to_string()),
+    t.duration_ms,
+    t.cover_url.clone(),
+  )
+}
+
+/// Splits an old yt-dlp video title "Artist - Song" when the part before the dash names the channel.
+fn split_video_title<'a>(title: &'a str, channel: &str) -> Option<(&'a str, &'a str)> {
+  let (artists, song) = [" - ", " – ", " — "]
+    .iter()
+    .filter_map(|dash| title.split_once(dash))
+    .min_by_key(|(artists, _)| artists.len())?;
+  let (artists, song) = (artists.trim(), song.trim());
+  (!channel.is_empty()
+    && !song.is_empty()
+    && artists.to_lowercase().contains(&channel.to_lowercase()))
+  .then_some((artists, song))
 }
 
 /// Build a [`StoredTrack`] from a browse row (search result or track table).
@@ -284,7 +304,7 @@ pub fn stored_to_track_info(t: &StoredTrack) -> TrackInfo {
 /// accept either, validating through the same charset check as playback.
 pub fn track_info_to_stored(t: &TrackInfo) -> Result<StoredTrack> {
   let video_id = match (&t.id, &t.uri) {
-    (Some(id), _) if video_id_from_uri(&uri_for_video_id(id)).is_ok() => id.clone(),
+    (Some(id), _) if super::is_valid_video_id(id) => id.clone(),
     (_, Some(uri)) => video_id_from_uri(uri)?.to_string(),
     _ => bail!("row has no YouTube video id"),
   };
@@ -293,6 +313,17 @@ pub fn track_info_to_stored(t: &TrackInfo) -> Result<StoredTrack> {
     title: t.name.clone(),
     channel: t.artists.first().cloned().unwrap_or_default(),
     duration_ms: t.duration_ms,
+    artists: if t.artists.len() > 1 {
+      t.artists.clone()
+    } else {
+      vec![]
+    },
+    album: (!t.album.is_empty() && !super::is_video_summary(&t.album)).then(|| t.album.clone()),
+    // A video thumbnail can always be built again from the id.
+    cover_url: t
+      .image_url
+      .clone()
+      .filter(|url| !url.contains("i.ytimg.com/vi/")),
   })
 }
 
@@ -310,6 +341,7 @@ mod tests {
       title: title.to_string(),
       channel: "Chan".to_string(),
       duration_ms: 1000,
+      ..Default::default()
     }
   }
 
@@ -381,6 +413,7 @@ mod tests {
     .unwrap();
     assert_eq!(file.playlists[0].tracks[0].channel, "");
     assert_eq!(file.playlists[0].tracks[0].duration_ms, 0);
+    assert_eq!(file.playlists[0].tracks[0].album, None);
   }
 
   #[test]
@@ -423,6 +456,71 @@ mod tests {
     neither.id = None;
     neither.uri = None;
     assert!(track_info_to_stored(&neither).is_err());
+  }
+
+  #[test]
+  fn a_song_row_keeps_its_artists_album_and_cover_through_a_save() {
+    let mut song = stored_to_track_info(&track("vid1", "Song One"));
+    song.artists = vec!["Artist A".into(), "Artist B".into()];
+    song.album = "Album X".into();
+    song.image_url = Some("https://yt3.googleusercontent.com/cover=w544-h544-l90-rj".into());
+    let stored = track_info_to_stored(&song).unwrap();
+    assert_eq!(stored.channel, "Artist A");
+    let shown = stored_to_track_info(&stored);
+    assert_eq!(
+      (shown.name, shown.artists, shown.album, shown.image_url),
+      (
+        song.name.clone(),
+        song.artists.clone(),
+        song.album.clone(),
+        song.image_url.clone()
+      )
+    );
+
+    song.album = "YouTube • 863M views".into();
+    assert_eq!(track_info_to_stored(&song).unwrap().album, None);
+  }
+
+  #[test]
+  fn an_old_video_title_row_shows_its_song_title_and_artists() {
+    let row = |title: &str, channel: &str| {
+      let info = stored_to_track_info(&StoredTrack {
+        video_id: "vid1".into(),
+        title: title.into(),
+        channel: channel.into(),
+        duration_ms: 1,
+        ..Default::default()
+      });
+      (info.name, info.artists)
+    };
+    assert_eq!(
+      row("Artist A, Artist B - Song One (Official Video)", "ARTIST A"),
+      (
+        "Song One (Official Video)".into(),
+        vec!["Artist A, Artist B".into()]
+      )
+    );
+    assert_eq!(
+      row("Artist A – Song – Live", "Artist A"),
+      ("Song – Live".into(), vec!["Artist A".into()])
+    );
+    for (title, channel) in [
+      ("Artist A - Song One", "Cover Channel"),
+      ("Song One - Remastered", "Artist A"),
+      ("Artist A - ", "Artist A"),
+      ("Artist A - Song One", ""),
+    ] {
+      let expected = if channel.is_empty() {
+        vec![]
+      } else {
+        vec![channel.to_string()]
+      };
+      assert_eq!(
+        row(title, channel),
+        (title.to_string(), expected),
+        "{title}"
+      );
+    }
   }
 
   #[test]

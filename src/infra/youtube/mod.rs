@@ -673,7 +673,7 @@ fn song_to_track_info(song: &MusicTrack) -> TrackInfo {
 }
 
 /// A YouTube row has no album or artist page, and without a cover it shows the video thumbnail.
-fn youtube_track_info(
+pub(super) fn youtube_track_info(
   video_id: &str,
   name: String,
   artists: Vec<String>,
@@ -737,7 +737,7 @@ pub(crate) fn thumbnail_url_for_video_id(video_id: &str) -> String {
 }
 
 /// The album column of a video row, which has no album.
-const VIDEO_ALBUM: &str = "YouTube";
+pub(super) const VIDEO_ALBUM: &str = "YouTube";
 
 /// `"YouTube • 863M views"`-style one-liner for the album column.
 fn video_summary(view_count: Option<u64>) -> String {
@@ -745,6 +745,13 @@ fn video_summary(view_count: Option<u64>) -> String {
     Some(views) => format!("{VIDEO_ALBUM} \u{2022} {} views", humanize_count(views)),
     None => VIDEO_ALBUM.to_string(),
   }
+}
+
+/// Whether an album column is the summary of a video row and not an album name.
+pub(super) fn is_video_summary(album: &str) -> bool {
+  album
+    .strip_prefix(VIDEO_ALBUM)
+    .is_some_and(|rest| rest.is_empty() || rest.starts_with(" \u{2022} "))
 }
 
 /// `1234` -> `"1.2K"`, `863781229` -> `"863.8M"` — coarse is fine for a

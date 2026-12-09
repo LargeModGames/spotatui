@@ -147,6 +147,7 @@ fn sync_to_stored_track(t: &SyncTrack) -> StoredTrack {
     title: t.title.clone(),
     channel: t.artist.clone(),
     duration_ms: t.duration_ms.unwrap_or(0),
+    ..StoredTrack::default()
   }
 }
 
