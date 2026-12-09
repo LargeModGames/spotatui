@@ -482,6 +482,10 @@ fn external_http_status(downloader: &str, diagnostic: &str) -> Option<u16> {
   let diagnostic = diagnostic.to_ascii_lowercase();
   let response = match downloader {
     "wget" => diagnostic.rsplit_once("error ")?.1,
+    "axel" => diagnostic
+      .strip_prefix("http/")?
+      .split_ascii_whitespace()
+      .nth(1)?,
     "curl" => diagnostic.strip_prefix("curl: (22) the requested url returned error: ")?,
     "aria2c" => {
       diagnostic
@@ -1232,6 +1236,56 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
 "#;
+
+    #[tokio::test]
+    async fn axel_download_uses_the_latest_http_status_to_decide_whether_to_retry() {
+      let forbidden = "HTTP/1.1 403 Forbidden";
+      let unavailable = "HTTP/1.1 503 Service Unavailable";
+      for final_status in [forbidden, unavailable] {
+        let (dir, mut source) = fake_ytdlp(&format!(
+          r#"
+for arg do
+  if [ "$arg" = "{EMBEDDED_PLAYER_CLIENTS}" ]; then
+    {WRITE_AUDIO}
+    exit 0
+  fi
+done
+"${{0%/*}}/axel" >&2
+code=$?
+printf 'ERROR: axel exited with code %s\n' "$code" >&2
+exit "$code"
+"#
+        ));
+        let axel = dir.path().join("axel");
+        let mut diagnostics = forbidden.to_string();
+        if final_status == unavailable {
+          diagnostics.push('\n');
+          diagnostics.push_str(unavailable);
+        }
+        std::fs::write(
+          &axel,
+          format!("#!/bin/sh\nprintf '%s\\n' '{diagnostics}'\nexit 7\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&axel, std::fs::Permissions::from_mode(0o700)).unwrap();
+        source.extra_args = Some(r#"["--downloader","axel"]"#.into());
+
+        let dest = dir.path().join("audio.m4a");
+        let result = source.download_audio("5NV6Rdv1a3I", &dest).await;
+        let argv = std::fs::read_to_string(dir.path().join("yt-dlp.args")).unwrap();
+        assert!(argv.contains("--downloader\naxel\n"), "{argv}");
+        let retried = argv.lines().any(|arg| arg == EMBEDDED_PLAYER_CLIENTS);
+        assert_eq!(retried, final_status == forbidden, "{result:?}");
+        if retried {
+          assert_eq!(result.unwrap().unwrap().name, "Song");
+          assert_eq!(std::fs::read(&dest).unwrap(), b"audio");
+        } else {
+          let error = result.unwrap_err().to_string();
+          assert!(error.contains(final_status), "{error}");
+          assert!(error.contains("axel exited with code 7"), "{error}");
+        }
+      }
+    }
 
     #[tokio::test]
     async fn httpie_download_uses_the_latest_http_status_to_decide_whether_to_retry() {
