@@ -748,7 +748,8 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/97598943?v=4",
       "profile": "https://www.abdulkarimmia.in/",
       "contributions": [
-        "doc"
+        "doc",
+        "code"
       ]
     },
     {
@@ -922,6 +923,96 @@
       "contributions": [
         "doc",
         "translation"
+      ]
+    },
+    {
+      "login": "alboumKW",
+      "name": "alboumKW",
+      "avatar_url": "https://avatars.githubusercontent.com/u/131019295?v=4",
+      "profile": "https://github.com/alboumKW",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "aloneangel45",
+      "name": "Aloneangel20",
+      "avatar_url": "https://avatars.githubusercontent.com/u/63845775?v=4",
+      "profile": "https://github.com/aloneangel45",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "momolly1024",
+      "name": "Molly",
+      "avatar_url": "https://avatars.githubusercontent.com/u/61406208?v=4",
+      "profile": "https://github.com/momolly1024",
+      "contributions": [
+        "doc"
+      ]
+    },
+    {
+      "login": "abp002",
+      "name": "Alejandro Borrego",
+      "avatar_url": "https://avatars.githubusercontent.com/u/210245044?v=4",
+      "profile": "https://alejandroborrego.dev",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "pranavarya007",
+      "name": "Pranav Arya",
+      "avatar_url": "https://avatars.githubusercontent.com/u/48155465?v=4",
+      "profile": "https://www.aimbytes.com/",
+      "contributions": [
+        "test"
+      ]
+    },
+    {
+      "login": "maxwarren929-png",
+      "name": "Ko",
+      "avatar_url": "https://avatars.githubusercontent.com/u/264936309?v=4",
+      "profile": "https://github.com/maxwarren929-png",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "Dani-Google",
+      "name": "Danish Dev",
+      "avatar_url": "https://avatars.githubusercontent.com/u/112775035?v=4",
+      "profile": "https://dani-google.github.io/",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "jseiden12",
+      "name": "John Sides",
+      "avatar_url": "https://avatars.githubusercontent.com/u/101155957?v=4",
+      "profile": "https://github.com/jseiden12",
+      "contributions": [
+        "test"
+      ]
+    },
+    {
+      "login": "hieuvu0611",
+      "name": "watermelon",
+      "avatar_url": "https://avatars.githubusercontent.com/u/162115380?v=4",
+      "profile": "https://github.com/hieuvu0611",
+      "contributions": [
+        "test"
+      ]
+    },
+    {
+      "login": "GGGODLIN",
+      "name": "GGGODLIN",
+      "avatar_url": "https://avatars.githubusercontent.com/u/26342074?v=4",
+      "profile": "https://github.com/GGGODLIN",
+      "contributions": [
+        "code"
       ]
     }
   ],

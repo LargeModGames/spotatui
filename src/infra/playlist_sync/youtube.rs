@@ -147,6 +147,7 @@ fn sync_to_stored_track(t: &SyncTrack) -> StoredTrack {
     title: t.title.clone(),
     channel: t.artist.clone(),
     duration_ms: t.duration_ms.unwrap_or(0),
+    ..StoredTrack::default()
   }
 }
 
@@ -237,6 +238,24 @@ mod tests {
     let id = playlists::create_playlist(&mut file, "Focus").unwrap();
     playlists::save(path, &file).unwrap();
     playlists::uri_for_playlist_id(&id)
+  }
+
+  #[test]
+  fn a_collaborator_credit_can_match_a_plain_youtube_title() {
+    let upload = track("studio", "Creep", "Radiohead - Topic", Some(238_000));
+    for (title, expected) in [
+      ("Creep (with Live)", Some(0)),
+      ("Creep (feat. Acoustic Guitar)", Some(0)),
+      ("Creep (2024 Live Version)", None),
+      ("Creep (Acoustic)", None),
+    ] {
+      let master = track("master", title, "Radiohead", Some(238_000));
+      assert_eq!(
+        pick_youtube(&master, std::slice::from_ref(&upload)),
+        expected,
+        "{title}"
+      );
+    }
   }
 
   #[test]

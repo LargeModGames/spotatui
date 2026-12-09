@@ -8,11 +8,8 @@
 //!
 //! ## Decoupling & device ownership
 //!
-//! Radio playback owns a single piece of state, [`App::radio_playback`], and
-//! never writes Spotify/librespot fields. Only one backend holds the audio
-//! device at a time: starting radio pauses or parks librespot **and** tears down any
-//! local/Subsonic session; the reciprocal teardowns live in those sources'
-//! start paths.
+//! Radio publishes [`App::radio_playback`] after the station connects and its
+//! decoder is ready. The previous decoded session keeps the output until then.
 //!
 //! ## Live-stream semantics
 //!
@@ -28,13 +25,14 @@ use tokio::sync::Mutex;
 
 use super::{
   config_station_to_track_info, is_radio_uri, open_radio_stream, stream_url_from_uri,
-  uri_for_stream_url, RadioPlaybackState, RadioSource,
+  RadioPlaybackState, RadioSource,
 };
 use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
 use crate::core::source::{Searcher, Source};
 use crate::core::state::merged_radio_stations;
-use crate::infra::audio::LocalPlayer;
+use crate::infra::audio::handoff::{prepare_player, PreparedStart, StartError};
+use crate::infra::audio::{LocalPlayer, PreparedStream};
 use crate::infra::network::IoEvent;
 
 /// Intercept events that target the radio source.
@@ -47,8 +45,8 @@ pub async fn route_radio_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
       load_radio_stations(app).await;
       true
     }
-    IoEvent::GetRadioSearchResults(query) => {
-      run_radio_search(app, query).await;
+    IoEvent::GetRadioSearchResults(query, source_rev) => {
+      run_radio_search(app, query, *source_rev).await;
       true
     }
     // A station play. Radio "queues" collapse to the one station at the offset:
@@ -75,6 +73,17 @@ pub async fn route_radio_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
     // Any other start is a local/Subsonic/Spotify play: relinquish the device,
     // then let the normal dispatch run.
     IoEvent::StartPlayback(..) => {
+      teardown_radio(app).await;
+      false
+    }
+    #[cfg(feature = "streaming")]
+    IoEvent::ReplayStartPlayback(request) => {
+      // A dead replay (expired, or its request cancelled or superseded in
+      // flight) must not stop the radio session; the network handler applies
+      // the same rule.
+      if app.lock().await.retire_expired_replay(request) {
+        return true;
+      }
       teardown_radio(app).await;
       false
     }
@@ -148,23 +157,28 @@ async fn load_radio_stations(app: &Arc<Mutex<App>>) {
 ///
 /// Like the Subsonic search, only the songs block is populated — each row is a
 /// station; Enter on one dispatches its `radio:` URI back through this module.
-async fn run_radio_search(app: &Arc<Mutex<App>>, query: &str) {
+async fn run_radio_search(app: &Arc<Mutex<App>>, query: &str, source_rev: u64) {
+  if app.lock().await.source_revision() != source_rev {
+    return;
+  }
   let source = RadioSource::new();
   match source.search(query).await {
-    Ok(results) => app
-      .lock()
-      .await
-      .show_source_search_tracks(query, results.tracks),
+    Ok(results) => {
+      app
+        .lock()
+        .await
+        .show_source_search_tracks_if_current(source_rev, query, results.tracks);
+    }
     Err(e) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
+      let mut guard = app.lock().await;
+      if guard.source_revision() == source_rev {
+        let message = guard
+          .strings()
           .status
           .infra
-          .radio_search_failed(&e.to_string()),
-      )
-      .await
+          .radio_search_failed(&e.to_string());
+        guard.set_status_message(message, 6);
+      }
     }
   }
 }
@@ -208,227 +222,177 @@ fn snapshot_station(app: &App, uri: &str) -> TrackInfo {
     })
 }
 
-/// Release the other backends so only radio holds the output device.
-async fn release_other_backends(app: &Arc<Mutex<App>>) {
-  // Take the sink from native Spotify so no rebuild resumes it under this
-  // source.
-  #[cfg(feature = "streaming")]
-  app.lock().await.release_native_for_decoded();
-  // The other decoded sources never see this radio: start (the pump's
-  // short-circuit), so their sessions are torn down here.
-  let players = app.lock().await.take_decoded_sessions_except(Source::Radio);
-  for player in players {
-    player.stop_detached();
-  }
+struct PreparedStation {
+  audio: PreparedStream,
+  now_playing: Arc<std::sync::Mutex<Option<String>>>,
 }
 
-/// Reuse the live radio player, or open a fresh output device for one. A
-/// freshly opened player is **not** published to `App` here — the caller
-/// publishes the session only on a successful first play.
-async fn acquire_player(app: &Arc<Mutex<App>>) -> Option<Arc<LocalPlayer>> {
-  if let Some(p) = player(app).await {
-    return Some(p);
-  }
-  match tokio::task::spawn_blocking(LocalPlayer::new).await {
-    Ok(Ok(p)) => Some(Arc::new(p)),
-    Ok(Err(e)) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .radio_audio_unavailable(&e.to_string()),
-      )
-      .await;
-      None
-    }
-    Err(e) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .audio_init_failed(&e.to_string()),
-      )
-      .await;
-      None
-    }
-  }
+enum TuneInError {
+  InvalidUri,
+  Open(anyhow::Error),
+  Prepare(anyhow::Error),
 }
 
-/// Begin playing the station at `uri`, taking over the session.
-async fn start_radio(app: &Arc<Mutex<App>>, uri: &str) {
-  let url = match stream_url_from_uri(uri) {
-    Ok(u) => u.to_string(),
-    Err(_) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .radio_uri_invalid
-          .to_string(),
-      )
-      .await;
-      return;
-    }
-  };
-  let mut station = {
-    let guard = app.lock().await;
-    snapshot_station(&guard, uri)
-  };
-
-  // Only one backend owns the device at a time.
-  app.lock().await.claim_decoded_sink(Source::Radio);
-  release_other_backends(app).await;
-
-  let Some(player) = acquire_player(app).await else {
-    return;
-  };
-
-  // Connect + prefetch off the lock; this can take seconds on a slow network.
-  let opened = match open_radio_stream(&url).await {
-    Ok(o) => o,
-    Err(e) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .radio_open_failed(&e.to_string()),
-      )
-      .await;
-      return;
-    }
-  };
-
-  // Count the click for directory-sourced stations (usage-policy nicety).
-  // Fire-and-forget: it must never delay or fail playback.
-  if let Some(uuid) = station.id.clone() {
-    tokio::spawn(async move { RadioSource::new().click(&uuid).await });
-  }
-
-  // A synthetic row (raw URL as name) gets upgraded to the station's
-  // self-reported icy-name.
-  if station.name == url {
-    if let Some(icy_name) = &opened.station_name {
-      station.name = icy_name.clone();
-      station.uri = Some(uri_for_stream_url(&url));
-    }
-  }
-
-  let now_playing = Arc::clone(&opened.now_playing);
-  let (reader, mime, cancel) = (opened.reader, opened.content_type, opened.cancel);
-  // Bound the probe, the last unbounded step of tune-in. It scans for a marker
-  // it recognises and a live stream never ends, so an unsupported codec would
-  // otherwise scan forever — and this is awaited on the serial pump, where that
-  // is not silence but a frozen app. Cancelling on the way out is what lets the
-  // probe thread and its download go, since `spawn_blocking` cannot be aborted.
-  //
-  // Only the *probe* runs in here: `timeout` abandons the closure but cannot
-  // stop it, and `acquire_player` reuses the live radio player. A probe that
-  // matched just after the deadline would otherwise append the new station to
-  // the shared sink — audible under a playbar still naming the old one, with
-  // no transport control reaching it. Preparing decides nothing; the sink is
-  // only touched below, after the deadline has passed.
-  let result = tokio::time::timeout(
-    super::stream::PROBE_TIMEOUT,
-    tokio::task::spawn_blocking(move || LocalPlayer::prepare_stream(reader, mime.as_deref(), None)),
-  )
-  .await;
-
-  let result = match result {
-    Ok(result) => result,
-    Err(_) => {
-      cancel();
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .radio_probe_timeout
-          .to_string(),
-      )
-      .await;
-      return;
-    }
-  };
-
-  match result {
-    Ok(Ok(prepared)) => {
-      // The clear inside waits on the audio thread: keep it off the runtime.
-      let decode_player = Arc::clone(&player);
-      match tokio::task::spawn_blocking(move || decode_player.play_prepared(prepared)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-          set_error(
-            app,
-            crate::infra::app_strings(app)
-              .await
-              .status
-              .infra
-              .radio_play_failed(&e.to_string()),
-          )
-          .await;
-          return;
-        }
-        Err(e) => {
-          set_error(
-            app,
-            crate::infra::app_strings(app)
-              .await
-              .status
-              .infra
-              .radio_task_failed(&e.to_string()),
-          )
-          .await;
-          return;
-        }
+impl TuneInError {
+  fn message(&self, strings: &crate::core::i18n::status_infra::InfraStatusStrings) -> String {
+    let (error, fallback) = match self {
+      Self::InvalidUri => return strings.radio_uri_invalid.to_string(),
+      Self::Open(error) => (error, strings.radio_open_failed(&error.to_string())),
+      Self::Prepare(error) if error.is::<tokio::task::JoinError>() => {
+        (error, strings.radio_task_failed(&error.to_string()))
       }
-      let volume = app.lock().await.runtime_state.volume_percent;
-      player.set_volume(volume);
+      Self::Prepare(error) => (error, strings.radio_play_failed(&error.to_string())),
+    };
+    error
+      .downcast_ref::<super::stream::RadioOpenError>()
+      .map_or(fallback, |reason| reason.message(strings).to_string())
+  }
+}
 
-      let display = station.name.clone();
-      let mut guard = app.lock().await;
-      // Publish the session exactly once, now that the stream is decoding.
-      guard.radio_playback = Some(RadioPlaybackState {
+pub(crate) struct RadioTuneIn {
+  station: TrackInfo,
+  paused: bool,
+  /// For a startup restore, [`App::playback_requests`] when it began. Any
+  /// newer playback intent recorded since then wins over the restore.
+  requests: Option<u64>,
+  result: Result<PreparedStation, TuneInError>,
+}
+
+async fn prepare_station(station: &mut TrackInfo) -> Result<PreparedStation, TuneInError> {
+  let url = station
+    .uri
+    .as_deref()
+    .and_then(|uri| stream_url_from_uri(uri).ok())
+    .ok_or(TuneInError::InvalidUri)?;
+  let opened = open_radio_stream(url).await.map_err(TuneInError::Open)?;
+  if let Some(name) = opened.station_name.as_ref().filter(|_| station.name == url) {
+    station.name = name.clone();
+  }
+  let now_playing = Arc::clone(&opened.now_playing);
+  let audio = opened.prepare().await.map_err(TuneInError::Prepare)?;
+  Ok(PreparedStation { audio, now_playing })
+}
+
+/// This may run off the pump for startup restore. It never sees the App or sink.
+/// `requests` is the restore's [`App::playback_requests`] snapshot, `None` for
+/// a tune-in the user asked for.
+pub(crate) async fn prepare_radio(
+  mut station: TrackInfo,
+  paused: bool,
+  requests: Option<u64>,
+) -> RadioTuneIn {
+  let result = prepare_station(&mut station).await;
+  RadioTuneIn {
+    station,
+    paused,
+    requests,
+    result,
+  }
+}
+
+/// Only the serial pump may take the sink and publish a prepared station.
+pub(crate) async fn finish_radio(app: &Arc<Mutex<App>>, tune_in: RadioTuneIn) {
+  finish_radio_with_player(app, tune_in, LocalPlayer::new).await;
+}
+
+async fn finish_radio_with_player(
+  app: &Arc<Mutex<App>>,
+  tune_in: RadioTuneIn,
+  open_player: impl FnOnce() -> anyhow::Result<LocalPlayer> + Send + 'static,
+) {
+  let RadioTuneIn {
+    station,
+    paused,
+    requests,
+    result,
+  } = tune_in;
+  let restore_is_current =
+    |app: &App| requests.is_none_or(|requests| requests == app.playback_requests());
+  let mut guard = app.lock().await;
+  // The pump may take a ready restore before a newer request on its channel.
+  if !restore_is_current(&guard) {
+    return;
+  }
+  let PreparedStation { audio, now_playing } = match result {
+    Ok(prepared) => prepared,
+    Err(error) => {
+      let message = error.message(&guard.strings().status.infra);
+      guard.set_status_message(message, 6);
+      return;
+    }
+  };
+  let generation = guard.begin_decoded_start();
+  let retuning = guard.radio_playback.is_some();
+  guard.set_radio_retuning(retuning);
+  let player = prepare_player(guard, Source::Radio, generation, audio, 0, open_player).await;
+  let mut guard = app.lock().await;
+  guard.set_radio_retuning(false);
+  // A UI gesture can supersede the restore while an output opens.
+  if !restore_is_current(&guard) || !guard.decoded_start_is_current(generation) {
+    return;
+  }
+  let player = match player {
+    Ok(Some(player)) => player,
+    Ok(None) => return,
+    Err(error) => {
+      let status = &guard.strings().status.infra;
+      let message = match error {
+        StartError::Playback(error) => status.radio_play_failed(&error.to_string()),
+        StartError::Output(error) => status.radio_audio_unavailable(&error.to_string()),
+        StartError::OutputTask(error) => status.audio_init_failed(&error.to_string()),
+        #[cfg(feature = "local-files")]
+        StartError::Task(error) => status.radio_task_failed(&error.to_string()),
+      };
+      radio_stage_failed(&mut guard, message);
+      return;
+    }
+  };
+  PreparedStart {
+    generation,
+    source: Source::Radio,
+    player,
+    paused,
+    publish: Box::new(move |app, player| {
+      let message = app.strings().status.infra.radio_playing(&station.name);
+      let directory_id = station.id.clone();
+      app.radio_playback = Some(RadioPlaybackState {
         player,
         station,
         now_playing,
       });
-      {
-        let strings = guard.strings();
-        guard.set_status_message(strings.status.infra.radio_playing(&display), 4)
-      };
-    }
-    Ok(Err(e)) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .radio_play_failed(&e.to_string()),
-      )
-      .await
-    }
-    Err(e) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .radio_task_failed(&e.to_string()),
-      )
-      .await
-    }
+      app.set_status_message(message, 4);
+
+      if let Some(id) = directory_id {
+        tokio::spawn(async move { RadioSource::new().click(&id).await });
+      }
+    }),
   }
+  .commit(&mut guard);
+}
+
+/// Drop an old station that already went silent and report why the new one
+/// did not start. The claim stays: a failed start still owns the sink.
+fn radio_stage_failed(app: &mut App, error: String) {
+  if app
+    .radio_playback
+    .as_ref()
+    .is_some_and(|old| old.player.is_finished())
+  {
+    app.radio_playback = None;
+  }
+  app.set_status_message(error, 6);
+}
+
+/// Begin playing the station at `uri`, taking over the session.
+async fn start_radio(app: &Arc<Mutex<App>>, uri: &str) {
+  if stream_url_from_uri(uri).is_err() {
+    let mut guard = app.lock().await;
+    let message = guard.strings().status.infra.radio_uri_invalid.to_string();
+    guard.set_status_message(message, 6);
+    return;
+  }
+  let station = snapshot_station(&*app.lock().await, uri);
+  finish_radio(app, prepare_radio(station, false, None).await).await;
 }
 
 /// End the radio session, releasing the output device. Stopping the sink drops
@@ -457,6 +421,185 @@ mod tests {
   fn test_app() -> App {
     let (tx, _rx) = channel();
     App::new(tx, UserConfig::new(), Some(SystemTime::now()))
+  }
+
+  #[tokio::test]
+  async fn a_failed_tune_in_does_not_take_the_audio_sink() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let start = IoEvent::StartPlayback(Some("radio:not a URL".to_owned()), None, None);
+    assert!(route_radio_event(&app, &start).await);
+    let app = app.lock().await;
+    assert!(app.status_message().is_some());
+    assert!(!app.decoded_sink_claimed());
+    assert!(app.radio_playback.is_none());
+  }
+
+  #[test]
+  fn a_station_that_fails_to_stage_keeps_the_radio_claim() {
+    let mut app = test_app();
+    app.claim_decoded_sink(Source::Radio);
+    radio_stage_failed(&mut app, "no audio".to_owned());
+    assert!(app.decoded_sink_claimed());
+    assert!(app.status_message().is_some());
+  }
+
+  #[tokio::test]
+  async fn a_failed_player_open_keeps_the_radio_claim() {
+    let app = Arc::new(Mutex::new(test_app()));
+
+    finish_radio_with_player(&app, prepared_tune_in(None), unavailable_player).await;
+
+    let app = app.lock().await;
+    assert!(app.decoded_sink_claimed());
+    assert!(app.radio_playback.is_none());
+    let message = app
+      .strings()
+      .status
+      .infra
+      .radio_audio_unavailable("output unavailable");
+    assert_eq!(app.status_message(), Some(message.as_str()));
+  }
+
+  #[tokio::test]
+  async fn playback_actions_without_spotify_discard_a_ready_radio_restore() {
+    use crate::core::action::Action;
+
+    for action in [Action::TogglePlayback, Action::Play, Action::Pause] {
+      let (tx, rx) = channel();
+      let mut app = App::new(tx, UserConfig::new(), None);
+      let restore = prepared_tune_in(Some(app.playback_requests()));
+      let label = format!("{action:?}");
+      app.apply(action);
+      let status = app.status_message().map(str::to_owned);
+      assert!(rx.try_recv().is_err());
+      let app = Arc::new(Mutex::new(app));
+
+      finish_radio_with_player(&app, restore, unavailable_player).await;
+
+      let app = app.lock().await;
+      assert!(!app.decoded_sink_claimed(), "{label}");
+      assert_eq!(app.status_message(), status.as_deref(), "{label}");
+    }
+  }
+
+  fn prepared_tune_in(requests: Option<u64>) -> RadioTuneIn {
+    RadioTuneIn {
+      station: station_row("radio:https://example.com/live", "Saved FM"),
+      paused: false,
+      requests,
+      result: Ok(PreparedStation {
+        audio: silent_wav(),
+        now_playing: Arc::default(),
+      }),
+    }
+  }
+
+  fn unavailable_player() -> anyhow::Result<LocalPlayer> {
+    Err(anyhow::anyhow!("output unavailable"))
+  }
+
+  fn failed_restore(requests: u64) -> RadioTuneIn {
+    RadioTuneIn {
+      station: station_row("radio:http://127.0.0.1:1/live", "Saved FM"),
+      paused: false,
+      requests: Some(requests),
+      result: Err(TuneInError::Open(anyhow::anyhow!("connection refused"))),
+    }
+  }
+
+  #[tokio::test]
+  async fn a_ready_restore_applies_when_nothing_was_requested_since() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let requests = app.lock().await.playback_requests();
+    finish_radio(&app, failed_restore(requests)).await;
+    assert!(app.lock().await.status_message().is_some());
+  }
+
+  /// The pump can take a finished restore before a request that was already
+  /// dispatched. The request still wins, Next included.
+  #[tokio::test]
+  async fn a_request_dispatched_before_a_ready_restore_discards_it() {
+    for request in [
+      IoEvent::NextTrack,
+      IoEvent::StartPlayback(Some("radio:https://example.com/other".into()), None, None),
+    ] {
+      let app = Arc::new(Mutex::new(test_app()));
+      let restore = failed_restore(app.lock().await.playback_requests());
+      app.lock().await.dispatch(request);
+      finish_radio(&app, restore).await;
+      let app = app.lock().await;
+      assert!(app.status_message().is_none());
+      assert!(!app.decoded_sink_claimed());
+    }
+  }
+
+  /// A silent one-second WAV, decodable without a network.
+  fn silent_wav() -> PreparedStream {
+    let samples = 44_100u32;
+    let mut wav = Vec::new();
+    wav.extend(b"RIFF");
+    wav.extend((36 + samples * 2).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(44_100u32.to_le_bytes());
+    wav.extend((44_100u32 * 2).to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend((samples * 2).to_le_bytes());
+    wav.resize(wav.len() + samples as usize * 2, 0);
+    LocalPlayer::prepare_stream(std::io::Cursor::new(wav), Some("audio/wav"), None).unwrap()
+  }
+
+  #[cfg(feature = "local-files")]
+  #[tokio::test]
+  async fn a_station_switch_keeps_the_old_session_saved_until_the_new_one_plays() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let (player, mut output) = LocalPlayer::playing_for_test();
+    assert!(output.by_ref().take(1024).any(|sample| sample == 0.25));
+    let mut guard = app.lock().await;
+    guard.claim_decoded_sink(Source::Radio);
+    guard.radio_playback = Some(RadioPlaybackState {
+      player: Arc::clone(&player),
+      station: station_row("radio:https://example.com/old", "Old FM"),
+      now_playing: Arc::default(),
+    });
+    let tune_in = RadioTuneIn {
+      station: station_row("radio:https://example.com/new", "New FM"),
+      paused: true,
+      requests: None,
+      result: Ok(PreparedStation {
+        audio: silent_wav(),
+        now_playing: Arc::default(),
+      }),
+    };
+
+    // Inspect the old session between the switch's preparation and commit locks.
+    let mut switch = std::pin::pin!(finish_radio_with_player(&app, tune_in, unavailable_player));
+    assert!(futures::poll!(&mut switch).is_pending());
+    let mut snapshot = std::pin::pin!(app.lock());
+    assert!(futures::poll!(&mut snapshot).is_pending());
+    drop(guard);
+    assert!(futures::poll!(&mut switch).is_pending());
+    {
+      let app = snapshot.await;
+      assert!(app.has_persistable_session());
+      assert!(app.radio_retuning());
+      let session = app.radio_playback.as_ref().unwrap();
+      assert_eq!(session.station.name, "Old FM");
+      assert!(Arc::ptr_eq(&session.player, &player));
+      assert_eq!(output.next(), Some(0.25));
+    }
+    switch.await;
+    let app = app.lock().await;
+    assert!(!app.radio_retuning());
+    let session = app.radio_playback.as_ref().expect("new station published");
+    assert_eq!(session.station.name, "New FM");
+    assert!(session.player.is_paused());
+    assert!(!Arc::ptr_eq(&session.player, &player));
+    assert_eq!(player.stop_calls(), 1);
   }
 
   fn station_row(uri: &str, name: &str) -> TrackInfo {

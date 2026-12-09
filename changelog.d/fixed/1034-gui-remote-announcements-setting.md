@@ -1,0 +1,1 @@
+- **Turn off remote announcements in the GUI**: the GUI's Settings page now has the Remote Announcements switch under Integrations that the terminal UI already had ([#1034](https://github.com/LargeModGames/spotatui/issues/1034)).

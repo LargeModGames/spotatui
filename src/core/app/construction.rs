@@ -97,6 +97,7 @@ impl Default for App {
       radio_seed_id: None,
       track_table_epoch: 0,
       radio_epoch: None,
+      source_track_table_load_epoch: None,
       search_results: SearchResult::default(),
       song_progress_ms: 0,
       last_tick_at: Instant::now(),
@@ -201,6 +202,10 @@ impl Default for App {
       #[cfg(feature = "soloist")]
       soloist_link: None,
       #[cfg(feature = "soloist")]
+      soloist_generation: 0,
+      #[cfg(feature = "soloist")]
+      soloist_engine_request: 0,
+      #[cfg(feature = "soloist")]
       soloist_downloading: false,
       #[cfg(feature = "soloist")]
       librespot_standby: None,
@@ -218,16 +223,30 @@ impl Default for App {
       qobuz_playback: None,
       #[cfg(feature = "internet-radio")]
       radio_playback: None,
+      #[cfg(feature = "internet-radio")]
+      radio_retuning: false,
+      #[cfg(feature = "internet-radio")]
+      playback_requests: 0,
       #[cfg(feature = "youtube")]
       youtube_playback: None,
+      #[cfg(feature = "youtube")]
+      youtube_search: None,
+      #[cfg(feature = "youtube")]
+      youtube_search_generation: 0,
       #[cfg(any(test, feature = "audio-decode"))]
       decoded_sink_claim: None,
+      #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+      decoded_start_generation: 0,
       #[cfg(feature = "streaming")]
       streaming_recovery_tx: None,
       #[cfg(feature = "streaming")]
       pending_start_playback: None,
       #[cfg(feature = "streaming")]
       native_backend_pending: false,
+      #[cfg(feature = "streaming")]
+      native_recovery_generation: 0,
+      #[cfg(feature = "streaming")]
+      native_rebuild_started_at: None,
       #[cfg(feature = "streaming")]
       native_parked: false,
       #[cfg(feature = "streaming")]
@@ -309,6 +328,14 @@ impl App {
   #[cfg(all(test, feature = "tui"))]
   pub(crate) fn with_playback(mut self, context: CurrentPlaybackContext) -> App {
     self.current_playback_context = Some(context);
+    self
+  }
+
+  /// This app without a system clipboard, for tests; `App::default()` opens
+  /// one wherever the machine has it (macOS, a desktop session).
+  #[cfg(all(test, feature = "tui"))]
+  pub(crate) fn without_clipboard(mut self) -> App {
+    self.clipboard = None;
     self
   }
 

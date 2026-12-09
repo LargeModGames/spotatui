@@ -1,0 +1,1 @@
+- **GUI tooltips for cut-off names**: hover a cut-off song, album, card or page title to read the full name ([#1061](https://github.com/LargeModGames/spotatui/issues/1061)).

@@ -51,6 +51,7 @@ use crate::core::app::{
 };
 use crate::core::requirement::{Availability, Capability, Requirement};
 use crate::core::source::Source;
+use crate::infra::network::sync::PartyStatus;
 use crate::tui::event::Key;
 
 pub use announcement_prompt::dismiss as dismiss_announcement;
@@ -190,6 +191,16 @@ pub fn handle_app(key: Key, app: &mut App) {
   // The sort menu is a popup whose shortcut letters ('n', 'd', 'a', ...)
   // collide with global bindings, so it needs the keys before they are claimed.
   if app.get_current_route().active_block == ActiveBlock::SortMenu {
+    handle_block_events(key, app);
+    return;
+  }
+
+  // The recap and announcement popups map keys ('d', 'o', space) that are also
+  // global bindings, so they need the keys before the globals claim them.
+  if matches!(
+    app.get_current_route().active_block,
+    ActiveBlock::RecapPrompt | ActiveBlock::AnnouncementPrompt
+  ) {
     handle_block_events(key, app);
     return;
   }
@@ -357,7 +368,14 @@ pub fn handle_app(key: Key, app: &mut App) {
       app.push_navigation_stack(RouteId::CoverArtView, ActiveBlock::CoverArtView);
     }
     _ if key == app.user_config.keys.listening_party => {
-      app.apply(Action::Navigate(NavTarget::Party));
+      // A running party stays reachable without a session, so it can be left.
+      if app.availability(Requirement::SpotifySession) != Availability::Available
+        && *app.party_status() == PartyStatus::Disconnected
+      {
+        app.set_status_message(app.strings().status.app.party_needs_spotify, 6);
+      } else {
+        app.apply(Action::Navigate(NavTarget::Party));
+      }
     }
     _ if key == app.user_config.keys.like_track => {
       if is_input_mode(app) {
@@ -677,6 +695,16 @@ pub(crate) fn clear_active_track_filter(app: &mut App) -> bool {
   }
 }
 
+/// Closes the open dialog without acting on it: Esc and the runner's back key
+/// both end here, so the two keys clear the same state.
+pub(crate) fn dismiss_dialog(app: &mut App, dialog_context: crate::core::app::DialogContext) {
+  if dialog_context == crate::core::app::DialogContext::PersistKeybindingFallback {
+    app.set_status_message(app.strings().status.app.shortcut_session_only, 4);
+  }
+  app.pop_navigation_stack();
+  app.clear_dialog_state();
+}
+
 fn handle_escape(app: &mut App) {
   match app.get_current_route().active_block {
     // Delegated rather than duplicated, the way `ActiveBlock::Friends` is below.
@@ -696,13 +724,7 @@ fn handle_escape(app: &mut App) {
     ActiveBlock::Error => {
       app.pop_navigation_stack();
     }
-    ActiveBlock::Dialog(dialog_context) => {
-      if dialog_context == crate::core::app::DialogContext::PersistKeybindingFallback {
-        app.set_status_message(app.strings().status.app.shortcut_session_only, 4);
-      }
-      app.pop_navigation_stack();
-      app.clear_dialog_state();
-    }
+    ActiveBlock::Dialog(dialog_context) => dismiss_dialog(app, dialog_context),
     ActiveBlock::HelpMenu => {
       if app.view.help_filter_editing || !app.view.help_filter.is_empty() {
         help_menu::clear_filter(app);
@@ -1450,13 +1472,30 @@ mod tests {
     assert_eq!(app.status_message(), Some("Nothing is playing"));
 
     // A Spotify track playing under the Local scope still copies; with no
-    // clipboard in a test App the copy exits without a message.
+    // clipboard the copy says the clipboard is not available.
     let mut app = App::default_connected()
       .under_source(Source::Local)
-      .with_playback(spotify_track_context());
+      .with_playback(spotify_track_context())
+      .without_clipboard();
     app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
     handle_app(app.user_config.keys.copy_album_url, &mut app);
-    assert_eq!(app.status_message(), None);
+    assert_eq!(app.status_message(), Some("Clipboard not available"));
+  }
+
+  #[test]
+  fn copy_url_keys_without_a_clipboard_say_the_clipboard_is_not_available() {
+    let mut app = App::default_connected()
+      .under_source(Source::Local)
+      .with_playback(spotify_track_context())
+      .without_clipboard();
+    app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
+
+    handle_app(app.user_config.keys.copy_song_url, &mut app);
+    assert_eq!(app.status_message(), Some("Clipboard not available"));
+
+    app.set_status_message("cleared", 1);
+    handle_app(app.user_config.keys.copy_album_url, &mut app);
+    assert_eq!(app.status_message(), Some("Clipboard not available"));
   }
 
   #[test]
@@ -1468,6 +1507,49 @@ mod tests {
 
     assert_ne!(app.get_current_route().active_block, ActiveBlock::Input);
     assert_eq!(app.status_message(), Some("Search needs a Spotify session"));
+  }
+
+  #[test]
+  fn party_key_without_a_spotify_session_shows_a_hint_instead_of_the_popup() {
+    let mut app = App::default();
+    app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
+
+    handle_app(app.user_config.keys.listening_party, &mut app);
+
+    assert_ne!(app.get_current_route().id, RouteId::Party);
+    assert_eq!(
+      app.status_message(),
+      Some(app.strings().status.app.party_needs_spotify)
+    );
+  }
+
+  #[test]
+  fn party_key_with_a_spotify_session_opens_the_popup() {
+    let mut app = App::default_connected();
+    app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
+
+    handle_app(app.user_config.keys.listening_party, &mut app);
+
+    assert_eq!(app.get_current_route().id, RouteId::Party);
+    assert!(app.status_message().is_none());
+  }
+
+  #[test]
+  fn party_key_opens_a_running_party_without_a_session() {
+    for status in [
+      PartyStatus::Connecting,
+      PartyStatus::Hosting,
+      PartyStatus::Joined,
+    ] {
+      let mut app = App::default();
+      app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
+      app.set_party_status(status);
+
+      handle_app(app.user_config.keys.listening_party, &mut app);
+
+      assert_eq!(app.get_current_route().id, RouteId::Party);
+      assert!(app.status_message().is_none());
+    }
   }
 
   /// The DJ's own tests all call `ai_dj::handler` directly, which is the branch
@@ -1503,6 +1585,76 @@ mod tests {
     assert_ne!(
       app.status_message(),
       Some("Copy URL isn't available for Local Files")
+    );
+  }
+
+  fn app_with_recap_prompt() -> App {
+    let mut app = App::default();
+    app.show_recap_prompt(crate::core::app::RecapPromptState {
+      path: std::path::PathBuf::from("recap.html"),
+      listens: 42,
+      year: None,
+    });
+    app
+  }
+
+  #[test]
+  fn d_on_the_recap_prompt_disables_it_instead_of_opening_devices() {
+    let mut app = app_with_recap_prompt();
+
+    handle_app(Key::Char('d'), &mut app);
+
+    assert!(!app.user_config.behavior.enable_monthly_recap_prompt);
+    assert!(app.recap_prompt().is_none());
+    assert_ne!(
+      app.get_current_route().active_block,
+      ActiveBlock::RecapPrompt
+    );
+  }
+
+  #[test]
+  fn esc_on_the_recap_prompt_dismisses_it() {
+    let mut app = app_with_recap_prompt();
+
+    handle_app(Key::Esc, &mut app);
+
+    assert!(app.recap_prompt().is_none());
+    assert!(app.user_config.behavior.enable_monthly_recap_prompt);
+    assert_ne!(
+      app.get_current_route().active_block,
+      ActiveBlock::RecapPrompt
+    );
+  }
+
+  #[test]
+  fn space_on_the_announcement_prompt_dismisses_it() {
+    use crate::core::app::{Announcement, AnnouncementLevel};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new_with_state(
+      std::sync::mpsc::channel().0,
+      crate::core::user_config::UserConfig::new(),
+      crate::core::state::RuntimeState::default(),
+      Some(dir.path().join("state.yml")),
+      false,
+      crate::core::i18n::Language::En,
+    );
+    app.enqueue_announcements(vec![Announcement {
+      id: "only".to_string(),
+      title: "only".to_string(),
+      body: "only body".to_string(),
+      level: AnnouncementLevel::Info,
+      url: None,
+      received_at: std::time::Instant::now(),
+    }]);
+    app.push_navigation_stack(RouteId::AnnouncementPrompt, ActiveBlock::AnnouncementPrompt);
+
+    handle_app(Key::Char(' '), &mut app);
+
+    assert!(app.active_announcement.is_none());
+    assert_ne!(
+      app.get_current_route().active_block,
+      ActiveBlock::AnnouncementPrompt
     );
   }
 

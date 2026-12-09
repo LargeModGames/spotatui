@@ -1,0 +1,1 @@
+- **CLI playback, listings, and plugin updates.** Playback rejects malformed Spotify IDs and stops a toggle if it cannot read the current state. Playlist and device listings honor `--limit`, playback status only checks likes when the format includes `%f`, and updating a named plugin whose files are missing returns an error with reinstall instructions.

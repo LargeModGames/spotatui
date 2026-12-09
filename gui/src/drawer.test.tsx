@@ -69,10 +69,10 @@ const item = (uri: string): NowPlaying => ({
   quality: null,
 });
 
-const drawer = (uri: string) =>
+const drawer = (uri: string, contents = queue) =>
   renderToStaticMarkup(
     <QueueDrawer
-      queue={queue}
+      queue={contents}
       item={item(uri)}
       send={() => {}}
       onClose={() => {}}
@@ -93,6 +93,18 @@ describe("QueueDrawer", () => {
     expect(html).toContain("Lovesong");
     expect(html).toContain(">Next from: Spotify<");
     expect(html).toContain("Freeze");
+  });
+
+  it("offers a Clear button when songs are queued", () => {
+    const html = drawer("spotify:track:0");
+    expect(html).toMatch(/<button[^>]*>Clear<\/button>/);
+  });
+
+  it("hides the Clear button when nothing is queued", () => {
+    const html = drawer("spotify:track:0", { ...queue, native: [] });
+    expect(html).toContain("Nothing is queued.");
+    expect(html).toContain("Freeze");
+    expect(html).not.toMatch(/<button[^>]*>Clear<\/button>/);
   });
 
   it("lists a queued episode with its show name", () => {

@@ -46,6 +46,15 @@ describe("Stats", () => {
     expect(html).toMatch(/aria-selected="true"[^>]*>30 days</);
   });
 
+  it("lets only the selected period tab take Tab focus", () => {
+    const html = render(loaded);
+    expect(html).toContain('aria-selected="true" tabindex="0">30 days<');
+    expect(html).toContain('aria-selected="false" tabindex="-1">7 days<');
+    expect(html).toContain('aria-selected="false" tabindex="-1">This month<');
+    expect(html).toContain('aria-selected="false" tabindex="-1">This year<');
+    expect(html).toContain('aria-selected="false" tabindex="-1">All time<');
+  });
+
   it("compares each artist with its all-time rank and writes the movement", () => {
     const html = render(loaded);
     expect(html).toContain('class="move same">=<');

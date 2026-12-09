@@ -1,5 +1,7 @@
 use crate::core::user_config::UserConfig;
-use crate::infra::network::{search::SPOTIFY_SEARCH_LIMIT, IoEvent, Network};
+use crate::infra::network::{
+  playback::PlaybackNetwork, search::SPOTIFY_SEARCH_LIMIT, IoEvent, Network,
+};
 
 use super::{
   clap::check_play_uri_flags,
@@ -63,7 +65,10 @@ pub async fn handle_matches(
   if plan.devices {
     cli.net.handle_network_event(IoEvent::GetDevices).await;
   }
-  if plan.playback {
+  if cmd == "playback" && matches.get_flag("toggle") {
+    // A toggle needs a fresh answer before it can choose to pause or resume.
+    cli.net.get_current_playback().await?;
+  } else if plan.playback {
     cli
       .net
       .handle_network_event(IoEvent::GetCurrentPlayback)
@@ -188,15 +193,13 @@ pub async fn handle_matches(
     "list" => {
       let format = matches.get_one::<String>("format").unwrap().to_string();
 
-      // Update the limits for the list and search functions
-      // I think the small and big search limits are very confusing
-      // so I just set them both to max, is this okay?
-      if let Some(max) = matches.get_one::<String>("limit") {
-        cli.update_query_limits(max.to_string(), 50).await?;
-      }
+      let limit = match matches.get_one::<String>("limit") {
+        Some(max) => cli.update_query_limits(max, 50).await? as usize,
+        None => usize::MAX,
+      };
 
       let category = Type::list_from_matches(matches);
-      Ok(cli.list(category, &format).await)
+      Ok(cli.list(category, &format, limit).await)
     }
     "search" => {
       let format = matches.get_one::<String>("format").unwrap().to_string();
@@ -205,9 +208,7 @@ pub async fn handle_matches(
       // I think the small and big search limits are very confusing
       // so I just set them both to max, is this okay?
       if let Some(max) = matches.get_one::<String>("limit") {
-        cli
-          .update_query_limits(max.to_string(), SPOTIFY_SEARCH_LIMIT)
-          .await?;
+        cli.update_query_limits(max, SPOTIFY_SEARCH_LIMIT).await?;
       }
 
       let category = Type::search_from_matches(matches);
@@ -289,6 +290,11 @@ mod tests {
   use super::*;
   use crate::core::app::App;
   use crate::infra::network::metadata::tests::{fake_spotify_login, read_http_request};
+  use crate::infra::network::requests::{fake::use_scripted_spotify, SpotifyApiError};
+  use reqwest::{Method, StatusCode};
+  use serde_json::{json, Value};
+  use std::cell::Cell;
+  use std::rc::Rc;
   use std::sync::Arc;
   use tokio::io::AsyncWriteExt;
   use tokio::sync::Mutex;
@@ -342,7 +348,7 @@ mod tests {
   #[test]
   fn play_probes_the_devices_and_the_playback() {
     assert_eq!(
-      plan("play", &["--uri", "spotify:track:1"]),
+      plan("play", &["--uri", "spotify:track:0000000000000000000001"]),
       ProbePlan {
         devices: true,
         playback: true,
@@ -426,6 +432,183 @@ mod tests {
     let app = Arc::new(Mutex::new(app));
     let (spotify, fake) = fake_spotify_login(base_url);
     (Network::new(Some(spotify), &app), state_dir, fake)
+  }
+
+  async fn run_scripted_command(command: clap::Command, args: &[&str]) -> Result<String> {
+    let name = command.get_name().to_string();
+    let matches = command
+      .try_get_matches_from(std::iter::once(name.as_str()).chain(args.iter().copied()))
+      .unwrap();
+    let app = Arc::new(Mutex::new(App::default()));
+    let login = crate::core::auth::SpotifyLogin::new();
+    let net = Network::new(Some(login), &app);
+    handle_matches(&matches, name, net, UserConfig::new()).await
+  }
+
+  #[tokio::test]
+  async fn toggle_stops_before_changing_playback_when_the_state_request_fails() {
+    let _fake = use_scripted_spotify(|method, path| match (method, path) {
+      (&Method::GET, "me/player/devices") => Ok(json!({ "devices": [] })),
+      (&Method::GET, "me/player") => Err(
+        SpotifyApiError {
+          status: StatusCode::SERVICE_UNAVAILABLE,
+          body: "player unavailable".to_string(),
+          localized_body: None,
+          detail: None,
+          endpoint: None,
+        }
+        .into(),
+      ),
+      _ => panic!("unexpected Spotify request: {method} {path}"),
+    });
+
+    let error = run_scripted_command(crate::cli::playback_subcommand(), &["--toggle", "-f", "%t"])
+      .await
+      .unwrap_err();
+    assert!(
+      error.to_string().contains("503 Service Unavailable"),
+      "{error}"
+    );
+  }
+
+  #[tokio::test]
+  async fn toggle_resumes_when_spotify_reports_no_current_playback() {
+    for no_device in [false, true] {
+      let resumed = Cell::new(false);
+      let _fake = use_scripted_spotify(move |method, path| match (method, path) {
+        (&Method::GET, "me/player/devices") => Ok(json!({ "devices": [] })),
+        (&Method::GET, "me/player") if resumed.get() => Ok(episode_playback_json(
+          "3xF7iuH18aPVs4HcrSzWLr",
+          "Playing episode",
+        )),
+        (&Method::GET, "me/player") if no_device => Err(
+          SpotifyApiError {
+            status: StatusCode::NOT_FOUND,
+            body: r#"{"error":{"status":404,"reason":"NO_ACTIVE_DEVICE"}}"#.to_string(),
+            localized_body: None,
+            detail: None,
+            endpoint: None,
+          }
+          .into(),
+        ),
+        (&Method::GET, "me/player") => Ok(Value::Null),
+        (&Method::PUT, "me/player/play") => {
+          assert!(!resumed.replace(true), "sent resume twice");
+          Ok(Value::Null)
+        }
+        (&Method::PUT, "me/player/shuffle") => Ok(Value::Null),
+        _ => panic!("unexpected Spotify request: {method} {path}"),
+      });
+
+      let output =
+        run_scripted_command(crate::cli::playback_subcommand(), &["--toggle", "-f", "%t"])
+          .await
+          .unwrap();
+      assert_eq!(output, "Playing episode");
+    }
+  }
+
+  #[tokio::test]
+  async fn toggle_preserves_an_unrelated_playback_404_without_resuming() {
+    let _fake = use_scripted_spotify(|method, path| match (method, path) {
+      (&Method::GET, "me/player/devices") => Ok(json!({ "devices": [] })),
+      (&Method::GET, "me/player") => Err(
+        SpotifyApiError {
+          status: StatusCode::NOT_FOUND,
+          body: "observer registration endpoint not found".to_string(),
+          localized_body: None,
+          detail: None,
+          endpoint: None,
+        }
+        .into(),
+      ),
+      _ => panic!("unexpected Spotify request: {method} {path}"),
+    });
+
+    let error = run_scripted_command(crate::cli::playback_subcommand(), &["--toggle", "-f", "%t"])
+      .await
+      .unwrap_err();
+    assert_eq!(
+      error.to_string(),
+      "Spotify API 404 Not Found failed: observer registration endpoint not found \
+       [GET /v1/me/player?additional_types=episode%2Ctrack]"
+    );
+  }
+
+  #[tokio::test]
+  async fn list_playlists_honors_the_requested_limit() {
+    use crate::core::test_helpers::simplified_playlist;
+
+    let _fake = use_scripted_spotify(|method, path| {
+      assert_eq!((method, path), (&Method::GET, "me/playlists"));
+      Ok(json!({
+        "href": "", "limit": 50, "next": null, "offset": 0, "previous": null, "total": 2,
+        "items": [
+          simplified_playlist("one", "One", "u", false),
+          simplified_playlist("two", "Two", "u", false),
+        ],
+      }))
+    });
+
+    let output = run_scripted_command(
+      crate::cli::list_subcommand(),
+      &["--playlists", "--limit", "1", "-f", "%p"],
+    )
+    .await
+    .unwrap();
+    assert_eq!(output, "One");
+  }
+
+  #[tokio::test]
+  async fn list_devices_honors_the_requested_limit() {
+    let _fake = use_scripted_spotify(|method, path| {
+      assert_eq!((method, path), (&Method::GET, "me/player/devices"));
+      let devices: Vec<_> = ["One", "Two"]
+        .into_iter()
+        .map(|name| {
+          json!({
+            "id": null, "is_active": false, "is_private_session": false,
+            "is_restricted": false, "name": name, "type": "Computer", "volume_percent": 40,
+          })
+        })
+        .collect();
+      Ok(json!({ "devices": devices }))
+    });
+
+    let output = run_scripted_command(
+      crate::cli::list_subcommand(),
+      &["--devices", "--limit", "1", "-f", "%d"],
+    )
+    .await
+    .unwrap();
+    assert_eq!(output, "One");
+  }
+
+  #[tokio::test]
+  async fn playback_status_only_checks_likes_when_flags_are_requested() {
+    let lookups = Rc::new(Cell::new(0));
+    let requests = Rc::clone(&lookups);
+    let _fake = use_scripted_spotify(move |method, path| match (method, path) {
+      (&Method::GET, "me/player/devices") => Ok(json!({ "devices": [] })),
+      (&Method::GET, "me/player") => Ok(playback_json("3xF7iuH18aPVs4HcrSzWLr", "Playing track")),
+      (&Method::GET, "me/library/contains") => {
+        requests.set(requests.get() + 1);
+        Err(anyhow!("membership endpoint unavailable"))
+      }
+      _ => panic!("unexpected Spotify request: {method} {path}"),
+    });
+
+    let title = run_scripted_command(crate::cli::playback_subcommand(), &["--status", "-f", "%t"])
+      .await
+      .unwrap();
+    assert_eq!(title, "Playing track");
+    assert_eq!(lookups.get(), 0);
+
+    let error = run_scripted_command(crate::cli::playback_subcommand(), &["--status", "-f", "%f"])
+      .await
+      .unwrap_err();
+    assert_eq!(error.to_string(), "membership endpoint unavailable");
+    assert_eq!(lookups.get(), 1);
   }
 
   #[tokio::test]
@@ -930,8 +1113,8 @@ mod tests {
   async fn play_uri_flags_its_kind_cannot_honor_fail_before_playback_changes() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
       for (uri, flag) in [
-        ("spotify:album:1", "--queue"),
-        ("spotify:track:1", "--random"),
+        ("spotify:album:0000000000000000000001", "--queue"),
+        ("spotify:track:0000000000000000000001", "--random"),
       ] {
         let (net, seen, server, _state_dir, _fake) = recording_network().await;
         let matches = crate::cli::play_subcommand()

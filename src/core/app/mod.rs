@@ -336,6 +336,8 @@ pub struct App {
   track_table_epoch: u64,
   /// The epoch of the last radio request; its rows land only while no other list opened.
   radio_epoch: Option<u64>,
+  /// The epoch of the decoded-source list load in flight, cleared when the pump finishes it.
+  source_track_table_load_epoch: Option<u64>,
   pub recommendations_context: Option<RecommendationsContext>,
   search_results: SearchResult,
   pub selected_album_simplified: Option<SelectedAlbum>,
@@ -584,6 +586,12 @@ pub struct App {
   /// The running Soloist engine; `streaming_player` stays `None` while it is set.
   #[cfg(feature = "soloist")]
   soloist_link: Option<Arc<crate::infra::soloist::SoloistLink>>,
+  /// Identifies the Soloist startup and supervisor allowed to report to this App.
+  #[cfg(feature = "soloist")]
+  soloist_generation: u64,
+  /// The latest Playback Engine change; an older `ApplyPlaybackEngine` leaves the engine alone.
+  #[cfg(feature = "soloist")]
+  soloist_engine_request: u64,
   /// A Soloist download from Spotify runs.
   #[cfg(feature = "soloist")]
   soloist_downloading: bool,
@@ -632,11 +640,26 @@ pub struct App {
   /// a station is one infinite stream.
   #[cfg(feature = "internet-radio")]
   pub radio_playback: Option<crate::infra::radio::RadioPlaybackState>,
+  /// Set while the pump replaces the station in `radio_playback` on the same
+  /// player: the sink is briefly empty, and the session must neither read as
+  /// ended nor drop out of `last_session.yml` before the new station is live.
+  #[cfg(feature = "internet-radio")]
+  radio_retuning: bool,
+  /// A startup radio restore snapshots this and gives up if a newer playback
+  /// request or play/pause action moved it.
+  #[cfg(feature = "internet-radio")]
+  playback_requests: u64,
   /// The active YouTube playback session (multi-source, yt-dlp backed), or
   /// `None` when another backend owns playback. Same decoupling contract as
   /// [`subsonic_playback`](Self::subsonic_playback).
   #[cfg(feature = "youtube")]
   pub youtube_playback: Option<crate::infra::youtube::YouTubePlaybackState>,
+  /// The YouTube search that runs off the pump; a newer search aborts it.
+  #[cfg(feature = "youtube")]
+  youtube_search: Option<tokio::task::AbortHandle>,
+  /// The number of the newest YouTube search the user submitted.
+  #[cfg(feature = "youtube")]
+  youtube_search_generation: u64,
   /// The decoded source that claimed the audio sink: set when its start path
   /// pauses librespot, kept when the session dies with nothing to replace it
   /// (a failed start, a lost output device), cleared when an explicit Spotify
@@ -644,6 +667,9 @@ pub struct App {
   /// is `None` for a source the user asked for.
   #[cfg(any(test, feature = "audio-decode"))]
   decoded_sink_claim: Option<Source>,
+  /// Supersedes a prepared start, including a restore running off the pump.
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  decoded_start_generation: u64,
   /// Sender used to recover native streaming when a stale/disconnected player is detected.
   #[cfg(feature = "streaming")]
   pub streaming_recovery_tx:
@@ -652,7 +678,7 @@ pub struct App {
   /// session recovering, or startup init still materializing one). Replayed
   /// once the backend is ready so the user's press isn't silently dropped.
   #[cfg(feature = "streaming")]
-  pub pending_start_playback: Option<PendingStartPlayback>,
+  pub pending_start_playback: Option<StartPlaybackRequest>,
   /// True while a native backend may materialize soon (recovery in flight, or
   /// the deferred startup init still running). While set, a playback request
   /// that finds no active device parks itself for replay instead of routing
@@ -677,6 +703,13 @@ pub struct App {
   /// a matching Playing/Paused event from the replacement player.
   #[cfg(feature = "streaming")]
   pub native_restore_pending: Option<NativePlaybackRestoreAttempt>,
+  /// Identity of the currently requested native backend rebuild; see
+  /// `native_recovery_generation()` and `begin_native_recovery()`.
+  #[cfg(feature = "streaming")]
+  native_recovery_generation: u64,
+  #[cfg(feature = "streaming")]
+  native_rebuild_started_at: Option<Instant>,
+  /// Identity of the restore snapshot a native start/restore was issued for.
   #[cfg(feature = "streaming")]
   native_playback_generation: u64,
   /// Reference to MPRIS manager for emitting Seeked signals after native seeks
@@ -752,6 +785,10 @@ impl App {
   fn try_dispatch(&mut self, action: IoEvent) -> bool {
     // `is_loading` will be set to false again after the async action has finished in network.rs
     self.is_loading = true;
+    #[cfg(feature = "internet-radio")]
+    if action.supersedes_radio_restore() {
+      self.invalidate_radio_restore();
+    }
     let Some(io_tx) = &self.io_tx else {
       return false;
     };

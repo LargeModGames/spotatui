@@ -8,7 +8,7 @@ use crate::core::i18n::LocalizedMessage;
 use anyhow::{anyhow, bail, Context as _};
 use reqwest::Method;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{ring, CryptoProvider};
+use rustls::crypto::{aws_lc_rs, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use serde_json::{json, Value};
@@ -167,7 +167,7 @@ impl ServerCertVerifier for SelfSigned {
 }
 
 fn tls_config() -> anyhow::Result<ClientConfig> {
-  let provider = Arc::new(ring::default_provider());
+  let provider = Arc::new(aws_lc_rs::default_provider());
   Ok(
     ClientConfig::builder_with_provider(provider.clone())
       .with_safe_default_protocol_versions()?

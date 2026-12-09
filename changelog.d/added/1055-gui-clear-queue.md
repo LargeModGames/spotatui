@@ -1,0 +1,1 @@
+- **Clear the queue in the GUI**: A Clear button next to “Next in queue” empties the queue while the current song keeps playing ([#1055](https://github.com/LargeModGames/spotatui/issues/1055)).

@@ -35,13 +35,19 @@ behavior:
 ```
 
 The same section holds `enable_streaming`, `streaming_device_name` (the name
-in the Connect device list), `streaming_audio_cache` and `streaming_autoplay`.
+in the Connect device list), `streaming_audio_cache`, `streaming_audio_cache_limit`
+and `streaming_autoplay`.
 Set `streaming_autoplay: false` to disable Spotify's related-songs autoplay;
 restart spotatui for the change to take effect.
 Autoplay is per device, so this applies only to the spotatui Connect device,
 not your phone or other Connect devices. The bitrate setting controls
 the librespot native player directly; the Spotify app may still describe a
 Connect device's quality as "Automatic".
+`streaming_audio_cache_limit` caps the audio cache at a size like `1G` (K/M/G
+suffixes or a bare byte count; empty or `0` means unlimited). It applies only
+when `streaming_audio_cache` is enabled. The cache is pruned to the limit on
+startup and as new audio is written; the change applies after a restart.
+This limit is for the librespot player; Soloist keeps its own fixed cache cap.
 The Spotify login and the audio cache are stored in the app cache
 directory, for example `$XDG_CACHE_HOME/spotatui/streaming_cache` when
 `XDG_CACHE_HOME` is set to an absolute path, or
@@ -69,6 +75,33 @@ Run `aplay -L` to list the ALSA devices; if `default` is missing, that's the pro
 On PipeWire this usually means the ALSA bridge isn't installed. Install `pipewire-alsa` (same package name on Arch, Debian/Ubuntu and Fedora) and restart spotatui. On NixOS, see the PipeWire block in [installation.md](installation.md#nixos-flake). On Gentoo, rebuild PipeWire with the `pipewire-alsa` use flag enabled.
 
 To use a different ALSA device, set `SPOTATUI_STREAMING_AUDIO_DEVICE` to a name from `aplay -L`, for example `SPOTATUI_STREAMING_AUDIO_DEVICE=pipewire spotatui` or `plughw:0,0`. This only applies to Spotify playback; the other sources use the system default output.
+
+## Proxy and slow networks
+
+spotatui can send most of the Spotify connection through an HTTP proxy (see the dealer websocket limit below). It checks `SPOTATUI_STREAMING_PROXY`, `https_proxy`, `HTTPS_PROXY`, `http_proxy` and `HTTP_PROXY`, in that order, and takes the first one that is set and not empty. Set `SPOTATUI_STREAMING_PROXY` to give the Spotify sessions a different proxy than the rest of your system. `no_proxy` is not read.
+
+- Only `http://` proxy URLs work, even in `https_proxy`. An `https://` value is ignored, with a warning in the [log](configuration.md#logging) that says to write `http://` instead. `socks5://`, other schemes and values without a scheme are ignored too.
+- If the first value found is invalid, spotatui does **not** try the next variable. It ignores the proxy and connects directly.
+- A user name and password in the URL are dropped with a warning. A proxy that requires a login answers 407, so the Spotify sessions cannot connect and native streaming does not start.
+- The proxy applies to both Spotify sessions: the one for your library, search and remote control, and the native player. These rules do not cover the other sources (Local Files, Subsonic, Internet Radio, YouTube, Qobuz).
+- The pairing-code login does not read `SPOTATUI_STREAMING_PROXY`. On a proxy-only network, set `https_proxy` too before you log in.
+- The access-point connection and the sessions' HTTP requests use the proxy. The dealer websocket does not, so on a network that blocks all direct outbound connections the Connect device still won't register.
+
+`SPOTATUI_STREAMING_INIT_TIMEOUT_SECS` sets how long, in whole seconds, spotatui waits for the Spotify Connect handshake when native streaming starts. The default is 30; `0` or anything other than a positive whole number keeps 30. The whole player start, setup included, is limited to this value plus 15 seconds, so setup that takes longer than 15 seconds cuts into the handshake wait. After a timeout, native streaming is skipped for that run and the saved login is kept. Raise the value if the log says `Spirc initialization timed out`. It does not change the 35-second limit on the Spotify session that connects first.
+
+PowerShell:
+
+```pwsh
+$env:SPOTATUI_STREAMING_PROXY = "http://proxy.example:3128"
+$env:SPOTATUI_STREAMING_INIT_TIMEOUT_SECS = "60"
+spotatui
+```
+
+Bash:
+
+```bash
+SPOTATUI_STREAMING_PROXY=http://proxy.example:3128 SPOTATUI_STREAMING_INIT_TIMEOUT_SECS=60 spotatui
+```
 
 ---
 

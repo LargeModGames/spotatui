@@ -226,11 +226,48 @@ impl App {
     self.native_should_drive() && !self.queue_owns_playback()
   }
 
+  /// The count a startup radio restore compares before it takes the sink.
+  #[cfg(feature = "internet-radio")]
+  pub(crate) fn playback_requests(&self) -> u64 {
+    self.playback_requests
+  }
+
+  /// Make a pending startup radio restore yield to a newer playback intent.
+  pub(crate) fn invalidate_radio_restore(&mut self) {
+    #[cfg(feature = "internet-radio")]
+    {
+      self.playback_requests = self.playback_requests.wrapping_add(1);
+    }
+  }
+
+  /// Keep the old radio session published while a replacement is staged.
+  #[cfg(feature = "internet-radio")]
+  pub(crate) fn set_radio_retuning(&mut self, retuning: bool) {
+    self.radio_retuning = retuning;
+  }
+
+  /// Whether the pump is preparing a player to replace the current station.
+  #[cfg(feature = "internet-radio")]
+  pub(crate) fn radio_retuning(&self) -> bool {
+    self.radio_retuning
+  }
+
   /// Record that `source` took the audio sink; its start path calls this
   /// before it pauses librespot.
   #[cfg(any(test, feature = "audio-decode"))]
   pub(crate) fn claim_decoded_sink(&mut self, source: Source) {
     self.decoded_sink_claim = Some(source);
+  }
+
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  pub(crate) fn begin_decoded_start(&mut self) -> u64 {
+    self.decoded_start_generation = self.decoded_start_generation.wrapping_add(1);
+    self.decoded_start_generation
+  }
+
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  pub(crate) fn decoded_start_is_current(&self, generation: u64) -> bool {
+    self.decoded_start_generation == generation && !self.apple_music_owns_playback()
   }
 
   /// Spotify takes the sink back: an explicit Spotify start reached the
@@ -272,9 +309,8 @@ impl App {
     if self.native_parked_here() {
       let bare_resume = matches!(event, IoEvent::StartPlayback(None, None, None));
       if !bare_resume || self.native_backend_pending {
-        // A play press during the rebuild still asks the restore to play.
         if bare_resume {
-          self.arm_native_play_intent();
+          self.park_start_playback(None, None, None, None);
         }
         self.refuse_parked_gesture();
       } else if self.native_playback_recovery.is_none() {
@@ -363,12 +399,20 @@ impl App {
       .and_then(|ctx| ctx.device.id.as_deref())
   }
 
-  /// After a handoff, a poll that finds no playback means the other device left (#693).
-  #[cfg(feature = "streaming")]
-  pub(crate) fn forget_handed_off_playback(&mut self) {
-    if self.native_handed_off() {
-      self.current_playback_context = None;
+  /// An idle poll invalidates the remote device and track. Local playback and
+  /// recovery can outlast an idle Spotify Connect response.
+  pub(crate) fn clear_idle_spotify_playback(&mut self) {
+    #[cfg(feature = "streaming")]
+    if !self.native_handed_off() {
+      let cached_device = self.cached_playback_device_id();
+      let cached_local =
+        cached_device.is_some() && cached_device == self.native_device_id.as_deref();
+      if cached_local || self.is_native_streaming_active_for_playback() {
+        return;
+      }
     }
+    self.current_playback_context = None;
+    self.spotify_context_name = None;
   }
 
   /// Whether Spotify transport would land on the parked native backend.
@@ -388,7 +432,9 @@ impl App {
   pub(crate) fn decoded_playing_state(&self) -> Option<bool> {
     #[cfg(feature = "audio-decode")]
     {
-      self.active_decoded_player().map(|p| !p.is_paused())
+      self
+        .active_decoded_player()
+        .map(|p| !self.decoded_player_paused(p))
     }
     #[cfg(not(feature = "audio-decode"))]
     {
@@ -702,38 +748,68 @@ impl App {
     false
   }
 
-  /// Take every decoded session except `keep`'s, so one backend can own the
+  /// Take every decoded session except the optional `keep` source, so one backend can own the
   /// output device, and return their players. Stop them off the `App` lock: a
   /// sink clear waits for the audio thread.
   #[cfg(feature = "audio-decode")]
   pub(crate) fn take_decoded_sessions_except(
     &mut self,
-    keep: crate::core::source::Source,
+    keep: Option<Source>,
   ) -> Vec<std::sync::Arc<crate::infra::audio::LocalPlayer>> {
-    use crate::core::source::Source;
     use std::sync::Arc;
     let mut players = Vec::new();
     #[cfg(feature = "local-files")]
-    if keep != Source::Local {
+    if keep != Some(Source::Local) {
       players.extend(self.local_playback.take().map(|s| Arc::clone(&s.player)));
     }
     #[cfg(feature = "subsonic")]
-    if keep != Source::Subsonic {
+    if keep != Some(Source::Subsonic) {
       players.extend(self.subsonic_playback.take().map(|s| Arc::clone(&s.player)));
     }
     #[cfg(feature = "qobuz")]
-    if keep != Source::Qobuz {
+    if keep != Some(Source::Qobuz) {
       players.extend(self.qobuz_playback.take().map(|s| Arc::clone(&s.player)));
     }
     #[cfg(feature = "internet-radio")]
-    if keep != Source::Radio {
+    if keep != Some(Source::Radio) {
       players.extend(self.radio_playback.take().map(|s| Arc::clone(&s.player)));
     }
     #[cfg(feature = "youtube")]
-    if keep != Source::YouTube {
+    if keep != Some(Source::YouTube) {
       players.extend(self.youtube_playback.take().map(|s| Arc::clone(&s.player)));
     }
     players
+  }
+
+  /// Retire the outgoing decoded handles once their replacement is ready.
+  /// The queue slot may share its player with the context it suspended.
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  pub(crate) fn retire_decoded_playback(&mut self) {
+    #[allow(unused_mut)]
+    let mut players = self.take_decoded_sessions_except(None);
+    #[cfg(feature = "audio-decode-queue")]
+    players.extend(self.take_queue_now_decoded_player());
+    #[cfg(feature = "queue")]
+    {
+      self.queue_now = None;
+      self.queue_suspended = None;
+      self.queue_slot_desired_playing = true;
+    }
+    for player in players {
+      player.retire();
+    }
+  }
+
+  /// Carry the current player identity on an automatic advance or recovery.
+  /// The pump may have already started preparing its successor.
+  #[cfg(feature = "audio-decode-queue")]
+  pub(crate) fn dispatch_decoded_followup(&mut self, event: IoEvent) {
+    if let Some(player) = self.active_decoded_player() {
+      self.dispatch(IoEvent::DecodedFollowup(
+        Arc::downgrade(player),
+        Box::new(event),
+      ));
+    }
   }
 
   /// Whether the decoded source that owns the sink is between tracks: its
@@ -788,6 +864,33 @@ impl App {
     if self.queue_now_is_spotify() {
       return None;
     }
+    self.decoded_context_player()
+  }
+
+  /// Whether `player` is paused as the user sees it: a YouTube track change in
+  /// its stage reports how the new track starts, not the sink the stage paused.
+  #[cfg(feature = "audio-decode")]
+  pub(crate) fn decoded_player_paused(
+    &self,
+    player: &std::sync::Arc<crate::infra::audio::LocalPlayer>,
+  ) -> bool {
+    // A queue slot on the suspended session's player has its own pause state.
+    #[cfg(feature = "youtube")]
+    if let Some(s) = self
+      .youtube_playback
+      .as_ref()
+      .filter(|s| !self.queue_owns_playback() && std::sync::Arc::ptr_eq(&s.player, player))
+    {
+      return s.is_paused();
+    }
+    player.is_paused()
+  }
+
+  /// The decoded context's player, including when a Spotify queue slot suspended it.
+  #[cfg(feature = "audio-decode")]
+  pub(crate) fn decoded_context_player(
+    &self,
+  ) -> Option<&std::sync::Arc<crate::infra::audio::LocalPlayer>> {
     #[cfg(feature = "local-files")]
     if let Some(s) = &self.local_playback {
       return Some(&s.player);
@@ -1172,22 +1275,20 @@ mod tests {
     };
     app.mark_native_handed_off();
 
-    app.forget_handed_off_playback();
+    app.clear_idle_spotify_playback();
 
     assert_eq!(app.cached_playback_device_id(), None);
   }
 
   #[cfg(feature = "streaming")]
   #[test]
-  fn an_empty_poll_without_a_handoff_keeps_the_cached_playback() {
-    let mut app = App {
-      current_playback_context: Some(make_external_context()),
-      ..Default::default()
-    };
+  fn an_empty_poll_keeps_the_parked_native_context() {
+    let (mut app, _rx, _recovery_rx) = parked_native_app();
 
-    app.forget_handed_off_playback();
+    app.clear_idle_spotify_playback();
 
-    assert_eq!(app.cached_playback_device_id(), Some("external"));
+    assert_eq!(app.cached_playback_device_id(), Some("spotatui"));
+    assert!(app.native_parked_owns_context());
   }
 
   #[cfg(feature = "streaming")]
@@ -1229,6 +1330,31 @@ mod tests {
 
   #[cfg(feature = "streaming")]
   #[test]
+  fn a_bare_resume_during_the_rebuild_keeps_an_explicit_parked_start() {
+    let (mut app, rx, mut recovery_rx) = parked_native_app();
+    app.native_backend_pending = true;
+    app.park_start_playback(
+      Some("spotify:playlist:explicit".to_string()),
+      None,
+      None,
+      None,
+    );
+
+    app.toggle_playback();
+
+    assert_eq!(
+      app
+        .pending_start_playback
+        .as_ref()
+        .and_then(|pending| pending.context_uri.as_deref()),
+      Some("spotify:playlist:explicit")
+    );
+    assert!(recovery_rx.try_recv().is_err());
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
   fn a_play_press_during_the_rebuild_asks_the_restore_to_play() {
     let (mut app, rx, mut recovery_rx) = parked_native_app();
     app.native_backend_pending = true;
@@ -1239,6 +1365,8 @@ mod tests {
       .native_playback_recovery
       .as_ref()
       .is_some_and(|snapshot| snapshot.desired_playing));
+    // Cleanup requeues only for a parked start, so the resume must be parked.
+    assert!(app.pending_start_playback.is_some());
     assert!(recovery_rx.try_recv().is_err());
     assert!(rx.try_recv().is_err());
     assert_eq!(app.status_message(), Some("Reconnecting native streaming…"));

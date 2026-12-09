@@ -10,12 +10,17 @@
 // `subsonic` and `qobuz` pull in, so the player is reachable from each source.
 #[cfg(feature = "audio-decode")]
 mod player;
+#[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+pub(crate) use player::tests::write_wav;
 #[cfg(feature = "audio-decode")]
 pub use player::LocalPlayer;
-#[cfg(feature = "qobuz")]
+#[cfg(any(feature = "internet-radio", feature = "qobuz"))]
 pub use player::PreparedStream;
 #[cfg(feature = "audio-decode-queue")]
 pub use player::Reopen;
+
+#[cfg(any(feature = "local-files", feature = "internet-radio"))]
+pub(crate) mod handoff;
 
 #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
 mod analyzer;

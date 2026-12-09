@@ -67,16 +67,16 @@ pub async fn route_qobuz_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
       load_qobuz_playlists(app).await;
       true
     }
-    IoEvent::GetQobuzTracks(uri) => {
-      load_qobuz_tracks(app, uri).await;
+    IoEvent::GetQobuzTracks(uri, epoch) => {
+      load_qobuz_tracks(app, uri, *epoch).await;
       true
     }
-    IoEvent::GetQobuzSearchResults(query) => {
-      run_qobuz_search(app, query).await;
+    IoEvent::GetQobuzSearchResults(query, source_rev) => {
+      run_qobuz_search(app, query, *source_rev).await;
       true
     }
-    IoEvent::QobuzLogin => {
-      begin_login(app).await;
+    IoEvent::QobuzLogin(search_rev) => {
+      begin_login(app, *search_rev).await;
       true
     }
     // Start a list of Qobuz tracks: queue all and start at the offset.
@@ -102,6 +102,17 @@ pub async fn route_qobuz_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
     // Any other start is a foreign play: relinquish the device, then let the
     // normal dispatch run.
     IoEvent::StartPlayback(..) => {
+      teardown_qobuz(app).await;
+      false
+    }
+    #[cfg(feature = "streaming")]
+    IoEvent::ReplayStartPlayback(request) => {
+      // A dead replay (expired, or its request cancelled or superseded in
+      // flight) must not stop the Qobuz session; the network handler applies
+      // the same rule.
+      if app.lock().await.retire_expired_replay(request) {
+        return true;
+      }
       teardown_qobuz(app).await;
       false
     }
@@ -175,8 +186,29 @@ async fn constants(app: &Arc<Mutex<App>>) -> Result<QobuzBundleCache> {
 enum WhenLoggedOut {
   /// Browse paths start the browser login.
   Login,
+  /// A track listing can prompt for login while it still owns the table.
+  LoginForTracks(u64),
+  /// A search can prompt for login only while its source revision is still current.
+  LoginForSearch(u64),
   /// Playback paths only show the login message.
   Message,
+}
+
+impl WhenLoggedOut {
+  fn is_current(self, app: &App) -> bool {
+    match self {
+      Self::LoginForTracks(epoch) => app.is_current_source_track_table_load(epoch),
+      Self::LoginForSearch(source_rev) => app.source_revision() == source_rev,
+      Self::Login | Self::Message => true,
+    }
+  }
+
+  fn search_revision(self) -> Option<u64> {
+    match self {
+      Self::LoginForSearch(source_rev) => Some(source_rev),
+      Self::Login | Self::LoginForTracks(_) | Self::Message => None,
+    }
+  }
 }
 
 /// Build a [`QobuzSource`] from the in-memory token, or `None` after handling
@@ -187,7 +219,14 @@ async fn build_source(
 ) -> Option<QobuzSource> {
   let Some(token) = auth::current_token() else {
     match when_logged_out {
-      WhenLoggedOut::Login => app.lock().await.dispatch(IoEvent::QobuzLogin),
+      WhenLoggedOut::Login
+      | WhenLoggedOut::LoginForTracks(_)
+      | WhenLoggedOut::LoginForSearch(_) => {
+        let mut app = app.lock().await;
+        if when_logged_out.is_current(&app) {
+          app.dispatch(IoEvent::QobuzLogin(when_logged_out.search_revision()));
+        }
+      }
       WhenLoggedOut::Message => {
         set_error(
           app,
@@ -206,7 +245,10 @@ async fn build_source(
   match constants(app).await {
     Ok(c) => Some(QobuzSource::new(c.app_id, c.app_secret, token)),
     Err(e) => {
-      report(app, QobuzStep::Constants, e).await;
+      let mut app = app.lock().await;
+      if when_logged_out.is_current(&app) {
+        report_locked(&mut app, QobuzStep::Constants, e);
+      }
       None
     }
   }
@@ -277,7 +319,7 @@ fn report_locked(app: &mut App, step: QobuzStep, err: anyhow::Error) {
   } else {
     log::warn!("[qobuz] {step}: {err:#}");
     let strings = app.strings();
-    app.set_status_message(
+    app.set_error_status_message(
       strings
         .status
         .infra
@@ -289,7 +331,7 @@ fn report_locked(app: &mut App, step: QobuzStep, err: anyhow::Error) {
 
 /// Deliberate divergence from `handle_error`: a status message, no error route.
 async fn set_error(app: &Arc<Mutex<App>>, message: String) {
-  app.lock().await.set_status_message(message, 6);
+  app.lock().await.set_error_status_message(message, 6);
 }
 
 // ---------------------------------------------------------------------------
@@ -298,26 +340,67 @@ async fn set_error(app: &Arc<Mutex<App>>, message: String) {
 
 static LOGIN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
+fn is_search_login_current(app: &App, search_rev: Option<u64>) -> bool {
+  search_rev.is_none_or(|rev| app.source_revision() == rev)
+}
+
+async fn report_login_error_if_current(
+  app: &Arc<Mutex<App>>,
+  search_rev: Option<u64>,
+  step: QobuzStep,
+  err: anyhow::Error,
+) {
+  let mut guard = app.lock().await;
+  if is_search_login_current(&guard, search_rev) {
+    report_locked(&mut guard, step, err);
+  }
+}
+
+fn finish_login_error(app: &mut App, search_rev: Option<u64>, err: &anyhow::Error) {
+  if is_search_login_current(app, search_rev) {
+    let message = app
+      .strings()
+      .status
+      .infra
+      .qobuz_login_failed(&format!("{err:#}"));
+    app.set_error_status_message(message, 8);
+  }
+}
+
+fn finish_login_success(
+  app: &mut App,
+  search_rev: Option<u64>,
+  io_tx: Option<&std::sync::mpsc::Sender<IoEvent>>,
+) {
+  if is_search_login_current(app, search_rev) {
+    let message = app.strings().status.infra.qobuz_logged_in;
+    app.set_status_message(message, 4);
+  }
+  if search_rev.is_none() || app.active_source == Source::Qobuz {
+    if let Some(tx) = io_tx {
+      let _ = tx.send(IoEvent::GetQobuzPlaylists);
+    }
+  }
+}
+
 /// Start the in-TUI browser login on a detached task so the pump keeps running.
-async fn begin_login(app: &Arc<Mutex<App>>) {
-  if LOGIN_IN_PROGRESS.swap(true, Ordering::SeqCst) {
-    set_error(
-      app,
-      crate::infra::app_strings(app)
-        .await
-        .status
-        .infra
-        .qobuz_login_busy
-        .to_string(),
-    )
-    .await;
-    return;
+async fn begin_login(app: &Arc<Mutex<App>>, search_rev: Option<u64>) {
+  {
+    let mut guard = app.lock().await;
+    if !is_search_login_current(&guard, search_rev) {
+      return;
+    }
+    if LOGIN_IN_PROGRESS.swap(true, Ordering::SeqCst) {
+      let message = guard.strings().status.infra.qobuz_login_busy.to_string();
+      guard.set_status_message(message, 6);
+      return;
+    }
   }
   let constants = match constants(app).await {
     Ok(c) => c,
     Err(e) => {
       LOGIN_IN_PROGRESS.store(false, Ordering::SeqCst);
-      report(app, QobuzStep::Constants, e).await;
+      report_login_error_if_current(app, search_rev, QobuzStep::Constants, e).await;
       return;
     }
   };
@@ -325,13 +408,17 @@ async fn begin_login(app: &Arc<Mutex<App>>) {
     Ok(a) => a,
     Err(e) => {
       LOGIN_IN_PROGRESS.store(false, Ordering::SeqCst);
-      report(app, QobuzStep::Login, e).await;
+      report_login_error_if_current(app, search_rev, QobuzStep::Login, e).await;
       return;
     }
   };
   let url = attempt.url();
-  {
+  let io_tx = {
     let mut guard = app.lock().await;
+    if !is_search_login_current(&guard, search_rev) {
+      LOGIN_IN_PROGRESS.store(false, Ordering::SeqCst);
+      return;
+    }
     if let Err(e) = open::that_detached(&url) {
       log::warn!("[qobuz] failed to open browser automatically: {e}");
       {
@@ -344,8 +431,8 @@ async fn begin_login(app: &Arc<Mutex<App>>) {
         guard.set_status_message(strings.status.infra.qobuz_browser_login, 12)
       };
     }
-  }
-  let io_tx = app.lock().await.io_tx_clone();
+    guard.io_tx_clone()
+  };
   let app = Arc::clone(app);
   tokio::spawn(async move {
     match attempt.wait().await {
@@ -353,24 +440,13 @@ async fn begin_login(app: &Arc<Mutex<App>>) {
         if let Err(e) = auth::save_login(&credentials) {
           log::warn!("[qobuz] cannot save credentials: {e:#}");
         }
-        {
-          let mut guard = app.lock().await;
-          let message = guard.strings().status.infra.qobuz_logged_in;
-          guard.set_status_message(message, 4);
-        };
-        if let Some(tx) = io_tx {
-          let _ = tx.send(IoEvent::GetQobuzPlaylists);
-        }
+        let mut guard = app.lock().await;
+        finish_login_success(&mut guard, search_rev, io_tx.as_ref());
       }
       Err(e) => {
         log::warn!("[qobuz] login failed: {e:#}");
         let mut guard = app.lock().await;
-        let message = guard
-          .strings()
-          .status
-          .infra
-          .qobuz_login_failed(&format!("{e:#}"));
-        guard.set_status_message(message, 8);
+        finish_login_error(&mut guard, search_rev, &e);
       }
     }
     LOGIN_IN_PROGRESS.store(false, Ordering::SeqCst);
@@ -394,31 +470,97 @@ async fn load_qobuz_playlists(app: &Arc<Mutex<App>>) {
 
 /// Fetch a listing's tracks into the shared track table, tagged
 /// [`TrackTableContext::QobuzPlaylist`] so selecting a row plays it.
-async fn load_qobuz_tracks(app: &Arc<Mutex<App>>, playlist_uri: &str) {
-  let Some(source) = build_source(app, WhenLoggedOut::Login).await else {
+async fn load_qobuz_tracks(app: &Arc<Mutex<App>>, playlist_uri: &str, epoch: u64) {
+  if !app.lock().await.is_current_source_track_table_load(epoch) {
+    return;
+  }
+  let Some(source) = build_source(app, WhenLoggedOut::LoginForTracks(epoch)).await else {
     return;
   };
-  match source.tracks(playlist_uri).await {
+  if !app.lock().await.is_current_source_track_table_load(epoch) {
+    return;
+  }
+  let result = source.tracks(playlist_uri).await;
+  let mut app = app.lock().await;
+  finish_qobuz_tracks(&mut app, playlist_uri, epoch, source.token(), result);
+}
+
+fn report_unauthorized_locked(app: &mut App, step: QobuzStep, still_logged_in: bool) {
+  let strings = &app.strings().status.infra;
+  let message = if still_logged_in {
+    strings.qobuz_operation_failed(step.label(strings), "HTTP 401")
+  } else {
+    strings.qobuz_login_expired.to_string()
+  };
+  app.set_error_status_message(message, 8);
+}
+
+/// Apply a finished listing under the App lock. A stale 401 still forgets the
+/// token it was sent with, so the list opened since then logs in again instead
+/// of failing on the same token.
+fn finish_qobuz_tracks(
+  app: &mut App,
+  playlist_uri: &str,
+  epoch: u64,
+  sent_token: &str,
+  result: Result<Vec<crate::core::plugin_api::TrackInfo>>,
+) {
+  let unauthorized = result.as_ref().is_err_and(|err| err.is::<Unauthorized>());
+  let still_logged_in = unauthorized && auth::forget_token(sent_token);
+  if !app.is_current_source_track_table_load(epoch) {
+    return;
+  }
+  match result {
     Ok(tracks) => {
-      let mut app = app.lock().await;
       app.set_source_track_table(playlist_uri, tracks, TrackTableContext::QobuzPlaylist);
     }
-    Err(e) => report(app, QobuzStep::Tracks, e).await,
+    Err(_) if unauthorized => {
+      report_unauthorized_locked(app, QobuzStep::Tracks, still_logged_in);
+    }
+    Err(e) => report_locked(app, QobuzStep::Tracks, e),
+  }
+}
+
+/// Apply a finished search under the App lock. A stale 401 still forgets the
+/// token it was sent with, so the next Qobuz search logs in again instead of
+/// failing on the same expired token, without suppressing a replacement token.
+fn finish_qobuz_search(
+  app: &mut App,
+  source_rev: u64,
+  query: &str,
+  sent_token: &str,
+  result: Result<Vec<crate::core::plugin_api::TrackInfo>>,
+) {
+  let unauthorized = result.as_ref().is_err_and(|err| err.is::<Unauthorized>());
+  let still_logged_in = unauthorized && auth::forget_token(sent_token);
+  if app.source_revision() != source_rev {
+    return;
+  }
+  match result {
+    Ok(tracks) => {
+      app.show_source_search_tracks(query, tracks);
+    }
+    Err(_) if unauthorized => {
+      report_unauthorized_locked(app, QobuzStep::Search, still_logged_in);
+    }
+    Err(e) => report_locked(app, QobuzStep::Search, e),
   }
 }
 
 /// Run a catalog search and populate the songs block of `app.search_results`.
-async fn run_qobuz_search(app: &Arc<Mutex<App>>, query: &str) {
-  let Some(source) = build_source(app, WhenLoggedOut::Login).await else {
+async fn run_qobuz_search(app: &Arc<Mutex<App>>, query: &str, source_rev: u64) {
+  if app.lock().await.source_revision() != source_rev {
+    return;
+  }
+  let Some(source) = build_source(app, WhenLoggedOut::LoginForSearch(source_rev)).await else {
     return;
   };
-  match source.search(query).await {
-    Ok(results) => app
-      .lock()
-      .await
-      .show_source_search_tracks(query, results.tracks),
-    Err(e) => report(app, QobuzStep::Search, e).await,
+  if app.lock().await.source_revision() != source_rev {
+    return;
   }
+  let result = source.search(query).await.map(|results| results.tracks);
+  let mut guard = app.lock().await;
+  finish_qobuz_search(&mut guard, source_rev, query, source.token(), result);
 }
 
 // ---------------------------------------------------------------------------
@@ -443,7 +585,10 @@ async fn release_other_backends(app: &Arc<Mutex<App>>) {
   app.lock().await.release_native_for_decoded();
   // The other decoded sources never see this `qobuz:` start (the pump
   // short-circuits), so their sessions are torn down here.
-  let players = app.lock().await.take_decoded_sessions_except(Source::Qobuz);
+  let players = app
+    .lock()
+    .await
+    .take_decoded_sessions_except(Some(Source::Qobuz));
   for player in players {
     player.stop_detached();
   }
@@ -541,6 +686,7 @@ async fn prepare_track(
   let failure = stream.failure();
   let complete = stream.completion();
   let reader = progressive::open(stream, &tmp).await?;
+  let cancellation = reader.cancellation_token();
   let mime = if delivered.flac {
     "audio/flac"
   } else {
@@ -552,7 +698,12 @@ async fn prepare_track(
   .await
   .context("decoder task")?
   .map_err(|e| stream_cause(&failure, e))?;
-  Ok((tmp, complete, delivered, prepared))
+  Ok((
+    tmp,
+    complete,
+    delivered,
+    prepared.with_cancel(move || cancellation.cancel()),
+  ))
 }
 
 /// Open the track's stream on a detached task and build its decoder, then
@@ -741,7 +892,7 @@ async fn commit_fetch(
       position_ms: resume.map_or(0, |r| r.position_ms),
       paused,
     });
-    guard.dispatch(IoEvent::ReplayCurrentTrack);
+    guard.dispatch_decoded_followup(IoEvent::ReplayCurrentTrack);
     return;
   }
   s.advancing = false;
@@ -981,6 +1132,33 @@ async fn teardown_qobuz(app: &Arc<Mutex<App>>) {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::core::user_config::UserConfig;
+  use std::sync::mpsc::channel;
+  use std::time::SystemTime;
+
+  static TOKEN_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+  struct SavedToken(Option<String>);
+
+  impl SavedToken {
+    fn capture() -> Self {
+      Self(auth::current_token())
+    }
+  }
+
+  impl Drop for SavedToken {
+    fn drop(&mut self) {
+      auth::set_token(self.0.take());
+    }
+  }
+
+  struct ResetLoginInProgress;
+
+  impl Drop for ResetLoginInProgress {
+    fn drop(&mut self) {
+      LOGIN_IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
+  }
 
   #[test]
   fn a_segment_failure_replaces_the_decoder_error() {
@@ -1011,9 +1189,311 @@ mod tests {
   }
 
   #[test]
+  fn a_qobuz_listing_401_only_forgets_the_token_it_sent() {
+    use crate::core::user_config::UserConfig;
+    let _token_lock = TOKEN_TEST_LOCK.blocking_lock();
+    let _saved = SavedToken::capture();
+    const SENT: &str = "listing-401-token";
+    const NEW: &str = "new-login-token";
+    for (stale, replaced) in [(true, false), (true, true), (false, false), (false, true)] {
+      let (tx, rx) = std::sync::mpsc::channel();
+      let mut app = App::new(tx, UserConfig::new(), None);
+      app.open_source_playlist_tracks("qobuz:playlist:1".into());
+      let Ok(IoEvent::GetQobuzTracks(_, epoch)) = rx.try_recv() else {
+        panic!("expected GetQobuzTracks");
+      };
+      if stale {
+        app.open_source_playlist_tracks("qobuz:playlist:2".into());
+      }
+      app.set_status_message("Current status", 6);
+
+      auth::set_token(Some(if replaced { NEW } else { SENT }.into()));
+      finish_qobuz_tracks(
+        &mut app,
+        "qobuz:playlist:1",
+        epoch,
+        SENT,
+        Err(Unauthorized.into()),
+      );
+      let left = auth::current_token();
+
+      assert_eq!(left.as_deref(), replaced.then_some(NEW), "stale={stale}");
+      let strings = &crate::core::i18n::EN.status.infra;
+      let expected_status = match (stale, replaced) {
+        (true, _) => "Current status".to_string(),
+        (false, true) => strings.qobuz_operation_failed(strings.qobuz_step_tracks, "HTTP 401"),
+        (false, false) => strings.qobuz_login_expired.to_string(),
+      };
+      assert_eq!(app.status_message(), Some(expected_status.as_str()));
+      assert_eq!(app.status_message_is_error(), !stale);
+      assert!(app.track_table.tracks.is_empty());
+    }
+  }
+
+  #[test]
+  fn generic_qobuz_track_load_failure_marks_status_as_error() {
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.open_source_playlist_tracks("qobuz:playlist:1".into());
+    let Ok(IoEvent::GetQobuzTracks(_, epoch)) = rx.try_recv() else {
+      panic!("expected GetQobuzTracks");
+    };
+
+    finish_qobuz_tracks(
+      &mut app,
+      "qobuz:playlist:1",
+      epoch,
+      "sent-token",
+      Err(anyhow::anyhow!("502 Bad Gateway")),
+    );
+
+    assert!(app.track_table.tracks.is_empty());
+    assert!(app.status_message().is_some());
+    assert!(app.status_message_is_error());
+  }
+
+  #[test]
+  fn qobuz_login_failure_marks_status_as_error() {
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    finish_login_error(&mut app, None, &anyhow::anyhow!("timed out"));
+    let expected = crate::core::i18n::EN
+      .status
+      .infra
+      .qobuz_login_failed("timed out");
+    assert_eq!(app.status_message(), Some(expected.as_str()));
+    assert!(app.status_message_is_error());
+  }
+
+  #[tokio::test]
+  async fn set_error_marks_status_as_error() {
+    let (tx, _rx) = channel();
+    let app = Arc::new(Mutex::new(App::new(
+      tx,
+      UserConfig::new(),
+      Some(SystemTime::now()),
+    )));
+    set_error(&app, "Qobuz error".into()).await;
+    let app = app.lock().await;
+    assert_eq!(app.status_message(), Some("Qobuz error"));
+    assert!(app.status_message_is_error());
+  }
+
+  #[test]
   fn qobuz_uris_are_recognised_by_scheme() {
     assert!(is_qobuz_uri("qobuz:track:1"));
     assert!(!is_qobuz_uri("subsonic:track:1"));
+  }
+
+  /// A dead replay (expired in a rate-limit window, or superseded in flight)
+  /// is swallowed here: with a Qobuz session live, this consume is what keeps
+  /// it playing — the event must never reach the Spotify handler.
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn a_dead_replay_is_consumed_before_it_reaches_spotify() {
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let app = Arc::new(Mutex::new(App::new(
+      tx,
+      crate::core::user_config::UserConfig::new(),
+      Some(std::time::SystemTime::now()),
+    )));
+    let request = {
+      let mut guard = app.lock().await;
+      guard.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
+      let mut request = guard.pending_start_playback.clone().unwrap();
+      request.pressed_at = std::time::Instant::now()
+        - crate::core::app::max_parked_start_age()
+        - std::time::Duration::from_secs(5);
+      guard.pending_start_playback = Some(request.clone());
+      request
+    };
+
+    assert!(route_qobuz_event(&app, &IoEvent::ReplayStartPlayback(request)).await);
+    assert!(app.lock().await.pending_start_playback.is_none());
+  }
+
+  /// A live replay takes the session over: the Qobuz teardown runs and the
+  /// event falls through to the network handler.
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn a_live_replay_relinquishes_the_qobuz_session() {
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let app = Arc::new(Mutex::new(App::new(
+      tx,
+      crate::core::user_config::UserConfig::new(),
+      Some(std::time::SystemTime::now()),
+    )));
+    let request = {
+      let mut guard = app.lock().await;
+      guard.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
+      guard.pending_start_playback.clone().unwrap()
+    };
+
+    assert!(!route_qobuz_event(&app, &IoEvent::ReplayStartPlayback(request)).await);
+  }
+
+  #[tokio::test]
+  async fn queued_qobuz_search_superseded_before_start_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut inner = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+    inner.state_path = Some(dir.path().join("state.yml"));
+    inner.set_active_source(Source::Qobuz);
+    let stale_rev = inner.source_revision();
+    inner.set_active_source(Source::Spotify);
+    let app = Arc::new(Mutex::new(inner));
+
+    assert!(
+      route_qobuz_event(
+        &app,
+        &IoEvent::GetQobuzSearchResults("miles".to_string(), stale_rev)
+      )
+      .await
+    );
+    let guard = app.lock().await;
+    assert_eq!(guard.active_source, Source::Spotify);
+    assert!(!guard.status_message_is_error());
+    assert!(guard.search_results().tracks.is_none());
+  }
+
+  #[tokio::test]
+  async fn stale_qobuz_search_setup_does_not_dispatch_login() {
+    let _token_lock = TOKEN_TEST_LOCK.lock().await;
+    let _saved = SavedToken::capture();
+    auth::set_token(None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut inner = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+    inner.state_path = Some(dir.path().join("state.yml"));
+    inner.set_active_source(Source::Qobuz);
+    let stale_rev = inner.source_revision();
+    inner.set_active_source(Source::Spotify);
+    let app = Arc::new(Mutex::new(inner));
+
+    assert!(build_source(&app, WhenLoggedOut::LoginForSearch(stale_rev))
+      .await
+      .is_none());
+    assert!(
+      rx.try_recv().is_err(),
+      "stale setup must not queue QobuzLogin"
+    );
+  }
+
+  #[tokio::test]
+  async fn stale_queued_qobuz_search_login_does_not_start_or_publish_busy() {
+    let _token_lock = TOKEN_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut inner = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+    inner.state_path = Some(dir.path().join("state.yml"));
+    inner.set_active_source(Source::Qobuz);
+    let stale_rev = inner.source_revision();
+    inner.set_active_source(Source::Spotify);
+    let app = Arc::new(Mutex::new(inner));
+
+    {
+      LOGIN_IN_PROGRESS.store(true, Ordering::SeqCst);
+      let _reset = ResetLoginInProgress;
+      assert!(route_qobuz_event(&app, &IoEvent::QobuzLogin(Some(stale_rev))).await);
+    }
+    assert!(!LOGIN_IN_PROGRESS.load(Ordering::SeqCst));
+    assert!(app.lock().await.status_message().is_none());
+
+    assert!(route_qobuz_event(&app, &IoEvent::QobuzLogin(Some(stale_rev))).await);
+    assert!(!LOGIN_IN_PROGRESS.load(Ordering::SeqCst));
+    assert!(app.lock().await.status_message().is_none());
+  }
+
+  #[test]
+  fn a_qobuz_search_401_only_forgets_the_token_it_sent() {
+    use crate::core::user_config::UserConfig;
+    let _token_lock = TOKEN_TEST_LOCK.blocking_lock();
+    let _saved = SavedToken::capture();
+    const SENT: &str = "search-401-token";
+    const NEW: &str = "new-login-token";
+    for (stale, replaced) in [(true, false), (true, true), (false, false), (false, true)] {
+      let (tx, _rx) = std::sync::mpsc::channel();
+      let mut app = App::new(tx, UserConfig::new(), None);
+      app.set_active_source(Source::Qobuz);
+      let source_rev = app.source_revision();
+      if stale {
+        app.set_active_source(Source::Spotify);
+      }
+      app.set_status_message("Current status", 6);
+
+      auth::set_token(Some(if replaced { NEW } else { SENT }.into()));
+      finish_qobuz_search(
+        &mut app,
+        source_rev,
+        "miles",
+        SENT,
+        Err(Unauthorized.into()),
+      );
+      let left = auth::current_token();
+
+      assert_eq!(left.as_deref(), replaced.then_some(NEW), "stale={stale}");
+      let strings = &crate::core::i18n::EN.status.infra;
+      let expected_status = match (stale, replaced) {
+        (true, _) => "Current status".to_string(),
+        (false, true) => strings.qobuz_operation_failed(strings.qobuz_step_search, "HTTP 401"),
+        (false, false) => strings.qobuz_login_expired.to_string(),
+      };
+      assert_eq!(app.status_message(), Some(expected_status.as_str()));
+      assert_eq!(app.status_message_is_error(), !stale);
+    }
+  }
+
+  #[test]
+  fn stale_search_login_callback_error_does_not_overwrite_status() {
+    use crate::core::user_config::UserConfig;
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut app = App::new(tx, UserConfig::new(), None);
+    app.set_active_source(Source::Qobuz);
+    let stale_rev = app.source_revision();
+    app.set_active_source(Source::Spotify);
+    app.set_status_message("Current status", 6);
+
+    finish_login_error(&mut app, Some(stale_rev), &anyhow!("timed out"));
+    assert_eq!(app.status_message(), Some("Current status"));
+
+    // Explicit login failures (`None`) remain visible regardless of source switches.
+    finish_login_error(&mut app, None, &anyhow!("timed out"));
+    let expected = crate::core::i18n::EN
+      .status
+      .infra
+      .qobuz_login_failed("timed out");
+    assert_eq!(app.status_message(), Some(expected.as_str()));
+  }
+
+  #[test]
+  fn stale_search_login_callback_success_does_not_overwrite_status_or_fetch_playlists() {
+    use crate::core::user_config::UserConfig;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App::new(tx.clone(), UserConfig::new(), None);
+    app.set_active_source(Source::Qobuz);
+    let stale_rev = app.source_revision();
+    app.set_active_source(Source::Spotify);
+    app.set_status_message("Current status", 6);
+
+    finish_login_success(&mut app, Some(stale_rev), Some(&tx));
+    assert_eq!(app.status_message(), Some("Current status"));
+    assert!(rx.try_recv().is_err());
+
+    // Switching back to Qobuz while sign-in is still in flight still refreshes the sidebar.
+    app.set_active_source(Source::Qobuz);
+    finish_login_success(&mut app, Some(stale_rev), Some(&tx));
+    assert_eq!(app.status_message(), Some("Current status"));
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::GetQobuzPlaylists)));
+
+    // Explicit login completions (`None`) still publish status and fetch playlists.
+    app.set_active_source(Source::Spotify);
+    finish_login_success(&mut app, None, Some(&tx));
+    assert_eq!(
+      app.status_message(),
+      Some(crate::core::i18n::EN.status.infra.qobuz_logged_in)
+    );
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::GetQobuzPlaylists)));
   }
 }
 

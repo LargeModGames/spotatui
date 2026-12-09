@@ -1,0 +1,1 @@
+- **Radio displays more ICY titles**. When an ICY block contains invalid UTF-8, radio tries the station's declared charset or a conservative Windows-1252 fallback if no charset is declared. If recovery cannot find a complete title, the previous title stays visible. Control characters are stripped before display.

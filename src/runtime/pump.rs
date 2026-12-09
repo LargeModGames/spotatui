@@ -8,6 +8,12 @@ use crate::core::queue::{
 };
 use crate::infra::network::{IoEvent, Network};
 
+#[cfg(feature = "internet-radio")]
+type RadioRestoreItem = crate::infra::radio::dispatch::RadioTuneIn;
+#[cfg(not(feature = "internet-radio"))]
+type RadioRestoreItem = ();
+pub(super) type RadioRestore = tokio::task::JoinSet<RadioRestoreItem>;
+
 /// Signalled after the pump runs an event, so a frontend that pushes its
 /// changes (the GUI) does not wait for its next tick to show the result.
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
@@ -22,7 +28,45 @@ fn start_playback_uri(event: &IoEvent) -> Option<&str> {
   match event {
     IoEvent::StartPlayback(Some(uri), _, _) => Some(uri),
     IoEvent::StartPlayback(None, Some(uris), _) => uris.first().map(String::as_str),
+    #[cfg(feature = "streaming")]
+    IoEvent::ReplayStartPlayback(request) => request.context_uri.as_deref().or_else(|| {
+      request
+        .uris
+        .as_ref()
+        .and_then(|uris| uris.first())
+        .map(String::as_str)
+    }),
     _ => None,
+  }
+}
+
+/// Local and radio starts retire the previous session or queue slot when ready.
+/// Bypass the queue and foreign-start teardown arms while they prepare.
+#[cfg(any(feature = "local-files", feature = "internet-radio"))]
+#[cfg_attr(not(any(feature = "tui", feature = "gui", test)), allow(dead_code))]
+async fn route_decoded_handoff(
+  app: &std::sync::Arc<tokio::sync::Mutex<crate::core::app::App>>,
+  event: &IoEvent,
+) -> bool {
+  let Some(uri) = start_playback_uri(event) else {
+    return false;
+  };
+  {
+    let guard = app.lock().await;
+    if guard.active_decoded_player().is_none() && !guard.queue_now_is_spotify() {
+      return false;
+    }
+  }
+  match uri {
+    #[cfg(feature = "local-files")]
+    uri if uri.starts_with("file:") => {
+      crate::infra::local::dispatch::route_local_event(app, event).await
+    }
+    #[cfg(feature = "internet-radio")]
+    uri if crate::infra::radio::is_radio_uri(uri) => {
+      crate::infra::radio::dispatch::route_radio_event(app, event).await
+    }
+    _ => false,
   }
 }
 
@@ -33,6 +77,15 @@ fn start_playback_uri(event: &IoEvent) -> Option<&str> {
 fn start_playback_has_taker(event: &IoEvent, spotify_session: bool) -> bool {
   match event {
     IoEvent::StartPlayback(None, None, None) => true,
+    #[cfg(feature = "streaming")]
+    IoEvent::ReplayStartPlayback(..) => match start_playback_uri(event) {
+      Some(uri) if uri.starts_with("radio:") => cfg!(feature = "internet-radio"),
+      Some(uri) => match queue_item_source(uri) {
+        QueueItemSource::Spotify => spotify_session,
+        source => source_available(source),
+      },
+      None => spotify_session,
+    },
     IoEvent::StartPlayback(..) => match start_playback_uri(event) {
       // Radio is never queued, so `queue_item_source` does not know its scheme.
       Some(uri) if uri.starts_with("radio:") => cfg!(feature = "internet-radio"),
@@ -83,7 +136,11 @@ async fn run_spotify_lane(mut lane_rx: tokio::sync::mpsc::UnboundedReceiver<(IoE
 
 // CLI mode never starts the pump; only a frontend launch does.
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
-pub(super) async fn start_tokio(io_rx: std::sync::mpsc::Receiver<IoEvent>, network: &mut Network) {
+pub(super) async fn start_tokio(
+  io_rx: std::sync::mpsc::Receiver<IoEvent>,
+  network: &mut Network,
+  mut radio_restore: RadioRestore,
+) {
   // Bridge the sync dispatch channel onto the async runtime: a dedicated
   // thread does blocking recv() and forwards into a tokio channel the pump can
   // await, replacing the old try_recv() + 5ms sleep poll (which added 0-5ms
@@ -128,6 +185,47 @@ pub(super) async fn start_tokio(io_rx: std::sync::mpsc::Receiver<IoEvent>, netwo
         network.flush_deferred().await;
         continue;
       }
+      restored = radio_restore.join_next(), if !radio_restore.is_empty() => {
+        #[cfg(feature = "internet-radio")]
+        if let Some(Ok(tune_in)) = restored {
+          crate::infra::radio::dispatch::finish_radio(&network.app, tune_in).await;
+          network.app.lock().await.note_display_changes();
+          events_handled().notify_one();
+        }
+        #[cfg(not(feature = "internet-radio"))]
+        let _ = restored;
+        continue;
+      }
+    };
+
+    #[cfg(feature = "local-files")]
+    let io_event = match io_event {
+      IoEvent::CommitDecodedRestore(ready) => {
+        let mut app = network.app.lock().await;
+        ready.commit(&mut app);
+        app.note_display_changes();
+        events_handled().notify_one();
+        continue;
+      }
+      event => event,
+    };
+
+    // Unwrap automatic decoded transports before lane and auth classification.
+    // A ready handoff replaces the player identity. A failed one keeps it.
+    #[cfg(feature = "audio-decode-queue")]
+    let io_event = match io_event {
+      IoEvent::DecodedFollowup(previous, event) => {
+        let mut app = network.app.lock().await;
+        if !app
+          .active_decoded_player()
+          .is_some_and(|player| std::ptr::eq(previous.as_ptr(), std::sync::Arc::as_ptr(player)))
+        {
+          app.is_loading = false;
+          continue;
+        }
+        *event
+      }
+      event => event,
     };
 
     // Source-agnostic service events (lyrics, cover art, telemetry,
@@ -164,6 +262,19 @@ pub(super) async fn start_tokio(io_rx: std::sync::mpsc::Receiver<IoEvent>, netwo
         app.is_loading = false;
         continue;
       }
+      #[cfg(feature = "internet-radio")]
+      if !radio_restore.is_empty() && io_event.supersedes_radio_restore() {
+        // Startup has only one saved station. Dropping its join set aborts
+        // the work and discards even a result that is already ready. A result
+        // the pump took first meets the request count in `finish_radio`.
+        radio_restore = RadioRestore::new();
+      }
+      // A new explicit start can overtake a local startup restore off the pump.
+      #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+      if start_playback_uri(&io_event).is_some() || matches!(io_event, IoEvent::AdvanceNativeQueue)
+      {
+        network.app.lock().await.begin_decoded_start();
+      }
       // The Apple Music router runs before every other router: while Music owns
       // playback it takes the transport events, and it holds a start for
       // another player back until Music acknowledges a pause or a failure
@@ -186,15 +297,17 @@ pub(super) async fn start_tokio(io_rx: std::sync::mpsc::Receiver<IoEvent>, netwo
         }
         io_event
       };
-      // The native queue router runs first: it owns `AdvanceNativeQueue` and
-      // the queue slot's transport controls, and relinquishes the slot on an
-      // unrelated `StartPlayback` (returning false so the per-source
-      // teardowns/starts still run). Compiled unconditionally.
-      let handled_queue =
-        crate::infra::queue::dispatch::route_queue_event(&network.app, &io_event).await;
+      #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+      let handled_handoff = route_decoded_handoff(&network.app, &io_event).await;
+      #[cfg(not(any(feature = "local-files", feature = "internet-radio")))]
+      let handled_handoff = false;
+      // The queue handles its slot's transport controls and relinquishes it on
+      // unrelated starts, except when the destination handles its own handoff.
+      let handled_before_sources = handled_handoff
+        || crate::infra::queue::dispatch::route_queue_event(&network.app, &io_event).await;
       // Local-file playback is intercepted before the Spotify network so the
       // network stays Spotify-only (see infra::local::dispatch).
-      let handled_locally = !handled_queue && {
+      let handled_locally = !handled_before_sources && {
         #[cfg(feature = "local-files")]
         {
           crate::infra::local::dispatch::route_local_event(&network.app, &io_event).await
@@ -209,7 +322,7 @@ pub(super) async fn start_tokio(io_rx: std::sync::mpsc::Receiver<IoEvent>, netwo
       // false) and is caught here (see infra::subsonic::dispatch). Skipped when
       // local already consumed the event.
       #[cfg(feature = "subsonic")]
-      let handled_subsonic = !handled_queue
+      let handled_subsonic = !handled_before_sources
         && !handled_locally
         && crate::infra::subsonic::dispatch::route_subsonic_event(&network.app, &io_event).await;
       #[cfg(not(feature = "subsonic"))]
@@ -217,7 +330,7 @@ pub(super) async fn start_tokio(io_rx: std::sync::mpsc::Receiver<IoEvent>, netwo
       // Qobuz is intercepted after Subsonic. A `qobuz:` URI falls through the
       // earlier dispatches and is caught here (see infra::qobuz::dispatch).
       #[cfg(feature = "qobuz")]
-      let handled_qobuz = !handled_queue
+      let handled_qobuz = !handled_before_sources
         && !handled_locally
         && !handled_subsonic
         && crate::infra::qobuz::dispatch::route_qobuz_event(&network.app, &io_event).await;
@@ -227,7 +340,7 @@ pub(super) async fn start_tokio(io_rx: std::sync::mpsc::Receiver<IoEvent>, netwo
       // `radio:` URI falls through both earlier dispatches and is caught here
       // (see infra::radio::dispatch). Skipped when already consumed.
       #[cfg(feature = "internet-radio")]
-      let handled_radio = !handled_queue
+      let handled_radio = !handled_before_sources
         && !handled_locally
         && !handled_subsonic
         && !handled_qobuz
@@ -238,7 +351,7 @@ pub(super) async fn start_tokio(io_rx: std::sync::mpsc::Receiver<IoEvent>, netwo
       // URI falls through the three earlier dispatches and is caught here
       // (see infra::youtube::dispatch). Skipped when already consumed.
       #[cfg(feature = "youtube")]
-      let handled_youtube = !handled_queue
+      let handled_youtube = !handled_before_sources
         && !handled_locally
         && !handled_subsonic
         && !handled_qobuz
@@ -246,7 +359,7 @@ pub(super) async fn start_tokio(io_rx: std::sync::mpsc::Receiver<IoEvent>, netwo
         && crate::infra::youtube::dispatch::route_youtube_event(&network.app, &io_event).await;
       #[cfg(not(feature = "youtube"))]
       let handled_youtube = false;
-      if !handled_queue
+      if !handled_before_sources
         && !handled_locally
         && !handled_subsonic
         && !handled_qobuz
@@ -255,13 +368,12 @@ pub(super) async fn start_tokio(io_rx: std::sync::mpsc::Receiver<IoEvent>, netwo
       {
         network.handle_network_event(io_event).await;
       } else {
-        // A source router consumed the event and returned without touching
-        // `is_loading`, which `App::dispatch` set to true. Only
-        // `handle_network_event` resets it, and we skipped that path, so clear
-        // it here — otherwise selecting/loading Local, Subsonic, Qobuz, Radio,
-        // or YouTube content leaves the UI stuck on the loading indicator.
+        // A routed event skips the network handler's spinner cleanup.
         let mut app = network.app.lock().await;
-        app.is_loading = false;
+        match Network::source_track_table_load_epoch(&io_event) {
+          Some(epoch) => app.finish_source_track_table_load(epoch),
+          None => app.is_loading = false,
+        }
         app.note_display_changes();
       }
     }
@@ -280,6 +392,26 @@ mod tests {
 
     assert!(start_playback_has_taker(&resume, false));
     assert!(start_playback_has_taker(&resume, true));
+  }
+
+  /// A replay carries its press time, and the gate must still read its URI: the
+  /// `_ => true` arm it used to fall into let a sessionless replay through to
+  /// the Spotify handler instead of being dropped.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_replayed_start_is_gated_like_the_press_it_replays() {
+    let replay = IoEvent::ReplayStartPlayback(crate::core::app::StartPlaybackRequest::pressed(
+      None,
+      Some(vec!["spotify:track:x".to_string()]),
+      Some(0),
+    ));
+
+    assert_eq!(start_playback_uri(&replay), Some("spotify:track:x"));
+    assert!(start_playback_has_taker(&replay, true));
+    assert!(
+      !start_playback_has_taker(&replay, false),
+      "a replay without a session has no taker"
+    );
   }
 
   #[test]
@@ -360,6 +492,89 @@ mod tests {
     assert!(start_playback_has_taker(&IoEvent::NextTrack, false));
   }
 
+  #[cfg(feature = "internet-radio")]
+  #[tokio::test]
+  async fn a_playback_request_cancels_an_in_flight_radio_restore() {
+    use crate::core::app::App;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::{oneshot, Mutex};
+
+    let (pump_tx, pump_rx) = std::sync::mpsc::channel();
+    let app = Arc::new(Mutex::new(App::default()));
+    let mut network = Network::new(None, &app);
+    let mut restore = RadioRestore::new();
+    let (started, running) = oneshot::channel();
+    let (cancelled, finished) = oneshot::channel::<()>();
+    restore.spawn(async move {
+      let _cancelled = cancelled;
+      started.send(()).unwrap();
+      std::future::pending().await
+    });
+    running.await.unwrap();
+    let pump = tokio::spawn(async move { start_tokio(pump_rx, &mut network, restore).await });
+
+    pump_tx
+      .send(IoEvent::StartPlayback(None, None, None))
+      .unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(2), finished)
+      .await
+      .unwrap()
+      .is_err());
+    drop(pump_tx);
+    pump.await.unwrap();
+    assert!(!app.lock().await.decoded_sink_claimed());
+  }
+
+  #[tokio::test]
+  async fn a_stale_source_playlist_load_leaves_the_search_spinner_in_place() {
+    use crate::core::app::{App, TrackTableContext};
+    use crate::core::user_config::UserConfig;
+    use std::sync::{mpsc::channel, Arc};
+    use tokio::sync::Mutex;
+
+    let (app_tx, app_rx) = channel();
+    let mut app = App::new(app_tx, UserConfig::new(), None);
+    app.open_source_playlist_tracks("subsonic:playlist:1".into());
+    assert!(!app.is_loading);
+    app.set_track_table(Vec::new(), TrackTableContext::SavedTracks);
+    let rev = app.source_revision();
+    app.dispatch(IoEvent::GetSubsonicSearchResults("new search".into(), rev));
+
+    let app = Arc::new(Mutex::new(app));
+    let mut network = Network::new(None, &app);
+    let (pump_tx, pump_rx) = channel();
+    pump_tx.send(app_rx.try_recv().unwrap()).unwrap();
+    drop(pump_tx);
+
+    start_tokio(pump_rx, &mut network, RadioRestore::new()).await;
+
+    assert!(app.lock().await.is_loading);
+  }
+
+  #[tokio::test]
+  async fn the_pump_ends_a_source_playlist_loading_flag_when_the_load_finishes() {
+    use crate::core::app::App;
+    use crate::core::user_config::UserConfig;
+    use std::sync::{mpsc::channel, Arc};
+    use tokio::sync::Mutex;
+
+    let (app_tx, app_rx) = channel();
+    let mut app = App::new(app_tx, UserConfig::new(), None);
+    app.open_source_playlist_tracks("subsonic:playlist:1".into());
+    assert!(app.is_source_track_table_loading());
+
+    let app = Arc::new(Mutex::new(app));
+    let mut network = Network::new(None, &app);
+    let (pump_tx, pump_rx) = channel();
+    pump_tx.send(app_rx.try_recv().unwrap()).unwrap();
+    drop(pump_tx);
+
+    start_tokio(pump_rx, &mut network, RadioRestore::new()).await;
+
+    assert!(!app.lock().await.is_source_track_table_loading());
+  }
+
   #[cfg(feature = "gui")]
   #[tokio::test]
   async fn a_spotify_start_without_a_session_pushes_the_status_channel() {
@@ -383,7 +598,7 @@ mod tests {
       .unwrap();
     drop(pump_tx);
 
-    start_tokio(pump_rx, &mut network).await;
+    start_tokio(pump_rx, &mut network, RadioRestore::new()).await;
 
     let app = app.lock().await;
     let status = crate::gui::protocol::pushed(
@@ -432,9 +647,12 @@ mod tests {
     pump_tx.send(IoEvent::FinishNativeQueue).unwrap();
     drop(pump_tx);
 
-    tokio::time::timeout(Duration::from_secs(2), start_tokio(pump_rx, &mut network))
-      .await
-      .expect("the crawl must not hold the pump");
+    tokio::time::timeout(
+      Duration::from_secs(2),
+      start_tokio(pump_rx, &mut network, RadioRestore::new()),
+    )
+    .await
+    .expect("the crawl must not hold the pump");
 
     assert_eq!(
       app
@@ -452,6 +670,375 @@ mod tests {
     .await
     .expect("the crawl runs on the lane");
     server.abort();
+  }
+
+  #[cfg(all(feature = "local-files", feature = "internet-radio"))]
+  mod decoded_handoff {
+    use super::*;
+    use crate::core::app::App;
+    use crate::core::queue::SuspendedContext;
+    use crate::core::source::Source;
+    use crate::core::test_helpers::queued_track;
+    use crate::infra::audio::{write_wav, LocalPlayer};
+    use crate::infra::local::LocalPlaybackState;
+    use crate::infra::queue::{DecodedQueuePlayback, QueueNowPlaying};
+    use std::path::Path;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    fn local_session(player: &Arc<LocalPlayer>) -> App {
+      let mut app = App::default();
+      app.runtime_state.volume_percent = 100;
+      app.local_playback = Some(LocalPlaybackState {
+        player: Arc::clone(player),
+        queue: vec!["file:///playing.wav".into()],
+        index: 0,
+        name: "Playing".into(),
+        generated_name: None,
+        artists: String::new(),
+        album: String::new(),
+        duration_ms: 1_000,
+        advancing: false,
+        shuffle_backup: None,
+        failed_since_played: Default::default(),
+        resume_at: None,
+      });
+      app.claim_decoded_sink(Source::Local);
+      app
+    }
+
+    fn with_queue_slot(mut app: App, player: &Arc<LocalPlayer>) -> App {
+      app.local_playback.as_mut().unwrap().advancing = true;
+      app.queue_suspended = Some(SuspendedContext::Local {
+        resume_index: Some(0),
+        resume_position_ms: 0,
+      });
+      app.queue_now = Some(QueueNowPlaying::Decoded(DecodedQueuePlayback {
+        player: Arc::clone(player),
+        track: queued_track("file:///queued.wav", "Queued"),
+        advancing: false,
+        fetch_id: 0,
+        #[cfg(feature = "queue-download")]
+        tempfile: None,
+        #[cfg(feature = "queue-download")]
+        abort_handle: None,
+        quality: None,
+      }));
+      app
+    }
+
+    async fn run_events(app: App, events: impl IntoIterator<Item = IoEvent>) -> Arc<Mutex<App>> {
+      let app = Arc::new(Mutex::new(app));
+      let mut network = Network::new(None, &app);
+      let (tx, rx) = std::sync::mpsc::channel();
+      for event in events {
+        tx.send(event).unwrap();
+      }
+      drop(tx);
+      start_tokio(rx, &mut network, RadioRestore::new()).await;
+      app
+    }
+
+    fn start_file(path: &Path) -> IoEvent {
+      let uri = url::Url::from_file_path(path).unwrap().to_string();
+      IoEvent::StartPlayback(Some(uri), None, None)
+    }
+
+    #[cfg(feature = "streaming")]
+    fn with_spotify_queue_slot(player: &Arc<LocalPlayer>) -> App {
+      let mut app = with_queue_slot(local_session(player), player);
+      player.pause();
+      app.queue_now = Some(QueueNowPlaying::Spotify {
+        track: queued_track("spotify:track:queued", "Queued Spotify"),
+      });
+      app.native_is_playing = Some(true);
+      app.set_native_playback_intent(true);
+      app
+    }
+
+    #[cfg(feature = "streaming")]
+    #[tokio::test]
+    async fn decoded_handoff_releases_the_spotify_queue_over_a_suspended_local_session() {
+      let (player, _output) = LocalPlayer::playing_for_test();
+      let dir = tempfile::tempdir().unwrap();
+      let next = dir.path().join("next.wav");
+      write_wav(&next, 44_100, 44_100);
+
+      let app = run_events(with_spotify_queue_slot(&player), [start_file(&next)]).await;
+      let app = app.lock().await;
+      assert!(app.local_playback.as_ref().unwrap().queue[0].ends_with("/next.wav"));
+      assert!(!app.queue_owns_playback());
+      assert_eq!(app.native_is_playing, Some(false));
+    }
+
+    #[cfg(feature = "streaming")]
+    #[tokio::test]
+    async fn decoded_handoff_keeps_the_spotify_queue_when_the_new_file_cannot_play() {
+      let (player, _output) = LocalPlayer::playing_for_test();
+      let dir = tempfile::tempdir().unwrap();
+      let corrupt = dir.path().join("corrupt.wav");
+      std::fs::write(&corrupt, b"not an audio file").unwrap();
+
+      let app = run_events(with_spotify_queue_slot(&player), [start_file(&corrupt)]).await;
+      let app = app.lock().await;
+      assert!(app.queue_now_is_spotify());
+      assert!(app.queue_suspended.is_some());
+      assert_eq!(app.native_is_playing, Some(true));
+    }
+
+    #[cfg(any(feature = "tui", feature = "gui"))]
+    fn saved_file(
+      path: &Path,
+      position_ms: u64,
+    ) -> crate::core::persisted_playback::PersistedPlayback {
+      crate::core::persisted_playback::PersistedPlayback::Local {
+        queue: vec![url::Url::from_file_path(path).unwrap().to_string()],
+        index: 0,
+        position_ms,
+        paused: true,
+        repeat: Default::default(),
+        shuffle_on: false,
+        shuffle: None,
+      }
+    }
+
+    #[cfg(any(feature = "tui", feature = "gui"))]
+    #[tokio::test]
+    async fn a_delayed_startup_restore_does_not_replace_a_manual_start() {
+      use crate::core::user_config::StartupBehavior;
+      use crate::runtime::startup::prepare_playback_restore;
+
+      let (player, _output) = LocalPlayer::playing_for_test();
+      let dir = tempfile::tempdir().unwrap();
+      let saved = dir.path().join("saved.wav");
+      let manual = dir.path().join("manual.wav");
+      write_wav(&saved, 44_100, 44_100);
+      write_wav(&manual, 44_100, 44_100);
+
+      let (tx, rx) = std::sync::mpsc::channel();
+      let app = Arc::new(Mutex::new(App::new(
+        tx,
+        crate::core::user_config::UserConfig::new(),
+        None,
+      )));
+      let initial = local_session(&player);
+      {
+        let mut app = app.lock().await;
+        app.local_playback = initial.local_playback;
+        app.claim_decoded_sink(Source::Local);
+      }
+      let restore = prepare_playback_restore(
+        Arc::clone(&app),
+        saved_file(&saved, 0),
+        StartupBehavior::Continue,
+      )
+      .await;
+
+      let (manual_tx, manual_rx) = std::sync::mpsc::channel();
+      manual_tx.send(start_file(&manual)).unwrap();
+      drop(manual_tx);
+      let mut network = Network::new(None, &app);
+      start_tokio(manual_rx, &mut network, RadioRestore::new()).await;
+      restore.await;
+      app.lock().await.close_io_channel();
+      start_tokio(rx, &mut network, RadioRestore::new()).await;
+
+      let app = app.lock().await;
+      assert!(app.local_playback.as_ref().unwrap().queue[0].ends_with("/manual.wav"));
+    }
+
+    #[tokio::test]
+    async fn a_radio_startup_restore_leaves_the_browse_rows_in_place() {
+      use crate::infra::radio::dispatch::{finish_radio, prepare_radio};
+
+      let mut app = App::default();
+      app.track_table.tracks = vec![queued_track("file:///browsed.wav", "Browsed")];
+      let requests = app.playback_requests();
+      let app = Arc::new(Mutex::new(app));
+      let tune_in = prepare_radio(
+        queued_track("not-a-radio-uri", "Saved station"),
+        true,
+        Some(requests),
+      )
+      .await;
+      finish_radio(&app, tune_in).await;
+
+      assert_eq!(app.lock().await.track_table.tracks[0].name, "Browsed");
+    }
+
+    #[cfg(any(feature = "tui", feature = "gui"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_local_startup_restore_does_not_hold_the_app_lock_during_seek() {
+      use crate::core::user_config::StartupBehavior;
+      use crate::runtime::startup::prepare_playback_restore;
+      use std::time::Duration;
+
+      let (player, _output) = LocalPlayer::playing_for_test();
+      let dir = tempfile::tempdir().unwrap();
+      let saved = dir.path().join("saved.wav");
+      write_wav(&saved, 44_100, 44_100);
+      let (seeking_tx, seeking_rx) = tokio::sync::oneshot::channel();
+      let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+      player.probe_seek_for_test(move || {
+        seeking_tx.send(()).unwrap();
+        finish_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+      });
+
+      let (tx, rx) = std::sync::mpsc::channel();
+      let mut state = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+      state.local_playback = local_session(&player).local_playback;
+      state.claim_decoded_sink(Source::Local);
+      let app = Arc::new(Mutex::new(state));
+      let restore = prepare_playback_restore(
+        Arc::clone(&app),
+        saved_file(&saved, 300),
+        StartupBehavior::Continue,
+      )
+      .await;
+      let task = tokio::spawn(restore);
+      tokio::time::timeout(Duration::from_secs(5), seeking_rx)
+        .await
+        .unwrap()
+        .unwrap();
+      let original_still_current = app.try_lock().ok().map(|app| {
+        app
+          .active_decoded_player()
+          .is_some_and(|current| Arc::ptr_eq(current, &player))
+      });
+      finish_tx.send(()).unwrap();
+      task.await.unwrap();
+
+      assert_eq!(original_still_current, Some(true));
+      app.lock().await.close_io_channel();
+      start_tokio(rx, &mut Network::new(None, &app), RadioRestore::new()).await;
+      let app = app.lock().await;
+      let local = app.local_playback.as_ref().unwrap();
+      assert!(local.queue[0].ends_with("/saved.wav"));
+      assert!(local.player.is_paused());
+    }
+
+    #[tokio::test]
+    async fn decoded_handoff_keeps_local_playing_when_the_radio_start_fails() {
+      let (player, mut output) = LocalPlayer::playing_for_test();
+      assert!(output.by_ref().take(1024).any(|sample| sample == 0.25));
+      let app = run_events(
+        local_session(&player),
+        [IoEvent::StartPlayback(
+          None,
+          Some(vec![
+            "radio:https://example.invalid".into(),
+            "not-a-station".into(),
+          ]),
+          Some(1),
+        )],
+      )
+      .await;
+
+      let app = app.lock().await;
+      assert!(app
+        .local_playback
+        .as_ref()
+        .is_some_and(|s| Arc::ptr_eq(&s.player, &player)));
+      assert!(app.radio_playback.is_none());
+      assert_eq!(
+        app.status_message(),
+        Some(app.strings().status.infra.radio_uri_invalid)
+      );
+      assert_eq!(player.stop_calls(), 0);
+      assert_eq!(output.next(), Some(0.25));
+    }
+
+    #[tokio::test]
+    async fn decoded_handoff_keeps_the_playing_queue_slot_when_local_decode_fails() {
+      let (player, mut output) = LocalPlayer::playing_for_test();
+      assert!(output.by_ref().take(1024).any(|sample| sample == 0.25));
+      let dir = tempfile::tempdir().unwrap();
+      let corrupt = dir.path().join("corrupt.wav");
+      std::fs::write(&corrupt, b"not an audio file").unwrap();
+
+      let app = run_events(
+        with_queue_slot(local_session(&player), &player),
+        [start_file(&corrupt)],
+      )
+      .await;
+
+      let app = app.lock().await;
+      assert!(app.queue_owns_playback());
+      assert!(app.queue_suspended.is_some());
+      assert!(Arc::ptr_eq(app.active_decoded_player().unwrap(), &player));
+      assert!(app
+        .status_message()
+        .unwrap()
+        .contains("decoding audio file"));
+      assert_eq!(player.stop_calls(), 0);
+      assert_eq!(output.next(), Some(0.25));
+    }
+
+    #[tokio::test]
+    async fn decoded_handoff_stops_a_shared_queue_player_once_when_local_decode_succeeds() {
+      let (player, mut output) = LocalPlayer::playing_for_test();
+      assert!(output.by_ref().take(1024).any(|sample| sample == 0.25));
+      let dir = tempfile::tempdir().unwrap();
+      let next = dir.path().join("next.wav");
+      write_wav(&next, 44_100, 44_100);
+
+      let app = run_events(
+        with_queue_slot(local_session(&player), &player),
+        [
+          start_file(&next),
+          IoEvent::DecodedFollowup(
+            Arc::downgrade(&player),
+            Box::new(IoEvent::AdvanceNativeQueue),
+          ),
+        ],
+      )
+      .await;
+
+      let app = app.lock().await;
+      assert!(!app.queue_owns_playback());
+      assert!(app.queue_suspended.is_none());
+      // The queued advance was for the outgoing player. If it ran with no
+      // queue slot or suspended context, it would release the new sink claim.
+      assert!(app.decoded_sink_claimed());
+      let replacement = &app.local_playback.as_ref().unwrap().player;
+      assert!(!Arc::ptr_eq(replacement, &player));
+      assert!(!replacement.is_paused());
+      assert!(!replacement.is_finished());
+      assert_eq!(player.stop_calls(), 1);
+      player.resume(); // a late command on the retired handle is harmless
+      assert!(player.is_paused());
+      for _ in output.by_ref().take(2048) {}
+      assert!(player.is_finished());
+      assert!(!replacement.is_finished());
+    }
+
+    #[tokio::test]
+    async fn decoded_handoff_ignores_prepared_audio_from_a_superseded_start() {
+      let (player, mut output) = LocalPlayer::playing_for_test();
+      assert!(output.by_ref().take(1024).any(|sample| sample == 0.25));
+      let dir = tempfile::tempdir().unwrap();
+      let next = dir.path().join("next.wav");
+      write_wav(&next, 44_100, 44_100);
+      let mut app = local_session(&player);
+      let old_generation = app.begin_decoded_start();
+      let prepared = LocalPlayer::prepare_file(&next).unwrap();
+      app.begin_decoded_start();
+      let app = Mutex::new(app);
+
+      let result = crate::infra::audio::handoff::prepare_player(
+        app.lock().await,
+        Source::Local,
+        old_generation,
+        prepared,
+        0,
+        || panic!("a superseded start must not open an audio device"),
+      )
+      .await;
+
+      assert!(matches!(result, Ok(None)));
+      assert_eq!(player.stop_calls(), 0);
+      assert_eq!(output.next(), Some(0.25));
+    }
   }
 
   #[tokio::test]
@@ -483,7 +1070,7 @@ mod tests {
     pump_tx.send(IoEvent::FinishNativeQueue).unwrap();
     drop(pump_tx);
 
-    start_tokio(pump_rx, &mut network).await;
+    start_tokio(pump_rx, &mut network, RadioRestore::new()).await;
 
     let app = app.lock().await;
     assert_eq!(

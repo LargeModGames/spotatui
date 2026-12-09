@@ -8,6 +8,14 @@ use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::{fs, path::PathBuf};
+#[cfg(feature = "soloist")]
+use std::{
+  path::Path,
+  sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+  },
+};
 
 const FILE_NAME: &str = "config.yml";
 
@@ -154,17 +162,49 @@ pub fn parse_update_delay_secs(value: &str) -> Result<u64, String> {
     ("s", 1_u64, "seconds"),
   ] {
     if let Some(amount) = value.strip_suffix(suffix) {
-      return amount
+      let amount = amount
         .trim()
         .parse::<u64>()
-        .map(|v| v * multiplier)
-        .map_err(|_| format!("Invalid {label} value"));
+        .map_err(|_| format!("Invalid {label} value"))?;
+      return amount
+        .checked_mul(multiplier)
+        .ok_or_else(|| format!("Invalid {label} value: delay is too large"));
     }
   }
 
   value
     .parse::<u64>()
     .map_err(|_| "Invalid numeric value or unknown suffix".to_string())
+}
+
+/// Parse an audio cache limit in bytes, with optional binary K, M or G units.
+/// Empty values and zero (with or without a unit) mean unlimited.
+pub fn parse_audio_cache_limit(value: &str) -> Result<Option<u64>, String> {
+  let value = value.trim();
+  if value.is_empty() {
+    return Ok(None);
+  }
+
+  let (amount, multiplier) = match value.as_bytes().last() {
+    Some(b'K' | b'k') => (&value[..value.len() - 1], 1024_u64),
+    Some(b'M' | b'm') => (&value[..value.len() - 1], 1024_u64.pow(2)),
+    Some(b'G' | b'g') => (&value[..value.len() - 1], 1024_u64.pow(3)),
+    _ => (value, 1_u64),
+  };
+  if amount.is_empty() || !amount.bytes().all(|digit| digit.is_ascii_digit()) {
+    return Err("Use a byte count or a K, M or G suffix".to_string());
+  }
+
+  let bytes = amount
+    .bytes()
+    .try_fold(0_u64, |size, digit| {
+      size
+        .checked_mul(10)
+        .and_then(|size| size.checked_add(u64::from(digit - b'0')))
+    })
+    .and_then(|size| size.checked_mul(multiplier))
+    .ok_or_else(|| "Size is too large".to_string())?;
+  Ok(Some(bytes).filter(|&size| size != 0))
 }
 
 #[cfg(feature = "self-update")]
@@ -182,6 +222,15 @@ pub fn format_update_delay_secs(secs: u64) -> String {
 
 pub(crate) fn default_app_config_dir() -> Option<PathBuf> {
   crate::core::paths::app_config_dir()
+}
+
+fn config_paths_in(app_config_dir: PathBuf) -> Result<UserConfigPaths> {
+  // Restrict only the app directory, which can hold plaintext credentials.
+  // Its parent (for example ~/.config) is shared with other applications.
+  crate::core::paths::ensure_private_dir(&app_config_dir)?;
+  Ok(UserConfigPaths {
+    config_file_path: app_config_dir.join(FILE_NAME),
+  })
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -808,6 +857,8 @@ pub struct BehaviorConfigString {
   #[cfg(feature = "ai-dj")]
   pub dj_api_key: Option<String>,
   #[cfg(feature = "ai-dj")]
+  pub dj_max_tokens: Option<u32>,
+  #[cfg(feature = "ai-dj")]
   pub dj_batch_size: Option<usize>,
   #[cfg(feature = "ai-dj")]
   pub dj_history_period: Option<String>,
@@ -821,6 +872,7 @@ pub struct BehaviorConfigString {
   pub streaming_device_name: Option<String>,
   pub streaming_bitrate: Option<u16>,
   pub streaming_audio_cache: Option<bool>,
+  pub streaming_audio_cache_limit: Option<String>,
   pub streaming_autoplay: Option<bool>,
   pub sync_token: Option<String>,
   pub local_music_path: Option<String>,
@@ -978,6 +1030,12 @@ pub struct BehaviorConfig {
   /// plaintext secret.
   #[cfg(feature = "ai-dj")]
   pub dj_api_key: Option<String>,
+  /// Per-step completion token budget for the HTTP backends (`anthropic`,
+  /// `openai_compat`). Reasoning models spend tokens on chain-of-thought before
+  /// producing the reply JSON, so raising this prevents empty `length`-truncated
+  /// responses.
+  #[cfg(feature = "ai-dj")]
+  pub dj_max_tokens: u32,
   /// How many tracks the DJ queues per round. Clamped to the resolver's cap.
   #[cfg(feature = "ai-dj")]
   pub dj_batch_size: usize,
@@ -1017,6 +1075,8 @@ pub struct BehaviorConfig {
   pub streaming_bitrate: u16,
   /// Keep played audio in the cache directory.
   pub streaming_audio_cache: bool,
+  /// Maximum size of the native streaming audio cache, e.g. "1G". Empty or "0" means unlimited.
+  pub streaming_audio_cache_limit: String,
   /// Play related songs when a list ends. Spotify keeps this per device,
   /// so librespot cannot read it from the account.
   pub streaming_autoplay: bool,
@@ -1113,8 +1173,8 @@ impl BehaviorConfig {
   /// the DJ in their YAML before the picker existed: those values can only have
   /// been typed, because `save_config` writes the defaults back verbatim.
   ///
-  /// Deliberately absent: `dj_batch_size`, `dj_history_period`, `dj_avoid_library`
-  /// and the timeout are tuning, not a choice of AI. So is `dj_agent_prompt_via`,
+  /// Deliberately absent: `dj_batch_size`, `dj_history_period`, `dj_avoid_library`,
+  /// `dj_max_tokens` and the timeout are tuning, not a choice of AI. So is `dj_agent_prompt_via`,
   /// and that one is the trap — `save_config` already wrote `stdin` into every
   /// existing install, so counting it would mean nobody is ever asked, including
   /// the Claude Pro users this picker exists for.
@@ -1319,6 +1379,8 @@ pub struct UserConfig {
   pub cover_art_dither_color: Option<crate::core::theme::Color>,
   pub behavior: BehaviorConfig,
   pub path_to_config: Option<UserConfigPaths>,
+  #[cfg(feature = "soloist")]
+  config_save_revision: Arc<AtomicU64>,
   /// Keybindings for plugin commands: key -> command name.
   pub plugin_command_keys: HashMap<Key, String>,
   /// Parsed format templates (Phase 4).
@@ -1503,6 +1565,8 @@ impl UserConfig {
         #[cfg(feature = "ai-dj")]
         dj_api_key: None,
         #[cfg(feature = "ai-dj")]
+        dj_max_tokens: crate::infra::dj::brain::DEFAULT_MAX_TOKENS,
+        #[cfg(feature = "ai-dj")]
         dj_batch_size: crate::infra::dj::DEFAULT_BATCH,
         #[cfg(feature = "ai-dj")]
         dj_history_period: "30d".to_string(),
@@ -1518,6 +1582,7 @@ impl UserConfig {
         streaming_device_name: default_device_name(),
         streaming_bitrate: STREAMING_BITRATE_DEFAULT,
         streaming_audio_cache: false,
+        streaming_audio_cache_limit: String::new(),
         streaming_autoplay: true,
         sync_token: None,
         local_music_path: dirs::audio_dir().map(|p| p.to_string_lossy().to_string()),
@@ -1559,6 +1624,8 @@ impl UserConfig {
         small_terminal_height: 45,
       },
       path_to_config: None,
+      #[cfg(feature = "soloist")]
+      config_save_revision: Arc::default(),
       // Phase 4 / 5: parsed templates + resolved columns default to today's
       // built-in output (empty TablesConfig == built-in default columns).
       format: FormatConfig::default_templates(),
@@ -1569,35 +1636,7 @@ impl UserConfig {
   pub fn get_or_build_paths(&mut self) -> Result<()> {
     match default_app_config_dir() {
       Some(app_config_dir) => {
-        let home_config_dir = app_config_dir
-          .parent()
-          .ok_or_else(|| anyhow!("Invalid app config directory"))?;
-
-        if !home_config_dir.exists() {
-          fs::create_dir(home_config_dir)?;
-        }
-
-        if !app_config_dir.exists() {
-          fs::create_dir(&app_config_dir)?;
-        }
-
-        // Restrict the app's own config directory (holds config.yml, which
-        // carries the Subsonic password and party sync_token in cleartext,
-        // plus the Spotify token cache) to owner-only. Never touch
-        // `home_config_dir` (`~/.config`) — that's shared with every other
-        // application on the system.
-        #[cfg(unix)]
-        {
-          use std::os::unix::fs::PermissionsExt;
-          fs::set_permissions(&app_config_dir, fs::Permissions::from_mode(0o700))?;
-        }
-
-        let config_file_path = &app_config_dir.join(FILE_NAME);
-
-        let paths = UserConfigPaths {
-          config_file_path: config_file_path.to_path_buf(),
-        };
-        self.path_to_config = Some(paths);
+        self.path_to_config = Some(config_paths_in(app_config_dir)?);
         Ok(())
       }
       None => Err(anyhow!("No $HOME directory found for client config")),
@@ -2086,6 +2125,12 @@ impl UserConfig {
       if let Some(dj_api_key) = behavior_config.dj_api_key {
         self.behavior.dj_api_key = Some(dj_api_key).filter(|key| !key.trim().is_empty());
       }
+      if let Some(dj_max_tokens) = behavior_config.dj_max_tokens {
+        self.behavior.dj_max_tokens = dj_max_tokens.clamp(
+          crate::infra::dj::brain::MAX_TOKENS_MIN,
+          crate::infra::dj::brain::MAX_TOKENS_MAX,
+        );
+      }
       if let Some(dj_batch_size) = behavior_config.dj_batch_size {
         self.behavior.dj_batch_size = dj_batch_size.clamp(1, crate::infra::dj::MAX_BATCH);
       }
@@ -2130,6 +2175,18 @@ impl UserConfig {
     }
     if let Some(audio_cache) = behavior_config.streaming_audio_cache {
       self.behavior.streaming_audio_cache = audio_cache;
+    }
+    if let Some(limit) = behavior_config.streaming_audio_cache_limit {
+      // Invalid values warn and fall back to unlimited, like most settings.
+      self.behavior.streaming_audio_cache_limit = match parse_audio_cache_limit(&limit) {
+        Ok(_) => limit.trim().to_string(),
+        Err(e) => {
+          log::warn!(
+            "[config] behavior.streaming_audio_cache_limit: {e}; using no cache size limit"
+          );
+          String::new()
+        }
+      };
     }
     if let Some(autoplay) = behavior_config.streaming_autoplay {
       self.behavior.streaming_autoplay = autoplay;
@@ -2488,7 +2545,8 @@ impl UserConfig {
     self.plugin_command_keys = result;
   }
 
-  pub fn load_config(&mut self) -> Result<()> {
+  /// Load settings and return the user's explicit song-counter choice, if any.
+  pub fn load_config(&mut self) -> Result<Option<bool>> {
     let paths = match &self.path_to_config {
       Some(path) => path,
       None => {
@@ -2500,7 +2558,7 @@ impl UserConfig {
       let config_string = fs::read_to_string(&paths.config_file_path)?;
       // serde fails if file is empty
       if config_string.trim().is_empty() {
-        return Ok(());
+        return Ok(None);
       }
 
       let config_yml: UserConfigString = serde_yaml::from_str(&config_string)?;
@@ -2513,6 +2571,10 @@ impl UserConfig {
         .behavior
         .as_ref()
         .and_then(|behavior| behavior.banner_gradient);
+      let song_counter_answer = config_yml
+        .behavior
+        .as_ref()
+        .and_then(|behavior| behavior.enable_global_song_count);
       if let Some(behavior) = config_yml.behavior {
         self.load_behaviorconfig(behavior)?;
       }
@@ -2530,9 +2592,9 @@ impl UserConfig {
         self.load_tablesconfig(tables);
       }
 
-      Ok(())
+      Ok(song_counter_answer)
     } else {
-      Ok(())
+      Ok(None)
     }
   }
 
@@ -2583,6 +2645,21 @@ impl UserConfig {
     self.tables.podcasts = load("podcasts", tables.podcasts);
     self.tables.episodes = load("episodes", tables.episodes);
     self.tables.recently_played = load("recently_played", tables.recently_played);
+  }
+
+  /// The path a future launch would read, which can differ after a failed save.
+  #[cfg(feature = "soloist")]
+  pub(crate) fn saved_soloist_path(path: &Path) -> Option<String> {
+    let config: UserConfigString = serde_yaml::from_reader(fs::File::open(path).ok()?).ok()?;
+    let selected_path = config.behavior?.soloist_path?;
+    let selected_path = selected_path.trim();
+    (!selected_path.is_empty()).then(|| selected_path.to_string())
+  }
+
+  /// Invalidates a Soloist cleanup that read the saved selection off the App lock.
+  #[cfg(feature = "soloist")]
+  pub(crate) fn config_save_revision(&self) -> u64 {
+    self.config_save_revision.load(Ordering::Relaxed)
   }
 
   /// Save the current configuration to the config file
@@ -2681,6 +2758,8 @@ impl UserConfig {
       #[cfg(feature = "ai-dj")]
       dj_api_key: self.behavior.dj_api_key.clone(),
       #[cfg(feature = "ai-dj")]
+      dj_max_tokens: Some(self.behavior.dj_max_tokens),
+      #[cfg(feature = "ai-dj")]
       dj_batch_size: Some(self.behavior.dj_batch_size),
       #[cfg(feature = "ai-dj")]
       dj_history_period: Some(self.behavior.dj_history_period.clone()),
@@ -2696,6 +2775,7 @@ impl UserConfig {
       streaming_device_name: Some(self.behavior.streaming_device_name.clone()),
       streaming_bitrate: Some(self.behavior.streaming_bitrate),
       streaming_audio_cache: Some(self.behavior.streaming_audio_cache),
+      streaming_audio_cache_limit: Some(self.behavior.streaming_audio_cache_limit.clone()),
       streaming_autoplay: Some(self.behavior.streaming_autoplay),
       // --- Phase 2/3/6 new fields (persist whatever the user set) ---
       gauge_filled_icon: Some(self.behavior.gauge_filled_icon.clone()),
@@ -2871,6 +2951,8 @@ impl UserConfig {
     }
     let content_yml = serde_yaml::to_string(&content)?;
     crate::core::auth::write_private_file_atomic(&paths.config_file_path, content_yml.as_bytes())?;
+    #[cfg(feature = "soloist")]
+    self.config_save_revision.fetch_add(1, Ordering::Relaxed);
 
     Ok(())
   }
@@ -2994,6 +3076,97 @@ fn resolve_table_specs(
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn config_directory_failures_include_the_path_and_preserve_a_blocking_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("not-a-directory");
+    std::fs::write(&blocker, "keep").unwrap();
+    for path in [blocker.clone(), blocker.join("config").join("spotatui")] {
+      let error = super::config_paths_in(path.clone()).err().unwrap();
+      assert!(
+        error.to_string().contains(&path.display().to_string()),
+        "{error}"
+      );
+      assert_eq!(std::fs::read_to_string(&blocker).unwrap(), "keep");
+    }
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn creating_config_paths_restricts_only_the_app_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("config");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    super::config_paths_in(parent.join("spotatui")).unwrap();
+
+    assert_eq!(
+      std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
+      0o755
+    );
+    assert_eq!(
+      std::fs::metadata(parent.join("spotatui"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777,
+      0o700
+    );
+  }
+
+  #[test]
+  fn config_paths_create_missing_parent_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let app_config_dir = dir.path().join("missing/parents/config/spotatui");
+    assert!(!app_config_dir.parent().unwrap().exists());
+
+    let paths = super::config_paths_in(app_config_dir.clone()).unwrap();
+
+    assert_eq!(
+      paths.config_file_path,
+      app_config_dir.join(super::FILE_NAME)
+    );
+    assert!(app_config_dir.is_dir());
+  }
+
+  #[test]
+  fn update_delay_rejects_overflow_without_panicking() {
+    for (suffix, multiplier) in [("d", 86400), ("h", 3600), ("m", 60)] {
+      let max = u64::MAX / multiplier;
+      assert_eq!(
+        super::parse_update_delay_secs(&format!("{max}{suffix}")),
+        Ok(max * multiplier)
+      );
+      let error = super::parse_update_delay_secs(&format!("{}{suffix}", max + 1))
+        .expect_err("overflow must be rejected");
+      assert!(error.contains("too large"), "{error}");
+    }
+    assert_eq!(
+      super::parse_update_delay_secs(&u64::MAX.to_string()),
+      Ok(u64::MAX)
+    );
+    assert_eq!(
+      super::parse_update_delay_secs(&format!("{}s", u64::MAX)),
+      Ok(u64::MAX)
+    );
+    let too_many_digits = (u128::from(u64::MAX) + 1).to_string();
+    assert!(super::parse_update_delay_secs(&too_many_digits).is_err());
+    assert!(super::parse_update_delay_secs(&format!("{too_many_digits}d")).is_err());
+  }
+
+  #[test]
+  fn an_overflowing_configured_update_delay_returns_a_load_error() {
+    let behavior: super::BehaviorConfigString =
+      serde_yaml::from_str(&format!("auto_update_delay: '{}d'", u64::MAX)).unwrap();
+    let error = super::UserConfig::new()
+      .load_behaviorconfig(behavior)
+      .unwrap_err();
+    assert!(error.to_string().contains("Invalid auto-update delay"));
+    assert!(error.to_string().contains("too large"));
+  }
+
   #[test]
   fn the_playlist_pin_key_is_free_by_default_and_round_trips_config() {
     use super::{KeyBindingsString, UserConfig};
@@ -3549,6 +3722,129 @@ mod tests {
     assert!(config.load_behaviorconfig(behavior).is_err());
   }
 
+  #[test]
+  fn audio_cache_limit_accepts_byte_counts_and_binary_units() {
+    use super::parse_audio_cache_limit;
+
+    for (value, expected) in [
+      ("1G", 1_073_741_824),
+      ("512M", 536_870_912),
+      ("10K", 10_240),
+      ("1048576", 1_048_576),
+      ("1g", 1_073_741_824),
+      ("512m", 536_870_912),
+      ("10k", 10_240),
+      (" 1G ", 1_073_741_824),
+      ("18446744073709551615", u64::MAX),
+    ] {
+      assert_eq!(
+        parse_audio_cache_limit(value),
+        Ok(Some(expected)),
+        "{value}"
+      );
+    }
+  }
+
+  #[test]
+  fn audio_cache_limit_treats_empty_and_zero_as_unlimited() {
+    use super::parse_audio_cache_limit;
+
+    for value in ["", "  ", "0", "0K", "0M", "0G", "0k", "0m", "0g"] {
+      assert_eq!(parse_audio_cache_limit(value), Ok(None), "{value:?}");
+    }
+  }
+
+  #[test]
+  fn audio_cache_limit_rejects_invalid_sizes_and_overflow() {
+    use super::parse_audio_cache_limit;
+
+    for value in [
+      "abc",
+      "1.5G",
+      "-1",
+      "+1",
+      "1T",
+      "G",
+      "1 G",
+      "18446744073709551616",
+      "18446744073709551615G",
+    ] {
+      assert!(parse_audio_cache_limit(value).is_err(), "{value}");
+    }
+  }
+
+  #[test]
+  fn audio_cache_limit_loads_and_round_trips() {
+    use super::{BehaviorConfigString, UserConfig, UserConfigPaths, UserConfigString};
+
+    let mut config = UserConfig::new();
+    assert!(config.behavior.streaming_audio_cache_limit.is_empty());
+    let behavior: BehaviorConfigString =
+      serde_yaml::from_str("streaming_audio_cache: true\nstreaming_audio_cache_limit: 1G\n")
+        .unwrap();
+    config.load_behaviorconfig(behavior).unwrap();
+    assert!(config.behavior.streaming_audio_cache);
+    assert_eq!(config.behavior.streaming_audio_cache_limit, "1G");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    config.path_to_config = Some(UserConfigPaths {
+      config_file_path: path.clone(),
+    });
+    config.save_config().unwrap();
+    let saved: UserConfigString =
+      serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+      saved
+        .behavior
+        .unwrap()
+        .streaming_audio_cache_limit
+        .as_deref(),
+      Some("1G")
+    );
+
+    let behavior: BehaviorConfigString =
+      serde_yaml::from_str("streaming_audio_cache_limit: ' 512M '\n").unwrap();
+    config.load_behaviorconfig(behavior).unwrap();
+    assert_eq!(config.behavior.streaming_audio_cache_limit, "512M");
+  }
+
+  #[test]
+  fn invalid_audio_cache_limit_warns_and_falls_back_to_unlimited() {
+    use super::{BehaviorConfigString, UserConfig};
+
+    let mut config = UserConfig::new();
+    let behavior: BehaviorConfigString =
+      serde_yaml::from_str("streaming_audio_cache_limit: 1G").unwrap();
+    config.load_behaviorconfig(behavior).unwrap();
+    assert_eq!(config.behavior.streaming_audio_cache_limit, "1G");
+
+    for cache_enabled in [false, true] {
+      for invalid in ["abc", "18446744073709551616"] {
+        let behavior: BehaviorConfigString = serde_yaml::from_str(&format!(
+          "streaming_audio_cache: {cache_enabled}\nstreaming_audio_cache_limit: {invalid}\n"
+        ))
+        .unwrap();
+        config.load_behaviorconfig(behavior).unwrap();
+        assert!(config.behavior.streaming_audio_cache_limit.is_empty());
+
+        // Reloading a valid value afterwards stores it again.
+        let behavior: BehaviorConfigString =
+          serde_yaml::from_str("streaming_audio_cache_limit: 512M").unwrap();
+        config.load_behaviorconfig(behavior).unwrap();
+        assert_eq!(config.behavior.streaming_audio_cache_limit, "512M");
+
+        let behavior: BehaviorConfigString = serde_yaml::from_str(&format!(
+          "streaming_audio_cache: {cache_enabled}\nstreaming_audio_cache_limit: {invalid}\n"
+        ))
+        .unwrap();
+        config.load_behaviorconfig(behavior).unwrap();
+        assert!(config.behavior.streaming_audio_cache_limit.is_empty());
+        assert_eq!(config.behavior.streaming_audio_cache, cache_enabled);
+      }
+    }
+  }
+
   #[cfg(feature = "art-decode")]
   #[test]
   fn missing_playbar_cover_art_size_keeps_default() {
@@ -3616,6 +3912,7 @@ dj_agent_model: haiku
 dj_model: some-model
 dj_base_url: http://localhost:11434/v1
 dj_api_key: secret
+dj_max_tokens: 16384
 dj_batch_size: 7
 dj_history_period: 7d
 dj_configured: true
@@ -3652,6 +3949,7 @@ volume_increment: 5
     config.behavior.dj_model = Some("some-model".to_string());
     config.behavior.dj_base_url = Some("http://localhost:1234/v1".to_string());
     config.behavior.dj_api_key = Some("sk-not-a-real-key".to_string());
+    config.behavior.dj_max_tokens = 16_384;
     config.behavior.dj_avoid_library = true;
     config.behavior.dj_configured = Some(true);
 
@@ -3668,6 +3966,7 @@ volume_increment: 5
       dj_model: config.behavior.dj_model.clone(),
       dj_base_url: config.behavior.dj_base_url.clone(),
       dj_api_key: config.behavior.dj_api_key.clone(),
+      dj_max_tokens: Some(config.behavior.dj_max_tokens),
       dj_avoid_library: Some(config.behavior.dj_avoid_library),
       dj_configured: config.behavior.dj_configured,
       ..Default::default()
@@ -3697,6 +3996,7 @@ volume_increment: 5
       reloaded.behavior.dj_api_key.as_deref(),
       Some("sk-not-a-real-key")
     );
+    assert_eq!(reloaded.behavior.dj_max_tokens, 16_384);
     assert!(reloaded.behavior.dj_avoid_library);
     assert_eq!(reloaded.behavior.dj_configured, Some(true));
   }
@@ -3761,6 +4061,7 @@ dj_agent_command:
   - -p
 dj_agent_prompt_via: stdin
 dj_agent_timeout_secs: 90
+dj_max_tokens: 8192
 dj_batch_size: 6
 dj_history_period: 30d
 dj_avoid_library: false
@@ -3833,7 +4134,9 @@ dj_api_key: null
   fn tuning_the_dj_is_not_choosing_an_ai() {
     // Batch size and the history window are knobs, not a backend choice, so a user
     // who touched them is still owed the question.
-    let config = loaded("dj_batch_size: 3\ndj_history_period: 7d\ndj_avoid_library: true");
+    let config = loaded(
+      "dj_batch_size: 3\ndj_history_period: 7d\ndj_avoid_library: true\ndj_max_tokens: 16384",
+    );
     assert!(!config.behavior.dj_is_configured());
   }
 

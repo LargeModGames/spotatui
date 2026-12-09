@@ -51,25 +51,35 @@ candidate that is the same recording:
    one call.
 2. **Title, first artist and duration.** Title and first artist have to be equal
    once lowercased with punctuation collapsed, and the two durations have to be
-   within two seconds. A trailing `(feat. X)`, `[Remastered]` or ` - Radio Edit`
-   on the master title is forgiven, both in the search and in the comparison;
-   the duration keeps a different edition apart. A candidate that reports no
-   duration matches on title and artist alone.
+   within two seconds. The search and comparison can drop trailing parentheses,
+   brackets or ` - …` suffixes from the master title, including collaborator
+   credits, `- Mono` and `(Bonus Track)`. A suffix stays when it contains one
+   of the full words `live`, `acoustic`, `demo`, `instrumental`, `remix` or
+   `mix`, regardless of case. Collaborator credits are still stripped when a
+   name contains one of those words. A candidate that reports no duration
+   matches on title and artist alone.
 3. **Nothing else.** A live version or a cover carrying the same title is left
    unmatched rather than silently substituted.
 
 YouTube carries no ISRC, so it has its own rule. The video title has to contain
-the master title, with a trailing `(feat. X)` or ` - Radio Edit` suffix on the
-master forgiven. A video on the artist's own channel (spaces, case and symbols
-in the channel name ignored) wins when its known duration is within three
+the master title, with the same trailing suffixes optional. A video on the
+artist's own channel (spaces, case and symbols in the channel name ignored)
+wins when its known duration is within three
 seconds. Failing that, a video on any other channel is taken only when both
 durations are known and within two seconds, which is what a re-upload of the
 same audio looks like.
 
-Every resolved pair is remembered per mirror, so a re-run costs no searches for
-tracks it has already placed. Only what changed on the master costs calls. The
-first YouTube run on a long playlist is the slow one: it shells out to `yt-dlp`
-once per track, and the status line counts the progress.
+Every resolved pair is remembered per mirror. If an add fails, its search result
+is kept for retry. The pair follows the master once sync sees the track on the
+mirror or successfully adds it. On the first YouTube run, sync searches YouTube
+Music once per track it needs to place, and `yt-dlp` only when that search
+fails. The status line counts the progress.
+
+An upgrade from version 1 of `playlist_sync.yml` treats saved matches as
+candidates. A cached pair can follow a later master removal after a sync sees
+its track on the mirror while the master still has it, or adds it successfully.
+A track you removed from the master before upgrading stays on the mirror because
+the first sync drops its migrated pair. Remove it from the mirror by hand.
 
 ## Unmatched tracks
 
@@ -125,9 +135,10 @@ One run at a time: a second trigger while a run is in flight answers
 
 A mirror receives its tracks in batches of ten as they resolve, and the file
 is saved after every batch, so a run cut short by quitting continues where it
-stopped on the next start. A YouTube mirror is the slow one: every unresolved
-track costs one `yt-dlp` search of several seconds, so a long playlist takes
-minutes on its first run. The status bar counts the progress every ten tracks.
+stopped on the next start. A YouTube mirror is the slow one: spotatui sends at
+most one YouTube Music search per second, so a long playlist takes minutes on
+its first run. When YouTube Music rate limits spotatui, the run stops and the
+next run continues. The status bar counts the progress every ten tracks.
 
 ## The CLI
 
@@ -137,8 +148,8 @@ spotatui sync --link "Road Trip"   # one link
 spotatui sync --dry-run            # report the changes, write nothing
 ```
 
-`--link` takes the master playlist name, trimmed and ignoring case, or the link
-id exactly.
+`--link` trims whitespace and looks for an exact link ID first. If no ID matches,
+it looks up the master playlist name ignoring case.
 
 `--dry-run` does every read and every search and prints what it would do. It
 writes nothing at all, not even the match cache, so the next real run repeats
@@ -163,11 +174,11 @@ is unset or not absolute. `SPOTATUI_PLAYLIST_SYNC_PATH` overrides the whole path
 A missing file means no links. A malformed file is reported and never
 overwritten, so a hand edit that went wrong stays yours to fix.
 
-You can write a link by hand. Everything a run fills in (`matches`, `unmatched`,
-`last_run`) is optional:
+You can write a link by hand. The fields a run fills in are optional (`matches`,
+`pending_matches`, `unmatched`, and `last_run`).
 
 ```yaml
-version: 1
+version: 2
 links:
   - id: road-trip
     master:

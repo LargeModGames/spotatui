@@ -85,6 +85,7 @@ behavior:
   streaming_device_name: spotatui  # the name in the Connect device list
   streaming_bitrate: 320           # 96, 160, or 320 kbps
   streaming_audio_cache: false     # keep played audio in the streaming cache
+  streaming_audio_cache_limit: 1G  # cap the audio cache; empty or 0 = unlimited
   streaming_autoplay: true         # enable Spotify's related-songs autoplay
   playback_engine: librespot       # or soloist: Spotify's own player (feature `soloist`)
   soloist_path: /path/to/soloist   # the Soloist program; Settings can download it
@@ -187,6 +188,30 @@ behavior:
   ytdlp_path: "/opt/yt-dlp/yt-dlp"
 ```
 
+yt-dlp downloads and the fallback search use `--ignore-config` and `--no-download-archive`.
+This prevents personal download settings from skipping a video or changing its audio output.
+
+Set `SPOTATUI_YTDLP_ARGS` to pass required yt-dlp options such as cookies, a proxy, a JS runtime or an ffmpeg path.
+These options do not apply to YouTube search, which asks YouTube Music directly. For a proxy there, set `HTTPS_PROXY`.
+Use a JSON array with each option and value as a separate string. On macOS or Linux, run
+
+```sh
+export SPOTATUI_YTDLP_ARGS='["--cookies-from-browser","firefox","--js-runtimes","node"]'
+spotatui
+```
+
+For a native `yt-dlp.exe` on Windows, run the following in PowerShell.
+
+```powershell
+$env:SPOTATUI_YTDLP_ARGS = ConvertTo-Json -Compress -InputObject @('--cookies-from-browser', 'firefox')
+spotatui.exe
+```
+
+Set the variable in the environment that launches spotatui.
+An executable configured through `ytdlp_path` can also supply options before forwarding spotatui's arguments.
+Both methods accept an explicit `--config-locations PATH`.
+Keep these settings limited to authentication, networking and extraction. Spotatui supplies its own audio format and output arguments.
+
 Local YouTube playlists are stored in `youtube_playlists.yml` in the app config directory. Set `SPOTATUI_YOUTUBE_PLAYLISTS_PATH` to replace that location; its value must be the full path to the `.yml` file, not a directory.
 
 The `youtube` cargo feature is required. It is included in the release binaries.
@@ -201,6 +226,12 @@ behavior:
     - name: SomaFM Groove Salad
       url: https://ice1.somafm.com/groovesalad-128-mp3
 ```
+
+`url` accepts a direct HTTP(S) audio stream or a simple PLS or M3U playlist. Spotatui uses the first absolute HTTP(S) entry in an M3U, or the lowest numbered HTTP(S) `File` entry in a PLS. Playlists can use CR, LF or CRLF and UTF-16 with a BOM. The body is limited to 64 KiB and 15 seconds. Use a direct stream URL for nested playlists or HLS.
+
+An explicit audio Content-Type takes precedence over a playlist-looking URL. Spotatui inspects the body when the type is ambiguous. Connecting, reading headers and playlists, format detection and the startup cushion share a 25-second deadline; handing the stream to the audio device comes after it. Playback starts after format detection and a cushion of about three seconds of unread audio or 64 KiB of unread stream data, whichever comes first.
+
+For legacy SHOUTcast servers that send an `ICY 200 OK` status line, use a stream endpoint that returns a standard HTTP response.
 
 Stations saved from inside the app are stored in `state.yml`. The sidebar merges configured stations first and app-saved stations second, deduped by stream URL. To remove a configured station, edit `config.yml`; the in-app remove action only removes app-saved stations from `state.yml`.
 
@@ -534,6 +565,7 @@ them.
 | `dj_model` | `ai-dj` | unset | Model id for the API backends; the agent CLIs use `dj_agent_model` instead |
 | `dj_base_url` | `ai-dj` | Ollama's local endpoint | Base URL for `openai_compat` |
 | `dj_api_key` | `ai-dj` | unset | Plaintext; prefer `SPOTATUI_DJ_API_KEY` |
+| `dj_max_tokens` | `ai-dj` | `8192` | Completion token budget for `anthropic` and `openai_compat` (clamped to 256–131072, or the model's limit if lower; lower on small-context servers) |
 | `dj_batch_size` | `ai-dj` | `6` | Tracks queued per round, max 8 |
 | `dj_history_period` | `ai-dj` | `30d` | History window summarised for the model |
 | `dj_avoid_library` | `ai-dj` | `false` | Start in "only tracks I don't already have" mode |

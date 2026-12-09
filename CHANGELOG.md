@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Unused GUI strings removed**: removed 11 unused GUI strings left from the old Discover range picker ([#1051](https://github.com/LargeModGames/spotatui/issues/1051)).
+
+### Internal
+
+- **Tests for the Spotify router's error statuses**: a test now pins the HTTP status each librespot error kind maps to, and which errors a read retries ([#1025](https://github.com/LargeModGames/spotatui/issues/1025)).
+- **Tests now pin the recap period keys and the 7-day and 30-day window edges**: a listen exactly 7 or 30 days old still counts, and each `RecapPeriod::key` is checked to round-trip through `parse_recap_period` ([#1023](https://github.com/LargeModGames/spotatui/issues/1023)).
+
 ## [v0.49.0] 2026-11-25
 
 ### Added

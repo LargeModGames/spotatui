@@ -1,0 +1,1 @@
+- **Listening history no longer grows at a frozen position**: the history collector now credits only bounded forward movement of the playback position, the rule the play counter already uses, so a stale "playing" state whose position does not move no longer keeps adding listening time to one record ([#1235](https://github.com/LargeModGames/spotatui/issues/1235)).

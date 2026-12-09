@@ -78,6 +78,14 @@ describe("Search", () => {
     expect(html).toContain("2016 · Kygo");
   });
 
+  it("gives every song row a play icon outside the tab order and the accessibility tree", () => {
+    const html = render(results);
+    const icons = html.match(/<span[^>]*class="search-play"[^>]*>/g) ?? [];
+    expect(icons).toHaveLength(4);
+    for (const icon of icons) expect(icon).toContain('aria-hidden="true"');
+    expect(html).not.toMatch(/<button[^>]*search-play/);
+  });
+
   it("marks only the liked songs and the playing one", () => {
     const html = render(results);
     expect(html).toMatch(/id="search-0"[^]*?>Liked</);
@@ -137,5 +145,23 @@ describe("Search", () => {
     expect(
       render({ ...results, tracks: [], artists: [], albums: [] }),
     ).toContain("No results found for “kygo”.");
+  });
+
+  it("announces to screen readers when a search found nothing", () => {
+    const empty = render({ ...results, tracks: [], artists: [], albums: [] });
+    expect(empty).toContain(
+      '<p class="search-note" role="status">No results found for “kygo”.</p>',
+    );
+    expect(empty.match(/role="status"/g)).toHaveLength(1);
+
+    const populated = render(results);
+    expect(populated).toContain('<p class="sr-only" role="status"></p>');
+    expect(populated.match(/role="status"/g)).toHaveLength(1);
+    expect(populated).not.toContain('class="search-note"');
+
+    const intro = render(null);
+    expect(intro).toContain('<p class="sr-only" role="status"></p>');
+    expect(intro.match(/role="status"/g)).toHaveLength(1);
+    expect(intro).not.toContain('class="search-note"');
   });
 });

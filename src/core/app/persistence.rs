@@ -82,11 +82,12 @@ impl App {
         }
         Some((None, _)) => {}
         None => {
+          let (index, point) = s.restore_point();
           return Some(PersistedPlayback::YouTube {
             tracks: s.tracks.clone(),
-            index: s.index,
-            position_ms: s.player.position().as_millis() as u64,
-            paused: s.player.is_paused(),
+            index,
+            position_ms: point.position_ms,
+            paused: point.paused,
             repeat: self.decoded_repeat,
             shuffle_on: self.decoded_shuffle,
             shuffle: s.shuffle_backup.clone(),
@@ -278,6 +279,14 @@ impl App {
   }
 
   pub fn save_runtime_state(&self, patch: &PersistedRuntimeState) -> anyhow::Result<()> {
+    self.save_runtime_state_with_lock(patch, true)
+  }
+
+  fn save_runtime_state_with_lock(
+    &self,
+    patch: &PersistedRuntimeState,
+    wait_for_lock: bool,
+  ) -> anyhow::Result<()> {
     if patch.is_empty() {
       return Ok(());
     }
@@ -285,7 +294,7 @@ impl App {
       Some(path) => path.clone(),
       None => crate::core::state::default_state_path()?,
     };
-    crate::core::state::save(&path, patch)
+    crate::core::state::save_with_lock(&path, patch, wait_for_lock)
   }
 
   pub(super) fn save_removed_pinned_playlist(&self, uri: &str) -> anyhow::Result<()> {
@@ -502,7 +511,8 @@ impl App {
     if force || Instant::now() >= due {
       let patch = std::mem::take(&mut self.pending_state_save_patch);
       self.state_save_due = None;
-      match self.save_runtime_state(&patch) {
+      // A regular tick must keep rendering if another process holds the lock.
+      match self.save_runtime_state_with_lock(&patch, force) {
         Ok(()) => self.state_save_error_reported = false,
         Err(e) => {
           self.pending_state_save_patch.merge_patch(&patch);
@@ -518,7 +528,7 @@ impl App {
           // restamps the lifetime. Latched to one report per failure run, or
           // the same rate would pin the status bar into error mode and drop
           // every ordinary message for the rest of the session.
-          if !self.state_save_error_reported {
+          if !e.is::<crate::core::state::StateLockBusy>() && !self.state_save_error_reported {
             self.state_save_error_reported = true;
             self.set_error_status_message(
               self.strings().status.app.state_save_failed(&e.to_string()),
@@ -555,6 +565,40 @@ mod tests {
       ..PersistedRuntimeState::default()
     };
     app.state_save_due = Some(Instant::now());
+  }
+
+  #[test]
+  fn a_busy_state_file_defers_the_tick_save_until_the_lock_is_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.yml");
+    let mut app = make_app_simple();
+    app.state_path = Some(path.clone());
+    schedule_a_save(&mut app);
+
+    let lock = std::fs::File::create(dir.path().join("state.yml.lock")).unwrap();
+    lock.lock().unwrap();
+    let (tick_finished, wait_for_tick) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+      let finished_while_locked = wait_for_tick.recv_timeout(Duration::from_secs(2)).is_ok();
+      lock.unlock().unwrap();
+      finished_while_locked
+    });
+
+    app.flush_state_save(false);
+
+    let _ = tick_finished.send(());
+    assert!(holder.join().unwrap(), "the tick waited for the lock");
+    assert!(!path.exists());
+    assert!(app.state_save_due.is_some());
+    assert!(app.status_message().is_none());
+
+    app.state_save_due = Some(Instant::now());
+    app.flush_state_save(false);
+    assert_eq!(
+      crate::core::state::load(&path).unwrap().volume_percent,
+      Some(42)
+    );
+    assert!(app.state_save_due.is_none());
   }
 
   #[test]

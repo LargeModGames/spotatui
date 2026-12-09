@@ -75,7 +75,7 @@ const page = (
 
 /** The row titles in the order the table draws them. */
 const order = (html: string) =>
-  [...html.matchAll(/class="title">([^<]+)</g)].map((match) => match[1]);
+  [...html.matchAll(/class="title"[^>]*>([^<]+)</g)].map((match) => match[1]);
 
 describe("ListPage sort and filter", () => {
   it("offers a Filter field and a Sort by select in the list actions", () => {
@@ -187,5 +187,35 @@ describe("ListPage shuffle button", () => {
       />,
     );
     expect(shuffleButton(html)).toContain("disabled");
+  });
+});
+
+describe("ListPage hover titles", () => {
+  it("cut off names show the full name on hover", () => {
+    const name = "A very long song title that the list cuts off";
+    const album = "A very long album name that the list cuts off";
+    const html = renderToStaticMarkup(
+      <ListPage
+        view={mix}
+        liked={liked}
+        table={{
+          ...table,
+          tracks: [{ ...track(name, 2000), album, album_id: "album-1" }],
+          positions: [0],
+        }}
+        playlists={null}
+        source={null}
+        playingUri={null}
+        statusRev={null}
+        statusError={false}
+        active
+        open={() => {}}
+        send={() => {}}
+      />,
+    );
+    expect(html).toContain(`<span class="title" title="${name}">`);
+    expect(html).toContain(`<span class="album" title="${album}">`);
+    // The album is a button, so the title must be on the button as well.
+    expect(html).toContain(`title="${album}">${album}</button>`);
   });
 });

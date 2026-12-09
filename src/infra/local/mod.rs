@@ -7,8 +7,8 @@
 
 pub mod dispatch;
 
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::collections::{HashSet, VecDeque};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use crate::infra::audio::LocalPlayer;
@@ -197,32 +197,44 @@ impl MediaSource for LocalSource {
   /// (see [`classify`]). Directories that only *contain* other directories are
   /// not listed — there is nothing to play in them.
   ///
-  /// The walk stops [`MAX_SCAN_DEPTH`] levels below `root`. A linked folder is
-  /// walked once, and a folder that cannot be read is skipped with a warning.
-  /// Only an unreadable `root` is an error.
+  /// The walk stops [`MAX_SCAN_DEPTH`] levels below `root`. Each folder is
+  /// walked once via its shallowest path, and a folder that cannot be read is
+  /// skipped with a warning. Only an unreadable `root` is an error.
   ///
   /// The `"(root)"` entry, when present, is always placed first so loose files
   /// at the root are easy to find.
   ///
   /// Does blocking I/O: callers run it on the blocking pool.
   async fn playlists(&self) -> Result<Vec<PlaylistInfo>> {
-    // An unreadable root stays fatal; the walk skips unreadable folders.
-    std::fs::read_dir(&self.root).with_context(|| format!("reading music root {:?}", self.root))?;
+    // A file URL collapses `..` lexically. Resolve it as the filesystem does
+    // before scanning so a parent component after a symlink keeps its meaning.
+    let resolved_root;
+    let root = if self.root.components().any(|c| c == Component::ParentDir) {
+      resolved_root = self
+        .root
+        .canonicalize()
+        .with_context(|| format!("resolving music root {:?}", self.root))?;
+      resolved_root.as_path()
+    } else {
+      self.root.as_path()
+    };
 
-    let mut dirs: Vec<(PathBuf, u32)> = Vec::new();
-    collect_audio_dirs(&self.root, 0, &mut HashSet::new(), &mut dirs);
+    // An unreadable root stays fatal; the walk skips unreadable folders.
+    std::fs::read_dir(root).with_context(|| format!("reading music root {root:?}"))?;
+
+    let mut dirs = collect_audio_dirs(root);
 
     // The root's own entry becomes the synthetic "(root)" sentinel below.
     let root_audio_count = dirs
       .iter()
-      .position(|(path, _)| path == &self.root)
+      .position(|(path, _)| path == root)
       .map_or(0, |i| dirs.remove(i).1);
 
     let mut playlists: Vec<PlaylistInfo> = dirs
       .into_iter()
       .map(|(path, track_count)| PlaylistInfo {
         generated_name: None,
-        name: relative_display_name(&self.root, &path),
+        name: relative_display_name(root, &path),
         uri: path_to_file_uri(&path),
         owner: "local".to_string(),
         track_count,
@@ -248,7 +260,7 @@ impl MediaSource for LocalSource {
         0,
         PlaylistInfo {
           generated_name: Some(crate::core::plugin_api::GeneratedPlaylistName::LocalRoot),
-          uri: path_to_file_uri(&self.root),
+          uri: path_to_file_uri(root),
           name: crate::core::i18n::EN
             .status
             .infra
@@ -354,7 +366,7 @@ fn track_info_from_path(path: &Path) -> TrackInfo {
   // Prefer the primary tag; fall back to any tag.
   let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
 
-  let (name, artist_name, album, track_number, release_date) = if let Some(t) = tag {
+  let (name, artists, album, track_number, release_date) = if let Some(t) = tag {
     let name = t
       .title()
       .map(|s| {
@@ -362,7 +374,20 @@ fn track_info_from_path(path: &Path) -> TrackInfo {
         s.to_string()
       })
       .unwrap_or(fallback_name);
-    let artist = t.artist().map(|s| s.to_string()).unwrap_or_default();
+    // A single artist field may contain a list. Multiple fields already mark
+    // the artist boundaries, including names that contain separator characters.
+    let mut artist_values = t
+      .get_strings(ItemKey::TrackArtist)
+      .filter(|artist| !artist.is_empty())
+      .peekable();
+    let artists = match artist_values.next() {
+      Some(artist) if artist_values.peek().is_none() => split_artists(artist),
+      Some(artist) => std::iter::once(artist)
+        .chain(artist_values)
+        .map(str::to_owned)
+        .collect(),
+      None => Vec::new(),
+    };
     let album = t.album().map(|s| s.to_string()).unwrap_or_default();
     let track_number = t.track().unwrap_or(0);
     // The recording date or year tag; only the year is kept.
@@ -370,16 +395,9 @@ fn track_info_from_path(path: &Path) -> TrackInfo {
       .date()
       .filter(|date| date.year > 0)
       .map(|date| format!("{:04}", date.year));
-    (name, artist, album, track_number, release_date)
+    (name, artists, album, track_number, release_date)
   } else {
-    (fallback_name, String::new(), String::new(), 0, None)
-  };
-
-  // Split the combined artist string on common separators to produce a list.
-  let artists: Vec<String> = if artist_name.is_empty() {
-    Vec::new()
-  } else {
-    split_artists(&artist_name)
+    (fallback_name, Vec::new(), String::new(), 0, None)
   };
 
   let artist_refs: Vec<ArtistRef> = artists
@@ -552,70 +570,69 @@ fn relative_display_name(root: &Path, path: &Path) -> String {
     .join("/")
 }
 
-/// Walk `dir` and everything below it, pushing `(path, count)` for every
+/// Walk `root` and everything below it, returning `(path, count)` for every
 /// directory that directly contains at least one audio file.
 ///
-/// A linked folder is walked like any other: `seen` holds the canonical path
-/// of every folder visited, so a link loop is walked once, and
-/// [`MAX_SCAN_DEPTH`] bounds the descent. A folder that cannot be read is
-/// skipped with a warning rather than failing the whole scan: one unreadable
-/// folder must not hide the rest of the library.
-fn collect_audio_dirs(
-  dir: &Path,
-  depth: usize,
-  seen: &mut HashSet<PathBuf>,
-  out: &mut Vec<(PathBuf, u32)>,
-) {
-  let canonical = match std::fs::canonicalize(dir) {
-    Ok(canonical) => canonical,
-    Err(e) => {
-      log::warn!("[local] skipping folder {}: {e}", dir.display());
-      return;
-    }
-  };
-  if !seen.insert(canonical) {
-    return;
-  }
-  let entries = match std::fs::read_dir(dir) {
-    Ok(entries) => entries,
-    Err(e) => {
-      log::warn!("[local] skipping unreadable folder {}: {e}", dir.display());
-      return;
-    }
-  };
+/// Visit shallower paths first so a deep link cannot use up the depth limit
+/// for a folder that also has a shorter path. Canonical paths prevent cycles,
+/// and unreadable folders are skipped with a warning.
+fn collect_audio_dirs(root: &Path) -> Vec<(PathBuf, u32)> {
+  let mut dirs = Vec::new();
+  let mut pending = VecDeque::from([(root.to_path_buf(), 0)]);
+  let mut seen = HashSet::new();
 
-  let mut audio_count = 0u32;
-  let mut subdirs = Vec::new();
-  for entry in entries {
-    let entry = match entry {
-      Ok(entry) => entry,
+  while let Some((dir, depth)) = pending.pop_front() {
+    let canonical = match std::fs::canonicalize(&dir) {
+      Ok(canonical) => canonical,
       Err(e) => {
-        log::warn!("[local] skipping an entry of {}: {e}", dir.display());
+        log::warn!("[local] skipping folder {}: {e}", dir.display());
         continue;
       }
     };
-    match classify(&entry) {
-      Some(ScanEntry::Audio(_)) => audio_count += 1,
-      Some(ScanEntry::Dir(path)) => subdirs.push(path),
-      None => {}
+    if !seen.insert(canonical) {
+      continue;
+    }
+    let entries = match std::fs::read_dir(&dir) {
+      Ok(entries) => entries,
+      Err(e) => {
+        log::warn!("[local] skipping unreadable folder {}: {e}", dir.display());
+        continue;
+      }
+    };
+
+    let mut audio_count = 0u32;
+    let mut subdirs = Vec::new();
+    for entry in entries {
+      let entry = match entry {
+        Ok(entry) => entry,
+        Err(e) => {
+          log::warn!("[local] skipping an entry of {}: {e}", dir.display());
+          continue;
+        }
+      };
+      match classify(&entry) {
+        Some(ScanEntry::Audio(_)) => audio_count += 1,
+        Some(ScanEntry::Dir(path)) => subdirs.push(path),
+        None => {}
+      }
+    }
+
+    if depth < MAX_SCAN_DEPTH {
+      // Sort siblings so duplicates at the same depth choose a stable path.
+      subdirs.sort();
+      pending.extend(subdirs.into_iter().map(|path| (path, depth + 1)));
+    } else if !subdirs.is_empty() {
+      log::warn!(
+        "[local] not scanning below {}: it is {MAX_SCAN_DEPTH} levels under the music root",
+        dir.display()
+      );
+    }
+    if audio_count > 0 {
+      dirs.push((dir, audio_count));
     }
   }
 
-  if audio_count > 0 {
-    out.push((dir.to_path_buf(), audio_count));
-  }
-  // Sorted, so a folder and a link to it dedupe on the same path every run.
-  subdirs.sort();
-  if depth < MAX_SCAN_DEPTH {
-    for sub in subdirs {
-      collect_audio_dirs(&sub, depth + 1, seen, out);
-    }
-  } else if !subdirs.is_empty() {
-    log::warn!(
-      "[local] not scanning below {}: it is {MAX_SCAN_DEPTH} levels under the music root",
-      dir.display()
-    );
-  }
+  dirs
 }
 
 // ---------------------------------------------------------------------------
@@ -723,6 +740,29 @@ mod tests {
   #[test]
   fn file_uri_to_path_rejects_non_file_uri() {
     assert!(file_uri_to_path("spotify:track:abc").is_err());
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn playlist_uris_keep_filesystem_parent_resolution_after_a_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let anchor = dir.path().join("real/child");
+    let music = dir.path().join("real/Music");
+    let album = music.join("Album");
+    std::fs::create_dir_all(&anchor).unwrap();
+    std::fs::create_dir_all(&album).unwrap();
+    link_dir(&dir.path().join("Alias"), &anchor);
+    write_wav(&music.join("loose.wav"), 44_100, 200);
+    write_wav(&album.join("song.wav"), 44_100, 200);
+
+    let source = LocalSource::new(dir.path().join("Alias/../Music"));
+    let playlists = futures::executor::block_on(source.playlists()).unwrap();
+    assert_eq!(playlists.len(), 2);
+    for (playlist, expected) in playlists.iter().zip(["loose", "song"]) {
+      let tracks = futures::executor::block_on(source.tracks(&playlist.uri)).unwrap();
+      assert_eq!(tracks.len(), 1);
+      assert_eq!(tracks[0].name, expected);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1014,6 +1054,35 @@ mod tests {
   }
 
   #[test]
+  fn track_metadata_keeps_all_explicit_artist_values() {
+    use lofty::config::WriteOptions;
+    use lofty::tag::{ItemValue, Tag, TagItem, TagType};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("song.wav");
+    write_wav(&path, 44_100, 200);
+    let expected = ["Alice", "Bob & Carol"];
+    let mut tag = Tag::new(TagType::Id3v2);
+    for artist in expected {
+      assert!(tag.push(TagItem::new(
+        ItemKey::TrackArtist,
+        ItemValue::Text(artist.to_string()),
+      )));
+    }
+    tag.save_to_path(&path, WriteOptions::default()).unwrap();
+    let read = read_from_path(&path).unwrap();
+    let artists: Vec<_> = read
+      .tag(TagType::Id3v2)
+      .unwrap()
+      .get_strings(ItemKey::TrackArtist)
+      .collect();
+    assert_eq!(artists, expected, "invalid test fixture");
+
+    let tracks = rows(dir.path(), dir.path());
+    assert_eq!(tracks[0].artists, expected);
+  }
+
+  #[test]
   fn untagged_tracks_sort_by_name_case_insensitively() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1212,6 +1281,29 @@ mod tests {
     let names: Vec<&str> = playlists.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, vec!["NAS/Album"]);
     assert_eq!(playlists[0].track_count, 1);
+  }
+
+  #[test]
+  fn a_deep_alias_does_not_hide_a_shallow_album() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let artist = root.join("Z Artist");
+    let album = artist.join("Album");
+    std::fs::create_dir_all(&album).unwrap();
+    write_wav(&album.join("song.wav"), 44_100, 200);
+
+    let mut branch = root.join("A");
+    for _ in 2..MAX_SCAN_DEPTH {
+      branch.push("nested");
+    }
+    std::fs::create_dir_all(&branch).unwrap();
+    link_dir(&branch.join("Alias"), &artist);
+
+    let names: Vec<_> = list(root)
+      .into_iter()
+      .map(|playlist| playlist.name)
+      .collect();
+    assert_eq!(names, ["Z Artist/Album"]);
   }
 
   #[cfg(unix)]

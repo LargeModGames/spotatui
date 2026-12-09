@@ -1,0 +1,1 @@
+- **Local Files** keeps albums visible when a deeper link points to the same folder, opens playlists from music paths with `..` after a symlink, and shows every separately tagged artist.

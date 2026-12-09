@@ -56,7 +56,6 @@
 //! holds only the `Send + Sync` [`rodio::Player`] plus a keepalive channel whose
 //! drop tells the thread to release the device.
 
-use std::io::BufReader;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -93,6 +92,8 @@ pub struct LocalPlayer {
   /// neither clear a newer track nor append behind it. The decode between
   /// them runs outside it.
   stage_transition: Mutex<()>,
+  #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+  stop_calls: AtomicU64,
 }
 
 /// One default-output read, keyed on the opened device's id so a swapped
@@ -123,10 +124,32 @@ pub enum Reopen {
   GaveUp,
 }
 
-/// One open output: rodio's control handle, the audio thread's keepalive, and
-/// the flag cpal's error callback raises when the device disappears.
+/// One playback session's controls. A replacement gets its own controls on
+/// the same output, so a late operation on the outgoing session cannot touch it.
 struct Sink {
   player: Arc<Player>,
+  output: Arc<Output>,
+  retired: bool,
+  cancel_stream: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Sink {
+  fn new(output: Arc<Output>) -> Self {
+    let player = Player::connect_new(&output.mixer);
+    player.pause();
+    Self {
+      player: Arc::new(player),
+      output,
+      retired: false,
+      cancel_stream: None,
+    }
+  }
+}
+
+/// A single open device, shared across a handoff without a second device open
+/// (which would fail on an exclusive output).
+struct Output {
+  mixer: rodio::mixer::Mixer,
   /// Dropping this sender signals the audio thread to drop its `OutputStream`
   /// and release the audio device. Held for the sink's lifetime.
   _keepalive: mpsc::Sender<()>,
@@ -137,6 +160,8 @@ struct Sink {
   /// spotted (see module docs). `None` when the key could not be read, which
   /// only disables the comparison — never fakes a change.
   device_name: Option<String>,
+  #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+  seek_probe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// How often a wait on the audio thread stops to re-ask whether the device is
@@ -174,33 +199,129 @@ fn reopen_due(attempts: u8, since_last: Option<Duration>) -> bool {
   attempts < DEVICE_REOPEN_ATTEMPTS && since_last.is_none_or(|d| d >= DEVICE_REOPEN_RETRY_AFTER)
 }
 
-/// A decoded stream, ready for [`LocalPlayer::play_prepared`].
+/// Audio whose file or stream has opened and whose decoder is ready.
+pub struct PreparedStream {
+  source: Box<dyn rodio::Source + Send>,
+  cancel: Option<Box<dyn FnOnce() + Send>>,
+}
+
 #[cfg(any(feature = "internet-radio", feature = "qobuz"))]
-pub struct PreparedStream(Box<dyn rodio::Source + Send>);
+impl PreparedStream {
+  /// Wake a reader blocked on the network when its player is retired.
+  pub fn with_cancel(mut self, cancel: impl FnOnce() + Send + 'static) -> Self {
+    self.cancel = Some(Box::new(cancel));
+    self
+  }
+}
 
 impl LocalPlayer {
+  #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+  pub(crate) fn playing_for_test() -> (Arc<Self>, rodio::mixer::MixerSource) {
+    let channels = std::num::NonZeroU16::new(1).unwrap();
+    let rate = std::num::NonZeroU32::new(44_100).unwrap();
+    let (mixer, output) = rodio::mixer::mixer(channels, rate);
+    let (keepalive, _) = mpsc::channel();
+    let player = Self::from_sink(Sink::new(Arc::new(Output {
+      mixer,
+      _keepalive: keepalive,
+      lost: Arc::new(AtomicBool::new(false)),
+      device_name: None,
+      seek_probe: Mutex::new(None),
+    })));
+    player.player().append(rodio::buffer::SamplesBuffer::new(
+      channels,
+      rate,
+      vec![0.25; 44_100],
+    ));
+    player.resume();
+    (Arc::new(player), output)
+  }
+
+  #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+  pub(crate) fn stop_calls(&self) -> u64 {
+    self.stop_calls.load(Ordering::Relaxed)
+  }
+
+  #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+  pub(crate) fn probe_seek_for_test(&self, probe: impl FnOnce() + Send + 'static) {
+    *self.sink.lock().unwrap().output.seek_probe.lock().unwrap() = Some(Box::new(probe));
+  }
+
   /// Open the default audio output device and return a ready player.
   ///
   /// **Blocking:** waits for the audio thread to open the device. Call once at
   /// setup, off any latency-sensitive path. Returns an error if no output
   /// device is available (e.g. headless CI).
   pub fn new() -> Result<Self> {
-    let sink = open_sink()?;
-    // Start silent; nothing is queued until the first `play_file`.
-    sink.player.pause();
-    Ok(Self {
+    open_sink().map(Self::from_sink)
+  }
+
+  fn from_sink(sink: Sink) -> Self {
+    Self {
       sink: Mutex::new(sink),
       volume_percent: AtomicU8::new(100),
       device_check: Mutex::new(None),
       reopen: Mutex::new(ReopenState::default()),
       stage_generation: AtomicU64::new(0),
       stage_transition: Mutex::new(()),
-    })
+      #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+      stop_calls: AtomicU64::new(0),
+    }
+  }
+
+  /// Stage a replacement on this device, leaving both players' play state alone.
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  pub(super) fn prepare_replacement(&self, stream: PreparedStream) -> Result<Self> {
+    let output = Arc::clone(&self.sink.lock().unwrap().output);
+    Self::from_sink(Sink::new(output)).with_prepared(stream)
+  }
+
+  /// Fill a fresh, paused player. Appending to an empty player does not wait
+  /// for the audio thread.
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  pub(super) fn with_prepared(mut self, stream: PreparedStream) -> Result<Self> {
+    let sink = self.sink.get_mut().unwrap();
+    anyhow::ensure!(
+      !sink.output.lost.load(Ordering::Relaxed),
+      "audio output device disconnected"
+    );
+    sink.player.append(stream.source);
+    sink.cancel_stream = stream.cancel;
+    Ok(self)
+  }
+
+  /// Permanently silence this session. Unlike a transport stop, retirement
+  /// cannot be undone by an in-flight stage or resume on the old handle.
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  pub(crate) fn retire(&self) {
+    let cancel = {
+      let mut sink = self.sink.lock().unwrap();
+      if sink.retired {
+        return;
+      }
+      sink.retired = true;
+      sink.player.pause();
+      sink.player.stop();
+      #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+      self.stop_calls.fetch_add(1, Ordering::Relaxed);
+      sink.cancel_stream.take()
+    };
+    if let Some(cancel) = cancel {
+      cancel();
+    }
   }
 
   /// Start a stage: the generation it must still hold at each sink transition.
-  fn begin_stage(&self) -> u64 {
+  /// A caller that reserves it ahead of [`stage_file_at`](Self::stage_file_at)
+  /// supersedes every stage that started before.
+  pub(crate) fn begin_stage(&self) -> u64 {
     self.stage_generation.fetch_add(1, Ordering::SeqCst) + 1
+  }
+
+  /// No stage started after `stage`.
+  #[cfg_attr(not(feature = "youtube"), allow(dead_code))]
+  pub(crate) fn stage_is_current(&self, stage: u64) -> bool {
+    self.stage_generation.load(Ordering::SeqCst) == stage
   }
 
   /// Clear the sink for `stage`, unless a later stage started since it began.
@@ -219,21 +340,20 @@ impl LocalPlayer {
   /// Append `source` for `stage`, unless a later stage started since it began
   /// or the driver's tick reopened the device under it: either way the sink
   /// it cleared is no longer the one to play through.
-  fn append_for_stage(
-    &self,
-    stage: u64,
-    sink: &Arc<Player>,
-    source: impl rodio::Source + Send + 'static,
-  ) -> Result<()> {
+  fn append_for_stage(&self, stage: u64, sink: &Arc<Player>, stream: PreparedStream) -> Result<()> {
     let _transition = self.stage_transition.lock().unwrap();
-    if !Arc::ptr_eq(sink, &self.player()) {
-      anyhow::bail!("audio output device changed");
-    }
-    if self.stage_generation.load(Ordering::SeqCst) != stage {
-      anyhow::bail!("superseded by a later track");
+    {
+      let mut current = self.sink.lock().unwrap();
+      if current.retired || self.stage_generation.load(Ordering::SeqCst) != stage {
+        anyhow::bail!("superseded by a later track");
+      }
+      if !Arc::ptr_eq(sink, &current.player) {
+        anyhow::bail!("audio output device changed");
+      }
+      current.cancel_stream = stream.cancel;
     }
     // The clear paused the sink; `append` leaves it so.
-    sink.append(source);
+    sink.append(stream.source);
     Ok(())
   }
 
@@ -248,7 +368,10 @@ impl LocalPlayer {
   /// returns, and would wedge the serial IoEvent pump rather than fall silent.
   fn live_player(&self) -> Result<Arc<Player>> {
     let sink = self.sink.lock().unwrap();
-    if sink.lost.load(Ordering::Relaxed) {
+    if sink.retired {
+      anyhow::bail!("superseded by a later track");
+    }
+    if sink.output.lost.load(Ordering::Relaxed) {
       anyhow::bail!("audio output device disconnected");
     }
     Ok(Arc::clone(&sink.player))
@@ -260,7 +383,13 @@ impl LocalPlayer {
   /// and a device the user just *plugged in* should keep playing.
   #[cfg_attr(not(feature = "audio-decode-queue"), allow(dead_code))]
   pub fn device_removed(&self) -> bool {
-    self.sink.lock().unwrap().lost.load(Ordering::Relaxed)
+    self
+      .sink
+      .lock()
+      .unwrap()
+      .output
+      .lost
+      .load(Ordering::Relaxed)
   }
 
   /// Whether the sink is still connected to something the user can hear. The
@@ -273,7 +402,10 @@ impl LocalPlayer {
     // below queries the OS, and the render path waits on this mutex.
     let (removed, opened) = {
       let sink = self.sink.lock().unwrap();
-      (sink.lost.load(Ordering::Relaxed), sink.device_name.clone())
+      (
+        sink.output.lost.load(Ordering::Relaxed),
+        sink.output.device_name.clone(),
+      )
     };
     if removed {
       return true;
@@ -326,7 +458,7 @@ impl LocalPlayer {
     // live sink lost.
     let (waited_on, lost) = {
       let sink = self.sink.lock().unwrap();
-      (Arc::clone(&sink.player), Arc::clone(&sink.lost))
+      (Arc::clone(&sink.player), Arc::clone(&sink.output.lost))
     };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -342,8 +474,11 @@ impl LocalPlayer {
         Err(mpsc::RecvTimeoutError::Timeout) => {
           // Reopened under us: the caller's result would land on a sink nobody
           // plays through any more, and the driver is already restaging.
-          if !Arc::ptr_eq(&waited_on, &self.player()) {
-            return None;
+          {
+            let sink = self.sink.lock().unwrap();
+            if sink.retired || !Arc::ptr_eq(&waited_on, &sink.player) {
+              return None;
+            }
           }
           if self.device_lost() {
             return None;
@@ -373,6 +508,8 @@ impl LocalPlayer {
       .player
       .set_volume(volume_gain(self.volume_percent.load(Ordering::Relaxed)));
     *self.sink.lock().unwrap() = fresh;
+    // A stage on the old sink no longer owns the one that plays.
+    self.begin_stage();
     *self.device_check.lock().unwrap() = None;
     Ok(())
   }
@@ -419,13 +556,7 @@ impl LocalPlayer {
   /// WAV are supported by default). Returns an error if the file cannot be
   /// opened or its format is unsupported.
   ///
-  /// Only the tempfile-based sources play files; a build with just
-  /// `internet-radio` uses [`prepare_stream`](Self::prepare_stream) plus
-  /// [`play_prepared`](Self::play_prepared) instead, and Qobuz stages.
-  #[cfg_attr(
-    not(any(feature = "local-files", feature = "subsonic", feature = "youtube")),
-    allow(dead_code)
-  )]
+  #[cfg(any(test, feature = "subsonic", feature = "youtube"))]
   pub fn play_file(&self, path: &Path) -> Result<()> {
     self.stage_file(path)?;
     self.resume();
@@ -440,7 +571,13 @@ impl LocalPlayer {
     allow(dead_code)
   )]
   pub fn stage_file(&self, path: &Path) -> Result<()> {
-    let stage = self.begin_stage();
+    self.stage_file_at(self.begin_stage(), path)
+  }
+
+  /// [`stage_file`](Self::stage_file) under a stage reserved earlier with
+  /// [`begin_stage`](Self::begin_stage). It refuses to touch the sink once a
+  /// later stage started.
+  pub(crate) fn stage_file_at(&self, stage: u64, path: &Path) -> Result<()> {
     let sink = self.live_player()?;
     // Stop whatever is currently playing *before* any fallible step (open or
     // decode), so a failure here can never leave the previous track audible. A
@@ -450,17 +587,25 @@ impl LocalPlayer {
     // instead of dead-ending on a stale, still-playing track.
     self.clear_for_stage(stage, &sink)?;
 
-    let file = std::fs::File::open(path)
-      .with_context(|| format!("opening audio file {}", path.display()))?;
-
     // On decode error we return with the sink already empty (no old track
     // playing); on success we append the new source below. The decode is
     // long enough for the tick to have reopened the device, or for a later
     // stage to have taken the sink; `append_for_stage` refuses both.
-    let decoder = Decoder::new(BufReader::new(file))
-      .with_context(|| format!("decoding audio file {}", path.display()))?;
+    self.append_for_stage(stage, &sink, Self::prepare_file(path)?)
+  }
 
-    self.append_for_stage(stage, &sink, decoder)
+  /// Open and probe a file without changing any audio output. Blocking.
+  pub fn prepare_file(path: &Path) -> Result<PreparedStream> {
+    let file = std::fs::File::open(path)
+      .with_context(|| format!("opening audio file {}", path.display()))?;
+    // `try_from` gives the decoder the byte length and a seekable reader;
+    // `Decoder::new` does not, so every backward seek failed.
+    let decoder =
+      Decoder::try_from(file).with_context(|| format!("decoding audio file {}", path.display()))?;
+    Ok(PreparedStream {
+      source: Box::new(decoder),
+      cancel: None,
+    })
   }
 
   /// Build the decoder for a stream without a sink change, so the caller can
@@ -497,14 +642,16 @@ impl LocalPlayer {
     let decoder = builder
       .build()
       .map_err(|e| anyhow::anyhow!("decoding audio stream: {e}"))?;
-    Ok(PreparedStream(Box::new(decoder)))
+    Ok(PreparedStream {
+      source: Box::new(decoder),
+      cancel: None,
+    })
   }
 
   /// Play a prepared stream, replacing whatever was playing. The clear waits
   /// for the audio thread to drop the previous source: call it off the `App`
   /// lock (see `stop_detached`). Fails once the device is gone.
-  #[cfg(any(feature = "internet-radio", feature = "qobuz"))]
-  #[cfg_attr(not(feature = "internet-radio"), allow(dead_code))]
+  #[cfg(all(test, any(feature = "internet-radio", feature = "qobuz")))]
   pub fn play_prepared(&self, stream: PreparedStream) -> Result<()> {
     self.stage_prepared(stream)?;
     self.resume();
@@ -513,12 +660,12 @@ impl LocalPlayer {
 
   /// [`play_prepared`](Self::play_prepared) without the final play, like
   /// [`stage_file`](Self::stage_file).
-  #[cfg(any(feature = "internet-radio", feature = "qobuz"))]
+  #[cfg(any(feature = "qobuz", all(test, feature = "internet-radio")))]
   pub fn stage_prepared(&self, stream: PreparedStream) -> Result<()> {
     let stage = self.begin_stage();
     let sink = self.live_player()?;
     self.clear_for_stage(stage, &sink)?;
-    self.append_for_stage(stage, &sink, stream.0)
+    self.append_for_stage(stage, &sink, stream)
   }
 
   /// Pause playback, keeping the current position.
@@ -528,7 +675,10 @@ impl LocalPlayer {
 
   /// Resume playback from the current position.
   pub fn resume(&self) {
-    self.player().play();
+    let sink = self.sink.lock().unwrap();
+    if !sink.retired {
+      sink.player.play();
+    }
   }
 
   /// Whether playback is currently paused.
@@ -542,7 +692,18 @@ impl LocalPlayer {
   /// once the device is gone — the sink it would drain is already dead.
   pub fn stop(&self) {
     let Ok(sink) = self.live_player() else { return };
+    #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+    self.stop_calls.fetch_add(1, Ordering::Relaxed);
     self.bounded(move || sink.clear());
+  }
+
+  /// [`stop`](Self::stop) that also supersedes every stage in flight, so none
+  /// of them appends its track after the clear.
+  #[cfg(feature = "youtube")]
+  pub(crate) fn stop_stages(&self) {
+    let stage = self.begin_stage();
+    let Ok(sink) = self.live_player() else { return };
+    let _ = self.clear_for_stage(stage, &sink);
   }
 
   /// Stop on the blocking pool and return at once. `stop` waits for the audio
@@ -596,6 +757,22 @@ impl LocalPlayer {
     allow(dead_code)
   )]
   pub fn seek(&self, pos: Duration) -> Result<()> {
+    #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+    {
+      let probe = self
+        .sink
+        .lock()
+        .unwrap()
+        .output
+        .seek_probe
+        .lock()
+        .unwrap()
+        .take();
+      if let Some(probe) = probe {
+        probe();
+        return Ok(());
+      }
+    }
     let sink = self.live_player()?;
     match self.bounded(move || sink.try_seek(pos)) {
       Some(result) => result.map_err(|e| anyhow::anyhow!("seeking local audio: {e}")),
@@ -637,7 +814,7 @@ fn open_sink() -> Result<Sink> {
     }
   };
 
-  let (init_tx, init_rx) = mpsc::channel::<std::result::Result<Player, String>>();
+  let (init_tx, init_rx) = mpsc::channel::<std::result::Result<rodio::mixer::Mixer, String>>();
   let (keepalive_tx, keepalive_rx) = mpsc::channel::<()>();
 
   std::thread::Builder::new()
@@ -659,8 +836,7 @@ fn open_sink() -> Result<Sink> {
           // output corrupts the TUI, and the drop is deliberate anyway (device
           // handoff between sources tears the player down) — silence it.
           stream.log_on_drop(false);
-          let sink = Player::connect_new(stream.mixer());
-          if init_tx.send(Ok(sink)).is_err() {
+          if init_tx.send(Ok(stream.mixer().clone())).is_err() {
             return; // player was dropped before init completed
           }
           // Keep `stream` (and the device) alive until the player drops its
@@ -675,17 +851,19 @@ fn open_sink() -> Result<Sink> {
     })
     .context("spawning local audio output thread")?;
 
-  let player = init_rx
+  let mixer = init_rx
     .recv_timeout(DEVICE_OPEN_TIMEOUT)
     .context("local audio output thread did not open a device")?
     .map_err(|e| anyhow::anyhow!("opening default audio output device: {e}"))?;
 
-  Ok(Sink {
-    player: Arc::new(player),
+  Ok(Sink::new(Arc::new(Output {
+    mixer,
     _keepalive: keepalive_tx,
     lost,
     device_name: device_key,
-  })
+    #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
+    seek_probe: Mutex::new(None),
+  })))
 }
 
 /// What identifies the device for the default-output comparison.
@@ -723,7 +901,7 @@ fn default_output_key() -> Option<String> {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
   use super::*;
 
   #[test]
@@ -747,7 +925,7 @@ mod tests {
 
   /// Write a minimal valid WAV file (44-byte header + silence) that symphonia
   /// can decode. Mirrors the helper in the parent module's tests.
-  fn write_wav(path: &Path, sample_rate: u32, num_samples: u32) {
+  pub(crate) fn write_wav(path: &Path, sample_rate: u32, num_samples: u32) {
     let data_size = num_samples * 2; // 16-bit mono
     let file_size = 36 + data_size;
     let mut f = std::fs::File::create(path).unwrap();
@@ -765,6 +943,29 @@ mod tests {
     f.write_all(b"data").unwrap();
     f.write_all(&data_size.to_le_bytes()).unwrap();
     f.write_all(&vec![0u8; data_size as usize]).unwrap();
+  }
+
+  #[test]
+  fn a_prepared_file_seeks_back_to_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("long.wav");
+    write_wav(&wav, 44_100, 44_100 * 2);
+    // Mark the first sample, so the test sees where the seek landed.
+    {
+      use std::io::{Seek, SeekFrom};
+      let mut f = std::fs::OpenOptions::new().write(true).open(&wav).unwrap();
+      f.seek(SeekFrom::Start(44)).unwrap();
+      f.write_all(&16_384i16.to_le_bytes()).unwrap();
+    }
+
+    let mut prepared = LocalPlayer::prepare_file(&wav).unwrap();
+    assert_eq!(prepared.source.next(), Some(0.5));
+    for _ in 0..44_100 {
+      prepared.source.next().unwrap();
+    }
+
+    prepared.source.try_seek(Duration::ZERO).unwrap();
+    assert_eq!(prepared.source.next(), Some(0.5));
   }
 
   /// End-to-end smoke test: open the default device, play a generated WAV, and
@@ -822,6 +1023,7 @@ mod tests {
       .sink
       .lock()
       .unwrap()
+      .output
       .lost
       .store(true, Ordering::Relaxed);
     assert!(player.device_lost());
@@ -862,7 +1064,7 @@ mod tests {
 
     // Stand in for the OS switching away: the sink holds the id of a device
     // that is no longer the default.
-    player.sink.lock().unwrap().device_name = Some("a device that went away".to_string());
+    set_device_name(&player, Some("a device that went away".to_string()));
     assert!(
       player.device_lost(),
       "a default that moved is a lost device"
@@ -871,7 +1073,7 @@ mod tests {
     // An id we could not read means "cannot tell", never "changed": mid-switch
     // there is briefly no default at all, and tearing playback down for that
     // would be worse than the silence this exists to catch.
-    player.sink.lock().unwrap().device_name = None;
+    set_device_name(&player, None);
     assert!(!player.device_lost(), "an unreadable id is not evidence");
 
     player.reopen().expect("reopen on the default device");
@@ -890,7 +1092,7 @@ mod tests {
   fn a_wait_gives_up_as_soon_as_the_device_is_gone() {
     let player = LocalPlayer::new().expect("open default output device");
     // The device moved out from under the sink, as it does when headphones go.
-    player.sink.lock().unwrap().device_name = Some("a device that went away".to_string());
+    set_device_name(&player, Some("a device that went away".to_string()));
 
     let started = std::time::Instant::now();
     let answered = player.bounded(|| std::thread::sleep(Duration::from_secs(120)));
@@ -901,6 +1103,11 @@ mod tests {
       "it must give up at the first check, got {:?}",
       started.elapsed()
     );
+  }
+
+  fn set_device_name(player: &LocalPlayer, name: Option<String>) {
+    let mut sink = player.sink.lock().unwrap();
+    Arc::get_mut(&mut sink.output).unwrap().device_name = name;
   }
 
   /// The reopen window. `reopen` swaps in a whole `Sink`, and a wait already
@@ -951,6 +1158,7 @@ mod tests {
       .sink
       .lock()
       .unwrap()
+      .output
       .lost
       .store(true, Ordering::Relaxed);
 

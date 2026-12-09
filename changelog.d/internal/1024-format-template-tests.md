@@ -1,0 +1,1 @@
+- **Format template tests**: tests for format templates with non-ASCII text and spaced placeholder keys ([#1024](https://github.com/LargeModGames/spotatui/issues/1024)).

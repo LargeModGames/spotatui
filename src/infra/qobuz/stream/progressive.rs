@@ -23,7 +23,7 @@ use anyhow::{anyhow, Context as _, Result};
 use bytes::Bytes;
 use futures::Stream;
 use reqwest::Client;
-use stream_download::source::{SourceStream, StreamOutcome};
+use stream_download::source::{ContentLength, SourceStream, StreamOutcome};
 use stream_download::storage::StorageProvider;
 use stream_download::{Settings, StreamDownload};
 use tempfile::NamedTempFile;
@@ -274,8 +274,8 @@ impl SourceStream for SegmentStream {
     Ok(params)
   }
 
-  fn content_length(&self) -> Option<u64> {
-    Some(self.total_bytes())
+  fn content_length(&self) -> ContentLength {
+    ContentLength::Static(self.total_bytes())
   }
 
   async fn seek_range(&mut self, start: u64, end: Option<u64>) -> io::Result<()> {

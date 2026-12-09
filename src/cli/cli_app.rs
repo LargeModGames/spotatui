@@ -92,14 +92,14 @@ impl CliApp {
   }
 
   // spotatui list/search --limit LIMIT (set max search limit)
-  pub async fn update_query_limits(&mut self, max: String, ceiling: u32) -> Result<()> {
-    let num = parse_query_limit(&max, ceiling)?;
+  pub async fn update_query_limits(&mut self, max: &str, ceiling: u32) -> Result<u32> {
+    let num = parse_query_limit(max, ceiling)?;
 
     self
       .net
       .handle_network_event(IoEvent::UpdateSearchLimits(num, num))
       .await;
-    Ok(())
+    Ok(num)
   }
 
   pub async fn volume(&mut self, vol: String) -> Result<()> {
@@ -128,13 +128,14 @@ impl CliApp {
   }
 
   // spotatui list ...
-  pub async fn list(&mut self, item: Type, format: &str) -> String {
+  pub async fn list(&mut self, item: Type, format: &str, limit: usize) -> String {
     match item {
       Type::Device => {
         if let Some(devices) = self.net.app.lock().await.devices() {
           devices
             .devices
             .iter()
+            .take(limit)
             .map(|d| {
               self.format_output(
                 format.to_string(),
@@ -156,6 +157,7 @@ impl CliApp {
           playlists
             .items
             .iter()
+            .take(limit)
             .map(|p| {
               self.format_output(
                 format.to_string(),
@@ -181,6 +183,7 @@ impl CliApp {
           .saved_tracks_prefix()
           .0
           .iter()
+          .take(limit)
           .map(|t| {
             self.format_output(
               format.to_string(),
@@ -370,11 +373,6 @@ impl CliApp {
 
     let mut hs = match playing_item {
       PlayableItem::Track(track) => {
-        let id = track
-          .id
-          .clone()
-          .map(|track_id| track_id.id().to_string())
-          .unwrap_or_default();
         let mut hs = Format::from_type(FormatType::Track(Box::new(track.clone())));
         if let Some(ms) = &context.progress {
           hs.push(Format::Position((
@@ -382,11 +380,14 @@ impl CliApp {
             track.duration.num_milliseconds() as u32,
           )))
         }
-        hs.push(Format::Flags((
-          context.repeat_state,
-          context.shuffle_state,
-          self.is_a_saved_track(&id).await?,
-        )));
+        if format.contains("%f") {
+          let id = track.id.as_ref().map(Id::id).unwrap_or_default();
+          hs.push(Format::Flags((
+            context.repeat_state,
+            context.shuffle_state,
+            self.is_a_saved_track(id).await?,
+          )));
+        }
         hs
       }
       PlayableItem::Episode(episode) => {
@@ -505,9 +506,10 @@ impl CliApp {
 
   // spotatui play -n NAME ...
   pub async fn play(&mut self, name: String, item: Type, queue: bool, random: bool) -> Result<()> {
+    let source_rev = self.net.app.lock().await.source_revision();
     self
       .net
-      .handle_network_event(IoEvent::GetSearchResults(name.clone(), None))
+      .handle_network_event(IoEvent::GetSearchResults(name.clone(), None, source_rev))
       .await;
     // Get the uri of the first found
     // item + the offset or return an error message
@@ -524,9 +526,10 @@ impl CliApp {
 
   // spotatui search SEARCH ...
   pub async fn query(&mut self, search: String, format: String, item: Type) -> String {
+    let source_rev = self.net.app.lock().await.source_revision();
     self
       .net
-      .handle_network_event(IoEvent::GetSearchResults(search.clone(), None))
+      .handle_network_event(IoEvent::GetSearchResults(search.clone(), None, source_rev))
       .await;
 
     let app = self.net.app.lock().await;

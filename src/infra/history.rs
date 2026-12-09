@@ -29,7 +29,10 @@ const NOW_PLAYING_HEARTBEAT_SECS: u64 = 60;
 /// expected since the last push (a seek), keeping the widget's bar honest.
 const NOW_PLAYING_SEEK_THRESHOLD_MS: u128 = 5_000;
 const SYNC_BASE_URL_ENV_KEY: &str = "SPOTATUI_SYNC_BASE_URL";
-const MAX_INTERVAL_MS: u64 = 5_000;
+/// A jump longer than this between two snapshots is a seek, not play. The
+/// collector samples about once a second, so this is a conservative bound for
+/// honest movement, not a guarantee that every real step fits under it.
+const MAX_LISTEN_STEP_MS: u128 = 5_000;
 const REPLAY_RESET_THRESHOLD_MS: u128 = 15_000;
 const REPLAY_PREVIOUS_PROGRESS_FLOOR_MS: u128 = 30_000;
 /// Longer than a stale start: one playback poll at the default 5 s plus a collector tick.
@@ -97,14 +100,29 @@ struct ActiveListenSession {
   duration_ms: u32,
   listened_ms: u64,
   last_progress_ms: u128,
-  last_is_playing: bool,
+  /// Furthest position of this listen. Only movement past it is credited, so
+  /// a position that jumps back and forth does not add the same time twice,
+  /// the rule the play counter has used since #564.
+  highest_progress_ms: u128,
   image_url: Option<String>,
 }
 
-#[derive(Default)]
+/// Where a finished listen record goes. Tests swap this out so collector
+/// regressions never touch the real listens file.
+type ListenSink = fn(&ListenRecord) -> Result<()>;
+
 struct HistoryCollector {
   current: Option<ActiveListenSession>,
-  last_observed_at: Option<Instant>,
+  sink: ListenSink,
+}
+
+impl Default for HistoryCollector {
+  fn default() -> Self {
+    Self {
+      current: None,
+      sink: append_listen_record,
+    }
+  }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -994,20 +1012,6 @@ impl HistoryCollector {
   fn observe(&mut self, snapshot: Option<PlaybackSnapshot>) -> Result<Option<ListenRecord>> {
     let mut appended = None;
     let now_utc = Utc::now();
-    let now_instant = Instant::now();
-
-    if let Some(current) = &mut self.current {
-      if let Some(last_observed_at) = self.last_observed_at {
-        let elapsed_ms = now_instant
-          .saturating_duration_since(last_observed_at)
-          .as_millis()
-          .min(MAX_INTERVAL_MS as u128) as u64;
-        if current.last_is_playing {
-          current.listened_ms = current.listened_ms.saturating_add(elapsed_ms);
-        }
-      }
-    }
-    self.last_observed_at = Some(now_instant);
 
     let snapshot = snapshot.filter(|snapshot| snapshot.item_kind == PlaybackItemKind::Track);
     match snapshot {
@@ -1038,8 +1042,8 @@ impl HistoryCollector {
 
         if let Some(current) = &mut self.current {
           current.duration_ms = snapshot.metadata.duration_ms;
+          credit_listened_movement(current, &snapshot);
           current.last_progress_ms = snapshot.progress_ms;
-          current.last_is_playing = snapshot.is_playing;
         }
       }
       None => {
@@ -1060,7 +1064,7 @@ impl HistoryCollector {
     }
 
     let record = ListenRecord::from_active_session(current, ended_at);
-    append_listen_record(&record)?;
+    (self.sink)(&record)?;
     Ok(Some(record))
   }
 }
@@ -1070,6 +1074,37 @@ fn is_replay(listened_ms: u64, last_progress_ms: u128, progress_ms: u128) -> boo
   listened_ms > REPLAY_MIN_LISTENED_MS
     && last_progress_ms > REPLAY_PREVIOUS_PROGRESS_FLOOR_MS
     && progress_ms + REPLAY_RESET_THRESHOLD_MS < last_progress_ms
+}
+
+/// Credits only bounded forward movement of the position, the rule the play
+/// counter has used since #564: a stale "playing" state whose position does
+/// not move adds nothing (#1235), a seek adds nothing, and jitter that stays
+/// under the high mark does not add the same time twice.
+fn credit_listened_movement(session: &mut ActiveListenSession, snapshot: &PlaybackSnapshot) {
+  let position = snapshot.progress_ms;
+  let last = session.last_progress_ms;
+  if position < last {
+    // A deliberate jump back (a rewind) starts a new pass: what plays on
+    // from here is heard again and earns credit again.
+    if last - position > MAX_LISTEN_STEP_MS {
+      session.highest_progress_ms = position;
+    }
+    return;
+  }
+  if position - last > MAX_LISTEN_STEP_MS {
+    // A seek forward: the skipped span was not heard.
+    session.highest_progress_ms = session.highest_progress_ms.max(position);
+    return;
+  }
+  if snapshot.is_playing && position > session.highest_progress_ms {
+    let heard = position - session.highest_progress_ms;
+    session.listened_ms = session
+      .listened_ms
+      .saturating_add(u64::try_from(heard).unwrap_or(u64::MAX));
+    session.highest_progress_ms = position;
+  } else {
+    session.highest_progress_ms = session.highest_progress_ms.max(position);
+  }
 }
 
 impl SessionIdentity {
@@ -1123,7 +1158,6 @@ impl ActiveListenSession {
       context_uri,
       source: _,
       progress_ms,
-      is_playing,
       ..
     } = snapshot;
     let title = metadata.title;
@@ -1145,7 +1179,7 @@ impl ActiveListenSession {
       duration_ms,
       listened_ms: 0,
       last_progress_ms: progress_ms,
-      last_is_playing: is_playing,
+      highest_progress_ms: progress_ms,
       image_url,
     }
   }
@@ -3353,6 +3387,47 @@ mod tests {
   }
 
   #[test]
+  fn recap_period_key_round_trips_through_parse_recap_period() {
+    for period in RecapPeriod::ALL_PERIODS {
+      assert_eq!(parse_recap_period(period.key()).unwrap(), period);
+    }
+  }
+
+  #[test]
+  fn parse_recap_period_rejects_unknown_keys() {
+    for value in ["week", "7D", ""] {
+      assert!(parse_recap_period(value).is_err(), "{value} was accepted");
+    }
+  }
+
+  #[test]
+  fn seven_and_thirty_day_recap_periods_keep_a_listen_exactly_at_the_edge() {
+    let now = Utc.with_ymd_and_hms(2026, 5, 20, 12, 0, 0).unwrap();
+
+    let mut at_seven_days = record_at(1, 60_000, true);
+    at_seven_days.ended_at = now - Duration::days(7);
+    let mut older_than_seven_days = record_at(2, 60_000, true);
+    older_than_seven_days.ended_at = now - Duration::days(7) - Duration::seconds(1);
+    let filtered = filter_listens_for_period_at(
+      &[at_seven_days.clone(), older_than_seven_days.clone()],
+      RecapPeriod::SevenDays,
+      now,
+    );
+    assert_eq!(titles(&filtered), ["Track 1"]);
+
+    let mut at_thirty_days = record_at(1, 60_000, true);
+    at_thirty_days.ended_at = now - Duration::days(30);
+    let mut older_than_thirty_days = record_at(2, 60_000, true);
+    older_than_thirty_days.ended_at = now - Duration::days(30) - Duration::seconds(1);
+    let filtered = filter_listens_for_period_at(
+      &[at_thirty_days, older_than_thirty_days],
+      RecapPeriod::ThirtyDays,
+      now,
+    );
+    assert_eq!(titles(&filtered), ["Track 1"]);
+  }
+
+  #[test]
   fn month_period_uses_the_local_month_east_of_utc() {
     let mut kept = record_at(1, 60_000, true);
     kept.ended_at = Utc.with_ymd_and_hms(2026, 9, 30, 22, 30, 0).unwrap();
@@ -3442,6 +3517,206 @@ mod tests {
     snap.metadata.artists = artists.iter().map(|a| a.to_string()).collect();
     snap.item_uri = Some(uri.to_string());
     snap
+  }
+
+  /// A playing track snapshot at a chosen position.
+  fn playing_at(title: &str, progress_ms: u128) -> PlaybackSnapshot {
+    let mut snap = snapshot(title, true);
+    snap.progress_ms = progress_ms;
+    snap
+  }
+
+  /// A live radio snapshot: no duration, the position a running stream clock.
+  fn live_at(progress_ms: u128) -> PlaybackSnapshot {
+    let mut snap = snapshot("Station", true);
+    snap.metadata.duration_ms = 0;
+    snap.is_live = true;
+    snap.progress_ms = progress_ms;
+    snap
+  }
+
+  /// Collector tests never write to the real listens file.
+  fn discard_listen_record(_: &ListenRecord) -> Result<()> {
+    Ok(())
+  }
+
+  fn listened(collector: &HistoryCollector) -> u64 {
+    collector
+      .current
+      .as_ref()
+      .map(|session| session.listened_ms)
+      .unwrap_or(0)
+  }
+
+  #[test]
+  fn a_stuck_playing_state_adds_no_listening_time() {
+    // The clock is the only input the old accumulator needed, so a real
+    // second is the honest way to show its inflation (#1235: one record grew
+    // to 2h 20m for a 9-minute track). One other test below sleeps the same
+    // bounded second for the same reason.
+    let mut collector = HistoryCollector::default();
+    collector.sink = discard_listen_record;
+    collector.observe(Some(playing_at("A", 10_000))).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    for _ in 0..3 {
+      collector.observe(Some(playing_at("A", 10_000))).unwrap();
+    }
+    assert_eq!(listened(&collector), 0);
+  }
+
+  #[test]
+  fn normal_forward_progress_counts_the_distance_heard() {
+    let mut collector = HistoryCollector::default();
+    collector.sink = discard_listen_record;
+    collector.observe(Some(playing_at("A", 10_000))).unwrap();
+    collector.observe(Some(playing_at("A", 11_000))).unwrap();
+    collector.observe(Some(playing_at("A", 12_000))).unwrap();
+    assert_eq!(listened(&collector), 2_000);
+  }
+
+  #[test]
+  fn a_slow_position_does_not_count_the_poll_gap() {
+    // Credit follows the movement, not the elapsed poll gap: 100 ms of
+    // position after a stall is 100 ms heard, not the whole gap.
+    let mut collector = HistoryCollector::default();
+    collector.sink = discard_listen_record;
+    collector.observe(Some(playing_at("A", 10_000))).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    collector.observe(Some(playing_at("A", 10_100))).unwrap();
+    assert_eq!(listened(&collector), 100);
+  }
+
+  #[test]
+  fn paused_time_does_not_count() {
+    let mut collector = HistoryCollector::default();
+    collector.sink = discard_listen_record;
+    collector.observe(Some(playing_at("A", 10_000))).unwrap();
+    for progress in (11_000..16_000).step_by(1_000) {
+      let mut paused = playing_at("A", progress);
+      paused.is_playing = false;
+      collector.observe(Some(paused)).unwrap();
+    }
+    assert_eq!(listened(&collector), 0);
+  }
+
+  #[test]
+  fn a_pause_observation_adds_no_tail() {
+    let mut collector = HistoryCollector::default();
+    collector.sink = discard_listen_record;
+    collector.observe(Some(playing_at("A", 10_000))).unwrap();
+    collector.observe(Some(playing_at("A", 11_000))).unwrap();
+    assert_eq!(listened(&collector), 1_000);
+    let mut paused = playing_at("A", 12_000);
+    paused.is_playing = false;
+    collector.observe(Some(paused)).unwrap();
+    assert_eq!(listened(&collector), 1_000, "the pause tick adds no tail");
+  }
+
+  #[test]
+  fn a_seek_forward_is_not_play() {
+    let mut collector = HistoryCollector::default();
+    collector.sink = discard_listen_record;
+    collector.observe(Some(playing_at("A", 10_000))).unwrap();
+    collector.observe(Some(playing_at("A", 60_000))).unwrap();
+    assert_eq!(listened(&collector), 0);
+    collector.observe(Some(playing_at("A", 61_000))).unwrap();
+    assert_eq!(listened(&collector), 1_000);
+  }
+
+  #[test]
+  fn a_position_that_jumps_back_and_forth_adds_nothing() {
+    let mut collector = HistoryCollector::default();
+    collector.sink = discard_listen_record;
+    collector.observe(Some(playing_at("A", 11_000))).unwrap();
+    for _ in 0..300 {
+      collector.observe(Some(playing_at("A", 10_000))).unwrap();
+      collector.observe(Some(playing_at("A", 11_000))).unwrap();
+    }
+    assert_eq!(listened(&collector), 0);
+  }
+
+  #[test]
+  fn a_large_rewind_starts_a_new_pass() {
+    let mut collector = HistoryCollector::default();
+    collector.sink = discard_listen_record;
+    collector.observe(Some(playing_at("A", 50_000))).unwrap();
+    collector.observe(Some(playing_at("A", 51_000))).unwrap();
+    collector.observe(Some(playing_at("A", 45_000))).unwrap();
+    collector.observe(Some(playing_at("A", 46_000))).unwrap();
+    assert_eq!(listened(&collector), 2_000);
+    assert!(
+      collector.current.is_some(),
+      "a rewind short of the replay threshold keeps the session"
+    );
+  }
+
+  #[test]
+  fn a_step_at_the_bound_counts_but_a_longer_jump_does_not() {
+    let mut at_bound = HistoryCollector::default();
+    at_bound.sink = discard_listen_record;
+    at_bound.observe(Some(playing_at("A", 10_000))).unwrap();
+    at_bound.observe(Some(playing_at("A", 15_000))).unwrap();
+    assert_eq!(listened(&at_bound), 5_000);
+
+    let mut past_bound = HistoryCollector::default();
+    past_bound.sink = discard_listen_record;
+    past_bound.observe(Some(playing_at("A", 10_000))).unwrap();
+    past_bound.observe(Some(playing_at("A", 15_001))).unwrap();
+    assert_eq!(listened(&past_bound), 0);
+  }
+
+  #[test]
+  fn a_track_change_does_not_credit_the_incoming_position() {
+    let mut collector = HistoryCollector::default();
+    collector.sink = discard_listen_record;
+    collector.observe(Some(playing_at("A", 10_000))).unwrap();
+    collector.observe(Some(playing_at("A", 12_000))).unwrap();
+    let appended = collector.observe(Some(playing_at("B", 21_000))).unwrap();
+    let appended = appended.expect("the listen for A is finished");
+    assert_eq!(appended.title, "A");
+    assert_eq!(appended.listened_ms, 2_000);
+    assert_eq!(listened(&collector), 0, "B starts from zero");
+  }
+
+  #[test]
+  fn a_real_replay_rolls_after_forward_play() {
+    let mut collector = HistoryCollector::default();
+    collector.sink = discard_listen_record;
+    for progress in (45_000..=70_000).step_by(1_000) {
+      collector.observe(Some(playing_at("A", progress))).unwrap();
+    }
+    assert_eq!(listened(&collector), 25_000);
+    let appended = collector.observe(Some(playing_at("A", 1_000))).unwrap();
+    let appended = appended.expect("the first pass is finished");
+    assert_eq!(appended.listened_ms, 25_000);
+    collector.observe(Some(playing_at("A", 2_000))).unwrap();
+    assert_eq!(listened(&collector), 1_000);
+  }
+
+  #[test]
+  fn live_stream_progress_counts_without_a_duration() {
+    let mut collector = HistoryCollector::default();
+    collector.sink = discard_listen_record;
+    collector.observe(Some(live_at(0))).unwrap();
+    collector.observe(Some(live_at(1_000))).unwrap();
+    collector.observe(Some(live_at(2_000))).unwrap();
+    assert_eq!(listened(&collector), 2_000);
+    assert!(collector
+      .current
+      .as_ref()
+      .is_some_and(|session| session.duration_ms == 0));
+  }
+
+  #[test]
+  fn a_missing_snapshot_adds_no_tail() {
+    let mut collector = HistoryCollector::default();
+    collector.sink = discard_listen_record;
+    collector.observe(Some(playing_at("A", 10_000))).unwrap();
+    collector.observe(Some(playing_at("A", 12_000))).unwrap();
+    let appended = collector.observe(None).unwrap();
+    let appended = appended.expect("the session is finished");
+    assert_eq!(appended.listened_ms, 2_000);
+    assert!(collector.current.is_none());
   }
 
   #[test]

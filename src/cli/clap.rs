@@ -1,5 +1,6 @@
 use clap::{builder::ArgPredicate, Arg, ArgAction, ArgGroup, Command};
 
+use crate::infra::network::ids;
 use crate::infra::network::search::SPOTIFY_SEARCH_LIMIT;
 
 fn device_arg() -> Arg {
@@ -43,9 +44,18 @@ fn parse_spotify_uri(uri: &str) -> Result<String, String> {
   ];
   let expected = "expected a spotify:track:, spotify:album:, spotify:artist:, \
 spotify:playlist: or spotify:show: URI";
-  if let Some(kind) = PLAYABLE.iter().find(|kind| uri.starts_with(**kind)) {
-    if uri[kind.len()..].trim().is_empty() {
+  if let Some(kind) = PLAYABLE.into_iter().find(|kind| uri.starts_with(*kind)) {
+    let id = &uri[kind.len()..];
+    if id.trim().is_empty() {
       return Err(format!("{expected}; {kind} has no id"));
+    }
+    let valid = if kind == "spotify:track:" {
+      ids::playable_id(uri).is_some()
+    } else {
+      ids::play_context_id(uri).is_some()
+    };
+    if !valid || !ids::is_spotify_base62_id(id) {
+      return Err(format!("invalid Spotify ID in {kind} URI"));
     }
     return Ok(uri.to_string());
   }
@@ -670,17 +680,12 @@ mod tests {
 
   #[test]
   fn play_uri_accepts_the_spotify_kinds_it_can_start() {
-    for uri in [
-      "spotify:track:1",
-      "spotify:album:1",
-      "spotify:artist:1",
-      "spotify:playlist:1",
-      "spotify:show:1",
-    ] {
+    for kind in ["track", "album", "artist", "playlist", "show"] {
+      let uri = format!("spotify:{kind}:0000000000000000000001");
       let matches = play_subcommand()
-        .try_get_matches_from(["play", "--uri", uri])
+        .try_get_matches_from(["play", "--uri", uri.as_str()])
         .unwrap();
-      assert_eq!(matches.get_one::<String>("uri").unwrap(), uri);
+      assert_eq!(matches.get_one::<String>("uri").unwrap(), &uri);
     }
   }
 
@@ -724,8 +729,41 @@ mod tests {
           "{uri}: {error}"
         );
       }
-      assert!(parse_spotify_uri(&format!("spotify:{kind}:1")).is_ok());
     }
+  }
+
+  #[test]
+  fn play_refuses_malformed_track_and_context_ids_before_boot() {
+    for args in [
+      &[
+        "play",
+        "--uri",
+        "spotify:track:000000000000000000000-",
+        "--queue",
+      ][..],
+      &["play", "--uri", "spotify:album:bad-id"],
+    ] {
+      let error = play_subcommand().try_get_matches_from(args).unwrap_err();
+      assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+      assert!(error.to_string().contains("invalid Spotify ID"), "{error}");
+    }
+  }
+
+  #[test]
+  fn play_refuses_a_short_spotify_id_before_boot() {
+    let error = play_subcommand()
+      .try_get_matches_from(["play", "--uri", "spotify:track:a", "--queue"])
+      .unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+  }
+
+  #[test]
+  fn play_refuses_a_spotify_id_larger_than_128_bits_before_boot() {
+    let error = play_subcommand()
+      .try_get_matches_from(["play", "--uri", "spotify:playlist:7N42dgm5tFLK9N8MT7fHC8"])
+      .unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+    assert!(parse_spotify_uri("spotify:playlist:7N42dgm5tFLK9N8MT7fHC7").is_ok());
   }
 
   #[test]

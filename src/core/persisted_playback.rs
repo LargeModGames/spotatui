@@ -167,26 +167,24 @@ pub fn load(path: &Path) -> Result<Option<PersistedSession>> {
   }
 }
 
-/// Save the session atomically (write a sibling tempfile, then rename) so a
-/// crash mid-write can't leave a half-written file that fails to parse.
+/// Atomically save the session through any symlink at `path`.
 pub fn save(path: &Path, session: &PersistedSession) -> Result<()> {
   let yaml = serde_yaml::to_string(session).context("serializing playback session")?;
   if let Some(dir) = path.parent() {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
   }
-  let tmp = path.with_extension("yml.tmp");
-  std::fs::write(&tmp, yaml).with_context(|| format!("writing {}", tmp.display()))?;
-  std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
-  Ok(())
+  crate::core::auth::write_private_file_atomic(path, yaml.as_bytes())
+    .with_context(|| format!("writing {}", path.display()))
 }
 
-/// Remove the session file. A missing file is not an error — clearing an
-/// already-absent session is a no-op.
+/// Remove the session file, keeping any symlink to it intact.
+/// Clearing an already-absent session is a no-op.
 pub fn clear(path: &Path) -> Result<()> {
-  match std::fs::remove_file(path) {
+  let target = crate::core::auth::resolve_file_target(path)?;
+  match std::fs::remove_file(&target) {
     Ok(()) => Ok(()),
     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-    Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
+    Err(e) => Err(e).with_context(|| format!("removing {}", target.display())),
   }
 }
 
@@ -324,6 +322,59 @@ mod tests {
     assert!(loaded.playback.is_none());
     assert_eq!(loaded.queue.len(), 1);
     assert_eq!(loaded.queue[0].name, "Just Queued");
+  }
+
+  #[test]
+  fn concurrent_session_saves_both_write_complete_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("last_session.yml");
+    let first = session(None, vec![track("spotify:track:first", "First"); 256]);
+    let second = session(None, vec![track("spotify:track:second", "Second"); 256]);
+    let start = std::sync::Barrier::new(2);
+
+    for _ in 0..32 {
+      std::thread::scope(|scope| {
+        let first_save = scope.spawn(|| {
+          start.wait();
+          save(&path, &first)
+        });
+        let second_save = scope.spawn(|| {
+          start.wait();
+          save(&path, &second)
+        });
+        first_save.join().unwrap().unwrap();
+        second_save.join().unwrap().unwrap();
+      });
+
+      let saved = load(&path).unwrap().unwrap();
+      assert!(saved == first || saved == second);
+    }
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn saving_and_clearing_a_symlinked_session_preserves_the_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("actual.yml");
+    let alias = dir.path().join("last_session.yml");
+    save(&target, &PersistedSession::default()).unwrap();
+    std::os::unix::fs::symlink("actual.yml", &alias).unwrap();
+    let updated = session(None, vec![track("spotify:track:queued", "Queued")]);
+
+    save(&alias, &updated).unwrap();
+
+    assert_eq!(load(&target).unwrap().as_ref(), Some(&updated));
+    assert_eq!(std::fs::read_link(&alias).unwrap(), Path::new("actual.yml"));
+
+    clear(&alias).unwrap();
+    clear(&alias).unwrap();
+    assert_eq!(std::fs::read_link(&alias).unwrap(), Path::new("actual.yml"));
+    assert!(load(&target).unwrap().is_none());
+    assert!(load(&alias).unwrap().is_none());
+
+    save(&alias, &updated).unwrap();
+    assert_eq!(load(&target).unwrap(), Some(updated));
+    assert_eq!(std::fs::read_link(&alias).unwrap(), Path::new("actual.yml"));
   }
 
   #[test]

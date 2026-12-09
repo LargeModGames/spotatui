@@ -414,6 +414,8 @@ mod tests {
     clean_stale_test_roots(parent.path(), now);
     assert!(path.join("state.yml").is_file());
 
+    // A forked child can briefly retain the descriptor after this one closes.
+    lease.unlock().unwrap();
     drop(lease);
     clean_stale_test_roots(parent.path(), now);
     assert!(!path.exists());

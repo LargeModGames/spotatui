@@ -22,18 +22,16 @@ impl App {
 
   fn apply_action(&mut self, action: Action) -> ActionOutcome {
     match action {
-      // Music's state is its own intent, which a start still loading has
-      // before any snapshot does.
-      Action::Play if self.apple_music_owns_playback() => self.set_apple_music_playing(true),
-      Action::Pause if self.apple_music_owns_playback() => self.set_apple_music_playing(false),
-      Action::Play => {
-        if !effective_is_playing(self) {
+      Action::Play | Action::Pause => {
+        let playing = matches!(action, Action::Play);
+        // Music has its own intent before a loading start produces a snapshot.
+        if self.apple_music_owns_playback() {
+          self.invalidate_radio_restore();
+          self.set_apple_music_playing(playing);
+        } else if effective_is_playing(self) != playing {
           self.toggle_playback();
-        }
-      }
-      Action::Pause => {
-        if effective_is_playing(self) {
-          self.toggle_playback();
+        } else {
+          self.invalidate_radio_restore();
         }
       }
       Action::TogglePlayback => self.toggle_playback(),
@@ -89,31 +87,41 @@ impl App {
       Action::RefreshDevices => self.dispatch_without_spinner(IoEvent::GetDevicesSilent),
       Action::Search(query) => {
         let country = self.get_user_country();
-        self.dispatch(IoEvent::GetSearchResults(query, country));
+        let source_rev = self.source_revision();
+        // A YouTube search writes the same results, so it must not publish after this one.
+        self.begin_youtube_search();
+        self.dispatch(IoEvent::GetSearchResults(query, country, source_rev));
       }
-      Action::SearchActiveSource(query) => match self.active_source {
-        crate::core::source::Source::Subsonic => {
-          self.dispatch(IoEvent::GetSubsonicSearchResults(query));
+      Action::SearchActiveSource(query) => {
+        let source_rev = self.source_revision();
+        match self.active_source {
+          crate::core::source::Source::Subsonic => {
+            self.dispatch(IoEvent::GetSubsonicSearchResults(query, source_rev));
+          }
+          crate::core::source::Source::Radio => {
+            self.dispatch(IoEvent::GetRadioSearchResults(query, source_rev));
+          }
+          crate::core::source::Source::YouTube => {
+            // The older search must not publish while this one waits for the pump.
+            let generation = self.begin_youtube_search();
+            self.dispatch(IoEvent::GetYouTubeSearchResults(
+              query, source_rev, generation,
+            ));
+          }
+          crate::core::source::Source::Qobuz => {
+            self.dispatch(IoEvent::GetQobuzSearchResults(query, source_rev));
+          }
+          crate::core::source::Source::AppleMusic => {
+            self.browse_apple_music(crate::infra::apple_music::Browse::Search(query));
+          }
+          // Spotify and Local both land on the Web API search, exactly like
+          // the search input's if-chain (which has no Local branch).
+          crate::core::source::Source::Spotify | crate::core::source::Source::Local => {
+            let country = self.get_user_country();
+            self.dispatch(IoEvent::GetSearchResults(query, country, source_rev));
+          }
         }
-        crate::core::source::Source::Radio => {
-          self.dispatch(IoEvent::GetRadioSearchResults(query));
-        }
-        crate::core::source::Source::YouTube => {
-          self.dispatch(IoEvent::GetYouTubeSearchResults(query));
-        }
-        crate::core::source::Source::Qobuz => {
-          self.dispatch(IoEvent::GetQobuzSearchResults(query));
-        }
-        crate::core::source::Source::AppleMusic => {
-          self.browse_apple_music(crate::infra::apple_music::Browse::Search(query));
-        }
-        // Spotify and Local both land on the Web API search, exactly like
-        // the search input's if-chain (which has no Local branch).
-        crate::core::source::Source::Spotify | crate::core::source::Source::Local => {
-          let country = self.get_user_country();
-          self.dispatch(IoEvent::GetSearchResults(query, country));
-        }
-      },
+      }
       Action::SearchPlaylistTracks { playlist_id, query } => {
         self.pending_playlist_track_search = Some(query.clone());
         self.set_status_message(self.strings().status.app.playlist_searching(&query), 60);

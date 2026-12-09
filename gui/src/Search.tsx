@@ -31,7 +31,7 @@ import {
   type Tab,
 } from "./searchModel";
 import { SourceBadge } from "./SourceBadge";
-import { Card, Cover, PlayButton, Shelf } from "./ui";
+import { Card, Cover, PlayButton, Shelf, stop } from "./ui";
 
 /** The songs the All view lists next to the top result. */
 const TOP_SONGS = 4;
@@ -97,6 +97,11 @@ export const Search = memo(function Search({
       playlists.length +
       shows.length ===
     0;
+  const status = waiting
+    ? s.searching
+    : search?.ran && nothing
+      ? fmt(s.no_search_results, { query: search.query ?? asked })
+      : null;
   const top: Top | null = artists[0]
     ? { kind: "artist", artist: artists[0] }
     : albums[0]
@@ -170,11 +175,10 @@ export const Search = memo(function Search({
           </select>
         )}
       </div>
-      {waiting && (
-        <p className="search-note" role="status">
-          {s.searching}
-        </p>
-      )}
+      {/* Live region stays mounted; replacing it with populated text can be missed. */}
+      <p className={status ? "search-note" : "sr-only"} role="status">
+        {status}
+      </p>
       {!search?.ran ? (
         !waiting && (
           <div className="search-empty">
@@ -184,11 +188,7 @@ export const Search = memo(function Search({
             {active && compiled.length <= 1 && <p>{scopeLabel(active, s)}</p>}
           </div>
         )
-      ) : nothing ? (
-        <p className="search-note">
-          {fmt(s.no_search_results, { query: search.query ?? asked })}
-        </p>
-      ) : (
+      ) : nothing ? null : (
         <>
           {tab === "All" && (top || tracks.length > 0) && (
             <div className={top ? "search-lead wide" : "search-lead"}>
@@ -581,7 +581,20 @@ const ResultTracks = memo(function ResultTracks({
                 </span>
               )}
               <span className="title">
-                <Cover src={track.image_url} size={40} />
+                <span className="search-cover">
+                  <Cover src={track.image_url} size={40} />
+                  {/* Mouse only: focus stays on the listbox, and the row moves its cursor. */}
+                  <span
+                    className="search-play"
+                    aria-hidden="true"
+                    onClick={(event) => {
+                      if (event.detail <= 1) playAt(index);
+                    }}
+                    onDoubleClick={stop}
+                  >
+                    <Glyph name="play" size={16} />
+                  </span>
+                </span>
                 <span className="words">
                   <b>
                     {now && <span className="sr-only">{s.playing_label} </span>}

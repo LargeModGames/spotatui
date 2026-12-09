@@ -1,0 +1,1 @@
+- **Late background search results no longer overwrite the new source**: Responses and errors from superseded Spotify, Subsonic, Qobuz, YouTube, and Radio searches (and search-triggered logins) are dropped instead of replacing results or status after switching sources ([#1077](https://github.com/LargeModGames/spotatui/issues/1077)).

@@ -283,6 +283,7 @@ pub(crate) fn upstream_error(error: librespot_core::Error) -> anyhow::Error {
     ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
     ErrorKind::Unauthenticated => StatusCode::UNAUTHORIZED,
     ErrorKind::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
+    ErrorKind::DeadlineExceeded => StatusCode::GATEWAY_TIMEOUT,
     ErrorKind::InvalidArgument | ErrorKind::FailedPrecondition => StatusCode::BAD_REQUEST,
     _ => StatusCode::SERVICE_UNAVAILABLE,
   };
@@ -360,6 +361,54 @@ mod tests {
     );
   }
 
+  #[test]
+  fn upstream_error_maps_each_error_kind_to_its_status() {
+    use librespot_core::Error;
+
+    let status = |error| {
+      upstream_error(error)
+        .downcast::<SpotifyApiError>()
+        .unwrap()
+        .status
+    };
+    assert_eq!(status(Error::not_found("x")), StatusCode::NOT_FOUND);
+    assert_eq!(status(Error::permission_denied("x")), StatusCode::FORBIDDEN);
+    assert_eq!(
+      status(Error::unauthenticated("x")),
+      StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+      status(Error::resource_exhausted("x")),
+      StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+      status(Error::deadline_exceeded("x")),
+      StatusCode::GATEWAY_TIMEOUT
+    );
+    assert_eq!(
+      status(Error::invalid_argument("x")),
+      StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+      status(Error::failed_precondition("x")),
+      StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+      status(Error::internal("x")),
+      StatusCode::SERVICE_UNAVAILABLE
+    );
+  }
+
+  #[test]
+  fn upstream_error_retry_check_only_matches_server_errors() {
+    use librespot_core::Error;
+
+    assert!(is_server_error(&Error::unavailable(
+      "HTTP 503 Service Unavailable"
+    )));
+    assert!(!is_server_error(&Error::not_found("HTTP 404 Not Found")));
+  }
+
   #[tokio::test]
   async fn an_unknown_path_is_not_implemented() {
     let error = route(&Method::GET, "browse/new-releases", &[], None)
@@ -435,5 +484,17 @@ mod tests {
     assert_eq!(user.id.id(), "jay");
     assert_eq!(user.display_name.as_deref(), Some("jay"));
     assert_eq!(user.country, Some(rspotify::model::Country::Netherlands));
+  }
+
+  #[test]
+  fn an_upstream_gateway_timeout_retains_its_status() {
+    use librespot_core::http_client::HttpClientError;
+
+    let upstream = HttpClientError::StatusCode(StatusCode::GATEWAY_TIMEOUT);
+    let error = upstream_error(upstream.into())
+      .downcast::<SpotifyApiError>()
+      .unwrap();
+
+    assert_eq!(error.status, StatusCode::GATEWAY_TIMEOUT, "{error}");
   }
 }

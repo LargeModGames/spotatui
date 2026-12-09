@@ -14,9 +14,11 @@ use librespot_core::{
   cache::Cache,
   config::{DeviceType, SessionConfig},
   error::ErrorKind,
+  http_client::HttpClientError,
+  login5::Login5Error,
   session::Session,
   spclient::TransferRequest,
-  SpotifyUri,
+  AuthenticationError, SpotifyUri,
 };
 use librespot_playback::{
   audio_backend,
@@ -26,6 +28,7 @@ use librespot_playback::{
   mixer::{softmixer::SoftMixer, Mixer, MixerConfig},
   player::{Player, PlayerEventChannel},
 };
+use librespot_protocol::{keyexchange::ErrorCode, login5::LoginError};
 use log::{error, info, warn};
 use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -38,6 +41,95 @@ use tokio::time::{timeout, Duration};
 
 const FAST_SESSION_RECONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PLAY_AFTER_TRANSFER_WINDOW: Duration = Duration::from_secs(15);
+
+/// Why building a Connect device failed.
+#[derive(Debug)]
+pub enum StreamingBuildError {
+  /// Setup before Spirc. Waiting cannot fix these without user action.
+  Setup(anyhow::Error),
+  /// Spirc creation failed.
+  Spirc(librespot_core::error::Error),
+  /// Timeout while waiting for Spotify.
+  Timeout { secs: u64 },
+}
+
+impl StreamingBuildError {
+  /// Whether a later build could succeed while everything else stays the same.
+  pub fn is_retryable(&self) -> bool {
+    match self {
+      Self::Setup(_) => false,
+      Self::Spirc(error) => !login_was_rejected(error) && !unsupported_login_challenge(error),
+      Self::Timeout { .. } => true,
+    }
+  }
+}
+
+/// Whether Spotify rejected the stored login. A login5 `FaultyRequest` with
+/// `INVALID_CREDENTIALS`/`UNKNOWN_IDENTIFIER`, or an access-point login failure
+/// other than `TryAnotherAP`, is a real rejection. When every access point
+/// answers `TryAnotherAP` that is an outage, so it stays retryable.
+fn login_was_rejected(error: &librespot_core::error::Error) -> bool {
+  // librespot maps client-token HTTP failures (403 -> PermissionDenied,
+  // 401/407/511 -> Unauthenticated) into these kinds. Keep them retryable.
+  if matches!(
+    error.error.downcast_ref::<HttpClientError>(),
+    Some(HttpClientError::StatusCode(_))
+  ) {
+    return false;
+  }
+  match error.kind {
+    ErrorKind::Unauthenticated => true,
+    ErrorKind::PermissionDenied => match error.error.downcast_ref::<AuthenticationError>() {
+      Some(AuthenticationError::LoginFailed(code)) => *code != ErrorCode::TryAnotherAP,
+      _ => true,
+    },
+    ErrorKind::FailedPrecondition => matches!(
+      error.error.downcast_ref::<Login5Error>(),
+      Some(Login5Error::FaultyRequest(
+        LoginError::INVALID_CREDENTIALS | LoginError::UNKNOWN_IDENTIFIER
+      ))
+    ),
+    _ => false,
+  }
+}
+
+/// An unanswerable login5 code challenge is terminal, but the cached login is
+/// still valid.
+fn unsupported_login_challenge(error: &librespot_core::error::Error) -> bool {
+  error.kind == ErrorKind::Unimplemented
+    && matches!(
+      error.error.downcast_ref::<Login5Error>(),
+      Some(Login5Error::CodeChallenge)
+    )
+}
+
+impl From<anyhow::Error> for StreamingBuildError {
+  fn from(error: anyhow::Error) -> Self {
+    Self::Setup(error)
+  }
+}
+
+impl From<librespot_core::error::Error> for StreamingBuildError {
+  fn from(error: librespot_core::error::Error) -> Self {
+    Self::Setup(anyhow::Error::new(error))
+  }
+}
+
+impl std::fmt::Display for StreamingBuildError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::Setup(error) => write!(f, "{error:#}"),
+      Self::Spirc(error) => write!(f, "Failed to create Spirc: {error}"),
+      Self::Timeout { secs } => write!(
+        f,
+        "Timed out after {secs}s waiting for Spotify. \
+         Set SPOTATUI_STREAMING_INIT_TIMEOUT_SECS to adjust."
+      ),
+    }
+  }
+}
+
+impl std::error::Error for StreamingBuildError {}
 
 type SpircTaskHandle = tokio::task::JoinHandle<Option<SavedPlaybackState>>;
 
@@ -623,6 +715,8 @@ pub struct StreamingConfig {
   pub bitrate: u16,
   /// Enable audio caching
   pub audio_cache: bool,
+  /// Maximum on-disk size of the audio cache in bytes. `None` disables the limit.
+  pub audio_cache_limit: Option<u64>,
   /// Play related songs when a list ends
   pub autoplay: bool,
   /// Cache directory path
@@ -637,6 +731,7 @@ impl Default for StreamingConfig {
       device_name: "spotatui".to_string(),
       bitrate: 320,
       audio_cache: false,
+      audio_cache_limit: None,
       autoplay: true,
       cache_path: None,
       initial_volume: 100,
@@ -686,7 +781,9 @@ impl StreamingPlayer {
   }
 
   /// A streaming player from the cached Spotify login; never opens a browser.
-  pub async fn new_cache_only(config: StreamingConfig) -> Result<Self> {
+  pub async fn new_cache_only(
+    config: StreamingConfig,
+  ) -> std::result::Result<Self, StreamingBuildError> {
     // Set up cache paths
     let cache_path = config.cache_path.clone().or_else(get_default_cache_path);
     let audio_cache_path = if config.audio_cache {
@@ -703,7 +800,23 @@ impl StreamingPlayer {
       std::fs::create_dir_all(path).ok();
     }
 
-    let cache = Cache::new(cache_path.clone(), None, audio_cache_path, None)?;
+    // Cache::new walks and prunes the audio directory when a limit is set,
+    // which can take a while for a long-unlimited cache; keep that off the
+    // async runtime workers.
+    let cache = tokio::task::spawn_blocking({
+      let credentials_cache_path = cache_path.clone();
+      let audio_cache_limit = config.audio_cache_limit;
+      move || {
+        Cache::new(
+          credentials_cache_path,
+          None,
+          audio_cache_path,
+          audio_cache_limit,
+        )
+      }
+    })
+    .await
+    .context("Streaming cache initialization task failed")??;
 
     let credentials = cache
       .credentials()
@@ -821,28 +934,24 @@ impl StreamingPlayer {
     let (spirc, spirc_task) = match timeout(init_timeout, spirc_new).await {
       Ok(Ok(result)) => result,
       Ok(Err(e)) => {
-        // Only discard cached credentials when Spotify actually rejected them.
+        // Only discard cached credentials when Spotify actually rejected them
+        // (including login5's `FailedPrecondition` for a bad stored credential).
         // A transient failure (network down, service unavailable) must NOT wipe
         // valid credentials and force a browser re-auth next launch — same
         // reasoning as the timeout arm below.
-        if matches!(
-          e.kind,
-          ErrorKind::Unauthenticated | ErrorKind::PermissionDenied
-        ) {
+        if login_was_rejected(&e) {
           clear_cached_streaming_credentials(&cache_path);
         }
         warn!("Spirc creation error: {:?}", e);
-        return Err(anyhow!("Failed to create Spirc: {:?}", e));
+        return Err(StreamingBuildError::Spirc(e));
       }
       Err(_) => {
         // Timeout means the network was slow, not that credentials are bad.
         // Do NOT clear credentials, they may be valid for the next startup.
         // Streaming is skipped for this session; main.rs falls back to Web API.
-        return Err(anyhow!(
-          "Spirc initialization timed out after {}s. Streaming skipped for this session. \
-             Set SPOTATUI_STREAMING_INIT_TIMEOUT_SECS to adjust.",
-          init_timeout.as_secs()
-        ));
+        return Err(StreamingBuildError::Timeout {
+          secs: init_timeout.as_secs(),
+        });
       }
     };
 
@@ -1330,7 +1439,8 @@ fn new_device_id_string() -> String {
 mod tests {
   use super::{
     backend_error_status, get_or_create_device_id, new_device_id_string, PlayAfterTransfer,
-    RecoveringSink, SkipResume, StreamingConnectionState, PLAY_AFTER_TRANSFER_WINDOW,
+    RecoveringSink, SkipResume, StreamingBuildError, StreamingConfig, StreamingConnectionState,
+    StreamingPlayer, PLAY_AFTER_TRANSFER_WINDOW,
   };
   use crate::core::i18n::EN;
   use crate::infra::spotify::credentials::{
@@ -1341,6 +1451,118 @@ mod tests {
   use std::time::Duration;
 
   const ALSA_NO_DEFAULT: &str = "Audio Sink Error Connection Refused: <AlsaSink> Device default May be Invalid, Busy, or Already in Use, ALSA function 'snd_pcm_open' failed with error 'No such file or directory (2)'";
+
+  #[tokio::test]
+  async fn audio_cache_limit_prunes_existing_audio_only_when_enabled() {
+    for (audio_cache, audio_cache_limit, file_remains) in [
+      (true, Some(1), false),
+      (true, None, true),
+      (false, Some(1), true),
+    ] {
+      let dir = tempfile::tempdir().unwrap();
+      let audio = dir.path().join("audio");
+      std::fs::create_dir(&audio).unwrap();
+      let file = audio.join("x.file");
+      std::fs::write(&file, b"xx").unwrap();
+
+      let error = StreamingPlayer::new_cache_only(StreamingConfig {
+        audio_cache,
+        audio_cache_limit,
+        cache_path: Some(dir.path().to_path_buf()),
+        ..Default::default()
+      })
+      .await
+      .err()
+      .expect("the temporary cache has no Spotify login");
+
+      assert_eq!(
+        error.to_string(),
+        "No cached Spotify login; log in to Spotify first"
+      );
+      assert_eq!(
+        file.exists(),
+        file_remains,
+        "audio_cache={audio_cache}, audio_cache_limit={audio_cache_limit:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn client_token_http_errors_are_retryable_and_keep_the_cached_login() {
+    use librespot_core::error::Error as LibrespotError;
+
+    // librespot maps a captive-portal 511 to Unauthenticated on the
+    // client-token request that precedes login.
+    let captive_portal = LibrespotError::unauthenticated(
+      librespot_core::http_client::HttpClientError::StatusCode("511".parse().unwrap()),
+    );
+    assert!(!super::login_was_rejected(&captive_portal));
+    assert!(StreamingBuildError::Spirc(captive_portal).is_retryable());
+
+    // A 403 from the same endpoint surfaces as PermissionDenied.
+    let forbidden = LibrespotError::permission_denied(
+      librespot_core::http_client::HttpClientError::StatusCode("403".parse().unwrap()),
+    );
+    assert!(!super::login_was_rejected(&forbidden));
+    assert!(StreamingBuildError::Spirc(forbidden).is_retryable());
+  }
+
+  #[test]
+  fn an_unsupported_login5_challenge_is_terminal_but_not_a_credential_rejection() {
+    use anyhow::anyhow;
+    use librespot_core::error::Error as LibrespotError;
+    use librespot_core::login5::Login5Error;
+
+    let challenge = LibrespotError::unimplemented(Login5Error::CodeChallenge);
+    assert!(
+      !super::login_was_rejected(&challenge),
+      "the cached login is still valid"
+    );
+    assert!(!StreamingBuildError::Spirc(challenge).is_retryable());
+
+    // Other Unimplemented errors stay retryable; so do DNS errors and timeouts.
+    assert!(
+      StreamingBuildError::Spirc(LibrespotError::unimplemented(anyhow!("other"))).is_retryable()
+    );
+    assert!(
+      StreamingBuildError::Spirc(LibrespotError::unavailable(anyhow!("dns error"))).is_retryable()
+    );
+    assert!(StreamingBuildError::Timeout { secs: 45 }.is_retryable());
+  }
+
+  #[test]
+  fn access_point_exhaustion_is_retryable_but_a_rejected_login_is_not() {
+    use librespot_core::error::Error as LibrespotError;
+    use librespot_core::AuthenticationError;
+    use librespot_protocol::keyexchange::ErrorCode;
+
+    let exhausted =
+      LibrespotError::permission_denied(AuthenticationError::LoginFailed(ErrorCode::TryAnotherAP));
+    assert!(!super::login_was_rejected(&exhausted));
+    assert!(StreamingBuildError::Spirc(exhausted).is_retryable());
+
+    let rejected = LibrespotError::permission_denied(AuthenticationError::LoginFailed(
+      ErrorCode::BadCredentials,
+    ));
+    assert!(super::login_was_rejected(&rejected));
+    assert!(!StreamingBuildError::Spirc(rejected).is_retryable());
+  }
+
+  #[test]
+  fn a_login5_credential_rejection_is_terminal() {
+    use librespot_core::error::Error as LibrespotError;
+    use librespot_core::login5::Login5Error;
+    use librespot_protocol::login5::LoginError;
+
+    for code in [
+      LoginError::INVALID_CREDENTIALS,
+      LoginError::UNKNOWN_IDENTIFIER,
+    ] {
+      let rejected = LibrespotError::failed_precondition(Login5Error::FaultyRequest(code));
+      assert!(super::login_was_rejected(&rejected));
+      assert!(!StreamingBuildError::Spirc(rejected).is_retryable());
+    }
+  }
 
   #[test]
   fn backend_error_status_explains_a_missing_alsa_default_device() {
@@ -1363,6 +1585,15 @@ mod tests {
       ),
       "Audio backend failed: Audio Sink Error Not Connected: Audio sink unavailable"
     );
+  }
+
+  /// The startup path logs the Display verbatim; keep the env-var hint in it.
+  #[test]
+  fn a_build_timeout_names_the_env_var_that_tunes_it() {
+    let error = StreamingBuildError::Timeout { secs: 45 };
+    assert!(error
+      .to_string()
+      .contains("SPOTATUI_STREAMING_INIT_TIMEOUT_SECS"));
   }
 
   struct StubSink {

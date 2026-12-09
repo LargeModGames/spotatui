@@ -105,8 +105,24 @@ export function QueueDrawer({
         ) : (
           <p className="panel-empty">{s.nothing_is_playing}</p>
         )}
-        <h3>{s.next_in_queue}</h3>
-        {native.length === 0 ? (
+        <div className="queue-section-heading">
+          <h3>{s.next_in_queue}</h3>
+          {hasList && (
+            <button
+              type="button"
+              className="queue-clear"
+              onClick={(event) => {
+                // The button disappears when the queue empties.
+                if (document.activeElement === event.currentTarget)
+                  panel.current?.focus();
+                send("ClearQueue");
+              }}
+            >
+              {s.clear_queue}
+            </button>
+          )}
+        </div>
+        {!hasList ? (
           <p className="panel-empty">{s.nothing_queued}</p>
         ) : (
           <ol

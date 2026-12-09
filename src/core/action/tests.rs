@@ -557,7 +557,7 @@ fn search_resolves_the_user_country_at_apply_time() {
   app.apply(Action::Search("daft punk".to_string()));
 
   match rx.try_recv() {
-    Ok(IoEvent::GetSearchResults(query, country)) => {
+    Ok(IoEvent::GetSearchResults(query, country, _)) => {
       assert_eq!(query, "daft punk");
       assert_eq!(country, None, "no user loaded, so no market");
     }
@@ -1646,35 +1646,35 @@ fn search_active_source_routes_by_the_active_source() {
   app.apply(Action::SearchActiveSource(query.clone()));
   assert!(matches!(
     rx.try_recv(),
-    Ok(IoEvent::GetSubsonicSearchResults(q)) if q == "coltrane"
+    Ok(IoEvent::GetSubsonicSearchResults(q, _)) if q == "coltrane"
   ));
 
   app.active_source = Source::Radio;
   app.apply(Action::SearchActiveSource(query.clone()));
   assert!(matches!(
     rx.try_recv(),
-    Ok(IoEvent::GetRadioSearchResults(q)) if q == "coltrane"
+    Ok(IoEvent::GetRadioSearchResults(q, _)) if q == "coltrane"
   ));
 
   app.active_source = Source::YouTube;
   app.apply(Action::SearchActiveSource(query.clone()));
   assert!(matches!(
     rx.try_recv(),
-    Ok(IoEvent::GetYouTubeSearchResults(q)) if q == "coltrane"
+    Ok(IoEvent::GetYouTubeSearchResults(q, _, _)) if q == "coltrane"
   ));
 
   app.active_source = Source::Qobuz;
   app.apply(Action::SearchActiveSource(query.clone()));
   assert!(matches!(
     rx.try_recv(),
-    Ok(IoEvent::GetQobuzSearchResults(q)) if q == "coltrane"
+    Ok(IoEvent::GetQobuzSearchResults(q, _)) if q == "coltrane"
   ));
 
   app.active_source = Source::Spotify;
   app.apply(Action::SearchActiveSource(query.clone()));
   assert!(matches!(
     rx.try_recv(),
-    Ok(IoEvent::GetSearchResults(q, _)) if q == "coltrane"
+    Ok(IoEvent::GetSearchResults(q, _, _)) if q == "coltrane"
   ));
 
   // Local falls into the Spotify branch, matching the search input's
@@ -1683,7 +1683,7 @@ fn search_active_source_routes_by_the_active_source() {
   app.apply(Action::SearchActiveSource(query));
   assert!(matches!(
     rx.try_recv(),
-    Ok(IoEvent::GetSearchResults(_, None))
+    Ok(IoEvent::GetSearchResults(_, None, _))
   ));
 }
 
@@ -1700,7 +1700,7 @@ fn search_active_source_resolves_a_loaded_users_country() {
   app.apply(Action::SearchActiveSource("coltrane".to_string()));
 
   assert!(
-    matches!(rx.try_recv(), Ok(IoEvent::GetSearchResults(_, Some(_)))),
+    matches!(rx.try_recv(), Ok(IoEvent::GetSearchResults(_, Some(_), _))),
     "the loaded user's market rides along"
   );
 }
@@ -1716,7 +1716,7 @@ fn search_stays_on_the_spotify_catalog_when_browsing_other_sources() {
   // not reroute it (only SearchActiveSource does).
   assert!(matches!(
     rx.try_recv(),
-    Ok(IoEvent::GetSearchResults(q, None)) if q == "daft punk"
+    Ok(IoEvent::GetSearchResults(q, None, _)) if q == "daft punk"
   ));
 }
 
@@ -2640,7 +2640,7 @@ fn open_source_playlist_local_clears_the_table_and_fetches() {
     "a decoded source opens without the Spotify page reset"
   );
   match rx.try_recv() {
-    Ok(IoEvent::GetLocalTracks(uri)) => assert_eq!(uri, "file:///music/Jazz"),
+    Ok(IoEvent::GetLocalTracks(uri, _)) => assert_eq!(uri, "file:///music/Jazz"),
     _other => panic!("expected GetLocalTracks (IoEvent is not Debug)"),
   }
 }
@@ -2659,7 +2659,7 @@ fn open_source_playlist_qobuz_uses_the_qobuz_context() {
   );
   assert_eq!(app.get_current_route().id, RouteId::TrackTable);
   match rx.try_recv() {
-    Ok(IoEvent::GetQobuzTracks(uri)) => assert_eq!(uri, "qobuz:album:0060254730301"),
+    Ok(IoEvent::GetQobuzTracks(uri, _)) => assert_eq!(uri, "qobuz:album:0060254730301"),
     _other => panic!("expected GetQobuzTracks (IoEvent is not Debug)"),
   }
 }
@@ -2678,7 +2678,7 @@ fn open_source_playlist_subsonic_uses_the_subsonic_context() {
   );
   assert_eq!(app.get_current_route().id, RouteId::TrackTable);
   match rx.try_recv() {
-    Ok(IoEvent::GetSubsonicTracks(uri)) => assert_eq!(uri, "subsonic:playlist:42"),
+    Ok(IoEvent::GetSubsonicTracks(uri, _)) => assert_eq!(uri, "subsonic:playlist:42"),
     _other => panic!("expected GetSubsonicTracks (IoEvent is not Debug)"),
   }
 }
@@ -2697,7 +2697,7 @@ fn open_source_playlist_youtube_uses_the_youtube_context() {
   );
   assert_eq!(app.get_current_route().id, RouteId::TrackTable);
   match rx.try_recv() {
-    Ok(IoEvent::GetYouTubeTracks(uri)) => assert_eq!(uri, "youtube:playlist:y1"),
+    Ok(IoEvent::GetYouTubeTracks(uri, _)) => assert_eq!(uri, "youtube:playlist:y1"),
     _other => panic!("expected GetYouTubeTracks (IoEvent is not Debug)"),
   }
 }
@@ -2962,7 +2962,7 @@ fn shows_page(offset: u32, limit: u32, names: &[&str]) -> Paged<ShowInfo> {
     offset,
     limit,
     total: 40,
-    next: None,
+    next: (offset + limit < 40).then(|| format!("internal://page?offset={}", offset + limit)),
     previous: None,
   }
 }
@@ -2987,7 +2987,7 @@ fn episodes_page(offset: u32, limit: u32, names: &[&str]) -> Paged<EpisodeInfo> 
     offset,
     limit,
     total: 40,
-    next: None,
+    next: (offset + limit < 40).then(|| format!("internal://page?offset={}", offset + limit)),
     previous: None,
   }
 }
@@ -3403,6 +3403,39 @@ fn set_setting_refuses_a_value_of_the_wrong_kind_and_an_unknown_id() {
   assert_eq!(unknown_id, ActionOutcome::SettingsSaved { saved: false });
   assert_eq!(app.user_config.behavior.seek_milliseconds, seek);
   assert!(app.api_error().is_empty());
+}
+
+#[cfg(feature = "streaming")]
+#[test]
+fn set_setting_refuses_invalid_audio_cache_limits_without_writing() {
+  use crate::core::action::SettingInput;
+  use crate::core::user_config::UserConfigPaths;
+
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("config.yml");
+  let mut config = UserConfig::new();
+  config.path_to_config = Some(UserConfigPaths {
+    config_file_path: path.clone(),
+  });
+  let (tx, _rx) = channel();
+  let mut app = App::new(tx, config, Some(SystemTime::now()));
+  let limit = |text: &str| Action::SetSetting {
+    id: "behavior.streaming_audio_cache_limit".to_string(),
+    value: SettingInput::Text(text.to_string()),
+  };
+
+  let good = app.apply(limit("1G"));
+  assert_eq!(good, ActionOutcome::SettingsSaved { saved: true });
+  assert_eq!(app.user_config.behavior.streaming_audio_cache_limit, "1G");
+  let written = std::fs::read(&path).unwrap();
+  assert!(std::str::from_utf8(&written)
+    .unwrap()
+    .contains("streaming_audio_cache_limit: 1G"));
+
+  let bad = app.apply(limit("abc"));
+  assert_eq!(bad, ActionOutcome::SettingsSaved { saved: false });
+  assert_eq!(app.user_config.behavior.streaming_audio_cache_limit, "1G");
+  assert_eq!(std::fs::read(path).unwrap(), written);
 }
 
 #[cfg(feature = "self-update")]

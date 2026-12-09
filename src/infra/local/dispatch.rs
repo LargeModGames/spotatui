@@ -16,10 +16,9 @@
 //!
 //! ## Device ownership
 //!
-//! Only one backend holds the audio output device at a time (required on
-//! exclusive-ALSA setups, harmless elsewhere). Starting local playback pauses or
-//! parks native Spotify (librespot releases the device when its sink stops); starting
-//! Spotify tears the local session down (dropping it releases the device).
+//! An explicit local start prepares its decoder before taking over. A decoded
+//! predecessor shares its open device with the new session during the handoff.
+//! Starting Spotify tears the local session down (dropping it releases the device).
 //!
 //! ## Publish-once
 //!
@@ -36,9 +35,12 @@ use tokio::sync::Mutex;
 use super::{file_uri_to_path, track_info_from_path, LocalPlaybackState, LocalSource};
 use crate::core::app::{App, TrackTableContext};
 use crate::core::source::{MediaSource, Source};
+use crate::infra::audio::handoff::{prepare_player, report_start_error, PreparedStart, StartError};
 use crate::infra::audio::LocalPlayer;
 use crate::infra::network::IoEvent;
-use crate::infra::queue::{advance_index, replay_file, restage, ResumePoint};
+use crate::infra::queue::{
+  advance_index, replay_file, restage, RepeatMode, ResumePoint, ShuffleBackup,
+};
 
 /// Whether a URI is owned by the local-files source.
 fn is_file_uri(uri: &str) -> bool {
@@ -56,8 +58,8 @@ pub async fn route_local_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
       load_local_playlists(app).await;
       true
     }
-    IoEvent::GetLocalTracks(uri) => {
-      load_local_tracks(app, uri).await;
+    IoEvent::GetLocalTracks(uri, epoch) => {
+      load_local_tracks(app, uri, *epoch).await;
       true
     }
     // Start playing a folder of local files: queue every track and start at the
@@ -66,13 +68,13 @@ pub async fn route_local_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
     IoEvent::StartPlayback(None, Some(uris), offset)
       if uris.first().is_some_and(|u| is_file_uri(u)) =>
     {
-      start_local_queue(app, uris.clone(), offset.unwrap_or(0)).await;
+      start_local_queue(app, uris.clone(), offset.unwrap_or(0), None).await;
       true
     }
     // Start playing a single local file (no surrounding folder context): a
     // one-track queue.
     IoEvent::StartPlayback(Some(uri), _, _) if is_file_uri(uri) => {
-      start_local_queue(app, vec![uri.clone()], 0).await;
+      start_local_queue(app, vec![uri.clone()], 0, None).await;
       true
     }
     // Bare "resume current" — ours only while a local file owns the session.
@@ -86,6 +88,17 @@ pub async fn route_local_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
     // Any other start is a real Spotify play: relinquish the device first, then
     // let the network handle it.
     IoEvent::StartPlayback(..) => {
+      teardown_local(app).await;
+      false
+    }
+    #[cfg(feature = "streaming")]
+    IoEvent::ReplayStartPlayback(request) => {
+      // A dead replay (expired, or its request cancelled or superseded in
+      // flight) must not stop the local session; the network handler applies
+      // the same rule.
+      if app.lock().await.retire_expired_replay(request) {
+        return true;
+      }
       teardown_local(app).await;
       false
     }
@@ -251,20 +264,35 @@ async fn player(app: &Arc<Mutex<App>>) -> Option<Arc<LocalPlayer>> {
     .map(|local| Arc::clone(&local.player))
 }
 
+pub(crate) struct LocalRestore {
+  pub generation: u64,
+  pub resume: ResumePoint,
+  pub repeat: RepeatMode,
+  pub shuffle_on: bool,
+  pub shuffle: Option<ShuffleBackup>,
+}
+
 /// Begin playing a queue of local files, taking over the playback session and
 /// starting at `start_idx` (clamped into range). Subsequent skips and
 /// auto-advance reuse [`play_index`] against the queue published here.
-async fn start_local_queue(app: &Arc<Mutex<App>>, queue: Vec<String>, start_idx: usize) {
+pub(crate) async fn start_local_queue(
+  app: &Arc<Mutex<App>>,
+  queue: Vec<String>,
+  start_idx: usize,
+  restore: Option<LocalRestore>,
+) {
+  let generation = {
+    let mut guard = app.lock().await;
+    match &restore {
+      Some(restore) if guard.decoded_start_is_current(restore.generation) => restore.generation,
+      Some(_) => return,
+      None => guard.begin_decoded_start(),
+    }
+  };
   if queue.is_empty() {
-    set_error(
-      app,
-      crate::infra::app_strings(app)
-        .await
-        .status
-        .infra
-        .local_no_tracks
-        .to_string(),
-    )
+    report_start_error(app, generation, |strings| {
+      strings.status.infra.local_no_tracks.to_string()
+    })
     .await;
     return;
   }
@@ -273,103 +301,93 @@ async fn start_local_queue(app: &Arc<Mutex<App>>, queue: Vec<String>, start_idx:
   let path = match file_uri_to_path(&queue[index]) {
     Ok(path) => path,
     Err(e) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .local_uri_invalid(&e.to_string()),
-      )
+      report_start_error(app, generation, |strings| {
+        strings.status.infra.local_uri_invalid(&e.to_string())
+      })
       .await;
       return;
     }
   };
 
-  app.lock().await.claim_decoded_sink(Source::Local);
-
-  // Take the sink from native Spotify so no rebuild resumes it under this
-  // source.
-  #[cfg(feature = "streaming")]
-  app.lock().await.release_native_for_decoded();
-
-  // The other decoded sources never see this file:// start (the pump's
-  // `!handled_locally` short-circuit), so their sessions are torn down here.
-  let players = app.lock().await.take_decoded_sessions_except(Source::Local);
-  for player in players {
-    player.stop_detached();
-  }
-
-  let player = match acquire_player(app).await {
-    Some(player) => player,
-    None => return, // error already surfaced
-  };
-
   // Tag reading and decoder construction are blocking file I/O — keep them off
-  // the async executor.
-  let decode_path = path.clone();
-  let decode_player = Arc::clone(&player);
-  let result = tokio::task::spawn_blocking(move || {
-    let info = track_info_from_path(&decode_path);
-    decode_player.play_file(&decode_path).map(|()| info)
-  })
+  // the async executor and leave the live player alone while they run.
+  let restoring = restore.is_some();
+  let resume = restore
+    .as_ref()
+    .map(|state| state.resume)
+    .unwrap_or_default();
+  let result = async {
+    let (info, prepared) = tokio::task::spawn_blocking(move || {
+      let prepared = LocalPlayer::prepare_file(&path)?;
+      Ok::<_, anyhow::Error>((track_info_from_path(&path), prepared))
+    })
+    .await
+    .map_err(StartError::Task)?
+    .map_err(StartError::Playback)?;
+
+    let Some(player) = prepare_player(
+      app.lock().await,
+      Source::Local,
+      generation,
+      prepared,
+      resume.position_ms,
+      LocalPlayer::new,
+    )
+    .await?
+    else {
+      return Ok(());
+    };
+    let ready = PreparedStart {
+      generation,
+      source: Source::Local,
+      player,
+      paused: resume.paused,
+      publish: Box::new(move |app, player| {
+        let display_name = info.display_name(app.strings()).to_owned();
+        let mut state = LocalPlaybackState {
+          player,
+          queue,
+          index,
+          name: info.name,
+          generated_name: info.generated_name,
+          artists: info.artists.join(", "),
+          album: info.album,
+          duration_ms: info.duration_ms,
+          advancing: false,
+          shuffle_backup: None,
+          failed_since_played: std::collections::HashSet::new(),
+          resume_at: None,
+        };
+        if let Some(restore) = restore {
+          // The persisted queue already has its playback order. The driver
+          // reconciles it if the saved shuffle intent and backup differ.
+          app.decoded_repeat = restore.repeat;
+          app.decoded_shuffle = restore.shuffle_on;
+          state.shuffle_backup = restore.shuffle;
+        } else if app.decoded_shuffle {
+          // A fresh queue honors the current shuffle mode across contexts.
+          state.set_shuffle(true);
+        }
+        app.local_playback = Some(state);
+        app.set_status_message(format!("\u{266a} {display_name}"), 4);
+      }),
+    };
+    ready.submit(app, restoring).await;
+    Ok(())
+  }
   .await;
 
-  match result {
-    Ok(Ok(info)) => {
-      let volume = app.lock().await.runtime_state.volume_percent;
-      player.set_volume(volume);
-
-      // Publish the session exactly once, now that the source is decoding.
-      // Publish-once covers the empty-sink race here: `local_playback` is `None`
-      // throughout the decode above, so `advancing` starts `false`.
-      let mut app = app.lock().await;
-      let display_name = info.display_name(app.strings()).to_owned();
-      let mut state = LocalPlaybackState {
-        player,
-        queue,
-        index,
-        name: info.name,
-        generated_name: info.generated_name,
-        artists: info.artists.join(", "),
-        album: info.album,
-        duration_ms: info.duration_ms,
-        advancing: false,
-        shuffle_backup: None,
-        failed_since_played: std::collections::HashSet::new(),
-        resume_at: None,
-      };
-      // Honor the player-global decoded shuffle for the freshly-built queue so it
-      // persists across contexts like Spotify (the just-decoded start track stays
-      // playing, moved to the front).
-      if app.decoded_shuffle {
-        state.set_shuffle(true);
+  if let Err(err) = result {
+    report_start_error(app, generation, |strings| {
+      let status = &strings.status.infra;
+      match err {
+        StartError::Playback(e) => status.local_play_failed(&e.to_string()),
+        StartError::Output(e) => status.local_audio_unavailable(&e.to_string()),
+        StartError::OutputTask(e) => status.audio_init_failed(&e.to_string()),
+        StartError::Task(e) => status.local_task_failed(&e.to_string()),
       }
-      app.local_playback = Some(state);
-      app.set_status_message(format!("\u{266a} {display_name}"), 4);
-    }
-    Ok(Err(e)) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .local_play_failed(&e.to_string()),
-      )
-      .await
-    }
-    Err(e) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .local_task_failed(&e.to_string()),
-      )
-      .await
-    }
+    })
+    .await;
   }
 }
 
@@ -561,44 +579,6 @@ async fn fail_index(app: &Arc<Mutex<App>>, target: usize, msg: String) {
   }
 }
 
-/// Reuse the live player if a local file is already playing, otherwise open the
-/// output device for a fresh one. A freshly opened player is **not** published
-/// to `App` here — [`start_local_queue`] publishes it only on success, so there
-/// is no window where `local_playback` is `Some` with an empty sink.
-async fn acquire_player(app: &Arc<Mutex<App>>) -> Option<Arc<LocalPlayer>> {
-  if let Some(player) = player(app).await {
-    return Some(player);
-  }
-
-  match tokio::task::spawn_blocking(LocalPlayer::new).await {
-    Ok(Ok(player)) => Some(Arc::new(player)),
-    Ok(Err(e)) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .local_audio_unavailable(&e.to_string()),
-      )
-      .await;
-      None
-    }
-    Err(e) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .audio_init_failed(&e.to_string()),
-      )
-      .await;
-      None
-    }
-  }
-}
-
 /// End the local session, releasing the output device.
 async fn teardown_local(app: &Arc<Mutex<App>>) {
   // Take under the lock, stop off it: a sink clear waits for the audio thread.
@@ -611,30 +591,16 @@ async fn teardown_local(app: &Arc<Mutex<App>>) {
 }
 
 async fn set_error(app: &Arc<Mutex<App>>, message: String) {
-  app.lock().await.set_status_message(message, 6);
+  app.lock().await.set_error_status_message(message, 6);
 }
 
 /// The configured music-library root, or `None` (with a status message) if it
 /// is unset.
-async fn music_root(app: &Arc<Mutex<App>>) -> Option<String> {
-  let root = app
-    .lock()
-    .await
-    .user_config
-    .behavior
-    .local_music_path
-    .clone();
+fn music_root(app: &mut App) -> Option<String> {
+  let root = app.user_config.behavior.local_music_path.clone();
   if root.is_none() {
-    set_error(
-      app,
-      crate::infra::app_strings(app)
-        .await
-        .status
-        .infra
-        .local_no_folder
-        .to_string(),
-    )
-    .await;
+    let message = app.strings().status.infra.local_no_folder;
+    app.set_error_status_message(message, 6);
   }
   root
 }
@@ -644,7 +610,7 @@ async fn music_root(app: &Arc<Mutex<App>>) -> Option<String> {
 /// `LocalSource`'s methods are async but do blocking filesystem I/O, so they run
 /// on the blocking pool (via `block_on`) rather than stalling the executor.
 async fn load_local_playlists(app: &Arc<Mutex<App>>) {
-  let Some(root) = music_root(app).await else {
+  let Some(root) = music_root(&mut *app.lock().await) else {
     return;
   };
   let result = tokio::task::spawn_blocking(move || {
@@ -684,8 +650,15 @@ async fn load_local_playlists(app: &Arc<Mutex<App>>) {
 
 /// Scan a folder's audio files into the shared track table (tagged as
 /// [`TrackTableContext::LocalPlaylist`] so selecting a row plays the file).
-async fn load_local_tracks(app: &Arc<Mutex<App>>, playlist_uri: &str) {
-  let Some(root) = music_root(app).await else {
+async fn load_local_tracks(app: &Arc<Mutex<App>>, playlist_uri: &str, epoch: u64) {
+  let root = {
+    let mut app = app.lock().await;
+    if !app.is_current_source_track_table_load(epoch) {
+      return;
+    }
+    music_root(&mut app)
+  };
+  let Some(root) = root else {
     return;
   };
   let uri = playlist_uri.to_string();
@@ -693,34 +666,23 @@ async fn load_local_tracks(app: &Arc<Mutex<App>>, playlist_uri: &str) {
     futures::executor::block_on(LocalSource::new(root).tracks(&uri))
   })
   .await;
-  match result {
-    Ok(Ok(tracks)) => {
-      let mut app = app.lock().await;
-      app.set_source_track_table(playlist_uri, tracks, TrackTableContext::LocalPlaylist);
-    }
-    Ok(Err(e)) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .local_read_failed(&e.to_string()),
-      )
-      .await
-    }
-    Err(e) => {
-      set_error(
-        app,
-        crate::infra::app_strings(app)
-          .await
-          .status
-          .infra
-          .local_tracks_scan_failed(&e.to_string()),
-      )
-      .await
-    }
+  let mut app = app.lock().await;
+  if !app.is_current_source_track_table_load(epoch) {
+    return;
   }
+  let strings = app.strings();
+  let message = match result {
+    Ok(Ok(tracks)) => {
+      app.set_source_track_table(playlist_uri, tracks, TrackTableContext::LocalPlaylist);
+      return;
+    }
+    Ok(Err(e)) => strings.status.infra.local_read_failed(&e.to_string()),
+    Err(e) => strings
+      .status
+      .infra
+      .local_tracks_scan_failed(&e.to_string()),
+  };
+  app.set_error_status_message(message, 6);
 }
 
 #[cfg(test)]
@@ -763,10 +725,17 @@ mod tests {
     let album = dir.path().join("Album");
     std::fs::create_dir(&album).unwrap();
     super::super::tests::write_wav(&album.join("song.wav"), 44100, 200);
-    let app = app_with_music_root(dir.path());
+    let (tx, rx) = channel();
+    let mut config = UserConfig::new();
+    config.behavior.local_music_path = Some(dir.path().to_string_lossy().into_owned());
+    let app = Arc::new(Mutex::new(App::new(tx, config, Some(SystemTime::now()))));
     let uri = super::super::path_to_file_uri(&album);
+    app.lock().await.open_source_playlist_tracks(uri);
+    let event = rx
+      .try_recv()
+      .expect("opening the folder dispatches its load");
 
-    assert!(route_local_event(&app, &IoEvent::GetLocalTracks(uri)).await);
+    assert!(route_local_event(&app, &event).await);
 
     let app = app.lock().await;
     assert_eq!(app.track_table.tracks.len(), 1);
@@ -775,5 +744,137 @@ mod tests {
       app.track_table.context,
       Some(TrackTableContext::LocalPlaylist)
     ));
+  }
+
+  #[tokio::test]
+  async fn load_local_playlists_without_folder_marks_status_as_error() {
+    let (tx, _rx) = channel();
+    let mut config = UserConfig::new();
+    config.behavior.local_music_path = None;
+    let app = Arc::new(Mutex::new(App::new(tx, config, Some(SystemTime::now()))));
+
+    assert!(route_local_event(&app, &IoEvent::GetLocalPlaylists).await);
+
+    let app = app.lock().await;
+    assert!(app.status_message().is_some());
+    assert!(app.status_message_is_error());
+  }
+
+  #[tokio::test]
+  async fn get_local_tracks_for_missing_folder_marks_status_as_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("MissingAlbum");
+    let (tx, rx) = channel();
+    let mut config = UserConfig::new();
+    config.behavior.local_music_path = Some(dir.path().to_string_lossy().into_owned());
+    let app = Arc::new(Mutex::new(App::new(tx, config, Some(SystemTime::now()))));
+    let uri = super::super::path_to_file_uri(&missing);
+    app.lock().await.open_source_playlist_tracks(uri);
+    let event = rx
+      .try_recv()
+      .expect("opening the folder dispatches its load");
+
+    assert!(route_local_event(&app, &event).await);
+
+    let app = app.lock().await;
+    assert!(app.track_table.tracks.is_empty());
+    assert!(app.status_message().is_some());
+    assert!(app.status_message_is_error());
+  }
+}
+
+#[cfg(all(test, feature = "streaming"))]
+mod replay_routing_tests {
+  use super::*;
+  use crate::core::user_config::UserConfig;
+  use std::sync::mpsc::channel;
+  use std::time::SystemTime;
+
+  fn test_app() -> Arc<Mutex<App>> {
+    let (tx, _rx) = channel();
+    Arc::new(Mutex::new(App::new(
+      tx,
+      UserConfig::new(),
+      Some(SystemTime::now()),
+    )))
+  }
+
+  /// A dead replay (expired in a rate-limit window, or superseded in flight)
+  /// is swallowed here: with a local session live, this consume is what keeps
+  /// the file playing — the event must never reach the Spotify handler.
+  #[tokio::test]
+  async fn a_dead_replay_is_consumed_before_it_reaches_spotify() {
+    let app = test_app();
+    let request = {
+      let mut guard = app.lock().await;
+      guard.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
+      let mut request = guard.pending_start_playback.clone().unwrap();
+      request.pressed_at = std::time::Instant::now()
+        - crate::core::app::max_parked_start_age()
+        - std::time::Duration::from_secs(5);
+      guard.pending_start_playback = Some(request.clone());
+      request
+    };
+
+    assert!(route_local_event(&app, &IoEvent::ReplayStartPlayback(request)).await);
+    assert!(app.lock().await.pending_start_playback.is_none());
+  }
+
+  /// A live replay takes the session over: the local teardown runs and the
+  /// event falls through to the network handler.
+  #[tokio::test]
+  async fn a_live_replay_relinquishes_the_local_session() {
+    let app = test_app();
+    let request = {
+      let mut guard = app.lock().await;
+      guard.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
+      guard.pending_start_playback.clone().unwrap()
+    };
+
+    assert!(!route_local_event(&app, &IoEvent::ReplayStartPlayback(request)).await);
+  }
+
+  /// The full late-replay hand: a local session published before a held
+  /// replay keeps playing when the replay finally arrives dead.
+  #[tokio::test]
+  #[ignore = "needs an audio output device"]
+  async fn a_late_replay_leaves_the_local_session_playing() {
+    let app = test_app();
+    {
+      let mut guard = app.lock().await;
+      guard.local_playback = Some(LocalPlaybackState {
+        player: Arc::new(LocalPlayer::new().expect("audio output device")),
+        queue: vec!["file:///tmp/track.mp3".to_string()],
+        index: 0,
+        name: "Song".to_string(),
+        generated_name: None,
+        artists: String::new(),
+        album: String::new(),
+        duration_ms: 1_000,
+        advancing: false,
+        shuffle_backup: None,
+        failed_since_played: std::collections::HashSet::new(),
+        resume_at: None,
+      });
+      guard.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
+      let mut request = guard.pending_start_playback.clone().unwrap();
+      request.pressed_at = std::time::Instant::now()
+        - crate::core::app::max_parked_start_age()
+        - std::time::Duration::from_secs(5);
+      guard.pending_start_playback = Some(request);
+    }
+
+    // `route_local_event` re-locks `app`, so the replay runs off the guard.
+    let request = app
+      .lock()
+      .await
+      .pending_start_playback
+      .clone()
+      .expect("the aged replay is still parked");
+    assert!(route_local_event(&app, &IoEvent::ReplayStartPlayback(request)).await);
+    assert!(
+      app.lock().await.local_playback.is_some(),
+      "the local session keeps playing"
+    );
   }
 }
