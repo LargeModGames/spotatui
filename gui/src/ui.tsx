@@ -66,10 +66,7 @@ export function PlayButton({
       className={large ? "play-button large" : "play-button"}
       aria-label={label}
       disabled={disabled}
-      onClick={(event) => {
-        event.stopPropagation();
-        onClick();
-      }}
+      onClick={inRow(() => onClick())}
     >
       <Glyph name={playing ? "pause" : "play"} size={large ? 24 : 20} />
     </button>
