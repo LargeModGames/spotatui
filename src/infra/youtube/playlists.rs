@@ -267,12 +267,14 @@ pub fn stored_to_track_info(t: &StoredTrack) -> TrackInfo {
     .then(|| split_video_title(&t.title, &t.channel))
     .flatten()
     .unwrap_or((&t.channel, &t.title));
-  let artists = if !t.artists.is_empty() {
-    t.artists.clone()
-  } else if artist.is_empty() {
-    vec![]
+  let artists = if t.artists.is_empty() {
+    Some(artist)
+      .filter(|a| !a.is_empty())
+      .map(str::to_string)
+      .into_iter()
+      .collect()
   } else {
-    vec![artist.to_string()]
+    t.artists.clone()
   };
   super::youtube_track_info(
     &t.video_id,
@@ -504,20 +506,22 @@ mod tests {
       row("Artist A – Song – Live", "Artist A"),
       ("Song – Live".into(), vec!["Artist A".into()])
     );
-    for (title, channel) in [
-      ("Artist A - Song One", "Cover Channel"),
-      ("Song One - Remastered", "Artist A"),
-      ("Artist A - ", "Artist A"),
-      ("Artist A - Song One", ""),
+    for (title, channel, artists) in [
+      (
+        "Artist A - Song One",
+        "Cover Channel",
+        vec!["Cover Channel"],
+      ),
+      ("Song One - Remastered", "Artist A", vec!["Artist A"]),
+      ("Artist A - ", "Artist A", vec!["Artist A"]),
+      ("Artist A - Song One", "", vec![]),
     ] {
-      let expected = if channel.is_empty() {
-        vec![]
-      } else {
-        vec![channel.to_string()]
-      };
       assert_eq!(
         row(title, channel),
-        (title.to_string(), expected),
+        (
+          title.to_string(),
+          artists.iter().map(|a| a.to_string()).collect()
+        ),
         "{title}"
       );
     }

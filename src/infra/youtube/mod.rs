@@ -354,7 +354,7 @@ impl YouTubeSource {
   /// Song rows from YouTube Music, or yt-dlp's video rows when that search fails.
   async fn search_tracks(&self, query: &str) -> Result<Vec<TrackInfo>> {
     match self.music.search_songs(query).await {
-      Ok(songs) => return Ok(songs.iter().map(song_to_track_info).collect()),
+      Ok(songs) => return Ok(songs.into_iter().map(song_to_track_info).collect()),
       // yt-dlp from the same address only adds load.
       Err(error) if error.is::<music::RateLimited>() => return Err(error),
       Err(error) => log::info!("YouTube Music search failed, searching with yt-dlp: {error:#}"),
@@ -398,13 +398,12 @@ impl YouTubeSource {
     )
   }
 
-  /// Search results as sync candidates, with the duration left unknown when yt-dlp reports none.
   pub(crate) async fn sync_search(&self, query: &str) -> Result<Vec<SyncTrack>> {
     Ok(
       self
         .search_tracks(query)
         .await?
-        .iter()
+        .into_iter()
         .map(track_info_to_sync_track)
         .collect(),
     )
@@ -649,11 +648,10 @@ fn video_to_track_info(v: &YtVideo) -> TrackInfo {
   youtube_track_info(
     &v.id,
     v.title.trim().to_string(),
-    if channel.is_empty() {
-      vec![]
-    } else {
-      vec![channel]
-    },
+    Some(channel)
+      .filter(|c| !c.is_empty())
+      .into_iter()
+      .collect(),
     video_summary(v.view_count),
     v.duration.map(|s| (s * 1000.0) as u64).unwrap_or(0),
     // Flat extraction often omits the top-level `thumbnail`.
@@ -661,14 +659,14 @@ fn video_to_track_info(v: &YtVideo) -> TrackInfo {
   )
 }
 
-fn song_to_track_info(song: &MusicTrack) -> TrackInfo {
+fn song_to_track_info(song: MusicTrack) -> TrackInfo {
   youtube_track_info(
     &song.video_id,
-    song.title.clone(),
-    song.artists.clone(),
-    song.album.clone().unwrap_or_default(),
+    song.title,
+    song.artists,
+    song.album.unwrap_or_default(),
     song.duration_ms,
-    song.cover_url.clone(),
+    song.cover_url,
   )
 }
 
@@ -719,12 +717,12 @@ fn track_from_download_output(stdout: &str, video_id: &str) -> Option<TrackInfo>
 }
 
 /// Map a search row onto the sync currency with its first artist; an absent duration stays absent.
-fn track_info_to_sync_track(t: &TrackInfo) -> SyncTrack {
+fn track_info_to_sync_track(t: TrackInfo) -> SyncTrack {
   SyncTrack {
-    key: t.id.clone().unwrap_or_default(),
+    key: t.id.unwrap_or_default(),
     isrc: None,
-    title: t.name.clone(),
-    artist: t.artists.first().cloned().unwrap_or_default(),
+    title: t.name,
+    artist: t.artists.into_iter().next().unwrap_or_default(),
     duration_ms: (t.duration_ms > 0).then_some(t.duration_ms),
   }
 }
