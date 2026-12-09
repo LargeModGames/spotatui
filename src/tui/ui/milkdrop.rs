@@ -402,6 +402,10 @@ impl Read for StdinUntil {
     #[cfg(target_os = "linux")]
     {
       let left = self.0.saturating_duration_since(Instant::now());
+      // After the deadline, bytes that are ready stay for the event reader.
+      if left.is_zero() {
+        return Ok(0);
+      }
       let timeout = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
       let mut stdin = libc::pollfd {
         fd: libc::STDIN_FILENO,
