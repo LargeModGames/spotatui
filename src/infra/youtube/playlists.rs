@@ -262,7 +262,7 @@ pub fn playlist_to_info(p: &StoredPlaylist) -> PlaylistInfo {
 
 /// Map a stored track onto the shared track-table row type.
 pub fn stored_to_track_info(t: &StoredTrack) -> TrackInfo {
-  let is_song = t.album.is_some() || !t.artists.is_empty();
+  let is_song = t.album.is_some() || !t.artists.is_empty() || t.cover_url.is_some();
   let (artist, name) = (!is_song)
     .then(|| split_video_title(&t.title, &t.channel))
     .flatten()
@@ -291,10 +291,13 @@ fn split_video_title<'a>(title: &'a str, channel: &str) -> Option<(&'a str, &'a 
     .filter_map(|dash| title.split_once(dash))
     .min_by_key(|(artists, _)| artists.len())?;
   let (artists, song) = (artists.trim(), song.trim());
-  (!channel.is_empty()
-    && !song.is_empty()
-    && artists.to_lowercase().contains(&channel.to_lowercase()))
-  .then_some((artists, song))
+  let (lower, channel) = (artists.to_lowercase(), channel.to_lowercase());
+  let names_channel = lower.match_indices(&channel).any(|(start, _)| {
+    let before = lower[..start].chars().next_back();
+    let after = lower[start + channel.len()..].chars().next();
+    !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+  });
+  (!channel.is_empty() && !song.is_empty() && names_channel).then_some((artists, song))
 }
 
 /// Build a [`StoredTrack`] from a browse row (search result or track table).
@@ -511,6 +514,7 @@ mod tests {
       ("Song One - Remastered", "Artist A", vec!["Artist A"]),
       ("Artist A - ", "Artist A", vec!["Artist A"]),
       ("Artist A - Song One", "", vec![]),
+      ("Fairytale - Acoustic", "Air", vec!["Air"]),
     ] {
       assert_eq!(
         row(title, channel),
@@ -521,6 +525,15 @@ mod tests {
         "{title}"
       );
     }
+    let song = stored_to_track_info(&StoredTrack {
+      video_id: "vid1".into(),
+      title: "Black Sabbath - 2012 Remaster".into(),
+      channel: "Black Sabbath".into(),
+      duration_ms: 1,
+      cover_url: Some("https://lh3.googleusercontent.com/cover".into()),
+      ..Default::default()
+    });
+    assert_eq!(song.name, "Black Sabbath - 2012 Remaster");
   }
 
   #[test]
