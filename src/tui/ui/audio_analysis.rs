@@ -717,4 +717,19 @@ mod tests {
     assert!(content.contains("Spotify has no pitch analysis for this track"));
     assert!(!content.contains("No audio capture available"));
   }
+
+  #[cfg(feature = "milkdrop")]
+  #[test]
+  fn the_milkdrop_key_draws_milkdrop_over_the_remembered_pitch_view() {
+    let mut app = App::default();
+    app.get_audio_analysis();
+    app.sync_audio_analysis(Some("track1"));
+    assert!(screen_text(&app).contains("(Spotify Pitch)"));
+
+    crate::tui::handlers::handle_app(crate::tui::event::Key::Char('m'), &mut app);
+
+    let content = screen_text(&app);
+    assert!(content.contains("(MilkDrop: "), "{content}");
+    assert!(!content.contains("Spotify Pitch"));
+  }
 }

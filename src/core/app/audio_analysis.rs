@@ -190,7 +190,12 @@ impl App {
   }
 
   /// Whether the analysis screen shows the Spotify pitch view instead of a capture style.
+  /// MilkDrop takes its place, because it needs the capture.
   pub fn pitch_view_shows(&self) -> bool {
+    #[cfg(feature = "milkdrop")]
+    if self.view.milkdrop {
+      return false;
+    }
     self.pitch_view_available() && self.runtime_state.pitch_view_chosen
   }
 
@@ -505,6 +510,21 @@ mod tests {
     assert_eq!(key_label(None, Some(true)), "?");
     assert_eq!(key_label(Some(6), Some(true)), "F# minor");
     assert_eq!(key_label(Some(0), Some(false)), "C major");
+  }
+
+  #[cfg(feature = "milkdrop")]
+  #[test]
+  fn milkdrop_takes_the_place_of_the_pitch_view_and_gives_it_back() {
+    let (mut app, _rx) = app_with_events();
+    app.sync_audio_analysis(Some("track1"));
+    app.get_audio_analysis();
+    assert!(app.pitch_view_shows());
+
+    app.view.milkdrop = true;
+    assert!(!app.pitch_view_shows());
+
+    app.view.milkdrop = false;
+    assert!(app.pitch_view_shows());
   }
 
   #[test]
