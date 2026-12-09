@@ -1,0 +1,1 @@
+- **A play button on each song in the GUI search results**: when you point at a song row on the search page, a play button shows over its cover. One click plays the song, for every source. Before, only a double-click on the row played it.

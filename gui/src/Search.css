@@ -244,6 +244,28 @@
   border-radius: 4px;
 }
 
+.search-row .search-cover {
+  display: grid;
+  flex: none;
+}
+
+.search-row .search-cover > * {
+  grid-area: 1 / 1;
+}
+
+.search-row .search-play {
+  display: none;
+  place-items: center;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 55%);
+  color: #fff;
+  cursor: pointer;
+}
+
+.search-row:hover .search-play {
+  display: grid;
+}
+
 .search-row .words {
   display: flex;
   flex-direction: column;
