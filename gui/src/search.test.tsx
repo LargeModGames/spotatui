@@ -78,6 +78,14 @@ describe("Search", () => {
     expect(html).toContain("2016 · Kygo");
   });
 
+  it("gives every song row a play button", () => {
+    const html = render(results);
+    expect(html.match(/class="search-play"/g)).toHaveLength(4);
+    for (const name of ["Firestone", "Stay", "Stole the Show", "Carry Me"]) {
+      expect(html).toContain(`aria-label="Play ${name}"`);
+    }
+  });
+
   it("marks only the liked songs and the playing one", () => {
     const html = render(results);
     expect(html).toMatch(/id="search-0"[^]*?>Liked</);
