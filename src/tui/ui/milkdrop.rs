@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crossterm::{cursor::MoveTo, queue, terminal};
 use ratatui::{
@@ -96,6 +96,13 @@ struct Pending {
   scale: u32,
 }
 
+/// A new seed for each run, so `rand()` and the random textures roll again.
+fn run_seed() -> u64 {
+  SystemTime::now()
+    .duration_since(SystemTime::UNIX_EPOCH)
+    .map_or(1, |d| d.as_nanos() as u64)
+}
+
 /// A `.milk` preset or a `.milk2` double preset.
 fn is_preset_file(path: &Path) -> bool {
   path
@@ -142,6 +149,7 @@ impl State {
     let config = Config {
       width: 1,
       height: 1,
+      seed: run_seed(),
       ..Config::default()
     };
     // Shader presets need the GPU; without one the CPU engine plays the others.
