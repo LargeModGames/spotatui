@@ -612,6 +612,26 @@ mod remote_seek_tests {
   }
 
   #[test]
+  fn a_bound_pause_preserves_a_debounced_seek_target() {
+    let (mut app, rx) = app_with_debounced_seek(60_000);
+    app.last_tick_at = Instant::now() - Duration::from_millis(250);
+    app.toggle_playback();
+    let Ok(IoEvent::SpotifyControl(pause)) = rx.try_recv() else {
+      panic!("expected the bound Pause");
+    };
+
+    app.apply_spotify_control_result(&pause);
+    app.finish_spotify_control(&pause);
+
+    assert_eq!(
+      app.spotify_control_state(SpotifyControl::Playing),
+      Some(false)
+    );
+    assert_eq!(app.song_progress_ms, 60_000);
+    assert!(app.api_seek_holds_progress());
+  }
+
+  #[test]
   fn restarting_a_remote_track_discards_the_waiting_drag_position() {
     let (mut app, rx) = app_with_debounced_seek(45_000);
 

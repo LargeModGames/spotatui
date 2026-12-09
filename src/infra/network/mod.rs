@@ -2696,6 +2696,7 @@ mod tests {
   #[tokio::test]
   async fn a_rejected_remote_seek_releases_the_playbar_for_the_next_poll() {
     use crate::core::test_helpers::playing_with_art;
+    use std::{cell::Cell, rc::Rc};
 
     let (app, rx) = app_with_a_session_and_channel();
     let mut network = Network::new(Some(SpotifyLogin::new()), &app);
@@ -2708,9 +2709,12 @@ mod tests {
       app.set_polled_playback(context.clone(), std::time::Instant::now());
       app.seek_to(30_000);
     }
-    let _fake = requests::fake::use_scripted_spotify(|method, path, _, _| {
+    let seek_calls = Rc::new(Cell::new(0));
+    let captured = Rc::clone(&seek_calls);
+    let _fake = requests::fake::use_scripted_spotify(move |method, path, _, _| {
       assert_eq!(*method, reqwest::Method::PUT);
       assert_eq!(path, "me/player/seek");
+      captured.set(captured.get() + 1);
       Err(player_api_error(
         reqwest::StatusCode::CONFLICT,
         playback::PLAYBACK_TARGET_CHANGED,
@@ -2719,6 +2723,11 @@ mod tests {
 
     network.handle_network_event(rx.try_recv().unwrap()).await;
 
+    assert_eq!(
+      seek_calls.get(),
+      1,
+      "expected one seek on the paused device"
+    );
     let mut app = app.lock().await;
     assert!(app.command_poll_at().is_some());
     let now = std::time::Instant::now();
@@ -2828,6 +2837,55 @@ mod tests {
     state.runtime_state.spotify_device_id = Some("saved".into());
     drop(state);
     (app, rx)
+  }
+
+  #[tokio::test]
+  async fn a_queued_pause_still_reaches_spotify_before_a_rejected_next() {
+    use crate::core::{action::Action, app::SpotifyControl, test_helpers::playing_with_art};
+    use reqwest::{Method, StatusCode};
+    use std::{cell::RefCell, rc::Rc};
+
+    let (app, rx) = app_with_a_session_and_channel();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    {
+      let mut app = app.lock().await;
+      app.set_polled_playback(
+        playing_with_art("0000000000000000000001", ""),
+        std::time::Instant::now(),
+      );
+      app.apply(Action::Pause);
+      app.apply(Action::NextTrack);
+    }
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let captured = Rc::clone(&calls);
+    let _fake = requests::fake::use_scripted_spotify(move |method, path, _, _| {
+      captured
+        .borrow_mut()
+        .push((method.clone(), path.to_owned()));
+      match path {
+        "me/player/pause" => Ok(serde_json::Value::Null),
+        "me/player/next" => Err(player_api_error(StatusCode::BAD_REQUEST, "rejected next")),
+        _ => panic!("unexpected request: {method} {path}"),
+      }
+    });
+
+    network.handle_network_event(rx.try_recv().unwrap()).await;
+    network.handle_network_event(rx.try_recv().unwrap()).await;
+
+    assert_eq!(
+      *calls.borrow(),
+      [
+        (Method::PUT, "me/player/pause".to_owned()),
+        (Method::POST, "me/player/next".to_owned()),
+      ]
+    );
+    assert_eq!(
+      app
+        .lock()
+        .await
+        .spotify_control_state(SpotifyControl::Playing),
+      Some(false)
+    );
   }
 
   #[tokio::test]

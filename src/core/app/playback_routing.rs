@@ -577,13 +577,16 @@ impl App {
       SpotifyControl::Playing => {}
     }
 
+    let seek_holds_progress = self.api_seek_holds_progress();
     let duration_ms = self.playing_duration_ms();
     let Some(context) = self.current_playback_context.as_mut() else {
       return;
     };
     match request.control {
       SpotifyControl::Playing => {
-        if let Some(duration_ms) = duration_ms.filter(|_| context.is_playing != request.enabled) {
+        if let Some(duration_ms) =
+          duration_ms.filter(|_| !seek_holds_progress && context.is_playing != request.enabled)
+        {
           // Project the position using the old play state, then sample it
           // again at the transition so the next tick only counts the new state.
           let now = Instant::now();

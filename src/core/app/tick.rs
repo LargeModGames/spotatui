@@ -259,7 +259,6 @@ impl App {
     #[cfg(not(target_os = "android"))]
     self.keepawake.request(playing_now);
 
-    let polled_at = self.polled_progress_at.take();
     self.discard_stale_api_seek();
 
     // Music's last reported position, advanced while it plays.
@@ -271,6 +270,7 @@ impl App {
       return;
     }
 
+    let polled_at = self.polled_progress_at.take();
     if let Some(CurrentPlaybackContext {
       item: Some(item),
       progress,
@@ -410,6 +410,26 @@ mod tests {
     app.current_playback_context = Some(paused);
     app.poll_current_playback();
     assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn a_spotify_progress_sample_survives_a_tick_under_a_decoded_owner() {
+    let (mut app, _rx) = app_playing_elsewhere(100_000, Duration::from_secs(1));
+    app.user_config.behavior.keepawake_enabled = false;
+    app.claim_decoded_sink(Source::Local);
+    app.song_progress_ms = 20_000;
+    let mut paused = elsewhere_context(100_000);
+    paused.is_playing = false;
+    let sampled_at = Instant::now() - Duration::from_secs(1);
+    app.apply_playback_poll(paused, sampled_at, sampled_at);
+
+    app.update_on_tick(Duration::from_millis(250));
+    assert_eq!(app.song_progress_ms, 20_000);
+
+    app.release_decoded_sink_claim();
+    app.update_on_tick(Duration::from_millis(250));
+    assert_eq!(app.song_progress_ms, 100_000);
+    assert!(app.polled_progress_at.is_none());
   }
 
   #[test]

@@ -780,17 +780,24 @@ impl App {
   }
 
   pub fn dispatch(&mut self, action: IoEvent) {
-    let changes_playback = matches!(
+    let starts_or_transfers_playback = matches!(
       action,
       IoEvent::StartPlayback(Some(_), _, _)
         | IoEvent::StartPlayback(_, Some(_), _)
-        | IoEvent::NextTrack
-        | IoEvent::PreviousTrack
-        | IoEvent::ForcePreviousTrack
         | IoEvent::TransferPlaybackToDevice(..)
     );
-    if self.try_dispatch(action) && changes_playback {
+    let invalidates_seek = starts_or_transfers_playback
+      || matches!(
+        action,
+        IoEvent::NextTrack | IoEvent::PreviousTrack | IoEvent::ForcePreviousTrack
+      );
+    if !self.try_dispatch(action) {
+      return;
+    }
+    if invalidates_seek {
       self.api_seek = None;
+    }
+    if starts_or_transfers_playback {
       self.pending_spotify_playing = None;
     }
   }
