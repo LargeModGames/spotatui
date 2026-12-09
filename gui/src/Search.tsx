@@ -587,7 +587,9 @@ const ResultTracks = memo(function ResultTracks({
                   <span
                     className="search-play"
                     aria-hidden="true"
-                    onClick={() => playAt(index)}
+                    onClick={(event) => {
+                      if (event.detail <= 1) playAt(index);
+                    }}
                     onDoubleClick={stop}
                   >
                     <Glyph name="play" size={16} />
