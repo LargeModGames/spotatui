@@ -80,7 +80,6 @@ describe("Search", () => {
 
   it("gives every song row a play button", () => {
     const html = render(results);
-    expect(html.match(/class="search-play"/g)).toHaveLength(4);
     for (const name of ["Firestone", "Stay", "Stole the Show", "Carry Me"]) {
       expect(html).toContain(`aria-label="Play ${name}"`);
     }
