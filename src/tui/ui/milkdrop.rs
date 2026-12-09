@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use crossterm::{cursor::MoveTo, queue, terminal};
+use crossterm::{
+  cursor::{MoveTo, RestorePosition, SavePosition},
+  queue, terminal,
+};
 use log::warn;
 use ratatui::{
   buffer::{Buffer, CellDiffOption},
@@ -546,13 +549,15 @@ pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
     match visible {
       Some(pending) => {
         state.encode(pending);
+        // The cursor goes back to where ratatui put it, for example in the search input.
         queue!(
           out,
           terminal::BeginSynchronizedUpdate,
+          SavePosition,
           MoveTo(pending.covered.x, pending.covered.y)
         )?;
         out.write_all(&state.image)?;
-        queue!(out, terminal::EndSynchronizedUpdate)?;
+        queue!(out, RestorePosition, terminal::EndSynchronizedUpdate)?;
         state.kitty_shown = pending.protocol == Protocol::Kitty;
       }
       None if state.kitty_shown => {
@@ -603,9 +608,13 @@ mod tests {
     assert!(area.positions().all(|p| skipped(&buf, p)));
     assert!(!skipped(&buf, (0, 0).into()));
     let out = String::from_utf8_lossy(&flushed(&buf)).into_owned();
-    // Synchronized output, the cursor at column 3 row 2, then the Sixel image.
-    assert!(out.starts_with("\x1b[?2026h\x1b[2;3H\x1bPq"), "{out:?}");
-    assert!(out.ends_with("\x1b[?2026l"), "{out:?}");
+    // Synchronized output, the cursor saved and put at column 3 row 2, the Sixel image,
+    // then the cursor back at its saved position.
+    assert!(
+      out.starts_with("\x1b[?2026h\x1b7\x1b[2;3H\x1bPq"),
+      "{out:?}"
+    );
+    assert!(out.ends_with("\x1b8\x1b[?2026l"), "{out:?}");
     // Nothing is pending until the next render.
     assert!(flushed(&buf).is_empty());
   }
