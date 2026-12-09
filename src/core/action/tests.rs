@@ -537,6 +537,33 @@ fn transfer_playback_is_refused_while_a_decoded_source_owns_the_sink() {
 }
 
 #[test]
+fn reconnect_native_streaming_without_a_supervisor_explains_instead_of_waiting() {
+  let (mut app, rx) = app_with_channel();
+
+  app.apply(Action::ReconnectNativeStreaming);
+
+  assert_eq!(
+    app.status_message(),
+    Some("Native streaming isn't running in this session, so there is nothing to reconnect.")
+  );
+  assert!(rx.try_recv().is_err());
+}
+
+#[cfg(feature = "streaming")]
+#[test]
+fn reconnect_native_streaming_reaches_the_recovery_supervisor() {
+  let (tx, _rx) = channel();
+  let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+  let (recovery_tx, mut recovery_rx) = tokio::sync::mpsc::unbounded_channel();
+  app.streaming_recovery_tx = Some(recovery_tx);
+
+  app.apply(Action::ReconnectNativeStreaming);
+
+  let request = recovery_rx.try_recv().expect("one rebuild request");
+  assert!(!request.restore_playback && !request.reselect_device && !request.reacquire);
+}
+
+#[test]
 fn add_to_queue_dispatches_add_item() {
   let (mut app, rx) = app_with_channel();
 

@@ -755,6 +755,7 @@ pub fn default_binding(action: &Action) -> Exposure<TuiSurface> {
     Action::ClearQueue => Unbound("the terminal queue removes one item at a time"),
     Action::RefreshQueue => Unbound("the terminal refreshes the queue by opening it"),
     Action::RefreshDevices => Unbound("the terminal fetches devices by opening the device picker"),
+    Action::ReconnectNativeStreaming => Unbound("no key or gesture produces it yet"),
     Action::Search(_) => Unbound("the search box is source-scoped and produces SearchActiveSource"),
     Action::SearchActiveSource(_) => literal(ENTER, "Search input"),
     Action::SearchPlaylistTracks { .. } => {
@@ -1354,6 +1355,7 @@ mod tests {
     "Pause",
     "Play",
     "QueueTracks",
+    "ReconnectNativeStreaming",
     "RefreshDevices",
     "RefreshQueue",
     "Search",
@@ -1562,6 +1564,7 @@ mod tests {
       Action::ClearQueue,
       Action::RefreshQueue,
       Action::RefreshDevices,
+      Action::ReconnectNativeStreaming,
       Action::Search(text()),
       Action::SearchActiveSource(text()),
       Action::SearchPlaylistTracks {
