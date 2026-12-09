@@ -31,7 +31,7 @@ import {
   type Tab,
 } from "./searchModel";
 import { SourceBadge } from "./SourceBadge";
-import { Card, Cover, PlayButton, Shelf, inRow, stop } from "./ui";
+import { Card, Cover, PlayButton, Shelf, stop } from "./ui";
 
 /** The songs the All view lists next to the top result. */
 const TOP_SONGS = 4;
@@ -583,16 +583,15 @@ const ResultTracks = memo(function ResultTracks({
               <span className="title">
                 <span className="search-cover">
                   <Cover src={track.image_url} size={40} />
-                  <button
-                    type="button"
+                  {/* Mouse only: focus stays on the listbox, and the row moves its cursor. */}
+                  <span
                     className="search-play"
-                    tabIndex={-1}
-                    aria-label={fmt(s.play_named, { name: track.name })}
-                    onClick={inRow(() => playAt(index))}
+                    aria-hidden="true"
+                    onClick={() => playAt(index)}
                     onDoubleClick={stop}
                   >
                     <Glyph name="play" size={16} />
-                  </button>
+                  </span>
                 </span>
                 <span className="words">
                   <b>

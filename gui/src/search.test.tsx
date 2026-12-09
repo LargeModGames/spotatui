@@ -78,11 +78,12 @@ describe("Search", () => {
     expect(html).toContain("2016 · Kygo");
   });
 
-  it("gives every song row a play button", () => {
+  it("gives every song row a play icon outside the tab order and the accessibility tree", () => {
     const html = render(results);
-    for (const name of ["Firestone", "Stay", "Stole the Show", "Carry Me"]) {
-      expect(html).toContain(`aria-label="Play ${name}"`);
-    }
+    const icons = html.match(/<span[^>]*class="search-play"[^>]*>/g) ?? [];
+    expect(icons).toHaveLength(4);
+    for (const icon of icons) expect(icon).toContain('aria-hidden="true"');
+    expect(html).not.toMatch(/<button[^>]*search-play/);
   });
 
   it("marks only the liked songs and the playing one", () => {
