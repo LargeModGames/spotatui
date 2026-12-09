@@ -6,6 +6,7 @@
 //! writes the encoded image with [`flush`] after ratatui drew the frame.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -110,17 +111,20 @@ fn is_preset_file(path: &Path) -> bool {
     .is_some_and(|e| e.eq_ignore_ascii_case("milk") || e.eq_ignore_ascii_case("milk2"))
 }
 
-/// The preset files under the user's preset folder, sorted by path. The folder is
-/// created when it is missing, so the user can find it.
-fn user_presets() -> Vec<Entry> {
-  let Some(dir) = paths::milkdrop_presets_dir() else {
-    return Vec::new();
-  };
-  let _ = std::fs::create_dir_all(&dir);
+/// The preset files under `dir`, sorted by path. A folder that a link reaches again is
+/// read once, so a link cycle ends.
+fn preset_files(dir: PathBuf) -> Vec<PathBuf> {
   let mut files = Vec::new();
+  let mut seen = HashSet::new();
   let mut pending = vec![dir];
   while let Some(dir) = pending.pop() {
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let entries = std::fs::canonicalize(&dir).and_then(|real| {
+      seen
+        .insert(real)
+        .then(|| std::fs::read_dir(&dir))
+        .transpose()
+    });
+    let Ok(Some(entries)) = entries else {
       continue;
     };
     for entry in entries.flatten() {
@@ -134,6 +138,16 @@ fn user_presets() -> Vec<Entry> {
   }
   files.sort();
   files
+}
+
+/// The preset files under the user's preset folder, sorted by path. The folder is
+/// created when it is missing, so the user can find it.
+fn user_presets() -> Vec<Entry> {
+  let Some(dir) = paths::milkdrop_presets_dir() else {
+    return Vec::new();
+  };
+  let _ = std::fs::create_dir_all(&dir);
+  preset_files(dir)
     .into_iter()
     .map(|path| Entry {
       name: path
@@ -673,6 +687,31 @@ mod tests {
     assert!(is_preset_file(Path::new("a/Double.MILK2")));
     assert!(!is_preset_file(Path::new("a/texture.jpg")));
     assert!(!is_preset_file(Path::new("a/milk")));
+  }
+
+  #[test]
+  fn presets_in_nested_folders_are_found_once_through_a_link_cycle() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link_dir;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as link_dir;
+
+    let root = tempfile::tempdir().unwrap();
+    let nested = root.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(root.path().join("b.milk"), "").unwrap();
+    std::fs::write(nested.join("a.milk2"), "").unwrap();
+    std::fs::write(nested.join("image.jpg"), "").unwrap();
+    // Windows makes a link only with a privilege; without it the folders are still read.
+    let linked = link_dir(root.path(), nested.join("loop")).is_ok();
+
+    let files = preset_files(root.path().to_path_buf());
+
+    assert_eq!(
+      files,
+      [root.path().join("b.milk"), nested.join("a.milk2")],
+      "linked: {linked}"
+    );
   }
 
   #[test]
