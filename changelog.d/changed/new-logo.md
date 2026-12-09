@@ -1,0 +1,1 @@
+- **New logo and app icon**: the mark is now an amber 45 rpm record adapter, in the accent colour of the desktop app. The desktop app, the mobile app and the README use it, and the old green logo is gone.
