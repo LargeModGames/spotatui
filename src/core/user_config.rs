@@ -662,6 +662,7 @@ pub struct KeyBindingsString {
   jump_to_artist_album: Option<String>,
   jump_to_context: Option<String>,
   manage_devices: Option<String>,
+  reconnect_native_streaming: Option<String>,
   decrease_volume: Option<String>,
   increase_volume: Option<String>,
   toggle_playback: Option<String>,
@@ -739,6 +740,7 @@ pub struct KeyBindings {
   pub jump_to_artist_album: Key,
   pub jump_to_context: Key,
   pub manage_devices: Key,
+  pub reconnect_native_streaming: Key,
   pub decrease_volume: Key,
   pub increase_volume: Key,
   pub toggle_playback: Key,
@@ -1439,6 +1441,7 @@ impl UserConfig {
         jump_to_artist_album: Key::Char('A'),
         jump_to_context: Key::Char('o'),
         manage_devices: Key::Char('d'),
+        reconnect_native_streaming: Key::F8,
         decrease_volume: Key::Char('-'),
         increase_volume: Key::Char('+'),
         toggle_playback: Key::Char(' '),
@@ -1679,6 +1682,7 @@ impl UserConfig {
     to_keys!(jump_to_artist_album);
     to_keys!(jump_to_context);
     to_keys!(manage_devices);
+    to_keys!(reconnect_native_streaming);
     to_keys!(decrease_volume);
     to_keys!(increase_volume);
     to_keys!(toggle_playback);
@@ -2463,6 +2467,7 @@ impl UserConfig {
       k.jump_to_artist_album,
       k.jump_to_context,
       k.manage_devices,
+      k.reconnect_native_streaming,
       k.decrease_volume,
       k.increase_volume,
       k.toggle_playback,
@@ -2827,6 +2832,7 @@ impl UserConfig {
       jump_to_artist_album: Some(key_to_config_string(self.keys.jump_to_artist_album)),
       jump_to_context: Some(key_to_config_string(self.keys.jump_to_context)),
       manage_devices: Some(key_to_config_string(self.keys.manage_devices)),
+      reconnect_native_streaming: Some(key_to_config_string(self.keys.reconnect_native_streaming)),
       decrease_volume: Some(key_to_config_string(self.keys.decrease_volume)),
       increase_volume: Some(key_to_config_string(self.keys.increase_volume)),
       toggle_playback: Some(key_to_config_string(self.keys.toggle_playback)),

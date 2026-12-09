@@ -1140,6 +1140,16 @@ impl App {
           value: SettingValue::Key(key_to_config_string(&self.user_config.keys.manage_devices)),
         },
         SettingItem {
+          id: "keys.reconnect_native_streaming".to_string(),
+          name: strings.keys_reconnect_native_streaming_name.to_string(),
+          description: strings
+            .keys_reconnect_native_streaming_description
+            .to_string(),
+          value: SettingValue::Key(key_to_config_string(
+            &self.user_config.keys.reconnect_native_streaming,
+          )),
+        },
+        SettingItem {
           id: "keys.listening_party".to_string(),
           name: strings.keys_listening_party_name.to_string(),
           description: strings.keys_listening_party_description.to_string(),

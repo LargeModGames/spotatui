@@ -643,6 +643,11 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       help.context_sidebar_playlists,
     )
     .needs(Requirement::BrowseSource(Source::Spotify)),
+    row(
+      help.reconnect_streaming,
+      Binding(|k| k.reconnect_native_streaming),
+      help.context_general,
+    ),
   ]
 }
 
@@ -755,7 +760,7 @@ pub fn default_binding(action: &Action) -> Exposure<TuiSurface> {
     Action::ClearQueue => Unbound("the terminal queue removes one item at a time"),
     Action::RefreshQueue => Unbound("the terminal refreshes the queue by opening it"),
     Action::RefreshDevices => Unbound("the terminal fetches devices by opening the device picker"),
-    Action::ReconnectNativeStreaming => Unbound("no key or gesture produces it yet"),
+    Action::ReconnectNativeStreaming => binding(|k| k.reconnect_native_streaming),
     Action::Search(_) => Unbound("the search box is source-scoped and produces SearchActiveSource"),
     Action::SearchActiveSource(_) => literal(ENTER, "Search input"),
     Action::SearchPlaylistTracks { .. } => {
@@ -1027,6 +1032,12 @@ mod tests {
       "Spotify playlists sidebar".to_string(),
     ];
     entries.push(playlist_pin.clone());
+    let reconnect = vec![
+      "Reconnect native streaming".to_string(),
+      "F8".to_string(),
+      crate::core::i18n::EN.help.context_general.to_string(),
+    ];
+    entries.push(reconnect.clone());
     let enabled = |row: &Vec<String>| {
       (cfg!(feature = "cover-art") || row[0] != "Go to cover art view")
         && (cfg!(feature = "ai-dj") || row[2] != "AI DJ")
@@ -1092,6 +1103,7 @@ mod tests {
           .unavailable_description(&pin_row[0], &hint);
       }
       expected.push(pin_row);
+      expected.push(reconnect.clone());
       assert_eq!(
         help_rows(&app),
         expected,
@@ -1355,7 +1367,6 @@ mod tests {
     "Pause",
     "Play",
     "QueueTracks",
-    "ReconnectNativeStreaming",
     "RefreshDevices",
     "RefreshQueue",
     "Search",

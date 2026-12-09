@@ -1852,6 +1852,14 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
       ["SENTINEL_ERROR_中"]
     );
     check!(
+      "status_runtime.native_start_failed",
+      strings
+        .status
+        .runtime
+        .native_start_failed("SENTINEL_KEY_中"),
+      ["SENTINEL_KEY_中"]
+    );
+    check!(
       "tools.brief_now",
       strings.status.tools.brief_now("SENTINEL_NAME_中"),
       ["SENTINEL_NAME_中"]

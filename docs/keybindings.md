@@ -39,6 +39,7 @@ key and its default from `UserConfig::new`. The five AI DJ keys live in the
 | Jump to artist's albums | `A` | `jump_to_artist_album` |
 | Jump to context | `o` | `jump_to_context` |
 | Switch music source / select playback device | `d` | `manage_devices` |
+| Reconnect native streaming (rebuild librespot, or restart Soloist when it is the engine) | `F8` | `reconnect_native_streaming` |
 | Volume down | `-` | `decrease_volume` |
 | Volume up | `+` | `increase_volume` |
 | Toggle play/pause | `Space` | `toggle_playback` |
@@ -135,7 +136,7 @@ keybindings:
 
 Every row in the tables above is a `keybindings:` entry: the config key names
 the action and the value is its new default. Use the tables as the full list of
-rebindable names — 40 actions, the 14 pane keys and the five AI DJ keys below.
+rebindable names — 41 actions, the 14 pane keys and the five AI DJ keys below.
 
 ### Key Format
 

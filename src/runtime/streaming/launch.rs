@@ -149,7 +149,12 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
         e
       );
       let mut app = ctx.app.lock().await;
-      let message = app.strings().status.runtime.native_start_failed;
+      let reconnect_key = app.user_config.keys.reconnect_native_streaming.to_string();
+      let message = app
+        .strings()
+        .status
+        .runtime
+        .native_start_failed(&reconnect_key);
       app.set_status_message(message, 12);
       return;
     }

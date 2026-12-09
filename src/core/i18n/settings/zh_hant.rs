@@ -187,6 +187,8 @@ pub const ZH_HANT: SettingsStrings = SettingsStrings {
   keys_jump_to_context_description: "前往目前播放所屬清單",
   keys_manage_devices_name: "切換來源",
   keys_manage_devices_description: "開啟來源和裝置選擇器",
+  keys_reconnect_native_streaming_name: "重新連線內建串流",
+  keys_reconnect_native_streaming_description: "重建內建播放後端；使用 Soloist 引擎時重新啟動 Soloist",
   keys_decrease_volume_name: "降低音量",
   keys_decrease_volume_description: "降低播放音量",
   keys_increase_volume_name: "提高音量",

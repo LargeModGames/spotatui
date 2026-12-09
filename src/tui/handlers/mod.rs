@@ -277,6 +277,9 @@ pub fn handle_app(key: Key, app: &mut App) {
     _ if key == app.user_config.keys.manage_devices => {
       app.apply(Action::Navigate(NavTarget::Devices));
     }
+    _ if key == app.user_config.keys.reconnect_native_streaming => {
+      app.apply(Action::ReconnectNativeStreaming);
+    }
     _ if key == app.user_config.keys.decrease_volume => {
       app.apply(Action::VolumeDown);
     }
@@ -1035,6 +1038,20 @@ mod tests {
     // force_previous_track dispatches through App which requires no io_tx in tests,
     // so just confirm the route didn't change (it shouldn't navigate anywhere)
     assert_eq!(app.get_current_route().active_block, ActiveBlock::Empty);
+  }
+
+  #[test]
+  fn f8_reconnects_native_streaming_from_anywhere() {
+    let mut app = App::default();
+    app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
+
+    handle_app(Key::F8, &mut app);
+
+    // No recovery supervisor in this app: the action explains instead of waiting.
+    assert_eq!(
+      app.status_message(),
+      Some("Native streaming isn't running in this session, so there is nothing to reconnect.")
+    );
   }
 
   #[test]
