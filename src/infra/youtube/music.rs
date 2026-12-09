@@ -102,6 +102,8 @@ impl MusicSearch {
       return Err(RateLimited.into());
     }
     tokio::time::sleep_until(gate.next).await;
+    // Set before the request, so an aborted search still spaces the next one.
+    gate.next = Instant::now() + MIN_INTERVAL;
     let result = self.request(query, &mut gate.visitor_id).await;
     let now = Instant::now();
     gate.next = now + MIN_INTERVAL;
@@ -175,14 +177,19 @@ impl MusicSearch {
   }
 }
 
-/// The song rows of a search response, or `None` when the response has no row shelf.
+/// The song rows of a search response, or `None` when the response has no section list.
 fn parse_songs(body: &Value) -> Option<Vec<MusicTrack>> {
-  let shelf = body
+  let sections = body
     .pointer("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")?
-    .as_array()?
-    .iter()
-    .find_map(|section| section.pointer("/musicShelfRenderer/contents"))?
     .as_array()?;
+  // A search with no match has only message sections.
+  let Some(shelf) = sections
+    .iter()
+    .find_map(|section| section.pointer("/musicShelfRenderer/contents"))
+  else {
+    return Some(vec![]);
+  };
+  let shelf = shelf.as_array()?;
   Some(
     shelf
       .iter()
@@ -216,8 +223,8 @@ fn parse_row(row: &Value) -> Option<MusicTrack> {
     .split(|run| run["text"] == " • ")
     .filter(|group| !group.is_empty())
     .collect();
-  let duration_ms = groups
-    .last()
+  let (duration, groups) = groups.split_last()?;
+  let duration_ms = Some(duration)
     .filter(|group| group.len() == 1 && group[0].get("navigationEndpoint").is_none())
     .and_then(|group| group[0]["text"].as_str())
     .and_then(parse_duration_ms)?;
@@ -378,15 +385,50 @@ pub(super) mod tests {
   }
 
   #[test]
-  fn a_response_without_a_row_shelf_is_an_unknown_shape() {
+  fn a_response_without_a_row_shelf_has_no_songs_and_one_without_sections_is_unknown() {
     let mut body = fixture();
     body["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]
       ["sectionListRenderer"]["contents"]
       .as_array_mut()
       .unwrap()
       .truncate(1);
-    assert_eq!(parse_songs(&body), None);
+    assert_eq!(parse_songs(&body), Some(vec![]));
     assert_eq!(parse_songs(&json!({})), None);
+  }
+
+  #[test]
+  fn a_row_with_only_a_duration_has_no_artists() {
+    let row = json!({
+      "overlay": { "musicItemThumbnailOverlayRenderer": { "content": { "musicPlayButtonRenderer": {
+        "playNavigationEndpoint": { "watchEndpoint": {
+          "videoId": "abcdefghijk",
+          "watchEndpointMusicSupportedConfigs": { "watchEndpointMusicConfig": {
+            "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" } },
+        } } } } } },
+      "flexColumns": [
+        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Song" }] } } },
+        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "3:14" }] } } },
+      ],
+    });
+    let song = parse_row(&row).unwrap();
+    assert_eq!((song.artists, song.duration_ms), (vec![], 194_000));
+  }
+
+  #[tokio::test]
+  async fn an_aborted_search_still_spaces_the_next_one() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let search = Arc::new(MusicSearch::new(&format!(
+      "http://{}",
+      listener.local_addr().unwrap()
+    )));
+    let task = tokio::spawn({
+      let search = search.clone();
+      async move { search.search_songs("song").await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    task.abort();
+    let _ = task.await;
+    assert!(search.gate.lock().await.next > Instant::now());
   }
 
   /// Run by hand: `cargo test --features youtube -- --ignored live_music_search`
