@@ -254,13 +254,18 @@ impl App {
   /// The streaming half of [`Self::reconnect_native_streaming`], for a
   /// supervisor that can answer. Restores only spotatui's own snapshot, and
   /// never while another device plays: reconnecting is not a transfer.
+  /// Debounced: while a rebuild is in flight a further request is ignored
+  /// outright, so a key held or hammered down cannot restart (and re-tear
+  /// down) the rebuild it is waiting on.
   #[cfg(feature = "streaming")]
   fn reconnect_native_backend(&mut self) {
+    if self.native_backend_pending {
+      return;
+    }
     let restore = !self.spotify_playing_elsewhere() && self.native_playback_recovery.is_some();
     match reconnect_route(
       restore,
       self.native_backend_parked(),
-      self.native_backend_pending,
       self.streaming_player.is_some(),
     ) {
       ReconnectRoute::Reacquire => {
@@ -677,14 +682,11 @@ enum ReconnectRoute {
   Force,
 }
 
+/// Route for a reconnect that is not already in flight (the caller ignores
+/// those), so no arm has to answer for a pending rebuild.
 #[cfg(feature = "streaming")]
-fn reconnect_route(
-  restore: bool,
-  parked: bool,
-  pending: bool,
-  live_player: bool,
-) -> ReconnectRoute {
-  if restore && parked && !pending {
+fn reconnect_route(restore: bool, parked: bool, live_player: bool) -> ReconnectRoute {
+  if restore && parked {
     ReconnectRoute::Reacquire
   } else if restore && live_player {
     ReconnectRoute::Force
@@ -1242,7 +1244,7 @@ mod tests {
   }
 
   #[test]
-  fn reconnect_during_a_pending_rebuild_keeps_the_saved_position() {
+  fn reconnect_while_a_rebuild_is_in_flight_is_ignored() {
     let (mut app, mut requests) = app_with_saved_playback();
     app.native_backend_pending = true;
     app.native_is_playing = Some(false);
@@ -1251,12 +1253,31 @@ mod tests {
 
     app.reconnect_native_streaming();
 
-    let request = next_request(&mut requests);
-    assert!(request.restore_playback && request.reselect_device);
     assert!(
-      request.generation > generation,
-      "the waiting chain is asked again"
+      requests.try_recv().is_err(),
+      "no second rebuild request while one is in flight"
     );
+    assert_eq!(app.native_recovery_generation(), generation);
+    assert!(app.native_backend_pending);
+    assert_eq!(saved_position(&app), Some(90_000));
+  }
+
+  #[test]
+  fn a_second_reconnect_while_the_first_is_in_flight_is_ignored() {
+    let (mut app, mut requests) = app_with_saved_playback();
+    app.song_progress_ms = 0;
+
+    app.reconnect_native_streaming();
+    let first = next_request(&mut requests);
+    assert!(first.restore_playback && first.reselect_device);
+    assert!(app.native_backend_pending);
+    let generation = app.native_recovery_generation();
+
+    // The second press (a held or hammered keybind) asks for the same rebuild.
+    app.reconnect_native_streaming();
+
+    assert!(requests.try_recv().is_err());
+    assert_eq!(app.native_recovery_generation(), generation);
     assert_eq!(saved_position(&app), Some(90_000));
   }
 
@@ -1277,15 +1298,19 @@ mod tests {
   }
 
   #[test]
-  fn reconnect_during_a_pending_rebuild_yields_to_playback_that_moved() {
+  fn reconnect_while_in_flight_is_ignored_even_when_playback_moved() {
     let (mut app, mut requests) = app_with_saved_playback();
     app.native_backend_pending = true;
     app.current_playback_context = Some(phone_playing(true));
 
     app.reconnect_native_streaming();
 
-    let request = next_request(&mut requests);
-    assert!(!request.restore_playback && !request.reselect_device);
+    assert!(
+      requests.try_recv().is_err(),
+      "the in-flight rebuild is neither resent nor re-aimed"
+    );
+    assert!(app.native_backend_pending);
+    assert_eq!(saved_position(&app), Some(90_000));
   }
 
   #[test]
@@ -1337,28 +1362,20 @@ mod tests {
   fn only_a_live_player_is_read_into_the_snapshot() {
     use ReconnectRoute::{Force, Reacquire, Resend};
     // A published player: refresh from it, or tear it down without a restore.
-    assert_eq!(reconnect_route(true, false, false, true), Force);
+    assert_eq!(reconnect_route(true, false, true), Force);
     assert_eq!(
-      reconnect_route(false, false, false, true),
+      reconnect_route(false, false, true),
       Resend { restore: false }
     );
-    // A parked backend, as parked; while its rebuild is pending, only asked again.
-    assert_eq!(reconnect_route(true, true, false, false), Reacquire);
-    assert_eq!(
-      reconnect_route(true, true, true, false),
-      Resend { restore: true }
-    );
+    // A parked backend comes back as it was parked.
+    assert_eq!(reconnect_route(true, true, false), Reacquire);
     // No player at all: the saved snapshot goes out as it is.
     assert_eq!(
-      reconnect_route(true, false, true, false),
+      reconnect_route(true, false, false),
       Resend { restore: true }
     );
     assert_eq!(
-      reconnect_route(true, false, false, false),
-      Resend { restore: true }
-    );
-    assert_eq!(
-      reconnect_route(false, true, false, false),
+      reconnect_route(false, true, false),
       Resend { restore: false }
     );
   }
