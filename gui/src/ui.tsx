@@ -219,7 +219,6 @@ export function inRow(action: (event: MouseEvent<HTMLButtonElement>) => void) {
   };
 }
 
-/** Keeps an event from the row around the element. */
 export function stop(event: MouseEvent) {
   event.stopPropagation();
 }
