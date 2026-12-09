@@ -71,6 +71,10 @@ pub(crate) struct MusicSearch {
 impl MusicSearch {
   /// One client per process, so every caller shares the request spacing and the cooldown.
   pub(crate) fn shared() -> Arc<Self> {
+    // A test never reaches the real API: its search fails at once and falls back to yt-dlp.
+    if cfg!(test) {
+      return Arc::new(Self::new("http://127.0.0.1:9"));
+    }
     static SHARED: OnceLock<Arc<MusicSearch>> = OnceLock::new();
     SHARED.get_or_init(|| Arc::new(Self::new(BASE_URL))).clone()
   }
