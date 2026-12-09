@@ -1,0 +1,1 @@
+- **Soloist guide explains the API key**: `docs/soloist.md` has a new section on the Soloist API key: where to get one, that the account needs Spotify Premium, and that every user makes their own key.
