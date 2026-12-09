@@ -44,11 +44,25 @@ const FILE_NAME: &str = "youtube_playlists.yml";
 // Storage types
 // ---------------------------------------------------------------------------
 
+/// The version of the on-disk file. A file without one comes from a release before song rows.
+const FILE_VERSION: u32 = 2;
+
 /// The whole on-disk file.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PlaylistsFile {
   #[serde(default)]
+  pub version: u32,
+  #[serde(default)]
   pub playlists: Vec<StoredPlaylist>,
+}
+
+impl Default for PlaylistsFile {
+  fn default() -> Self {
+    PlaylistsFile {
+      version: FILE_VERSION,
+      playlists: vec![],
+    }
+  }
 }
 
 /// One user playlist.
@@ -79,6 +93,9 @@ pub struct StoredTrack {
   pub album: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub cover_url: Option<String>,
+  /// Saved by an older release, so the title can be a video title such as "Artist - Song".
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub legacy: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -130,8 +147,17 @@ pub fn default_playlists_path() -> Result<PathBuf> {
 /// is an error (never silently overwrite a file the user hand-edited wrong).
 pub fn load(path: &Path) -> Result<PlaylistsFile> {
   match std::fs::read_to_string(path) {
-    Ok(contents) => serde_yaml::from_str(&contents)
-      .with_context(|| format!("malformed YouTube playlists file: {}", path.display())),
+    Ok(contents) => {
+      let mut file: PlaylistsFile = serde_yaml::from_str(&contents)
+        .with_context(|| format!("malformed YouTube playlists file: {}", path.display()))?;
+      if file.version < FILE_VERSION {
+        file.version = FILE_VERSION;
+        for track in file.playlists.iter_mut().flat_map(|p| p.tracks.iter_mut()) {
+          track.legacy = true;
+        }
+      }
+      Ok(file)
+    }
     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PlaylistsFile::default()),
     Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
   }
@@ -262,8 +288,8 @@ pub fn playlist_to_info(p: &StoredPlaylist) -> PlaylistInfo {
 
 /// Map a stored track onto the shared track-table row type.
 pub fn stored_to_track_info(t: &StoredTrack) -> TrackInfo {
-  let is_song = t.album.is_some() || !t.artists.is_empty() || t.cover_url.is_some();
-  let (artist, name) = (!is_song)
+  let (artist, name) = t
+    .legacy
     .then(|| split_video_title(&t.title, &t.channel))
     .flatten()
     .unwrap_or((&t.channel, &t.title));
@@ -325,6 +351,7 @@ pub fn track_info_to_stored(t: &TrackInfo) -> Result<StoredTrack> {
       .image_url
       .clone()
       .filter(|url| !url.contains("i.ytimg.com/vi/")),
+    legacy: false,
   })
 }
 
@@ -490,6 +517,7 @@ mod tests {
         title: title.into(),
         channel: channel.into(),
         duration_ms: 1,
+        legacy: true,
         ..Default::default()
       });
       (info.name, info.artists)
@@ -530,10 +558,28 @@ mod tests {
       title: "Black Sabbath - 2012 Remaster".into(),
       channel: "Black Sabbath".into(),
       duration_ms: 1,
-      cover_url: Some("https://lh3.googleusercontent.com/cover".into()),
       ..Default::default()
     });
     assert_eq!(song.name, "Black Sabbath - 2012 Remaster");
+  }
+
+  #[test]
+  fn rows_of_a_file_without_a_version_stay_legacy_and_new_rows_do_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    std::fs::write(
+      &path,
+      "playlists:\n- id: abc123\n  name: Old\n  tracks:\n  - video_id: dQw4w9WgXcQ\n    title: Artist A - Song One\n",
+    )
+    .unwrap();
+    let mut file = load(&path).unwrap();
+    assert_eq!(file.version, FILE_VERSION);
+    file.playlists[0]
+      .tracks
+      .push(track("abcdefghijk", "Song Two"));
+    save(&path, &file).unwrap();
+    let tracks = &load(&path).unwrap().playlists[0].tracks;
+    assert_eq!((tracks[0].legacy, tracks[1].legacy), (true, false));
   }
 
   #[test]
