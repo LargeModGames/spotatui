@@ -385,11 +385,8 @@ fn frame_protocol() -> Option<(Protocol, (u32, u32))> {
 /// on this machine can. Call it after the cover art's probe and before the event thread
 /// reads stdin.
 pub fn probe_frame_files(out: &mut impl Write) {
-  // tmux and screen do not pass the query on, and the Windows console cuts the reply.
-  let multiplexer = ["TMUX", "STY"]
-    .iter()
-    .any(|name| std::env::var_os(name).is_some());
-  if !cfg!(unix) || multiplexer || !matches!(frame_protocol(), Some((Protocol::Kitty, _))) {
+  // The Windows console cuts the reply. Inside tmux the protocol is not Kitty.
+  if !cfg!(unix) || !matches!(frame_protocol(), Some((Protocol::Kitty, _))) {
     return;
   }
   let reads = terminal_reads_files(out, io::stdin(), Duration::from_secs(1));

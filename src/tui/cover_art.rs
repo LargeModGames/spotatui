@@ -187,13 +187,20 @@ pub fn full_image_support() -> bool {
 #[cfg(feature = "milkdrop")]
 pub fn frame_protocol() -> Option<(tidewarp_term::Protocol, (u32, u32))> {
   let picker = &RENDERER.get()?.picker;
-  let protocol = match picker.protocol_type() {
-    ProtocolType::Kitty => tidewarp_term::Protocol::Kitty,
-    ProtocolType::Sixel => tidewarp_term::Protocol::Sixel,
-    ProtocolType::Iterm2 | ProtocolType::Halfblocks => return None,
-  };
+  let protocol = animated_protocol(picker.protocol_type(), picker.tmux_detected())?;
   let cell = picker.font_size();
   Some((protocol, (u32::from(cell.width), u32::from(cell.height))))
+}
+
+/// The protocol for animated frames. tmux passes a Kitty image on only in its
+/// passthrough wrapper, which the frames do not have, so Kitty inside tmux gives `None`.
+#[cfg(feature = "milkdrop")]
+fn animated_protocol(protocol: ProtocolType, tmux: bool) -> Option<tidewarp_term::Protocol> {
+  match protocol {
+    ProtocolType::Kitty if !tmux => Some(tidewarp_term::Protocol::Kitty),
+    ProtocolType::Sixel => Some(tidewarp_term::Protocol::Sixel),
+    ProtocolType::Kitty | ProtocolType::Iterm2 | ProtocolType::Halfblocks => None,
+  }
 }
 
 /// Height-to-width ratio of one terminal cell, from the cell size measured at
@@ -756,6 +763,23 @@ mod tests {
   use super::*;
   use image::{DynamicImage, Rgb, RgbImage};
   use ratatui::{backend::TestBackend, Terminal};
+
+  #[cfg(feature = "milkdrop")]
+  #[test]
+  fn animated_frames_use_kitty_only_outside_tmux() {
+    use tidewarp_term::Protocol;
+
+    assert_eq!(
+      animated_protocol(ProtocolType::Kitty, false),
+      Some(Protocol::Kitty)
+    );
+    assert_eq!(animated_protocol(ProtocolType::Kitty, true), None);
+    assert_eq!(
+      animated_protocol(ProtocolType::Sixel, true),
+      Some(Protocol::Sixel)
+    );
+    assert_eq!(animated_protocol(ProtocolType::Halfblocks, false), None);
+  }
 
   #[test]
   fn iterm2_is_found_by_term_program_or_by_lc_terminal_inside_tmux() {
