@@ -240,6 +240,13 @@ impl App {
         self.dispatch(IoEvent::GetShowEpisodes(Box::new(show)));
       }
       Action::OpenLibrary(target) => self.open_library_section(target),
+      Action::FetchBrowseCategories => self.fetch_browse_categories(),
+      Action::OpenBrowsePage { uri } => {
+        let id = uri.strip_prefix("spotify:page:");
+        if id.is_some_and(|id| !id.is_empty() && !id.contains('/')) {
+          self.open_browse_page(uri);
+        }
+      }
       Action::SelectSource(source) => {
         self.set_active_source(source);
         self.load_source_sidebar(source);

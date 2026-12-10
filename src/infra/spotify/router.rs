@@ -25,6 +25,8 @@ enum Route {
   ShowEpisodes(String),
   Recommendations,
   MadeForYou,
+  BrowseCategories,
+  BrowsePage(String),
   RecentlyPlayed,
   SavedTracks,
   SavedAlbums,
@@ -90,6 +92,8 @@ impl Route {
       ("GET", ["recommendations"]) => Self::Recommendations,
       ("GET", ["audio-analysis", track]) => Self::AudioAnalysis(id(track)),
       ("GET", ["views", "made-for-x"]) => Self::MadeForYou,
+      ("GET", ["browse", "categories"]) => Self::BrowseCategories,
+      ("GET", ["browse", "pages", page]) => Self::BrowsePage(id(page)),
       ("GET", ["me", "player", "recently-played"]) => Self::RecentlyPlayed,
       ("GET", ["me", "tracks"]) => Self::SavedTracks,
       ("GET", ["me", "albums"]) => Self::SavedAlbums,
@@ -195,6 +199,8 @@ async fn run(
     Route::Recommendations => catalog::recommendations(session, query).await,
     Route::AudioAnalysis(id) => catalog::audio_analysis(session, &id).await,
     Route::MadeForYou => browse::made_for_you(session).await,
+    Route::BrowseCategories => browse::browse_categories(session).await,
+    Route::BrowsePage(id) => browse::browse_page(session, &id).await,
     Route::RecentlyPlayed => listening::recently_played(session, paging(20).limit).await,
     Route::SavedTracks => library::saved_tracks(session, paging(20)).await,
     Route::SavedAlbums => library::saved_albums(session, paging(20)).await,
@@ -453,6 +459,20 @@ mod tests {
       Route::parse(&Method::GET, "audio-analysis/abc"),
       Some(Route::AudioAnalysis("abc".into()))
     );
+  }
+
+  #[test]
+  fn browse_paths_carry_the_page_id() {
+    assert_eq!(
+      Route::parse(&Method::GET, "browse/categories"),
+      Some(Route::BrowseCategories)
+    );
+    assert_eq!(
+      Route::parse(&Method::GET, "browse/pages/0JQ5DAqbMKFz6FAsUtgAab"),
+      Some(Route::BrowsePage("0JQ5DAqbMKFz6FAsUtgAab".into()))
+    );
+    assert_eq!(Route::parse(&Method::GET, "browse/pages"), None);
+    assert_eq!(Route::parse(&Method::PUT, "browse/categories"), None);
   }
 
   #[test]

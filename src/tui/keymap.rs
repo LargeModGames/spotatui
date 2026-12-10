@@ -861,6 +861,9 @@ pub fn default_binding(action: &Action) -> Exposure<TuiSurface> {
         NO_AI_DJ
       }
     }
+    Action::FetchBrowseCategories | Action::OpenBrowsePage { .. } => {
+      Unbound("the terminal has no Browse page")
+    }
     Action::SelectSource(_) => literal(ENTER, "Source and device picker"),
     Action::OpenAddTrackDialog => literal("w", "Track table"),
     Action::OpenAddTrackDialogFor { .. } => literal(
@@ -1380,10 +1383,12 @@ mod tests {
     "Back",
     "ClearQueue",
     "CloseScreen",
+    "FetchBrowseCategories",
     "GenerateStatsRecap",
     "Notify",
     "NotifyError",
     "OpenAnnouncementUrl",
+    "OpenBrowsePage",
     "OpenChangelogLink",
     "Pause",
     "Play",
@@ -1655,6 +1660,8 @@ mod tests {
       Action::Open(OpenTarget::SavedAlbum(text())),
       Action::OpenShowEpisodes(ShowInfo::default()),
       Action::OpenLibrary(LibraryTarget::Discover),
+      Action::FetchBrowseCategories,
+      Action::OpenBrowsePage { uri: text() },
       Action::SelectSource(Source::Spotify),
       Action::OpenAddTrackDialog,
       Action::OpenAddTrackDialogFor {

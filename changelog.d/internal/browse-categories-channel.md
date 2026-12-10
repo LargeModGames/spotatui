@@ -1,0 +1,1 @@
+- **Browse categories for frontends**: the core gets the tiles of Spotify's Browse page and the shelves of the page behind a tile, and the GUI protocol sends them on a new `browse` channel.

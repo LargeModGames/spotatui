@@ -26,6 +26,8 @@ pub enum DisplayDomain {
   /// The plays finished since this process started.
   Session,
   Discover,
+  /// Spotify's "Browse all" tiles and the browse page opened from one.
+  Browse,
   /// The playlist-sync links and the run state.
   PlaylistSync,
   /// The rows of the shared track table and the list they belong to.
@@ -69,6 +71,7 @@ pub struct DisplayRevisions {
   album: u64,
   session: u64,
   discover: u64,
+  browse: u64,
   playlist_sync: u64,
   track_table: u64,
   recently_played: u64,
@@ -81,7 +84,7 @@ pub struct DisplayRevisions {
 
 impl DisplayDomain {
   /// Every domain, in declaration order.
-  pub const ALL: [DisplayDomain; 26] = [
+  pub const ALL: [DisplayDomain; 27] = [
     DisplayDomain::PaneLayout,
     DisplayDomain::Route,
     DisplayDomain::Status,
@@ -100,6 +103,7 @@ impl DisplayDomain {
     DisplayDomain::Album,
     DisplayDomain::Session,
     DisplayDomain::Discover,
+    DisplayDomain::Browse,
     DisplayDomain::PlaylistSync,
     DisplayDomain::TrackTable,
     DisplayDomain::RecentlyPlayed,
@@ -132,6 +136,7 @@ impl DisplayRevisions {
       DisplayDomain::Album => &mut self.album,
       DisplayDomain::Session => &mut self.session,
       DisplayDomain::Discover => &mut self.discover,
+      DisplayDomain::Browse => &mut self.browse,
       DisplayDomain::PlaylistSync => &mut self.playlist_sync,
       DisplayDomain::TrackTable => &mut self.track_table,
       DisplayDomain::RecentlyPlayed => &mut self.recently_played,
@@ -165,6 +170,7 @@ impl DisplayRevisions {
       DisplayDomain::Album => self.album,
       DisplayDomain::Session => self.session,
       DisplayDomain::Discover => self.discover,
+      DisplayDomain::Browse => self.browse,
       DisplayDomain::PlaylistSync => self.playlist_sync,
       DisplayDomain::TrackTable => self.track_table,
       DisplayDomain::RecentlyPlayed => self.recently_played,
