@@ -174,14 +174,12 @@ impl App {
       return;
     }
 
-    // YouTube playback owns the session the same way: toggle its sink directly.
+    // YouTube playback owns the session the same way. A press during a track
+    // change also decides how the new track starts.
     #[cfg(feature = "youtube")]
-    if let Some(youtube) = &self.youtube_playback {
-      if youtube.player.is_paused() {
-        youtube.player.resume();
-      } else {
-        youtube.player.pause();
-      }
+    if let Some(youtube) = self.youtube_playback.as_mut() {
+      let paused = youtube.is_paused();
+      youtube.set_paused(!paused);
       return;
     }
 
@@ -267,6 +265,21 @@ impl App {
     }
   }
 
+  /// A YouTube track change downloads: the playing track is about to go.
+  fn youtube_change_pending(&self) -> bool {
+    #[cfg(feature = "youtube")]
+    {
+      self
+        .youtube_playback
+        .as_ref()
+        .is_some_and(|s| !s.file_is_current())
+    }
+    #[cfg(not(feature = "youtube"))]
+    {
+      false
+    }
+  }
+
   pub fn previous_track(&mut self) {
     if self.relay_party_transport(PlaybackAction::PrevTrack) {
       return;
@@ -303,7 +316,7 @@ impl App {
     // paused librespot. Preserve the ">= 3s restarts current, else previous"
     // semantics (radio no-ops both Seek and PreviousTrack).
     if self.active_decoded_source() {
-      if self.song_progress_ms >= 3_000 {
+      if self.song_progress_ms >= 3_000 && !self.youtube_change_pending() {
         self.dispatch(IoEvent::Seek(0));
       } else {
         self.dispatch(IoEvent::PreviousTrack);

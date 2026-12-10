@@ -334,7 +334,7 @@ fn source_playback_snapshot(
       track.uri.clone(),
       track.image_url.clone(),
       youtube.player.position().as_millis(),
-      !youtube.player.is_paused(),
+      !youtube.is_paused(),
       app,
     ));
   }

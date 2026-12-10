@@ -496,7 +496,7 @@ impl Driver {
               } else {
                 s.player.position().as_millis() as u64
               },
-              s.player.device_removed() || s.player.is_paused(),
+              s.player.device_removed() || $app.decoded_player_paused(&s.player),
             )
           });
           match $app.$playback.as_ref().map(|s| s.player.recover_device()) {

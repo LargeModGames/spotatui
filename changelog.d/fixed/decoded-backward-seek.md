@@ -1,0 +1,1 @@
+- **Seeking backward in a YouTube or Subsonic track or a local file ended the track**: Previous after the first 3 seconds, a seek to the start and most backward seeks skipped to the next track or were ignored. The decoder now opens files as seekable, so backward seeks work.

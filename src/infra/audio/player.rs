@@ -56,7 +56,6 @@
 //! holds only the `Send + Sync` [`rodio::Player`] plus a keepalive channel whose
 //! drop tells the thread to release the device.
 
-use std::io::BufReader;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -313,8 +312,16 @@ impl LocalPlayer {
   }
 
   /// Start a stage: the generation it must still hold at each sink transition.
-  fn begin_stage(&self) -> u64 {
+  /// A caller that reserves it ahead of [`stage_file_at`](Self::stage_file_at)
+  /// supersedes every stage that started before.
+  pub(crate) fn begin_stage(&self) -> u64 {
     self.stage_generation.fetch_add(1, Ordering::SeqCst) + 1
+  }
+
+  /// No stage started after `stage`.
+  #[cfg_attr(not(feature = "youtube"), allow(dead_code))]
+  pub(crate) fn stage_is_current(&self, stage: u64) -> bool {
+    self.stage_generation.load(Ordering::SeqCst) == stage
   }
 
   /// Clear the sink for `stage`, unless a later stage started since it began.
@@ -501,6 +508,8 @@ impl LocalPlayer {
       .player
       .set_volume(volume_gain(self.volume_percent.load(Ordering::Relaxed)));
     *self.sink.lock().unwrap() = fresh;
+    // A stage on the old sink no longer owns the one that plays.
+    self.begin_stage();
     *self.device_check.lock().unwrap() = None;
     Ok(())
   }
@@ -562,7 +571,13 @@ impl LocalPlayer {
     allow(dead_code)
   )]
   pub fn stage_file(&self, path: &Path) -> Result<()> {
-    let stage = self.begin_stage();
+    self.stage_file_at(self.begin_stage(), path)
+  }
+
+  /// [`stage_file`](Self::stage_file) under a stage reserved earlier with
+  /// [`begin_stage`](Self::begin_stage). It refuses to touch the sink once a
+  /// later stage started.
+  pub(crate) fn stage_file_at(&self, stage: u64, path: &Path) -> Result<()> {
     let sink = self.live_player()?;
     // Stop whatever is currently playing *before* any fallible step (open or
     // decode), so a failure here can never leave the previous track audible. A
@@ -583,8 +598,10 @@ impl LocalPlayer {
   pub fn prepare_file(path: &Path) -> Result<PreparedStream> {
     let file = std::fs::File::open(path)
       .with_context(|| format!("opening audio file {}", path.display()))?;
-    let decoder = Decoder::new(BufReader::new(file))
-      .with_context(|| format!("decoding audio file {}", path.display()))?;
+    // `try_from` gives the decoder the byte length and a seekable reader;
+    // `Decoder::new` does not, so every backward seek failed.
+    let decoder =
+      Decoder::try_from(file).with_context(|| format!("decoding audio file {}", path.display()))?;
     Ok(PreparedStream {
       source: Box::new(decoder),
       cancel: None,
@@ -678,6 +695,15 @@ impl LocalPlayer {
     #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
     self.stop_calls.fetch_add(1, Ordering::Relaxed);
     self.bounded(move || sink.clear());
+  }
+
+  /// [`stop`](Self::stop) that also supersedes every stage in flight, so none
+  /// of them appends its track after the clear.
+  #[cfg(feature = "youtube")]
+  pub(crate) fn stop_stages(&self) {
+    let stage = self.begin_stage();
+    let Ok(sink) = self.live_player() else { return };
+    let _ = self.clear_for_stage(stage, &sink);
   }
 
   /// Stop on the blocking pool and return at once. `stop` waits for the audio
@@ -917,6 +943,29 @@ pub(super) mod tests {
     f.write_all(b"data").unwrap();
     f.write_all(&data_size.to_le_bytes()).unwrap();
     f.write_all(&vec![0u8; data_size as usize]).unwrap();
+  }
+
+  #[test]
+  fn a_prepared_file_seeks_back_to_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("long.wav");
+    write_wav(&wav, 44_100, 44_100 * 2);
+    // Mark the first sample, so the test sees where the seek landed.
+    {
+      use std::io::{Seek, SeekFrom};
+      let mut f = std::fs::OpenOptions::new().write(true).open(&wav).unwrap();
+      f.seek(SeekFrom::Start(44)).unwrap();
+      f.write_all(&16_384i16.to_le_bytes()).unwrap();
+    }
+
+    let mut prepared = LocalPlayer::prepare_file(&wav).unwrap();
+    assert_eq!(prepared.source.next(), Some(0.5));
+    for _ in 0..44_100 {
+      prepared.source.next().unwrap();
+    }
+
+    prepared.source.try_seek(Duration::ZERO).unwrap();
+    assert_eq!(prepared.source.next(), Some(0.5));
   }
 
   /// End-to-end smoke test: open the default device, play a generated WAV, and

@@ -187,7 +187,7 @@ pub const EN: PopupStrings = PopupStrings {
   choose_playlist_template: "Choose a playlist for: {track}",
   no_editable_playlists: "No editable playlists available",
   collaborative_playlist_template: "{name} - {owner} (collab)",
-  playlist_picker_controls_template: "Enter add/open | q cancel | {down}/{up} or arrows move | H/M/L jump",
+  playlist_picker_controls_template: "Enter add/open | q cancel | {down}/{up} or arrows move | H/L jump",
   playlist_picker_search_prompt: "Search: ",
   playlist_picker_search_edit_hint: "  Enter: apply  Esc: clear",
   playlist_picker_search_hint_template: "{key} search playlists",
@@ -337,7 +337,7 @@ pub const ZH_HANS: PopupStrings = PopupStrings {
   no_editable_playlists: "没有可编辑的播放列表",
   collaborative_playlist_template: "{name} - {owner}（协作）",
   playlist_picker_controls_template:
-    "Enter 添加/打开 | q 取消 | {down}/{up} 或方向键移动 | H/M/L 跳转",
+    "Enter 添加/打开 | q 取消 | {down}/{up} 或方向键移动 | H/L 跳转",
   playlist_picker_search_prompt: "搜索：",
   playlist_picker_search_edit_hint: "  Enter：应用  Esc：清除",
   playlist_picker_search_hint_template: "{key} 搜索播放列表",
@@ -488,7 +488,7 @@ pub const ZH_HANT: PopupStrings = PopupStrings {
   no_editable_playlists: "沒有可編輯的播放清單",
   collaborative_playlist_template: "{name} - {owner}（協作）",
   playlist_picker_controls_template:
-    "Enter 加入/開啟 | q 取消 | {down}/{up} 或方向鍵移動 | H/M/L 跳轉",
+    "Enter 加入/開啟 | q 取消 | {down}/{up} 或方向鍵移動 | H/L 跳轉",
   playlist_picker_search_prompt: "搜尋：",
   playlist_picker_search_edit_hint: "  Enter：套用  Esc：清除",
   playlist_picker_search_hint_template: "{key} 搜尋播放清單",

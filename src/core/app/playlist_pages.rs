@@ -241,6 +241,59 @@ impl App {
     true
   }
 
+  /// Keep the handle of a new YouTube search and abort the one before it.
+  #[cfg(feature = "youtube")]
+  pub(crate) fn replace_youtube_search(&mut self, search: tokio::task::AbortHandle) {
+    if let Some(previous) = self.youtube_search.replace(search) {
+      previous.abort();
+    }
+  }
+
+  /// Abort the running YouTube search and number the one the user submits now.
+  pub(crate) fn begin_youtube_search(&mut self) -> u64 {
+    self.cancel_youtube_search();
+    #[cfg(feature = "youtube")]
+    {
+      self.youtube_search_generation += 1;
+      self.youtube_search_generation
+    }
+    #[cfg(not(feature = "youtube"))]
+    {
+      0
+    }
+  }
+
+  /// No newer YouTube search was submitted and the source did not change. An
+  /// abort cannot stop a task in the middle of a poll, so a search checks this
+  /// under the lock before it starts and before it writes.
+  #[cfg(feature = "youtube")]
+  pub(crate) fn is_newest_youtube_search(&self, generation: u64, source_rev: u64) -> bool {
+    self.youtube_search_generation == generation && self.source_revision() == source_rev
+  }
+
+  /// Abort the YouTube search that runs off the pump, if any.
+  pub(super) fn cancel_youtube_search(&mut self) {
+    #[cfg(feature = "youtube")]
+    if let Some(search) = self.youtube_search.take() {
+      search.abort();
+    }
+  }
+
+  /// A source search that runs off the pump has not finished yet.
+  pub fn is_source_search_running(&self) -> bool {
+    #[cfg(feature = "youtube")]
+    {
+      self
+        .youtube_search
+        .as_ref()
+        .is_some_and(|search| !search.is_finished())
+    }
+    #[cfg(not(feature = "youtube"))]
+    {
+      false
+    }
+  }
+
   pub fn reset_playlist_tracks_view(
     &mut self,
     playlist_id: PlaylistId<'static>,

@@ -89,6 +89,8 @@ impl App {
       Action::Search(query) => {
         let country = self.get_user_country();
         let source_rev = self.source_revision();
+        // A YouTube search writes the same results, so it must not publish after this one.
+        self.begin_youtube_search();
         self.dispatch(IoEvent::GetSearchResults(query, country, source_rev));
       }
       Action::SearchActiveSource(query) => {
@@ -101,7 +103,11 @@ impl App {
             self.dispatch(IoEvent::GetRadioSearchResults(query, source_rev));
           }
           crate::core::source::Source::YouTube => {
-            self.dispatch(IoEvent::GetYouTubeSearchResults(query, source_rev));
+            // The older search must not publish while this one waits for the pump.
+            let generation = self.begin_youtube_search();
+            self.dispatch(IoEvent::GetYouTubeSearchResults(
+              query, source_rev, generation,
+            ));
           }
           crate::core::source::Source::Qobuz => {
             self.dispatch(IoEvent::GetQobuzSearchResults(query, source_rev));

@@ -48,7 +48,18 @@ pub(super) fn handle_pane_key(key: Key, app: &mut App) -> bool {
     .into_iter()
     .find(|(open, pane)| *open == key && pane_area(app, *pane).is_some())
   {
+    // The visualizer key shows the visualizer style again, as it does full screen.
+    #[cfg(feature = "milkdrop")]
+    if pane == Pane::Visualizer {
+      app.view.milkdrop = false;
+    }
     app.view.focused_pane = pane;
+    return true;
+  }
+  #[cfg(feature = "milkdrop")]
+  if key == keys.milkdrop && pane_area(app, Pane::Visualizer).is_some() {
+    app.view.milkdrop = true;
+    app.view.focused_pane = Pane::Visualizer;
     return true;
   }
 
@@ -301,6 +312,24 @@ mod tests {
 
     assert_eq!(app.view.focused_pane, Pane::Lyrics);
     assert_ne!(app.get_current_route().id, RouteId::LyricsView);
+  }
+
+  #[cfg(feature = "milkdrop")]
+  #[test]
+  fn the_milkdrop_and_visualizer_keys_choose_what_a_detached_pane_shows() {
+    let mut app = app_with_panes(160, 50);
+    let route = app.get_current_route().id.clone();
+
+    handle_app(app.user_config.keys.milkdrop, &mut app);
+    assert!(app.view.milkdrop);
+    assert_eq!(app.view.focused_pane, Pane::Visualizer);
+    assert_eq!(app.get_current_route().id, route);
+
+    app.view.focused_pane = Pane::Main;
+    handle_app(app.user_config.keys.audio_analysis, &mut app);
+    assert!(!app.view.milkdrop);
+    assert_eq!(app.view.focused_pane, Pane::Visualizer);
+    assert_eq!(app.get_current_route().id, route);
   }
 
   #[test]

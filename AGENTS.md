@@ -9,7 +9,7 @@ when working with code in this repository. `CLAUDE.md` imports it: edit this fil
 # Full build (native streaming + audio viz + Lua scripting + OS integrations)
 cargo run
 
-# Slim build - no librespot/audio/scripting; fastest iteration, one of CI's nine legs
+# Slim build - no librespot/audio/scripting; fastest iteration, one of CI's ten legs
 cargo run --no-default-features --features telemetry,tui
 
 # With the alternative sources (Local/Subsonic/Radio/YouTube/Qobuz). These are NOT
@@ -33,7 +33,7 @@ cargo test --no-default-features --features telemetry,tui
 
 These slim commands are the *fast local gate*, not the full picture. GitHub Actions
 (`.github/workflows/ci.yml`) runs `check`, `test`, and `clippy` on `ubuntu-latest`
-across a **nine-leg** feature matrix, plus one `macos-latest` job (below):
+across a **ten-leg** feature matrix, plus one `macos-latest` job (below):
 
 | Leg | Features |
 |-----|----------|
@@ -46,6 +46,7 @@ across a **nine-leg** feature matrix, plus one `macos-latest` job (below):
 | `headless-streaming` | `telemetry,streaming` - `check` + `clippy` only, no `test` job. Proves native-streaming startup (`runtime/streaming/`) and the player-event wiring type-check and pass clippy with no terminal frontend in scope. Its entry points carry `allow(dead_code)` there, so the leg does not prove they are live |
 | `gui` | `telemetry,gui,streaming,discord-rpc,self-update,scripting,mcp-server,mpris,local-files,subsonic,internet-radio,youtube,qobuz,audio-viz,audio-viz-cpal` - the third leg without `tui`: the Linux feature set a `spotatui-gui` build carries, the five sources and the player bar's visualizer included. `check`, `clippy` and `test` |
 | `soloist` | the `gui` leg's list plus `tui,soloist`: the Soloist engine with both frontends (the GUI `owns_sound` arm, the TUI badge). `check`, `clippy` and `test` |
+| `milkdrop` | `telemetry,tui,milkdrop,cover-art` - `check` + `clippy` only, no `test` job. The only leg that compiles the MilkDrop view (`tui/ui/milkdrop.rs`) and the tidewarp engine: no release row carries `milkdrop` |
 
 - Every CI leg passes `--locked`; the local commands do not. Regenerate
   `Cargo.lock` after any `Cargo.toml` edit or all legs fail at once.
@@ -82,7 +83,7 @@ across a **nine-leg** feature matrix, plus one `macos-latest` job (below):
   `cargo clippy --manifest-path desktop/Cargo.toml -- -D warnings` and
   `cargo test --manifest-path desktop/Cargo.toml`.
 - **Two locks.** `desktop/` has its own committed `Cargo.lock`, separate from the
-  root `Cargo.lock` the nine legs check. Desktop jobs run **without**
+  root `Cargo.lock` the ten legs check. Desktop jobs run **without**
   `--locked`, so a root dependency change only makes the desktop lock stale: the
   job prints a `::warning::` and keeps going. Refresh it in the release commit
   (`how_to_release.md` step 1), together with the `desktop/Cargo.toml` version.
@@ -413,6 +414,9 @@ never config:
   spotatui's own device: `behavior.playback_engine: soloist` starts the binary
   the user downloaded instead of a librespot Spirc device. Not in `default`;
   `all-sources`, the release rows in cd.yml and the macOS job carry it.
+- `milkdrop` (pulls `tui` and `audio-viz-cpal`) is the off-by-default MilkDrop view on the
+  visualizer screen, through the tidewarp engine on wgpu. It draws pixels only
+  together with `cover-art`, whose terminal probe it reads.
 - `scripting` (mlua Lua plugins) is default-on and gates `src/infra/scripting/` +
   `src/cli/plugin.rs`; the slim gate never compiles it, so verify scripting
   changes with a default `cargo test`.

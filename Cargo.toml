@@ -22,6 +22,7 @@ exclude = [
     "target/",
     "/gui/",
     "/mobile/",
+    "/assets/",
 ]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -29,6 +30,8 @@ exclude = [
 [dependencies]
 rspotify = { version = "0.16", default-features = false, features = ["cli", "env-file", "client-reqwest"] }
 ratatui = { version = "0.30", features = ["crossterm", "layout-cache"], default-features = false, optional = true }
+tidewarp = { version = "0.4.5", optional = true, features = ["gpu", "textures"] }
+tidewarp-term = { version = "0.4.5", optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = "0.9"
@@ -84,7 +87,7 @@ bytes = { version = "1", optional = true }
 # (ICY) stream, without seeking; Qobuz uses it on its segment transport, with
 # seeking. icy-metadata parses in-band StreamTitle now-playing metadata and is
 # only compiled under the opt-in `internet-radio` feature.
-stream-download = { version = "0.24", optional = true, default-features = false, features = ["reqwest-rustls"] }
+stream-download = { version = "0.25", optional = true, default-features = false, features = ["reqwest-rustls"] }
 icy-metadata = { version = "0.6", optional = true, default-features = false }
 encoding_rs = { version = "0.8", optional = true }
 
@@ -122,8 +125,8 @@ librespot-protocol = { version = "=0.8.9", package = "spotatui-librespot-protoco
 protobuf = { version = "3.7", optional = true }
 # Google Cast speakers on the local network: the mDNS browse and the CASTV2 TLS link.
 mdns-sd = { version = "0.22", optional = true }
-rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
-tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["aws_lc_rs", "tls12"] }
 futures = "0.3.32"
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 # The GUI page server's request-head parser.
@@ -154,7 +157,7 @@ arboard = { version = "3.4", features = ["wayland-data-control"] }
 librespot-playback = { version = "=0.8.9", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.101", features = ["Win32_Globalization", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 arboard = "3.4"
 # On Windows we default to rodio for audio output.
 # Without this, librespot-playback falls back to the `pipe` sink which writes raw audio bytes
@@ -246,8 +249,9 @@ all-sources = ["local-files", "subsonic", "internet-radio", "youtube", "qobuz", 
 local-files = ["audio-decode-queue", "queue", "dep:lofty"]
 subsonic = ["dep:md-5", "audio-decode-queue", "queue", "queue-download", "dep:tempfile", "reqwest/stream"]
 internet-radio = ["audio-decode", "dep:stream-download", "dep:icy-metadata", "dep:encoding_rs"]
-# YouTube via an external `yt-dlp` binary (no new crates): search with
-# `--flat-playlist --dump-json`, download the AAC/M4A audio (format 140, which
+# YouTube (no new crates): search YouTube Music's web API through reqwest, with
+# `yt-dlp --flat-playlist --dump-json` as the fallback; an external `yt-dlp`
+# binary downloads the AAC/M4A audio (format 140, which
 # rodio's default `mp4` feature decodes) to a tempfile, play through the shared
 # LocalPlayer. Unofficial-fragile by design — see plan-multi-source.md.
 youtube = ["audio-decode-queue", "queue", "queue-download"]
@@ -258,6 +262,8 @@ qobuz = ["audio-decode-queue", "queue", "queue-download", "reqwest/stream", "dep
 # process the user downloads from Spotify, driven over its loopback WebSocket.
 # No new crates. Opt-in at runtime through `behavior.playback_engine`.
 soloist = ["streaming"]
+# MilkDrop-format visuals from the tidewarp engine as a terminal visualizer style.
+milkdrop = ["tui", "audio-viz-cpal", "dep:tidewarp", "dep:tidewarp-term"]
 # Apple Music on macOS: a remote for the Music app, which plays the audio itself.
 # No decoder and no Apple crates; off by default and not in `all-sources`, since
 # it only works on macOS. The macOS rows in cd.yml and the `macos` CI job enable it.

@@ -1,6 +1,5 @@
 <h1 align="center">
-  <img src=".github/spotatui-logo.png" alt="spotatui logo" width="200"><br>
-  spotatui
+  <img src=".github/spotatui-banner.png" alt="spotatui">
 </h1>
 <p align="center">
   A fast music player for the terminal and the desktop, written in Rust.<br>
@@ -318,6 +317,7 @@ Everyone who helped, with code or without. To get on this list, see [Recognition
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/jseiden12"><img src="https://avatars.githubusercontent.com/u/101155957?v=4&size=100" width="100px" height="100px" alt="John Sides"/><br /><sub><b>John Sides</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=jseiden12" title="Tests">⚠️</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/hieuvu0611"><img src="https://avatars.githubusercontent.com/u/162115380?v=4&size=100" width="100px" height="100px" alt="watermelon"/><br /><sub><b>watermelon</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=hieuvu0611" title="Tests">⚠️</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/GGGODLIN"><img src="https://avatars.githubusercontent.com/u/26342074?v=4&size=100" width="100px" height="100px" alt="GGGODLIN"/><br /><sub><b>GGGODLIN</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=GGGODLIN" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/lawnninja"><img src="https://avatars.githubusercontent.com/u/83971726?v=4&size=100" width="100px" height="100px" alt="Radu Pavel"/><br /><sub><b>Radu Pavel</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=lawnninja" title="Code">💻</a></td>
     </tr>
   </tbody>
 </table>

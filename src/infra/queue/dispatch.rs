@@ -850,8 +850,8 @@ fn report_fetch_failure(app: &mut App, track_name: &str, err: &anyhow::Error) {
 /// failure, the pump advances only if this fetch still owns the slot when it
 /// handles the event. The stage runs off the `App` lock (its clear waits on the audio
 /// thread, and the runner takes the lock on every frame); the slot is
-/// re-checked before the finalize, and a stage that a newer fetch superseded
-/// is left paused in the sink for that fetch's own stage to clear.
+/// re-checked before the finalize, and a stage that a later owner of the sink
+/// superseded appends nothing.
 #[cfg(feature = "queue-download")]
 async fn finish_decoded_fetch(
   app: &Arc<Mutex<App>>,
@@ -875,8 +875,10 @@ async fn finish_decoded_fetch(
   };
   let path = tmp.path().to_path_buf();
   let decode_player = Arc::clone(&player);
+  // Reserved while the slot is ours: a later owner of the sink supersedes it.
+  let stage = player.begin_stage();
   drop(guard);
-  let staged = tokio::task::spawn_blocking(move || decode_player.stage_file(&path))
+  let staged = tokio::task::spawn_blocking(move || decode_player.stage_file_at(stage, &path))
     .await
     .map(|r| r.map_err(|e| e.to_string()))
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -1464,7 +1466,7 @@ async fn resume_qobuz(
 }
 
 #[cfg(feature = "youtube")]
-async fn resume_youtube(
+pub(crate) async fn resume_youtube(
   app: &Arc<Mutex<App>>,
   resume_index: Option<usize>,
   resume_position_ms: u64,
@@ -1489,25 +1491,24 @@ async fn resume_youtube(
     position_ms: resume_position_ms,
     paused: !playing,
   };
-  let replay = {
+  let target = {
     let mut guard = app.lock().await;
-    match guard.youtube_playback.as_mut() {
-      Some(s) if index == s.index => {
-        s.advancing = true;
-        Some((Arc::clone(&s.player), s.tempfile.path().to_path_buf()))
+    guard.youtube_playback.as_mut().map(|s| {
+      s.advancing = true;
+      let same_row = index == s.index;
+      if same_row {
+        // The queue's restore point replaces one a device recovery left.
+        s.resume_at = None;
       }
-      Some(s) => {
-        s.index = index;
-        s.advancing = true;
-        s.resume_at = Some(resume);
-        None
-      }
-      None => None,
-    }
+      (
+        Arc::clone(&s.player),
+        same_row.then(|| s.tempfile.path().to_path_buf()),
+      )
+    })
   };
   let _ = queue_player;
-  match replay {
-    Some((player, path)) => {
+  match target {
+    Some((player, Some(path))) => {
       super::replay_file(player, path, Some(resume)).await;
       // Clear the latch either way: on failure the sink is empty, so leaving
       // `advancing = true` would wedge the runner tick's advance off forever.
@@ -1515,7 +1516,13 @@ async fn resume_youtube(
         s.advancing = false;
       }
     }
-    None => crate::infra::youtube::dispatch::play_index(app, index).await,
+    Some((player, None)) => {
+      // The download runs off the pump: a press during it must not resume the
+      // queue item that the shared sink still holds, or one still staging.
+      player.stop_stages();
+      crate::infra::youtube::dispatch::play_index(app, index, Some(resume)).await
+    }
+    None => crate::infra::youtube::dispatch::play_index(app, index, Some(resume)).await,
   }
 }
 

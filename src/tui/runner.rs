@@ -16,7 +16,6 @@ use crossterm::{
   terminal::{supports_keyboard_enhancement, SetTitle},
 };
 use log::info;
-use ratatui::backend::Backend;
 use ratatui::DefaultTerminal;
 use std::{
   cmp::{max, min},
@@ -154,6 +153,93 @@ fn animation_active(app: &App) -> bool {
     || app.theme_fade_active()
 }
 
+/// Draw one frame of the screen that `active_block` names.
+fn draw_frame(f: &mut ratatui::Frame<'_>, app: &mut App, active_block: ActiveBlock) {
+  use ratatui::{prelude::Style, widgets::Block};
+  // The layout reads `app.view.size`, so it must be the size of this frame.
+  sync_viewport(app, f.area());
+  if active_block == ActiveBlock::HelpMenu {
+    ui::ensure_help_menu_model(app);
+  }
+  f.render_widget(
+    Block::default().style(Style::default().bg(app.user_config.theme.background.into())),
+    f.area(),
+  );
+
+  match active_block {
+    ActiveBlock::HelpMenu => ui::draw_help_menu(f, app),
+    ActiveBlock::Queue => ui::draw_queue(f, app),
+    ActiveBlock::Party => {
+      ui::draw_main_layout(f, app);
+      ui::draw_party(f, app);
+    }
+    ActiveBlock::Error => ui::draw_error_screen(f, app),
+    ActiveBlock::SelectDevice => ui::draw_device_list(f, app),
+    ActiveBlock::Analysis => ui::audio_analysis::draw(f, app),
+    ActiveBlock::LyricsView => ui::draw_lyrics_view(f, app),
+    ActiveBlock::MiniPlayer => ui::draw_miniplayer(f, app),
+    #[cfg(feature = "cover-art")]
+    ActiveBlock::CoverArtView => ui::draw_cover_art_view(f, app),
+    ActiveBlock::AnnouncementPrompt => ui::draw_announcement_prompt(f, app),
+    ActiveBlock::RecapPrompt => {
+      ui::draw_main_layout(f, app);
+      ui::draw_recap_prompt(f, app);
+    }
+    ActiveBlock::CommunityPinPrompt => {
+      ui::draw_main_layout(f, app);
+      ui::draw_community_pin_prompt(f, app);
+    }
+    ActiveBlock::ExitPrompt => ui::draw_exit_prompt(f, app),
+    ActiveBlock::Settings => ui::settings::draw_settings(f, app),
+    ActiveBlock::PluginScreen => ui::draw_plugin_screen(f, app),
+    ActiveBlock::CreatePlaylistForm => {
+      ui::draw_main_layout(f, app);
+      ui::draw_create_playlist_form(f, app);
+    }
+    _ => ui::draw_main_layout(f, app),
+  }
+
+  ui::draw_soloist_pairing(f, app);
+  ui::draw_soloist_offer(f, app);
+  // Plugin popup overlays every screen.
+  ui::draw_plugin_popup(f, app);
+
+  // Cursor management lives inside the frame: ratatui shows and moves the
+  // terminal cursor when a widget requests a position and hides it when
+  // none does. The old post-draw hide/show pair ran on every animation
+  // frame (16 ms on Home), and the alternating toggle reset the
+  // terminal's blink phase each frame, so the cursor strobed.
+  if let Some(position) = frame_cursor_position(app, active_block) {
+    f.set_cursor_position(position);
+  }
+}
+
+/// Store the size of the frame to draw and update what depends on it.
+fn sync_viewport(app: &mut App, area: ratatui::layout::Rect) {
+  let size = crate::core::geometry::Viewport {
+    width: area.width,
+    height: area.height,
+  };
+  if app.view.size == size {
+    return;
+  }
+  app.view.help_menu_offset = 0;
+  app.view.help_menu_page = 0;
+  app.view.size = size;
+
+  let potential_limit = max((size.height as i32) - 13, 0) as u32;
+  let max_limit = min(potential_limit, 50);
+  let large_search_limit = min((f32::from(size.height) / 1.4) as u32, max_limit);
+  let small_search_limit = min((f32::from(size.height) / 2.85) as u32, max_limit / 2);
+
+  app.dispatch(IoEvent::UpdateSearchLimits(
+    large_search_limit,
+    small_search_limit,
+  ));
+
+  app.view.help_menu_max_lines = (size.height as u32).saturating_sub(8);
+}
+
 /// One keypress, from the runner's event loop. Returns `true` when the user asked
 /// to quit and the loop must break.
 ///
@@ -233,6 +319,8 @@ impl TerminalSession {
     if self.keyboard_enhancement_enabled {
       let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     }
+    #[cfg(feature = "milkdrop")]
+    ui::milkdrop::clear(&mut stdout());
     ratatui::restore();
   }
 }
@@ -248,6 +336,8 @@ pub async fn start_ui(
   // `App` construction must not touch stdout.
   #[cfg(feature = "cover-art")]
   crate::tui::cover_art::init_renderer();
+  #[cfg(feature = "milkdrop")]
+  ui::milkdrop::probe_frame_files(&mut stdout());
   execute!(stdout(), EnableMouseCapture)?;
   let keyboard_enhancement_supported = supports_keyboard_enhancement().unwrap_or(false);
   let keyboard_enhancement_enabled = keyboard_enhancement_supported
@@ -280,53 +370,13 @@ pub async fn start_ui(
   let mut is_first_render = true;
 
   loop {
-    let terminal_size =
-      terminal
-        .backend()
-        .size()
-        .ok()
-        .map(|size| crate::core::geometry::Viewport {
-          width: size.width,
-          height: size.height,
-        });
     let title_update = {
       let mut app = app.lock().await;
 
-      if let Some(size) = terminal_size {
-        if is_first_render || app.view.size != size {
-          app.view.help_menu_offset = 0;
-          app.view.help_menu_page = 0;
-          app.view.size = size;
-
-          let potential_limit = max((size.height as i32) - 13, 0) as u32;
-          let max_limit = min(potential_limit, 50);
-          let large_search_limit = min((f32::from(size.height) / 1.4) as u32, max_limit);
-          let small_search_limit = min((f32::from(size.height) / 2.85) as u32, max_limit / 2);
-
-          app.dispatch(IoEvent::UpdateSearchLimits(
-            large_search_limit,
-            small_search_limit,
-          ));
-
-          app.view.help_menu_max_lines = (size.height as u32).saturating_sub(8);
-        }
-      };
-
-      // Rebuild the formatted Help rows before drawing so the render path
-      // below reads immutable App state only.
-      if app.get_current_route().active_block == ActiveBlock::HelpMenu {
-        ui::ensure_help_menu_model(&mut app);
-      }
       handlers::show_main_for_new_screen(&mut app, route_depth);
       route_depth = app.navigation_depth();
 
-      let current_route = app.get_current_route();
-      let current_tick_rate = if animation_active(&app) {
-        app.user_config.behavior.animation_tick_rate_milliseconds
-      } else {
-        app.user_config.behavior.tick_rate_milliseconds
-      };
-      events.set_tick_rate(current_tick_rate);
+      let active_block = app.get_current_route().active_block;
 
       // Drop protocol caches for art the store no longer holds; rebuilds are
       // lazy, so this is a no-op whenever the art is unchanged.
@@ -341,64 +391,21 @@ pub async fn start_ui(
       // position after the write.
       terminal.hide_cursor()?;
 
-      let frame = terminal.draw(|f| {
-        use ratatui::{prelude::Style, widgets::Block};
-        f.render_widget(
-          Block::default().style(Style::default().bg(app.user_config.theme.background.into())),
-          f.area(),
-        );
-
-        match current_route.active_block {
-          ActiveBlock::HelpMenu => ui::draw_help_menu(f, &app),
-          ActiveBlock::Queue => ui::draw_queue(f, &app),
-          ActiveBlock::Party => {
-            ui::draw_main_layout(f, &app);
-            ui::draw_party(f, &app);
-          }
-          ActiveBlock::Error => ui::draw_error_screen(f, &app),
-          ActiveBlock::SelectDevice => ui::draw_device_list(f, &app),
-          ActiveBlock::Analysis => ui::audio_analysis::draw(f, &app),
-          ActiveBlock::LyricsView => ui::draw_lyrics_view(f, &app),
-          ActiveBlock::MiniPlayer => ui::draw_miniplayer(f, &app),
-          #[cfg(feature = "cover-art")]
-          ActiveBlock::CoverArtView => ui::draw_cover_art_view(f, &app),
-          ActiveBlock::AnnouncementPrompt => ui::draw_announcement_prompt(f, &app),
-          ActiveBlock::RecapPrompt => {
-            ui::draw_main_layout(f, &app);
-            ui::draw_recap_prompt(f, &app);
-          }
-          ActiveBlock::CommunityPinPrompt => {
-            ui::draw_main_layout(f, &app);
-            ui::draw_community_pin_prompt(f, &app);
-          }
-          ActiveBlock::ExitPrompt => ui::draw_exit_prompt(f, &app),
-          ActiveBlock::Settings => ui::settings::draw_settings(f, &app),
-          ActiveBlock::PluginScreen => ui::draw_plugin_screen(f, &app),
-          ActiveBlock::CreatePlaylistForm => {
-            ui::draw_main_layout(f, &app);
-            ui::draw_create_playlist_form(f, &app);
-          }
-          _ => ui::draw_main_layout(f, &app),
-        }
-
-        ui::draw_soloist_pairing(f, &app);
-        ui::draw_soloist_offer(f, &app);
-        // Plugin popup overlays every screen.
-        ui::draw_plugin_popup(f, &app);
-
-        // Cursor management lives inside the frame: ratatui shows and moves the
-        // terminal cursor when a widget requests a position and hides it when
-        // none does. The old post-draw hide/show pair ran on every animation
-        // frame (16 ms on Home), and the alternating toggle reset the
-        // terminal's blink phase each frame, so the cursor strobed.
-        if let Some(position) = frame_cursor_position(&app, current_route.active_block) {
-          f.set_cursor_position(position);
-        }
-      })?;
+      let frame = terminal.draw(|f| draw_frame(f, &mut app, active_block))?;
+      // The MilkDrop image goes after ratatui's cells, over the cells it skipped.
+      #[cfg(feature = "milkdrop")]
+      ui::milkdrop::flush(frame.buffer, &mut stdout())?;
       if let (Some(inspector), Some(snapshot)) = (&inspector, pending_snapshot.take()) {
-        let route = format!("{:?}/{:?}", current_route.id, current_route.active_block);
+        let route = format!("{:?}/{:?}", app.get_current_route().id, active_block);
         inspector.write_frame(&snapshot, &route, frame.buffer);
       }
+
+      let current_tick_rate = if animation_active(&app) {
+        app.user_config.behavior.animation_tick_rate_milliseconds
+      } else {
+        app.user_config.behavior.tick_rate_milliseconds
+      };
+      events.set_tick_rate(current_tick_rate);
 
       driver.next_window_title(&app)
     };
@@ -455,6 +462,12 @@ pub async fn start_ui(
             cover_art_full_image_support: cover_art_full_image_support(),
           },
         );
+        #[cfg(feature = "milkdrop")]
+        if app.view.milkdrop {
+          if let Some(audio) = driver.recent_audio() {
+            ui::milkdrop::feed(&audio);
+          }
+        }
       }
     }
 
@@ -498,6 +511,21 @@ mod tests {
     app.view.input_cursor_position = 7;
     app.view.input_scroll_offset.set(2);
     app
+  }
+
+  #[test]
+  fn a_frame_narrower_than_the_last_known_size_draws_without_a_panic() {
+    let mut app = app();
+    app.view.size = Viewport {
+      width: 110,
+      height: 51,
+    };
+    app.current_playback_context = Some(crate::core::test_helpers::playing_with_art("a", "u"));
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(105, 51)).unwrap();
+
+    terminal
+      .draw(|f| draw_frame(f, &mut app, ActiveBlock::Home))
+      .unwrap();
   }
 
   #[test]

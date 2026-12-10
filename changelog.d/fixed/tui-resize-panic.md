@@ -1,0 +1,1 @@
+- **The terminal UI no longer crashes when the window gets narrower during a draw**: a resize between the size check and the draw laid the frame out for the old width, and the playbar progress bar wrote past the edge (`index outside of buffer`). The layout now always uses the size of the frame that is drawn.

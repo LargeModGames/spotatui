@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use futures::{ready, Stream};
-use stream_download::source::SourceStream;
+use stream_download::source::{ContentLength, SourceStream};
 use stream_download::storage::bounded::BoundedStorageProvider;
 use stream_download::storage::memory::MemoryStorageProvider;
 use stream_download::{Settings, StreamDownload, StreamPhase};
@@ -116,7 +116,7 @@ impl SourceStream for RadioBody {
     match params {}
   }
 
-  fn content_length(&self) -> Option<u64> {
+  fn content_length(&self) -> ContentLength {
     self.http.content_length()
   }
 

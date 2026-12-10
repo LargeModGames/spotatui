@@ -1771,7 +1771,7 @@ fn search_active_source_routes_by_the_active_source() {
   app.apply(Action::SearchActiveSource(query.clone()));
   assert!(matches!(
     rx.try_recv(),
-    Ok(IoEvent::GetYouTubeSearchResults(q, _)) if q == "coltrane"
+    Ok(IoEvent::GetYouTubeSearchResults(q, _, _)) if q == "coltrane"
   ));
 
   app.active_source = Source::Qobuz;

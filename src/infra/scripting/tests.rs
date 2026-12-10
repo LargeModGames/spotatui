@@ -2169,6 +2169,25 @@ mod data_read_tests {
     }
   }
 
+  #[cfg(feature = "youtube")]
+  #[test]
+  fn get_search_results_supersedes_the_running_youtube_search() {
+    let mut engine = ScriptEngine::new().unwrap();
+    let (mut app, _rx) = make_app();
+    let generation = app.begin_youtube_search();
+    let rev = app.source_revision();
+    engine
+      .load_source(
+        "searcher",
+        r#"spotatui.get_search_results("daft punk", function(data, err) end)"#,
+      )
+      .unwrap();
+
+    engine.process_data_requests_for_test(&mut app, Instant::now());
+
+    assert!(!app.is_newest_youtube_search(generation, rev));
+  }
+
   #[test]
   fn get_search_results_empty_query_raises() {
     let mut engine = ScriptEngine::new().unwrap();

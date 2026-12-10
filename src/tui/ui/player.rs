@@ -1065,7 +1065,7 @@ fn draw_youtube_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     source_label: "YouTube",
     name: track.map(|t| t.name.clone()).unwrap_or_default(),
     artists: track.map(|t| t.artists.join(", ")).unwrap_or_default(),
-    is_playing: !youtube.player.is_paused(),
+    is_playing: !youtube.is_paused(),
     position_ms: youtube.player.position().as_millis(),
     duration_ms: track.map(|t| t.duration_ms).unwrap_or(0),
     volume_percent: app.runtime_state.volume_percent,

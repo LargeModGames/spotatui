@@ -639,11 +639,15 @@ impl ScriptEngine {
       let event = match req.kind {
         PluginDataKind::Playlists => Some(IoEvent::GetPlaylists),
         PluginDataKind::Queue => Some(IoEvent::GetQueue),
-        PluginDataKind::Search => Some(IoEvent::GetSearchResults(
-          req.arg.clone().unwrap_or_default(),
-          app.get_user_country(),
-          app.source_revision(),
-        )),
+        PluginDataKind::Search => {
+          // A YouTube search writes the same results, so it must not publish after this one.
+          app.begin_youtube_search();
+          Some(IoEvent::GetSearchResults(
+            req.arg.clone().unwrap_or_default(),
+            app.get_user_country(),
+            app.source_revision(),
+          ))
+        }
         PluginDataKind::SavedTracks => Some(IoEvent::GetCurrentSavedTracks(None)),
         PluginDataKind::SavedAlbums => Some(IoEvent::GetCurrentUserSavedAlbums(None)),
         PluginDataKind::SavedShows => Some(IoEvent::GetCurrentUserSavedShows(None)),
