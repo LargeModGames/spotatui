@@ -1652,7 +1652,10 @@ impl UserConfig {
   }
 
   pub fn load_keybindings(&mut self, keybindings: KeyBindingsString) -> Result<()> {
-    self.reconnect_key_explicit = keybindings.reconnect_native_streaming.is_some();
+    // Only a reconnect value that parses counts as explicit (set where it is
+    // applied below); a rejected one keeps the F8 default and must still
+    // yield to bindings that predate it.
+    self.reconnect_key_explicit = false;
     macro_rules! to_keys {
       ($name: ident) => {
         if let Some(key_string) = keybindings.$name {
@@ -1693,7 +1696,20 @@ impl UserConfig {
     to_keys!(jump_to_artist_album);
     to_keys!(jump_to_context);
     to_keys!(manage_devices);
-    to_keys!(reconnect_native_streaming);
+    // Not `to_keys!`: this binding alone decides whether the F8 default may
+    // be moved for an older F8 binding, so it is explicit only once a value
+    // has actually been applied.
+    if let Some(key_string) = keybindings.reconnect_native_streaming {
+      match parse_key(key_string) {
+        Ok(key) => {
+          self.keys.reconnect_native_streaming = key;
+          self.reconnect_key_explicit = true;
+        }
+        Err(e) => {
+          log::warn!("[config] keybindings.reconnect_native_streaming: {e}; keeping the default")
+        }
+      }
+    }
     to_keys!(decrease_volume);
     to_keys!(increase_volume);
     to_keys!(toggle_playback);
@@ -4466,6 +4482,27 @@ dj_api_key: null
 
     assert_eq!(config.keys.help, Key::F8);
     assert_eq!(config.keys.reconnect_native_streaming, Key::F8);
+  }
+
+  #[test]
+  fn a_rejected_reconnect_binding_keeps_the_default_conflict_behavior() {
+    use super::{KeyBindingsString, UserConfig};
+    use crate::core::input::Key;
+
+    // `ctrl-` does not parse, so the reconnect key stays the F8 default —
+    // and a defaulted key yields to help's older F8 instead of shadowing
+    // it (the reconnect handler runs first).
+    let mut config = UserConfig::new();
+    config
+      .load_keybindings(KeyBindingsString {
+        help: Some("f8".into()),
+        reconnect_native_streaming: Some("ctrl-".into()),
+        ..Default::default()
+      })
+      .unwrap();
+
+    assert_eq!(config.keys.help, Key::F8);
+    assert_eq!(config.keys.reconnect_native_streaming, Key::F9);
   }
 
   #[test]
