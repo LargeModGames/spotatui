@@ -365,6 +365,7 @@ const GUI_SETTINGS: &[(&str, &str)] = &[
   ("behavior.enable_global_song_count", "integrations"),
   ("behavior.enable_lyrics", "integrations"),
   ("behavior.enable_announcements", "integrations"),
+  ("behavior.sync_token", "integrations"),
   ("behavior.default_sort_playlist_tracks", "library"),
   ("behavior.default_sort_saved_albums", "library"),
   ("behavior.default_sort_saved_artists", "library"),
@@ -404,6 +405,9 @@ const PHONE_HIDDEN_SETTINGS: &[&str] = &[
   "behavior.keepawake_enabled",
   "behavior.enable_streaming",
 ];
+
+/// The page's rows only a phone offers: it has no terminal and no `config.yml` to edit.
+const PHONE_ONLY_SETTINGS: &[&str] = &["behavior.sync_token"];
 
 #[derive(Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
@@ -1319,11 +1323,16 @@ fn settings_for(app: &App, phone: bool) -> Vec<SettingRow> {
     .iter()
     .filter(|(_, group)| *group != "updates" || app.update_status().is_some())
     .filter(|(id, _)| !(phone && PHONE_HIDDEN_SETTINGS.contains(id)))
+    .filter(|(id, _)| phone || !PHONE_ONLY_SETTINGS.contains(id))
     .filter_map(|(id, group)| {
       let item = items
         .iter()
         .find(|item| item.id == *id && app.setting_offered(item))?;
       let value = match &item.value {
+        // An account token: the page learns only that one is saved.
+        SettingValue::String(value) if *id == "behavior.sync_token" => SettingRowValue::Secret {
+          set: !value.is_empty(),
+        },
         SettingValue::Bool(value) => SettingRowValue::Bool { value: *value },
         SettingValue::Number(value) => SettingRowValue::Number { value: *value },
         SettingValue::String(value) => SettingRowValue::Text {
@@ -3632,6 +3641,23 @@ mod tests {
       .iter()
       .any(|id| PHONE_HIDDEN_SETTINGS.contains(&id.as_str())));
     assert!(phone.contains(&"behavior.stop_after_current_track".to_string()));
+  }
+
+  #[test]
+  fn only_a_phone_offers_the_sync_token_and_never_its_value() {
+    let (mut app, _rx) = app();
+    app.user_config.behavior.sync_token = Some("account-token".to_string());
+    let row = |phone| {
+      settings_for(&app, phone)
+        .into_iter()
+        .find(|row| row.id == "behavior.sync_token")
+    };
+
+    assert!(row(false).is_none());
+    let json = serde_json::to_string(&row(true).unwrap()).unwrap();
+    assert!(json.contains(r#""kind":"secret""#), "{json}");
+    assert!(json.contains(r#""set":true"#), "{json}");
+    assert!(!json.contains("account-token"), "{json}");
   }
 
   #[test]
