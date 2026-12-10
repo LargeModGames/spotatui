@@ -1382,6 +1382,10 @@ pub struct UserConfig {
   config_save_revision: Arc<AtomicU64>,
   /// Keybindings for plugin commands: key -> command name.
   pub plugin_command_keys: HashMap<Key, String>,
+  /// Whether the config named `reconnect_native_streaming` itself. The F8
+  /// default must yield to bindings that predate it (see `load_keybindings`);
+  /// an explicitly configured key must not be moved.
+  reconnect_key_explicit: bool,
   /// Parsed format templates (Phase 4).
   pub format: FormatConfig,
   /// Resolved per-table column layouts (Phase 5).
@@ -1492,6 +1496,7 @@ impl UserConfig {
         reset_panes: Key::Alt('0'),
       },
       plugin_command_keys: HashMap::new(),
+      reconnect_key_explicit: false,
       behavior: BehaviorConfig {
         language: crate::core::i18n::Language::Auto,
         seek_milliseconds: 5 * 1000,
@@ -1642,6 +1647,7 @@ impl UserConfig {
   }
 
   pub fn load_keybindings(&mut self, keybindings: KeyBindingsString) -> Result<()> {
+    self.reconnect_key_explicit = keybindings.reconnect_native_streaming.is_some();
     macro_rules! to_keys {
       ($name: ident) => {
         if let Some(key_string) = keybindings.$name {
@@ -1725,6 +1731,24 @@ impl UserConfig {
     to_keys!(grow_pane);
     to_keys!(shrink_pane);
     to_keys!(reset_panes);
+
+    // The reconnect default is F8, a key an older config may already bind
+    // (help is the obvious one). Handler order would silently shadow that
+    // binding, so a defaulted reconnect key yields to an unused function
+    // key instead; an explicitly configured reconnect key is left alone.
+    if !self.reconnect_key_explicit && self.keys.reconnect_native_streaming == Key::F8 {
+      let named = self.named_action_keys();
+      if named.iter().filter(|key| **key == Key::F8).count() > 1 {
+        if let Some(fallback) = Self::reconnect_fallback_key(&named) {
+          log::warn!(
+            "[config] keybindings.reconnect_native_streaming: f8 is already bound; \
+             using {} for native streaming reconnect",
+            key_to_config_string(&fallback)
+          );
+          self.keys.reconnect_native_streaming = fallback;
+        }
+      }
+    }
 
     Ok(())
   }
@@ -2441,6 +2465,25 @@ impl UserConfig {
     Ok(())
   }
 
+  /// The first function key not in `taken`, for a displaced reconnect default.
+  fn reconnect_fallback_key(taken: &[Key]) -> Option<Key> {
+    [
+      Key::F9,
+      Key::F10,
+      Key::F11,
+      Key::F12,
+      Key::F7,
+      Key::F6,
+      Key::F5,
+      Key::F4,
+      Key::F3,
+      Key::F2,
+      Key::F1,
+    ]
+    .into_iter()
+    .find(|candidate| !taken.contains(candidate))
+  }
+
   fn named_action_keys(&self) -> Vec<Key> {
     let k = &self.keys;
     vec![
@@ -2514,7 +2557,7 @@ impl UserConfig {
   }
 
   pub fn load_plugin_commands(&mut self, entries: HashMap<String, String>) {
-    let named_keys = self.named_action_keys();
+    let mut named_keys = self.named_action_keys();
     let mut result: HashMap<Key, String> = HashMap::new();
     for (cmd_name, key_str) in entries {
       let key = match parse_key(key_str.clone()) {
@@ -2531,10 +2574,36 @@ impl UserConfig {
         continue;
       }
       if named_keys.contains(&key) {
-        log::warn!(
-          "[config] plugin_commands: skipping '{cmd_name}': key '{key_str}' collides with a named action"
-        );
-        continue;
+        // A plugin predating the reconnect default keeps its key: only a
+        // defaulted (never an explicitly configured) reconnect key, and
+        // only when it is the sole named holder, yields to a fallback.
+        let yield_reconnect = !self.reconnect_key_explicit
+          && key == self.keys.reconnect_native_streaming
+          && named_keys.iter().filter(|k| **k == key).count() == 1;
+        let mut taken = named_keys.clone();
+        taken.extend(result.keys().copied());
+        match yield_reconnect
+          .then(|| Self::reconnect_fallback_key(&taken))
+          .flatten()
+        {
+          Some(fallback) => {
+            log::warn!(
+              "[config] plugin_commands: '{cmd_name}' keeps '{key_str}'; \
+               using {} for native streaming reconnect",
+              key_to_config_string(&fallback)
+            );
+            self.keys.reconnect_native_streaming = fallback;
+            if let Some(slot) = named_keys.iter_mut().find(|k| **k == key) {
+              *slot = fallback;
+            }
+          }
+          None => {
+            log::warn!(
+              "[config] plugin_commands: skipping '{cmd_name}': key '{key_str}' collides with a named action"
+            );
+            continue;
+          }
+        }
       }
       result.insert(key, cmd_name);
     }
@@ -4347,6 +4416,80 @@ dj_api_key: null
 
     assert_eq!(config.keys.move_up, Key::Char('t'));
     assert_eq!(config.keys.pin_playlist, Key::Char('t'));
+  }
+
+  #[test]
+  fn an_existing_f8_help_binding_keeps_f8_when_reconnect_is_defaulted() {
+    use super::{KeyBindingsString, UserConfig};
+    use crate::core::input::Key;
+
+    // A pre-upgrade config: help on F8, no reconnect_native_streaming key,
+    // and F9 taken too. The defaulted reconnect key yields to F10 instead
+    // of shadowing help.
+    let mut config = UserConfig::new();
+    config
+      .load_keybindings(KeyBindingsString {
+        help: Some("f8".into()),
+        audio_analysis: Some("f9".into()),
+        ..Default::default()
+      })
+      .unwrap();
+
+    assert_eq!(config.keys.help, Key::F8);
+    assert_eq!(config.keys.reconnect_native_streaming, Key::F10);
+  }
+
+  #[test]
+  fn an_explicit_f8_reconnect_binding_is_not_moved_for_an_existing_f8_binding() {
+    use super::{KeyBindingsString, UserConfig};
+    use crate::core::input::Key;
+
+    let mut config = UserConfig::new();
+    config
+      .load_keybindings(KeyBindingsString {
+        help: Some("f8".into()),
+        reconnect_native_streaming: Some("f8".into()),
+        ..Default::default()
+      })
+      .unwrap();
+
+    assert_eq!(config.keys.help, Key::F8);
+    assert_eq!(config.keys.reconnect_native_streaming, Key::F8);
+  }
+
+  #[test]
+  fn a_plugin_command_on_f8_moves_the_defaulted_reconnect_key() {
+    use super::UserConfig;
+    use crate::core::input::Key;
+    use std::collections::HashMap;
+
+    let mut config = UserConfig::new();
+    config.load_plugin_commands(HashMap::from([("my_cmd".to_string(), "f8".to_string())]));
+
+    assert_eq!(
+      config.plugin_command_keys.get(&Key::F8),
+      Some(&"my_cmd".to_string())
+    );
+    assert_eq!(config.keys.reconnect_native_streaming, Key::F9);
+  }
+
+  #[test]
+  fn a_plugin_command_on_f8_cannot_move_an_explicit_reconnect_key() {
+    use super::{KeyBindingsString, UserConfig};
+    use crate::core::input::Key;
+    use std::collections::HashMap;
+
+    let mut config = UserConfig::new();
+    config
+      .load_keybindings(KeyBindingsString {
+        reconnect_native_streaming: Some("f8".into()),
+        ..Default::default()
+      })
+      .unwrap();
+    config.load_plugin_commands(HashMap::from([("my_cmd".to_string(), "f8".to_string())]));
+
+    assert!(config.plugin_command_keys.is_empty());
+    assert_eq!(config.keys.reconnect_native_streaming, Key::F8);
   }
 
   #[test]
