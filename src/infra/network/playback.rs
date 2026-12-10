@@ -63,7 +63,7 @@ pub trait PlaybackNetwork {
     carried: Option<StartPlaybackCarry>,
   );
   #[cfg(feature = "streaming")]
-  async fn restore_native_playback(&mut self, generation: u64);
+  async fn restore_native_playback(&mut self, generation: u64, yield_to_external_playback: bool);
   async fn pause_playback(&mut self);
   async fn next_track(&mut self);
   async fn previous_track(&mut self);
@@ -2131,7 +2131,7 @@ impl PlaybackNetwork for Network {
   }
 
   #[cfg(feature = "streaming")]
-  async fn restore_native_playback(&mut self, generation: u64) {
+  async fn restore_native_playback(&mut self, generation: u64, yield_to_external_playback: bool) {
     let (player, snapshot) = {
       let mut app = self.app.lock().await;
       if !app.native_context_should_drive() {
@@ -2149,6 +2149,16 @@ impl PlaybackNetwork for Network {
           "native restore {generation} skipped: snapshot generation is now {:?}",
           app.native_playback_restore_generation()
         );
+        return;
+      }
+      // Rechecked on arrival: a poll may have landed since this was queued.
+      if yield_to_external_playback && app.spotify_playing_elsewhere() {
+        warn!(
+          "native restore {generation} skipped: another device started playing \
+           since the reacquire was queued"
+        );
+        let strings = app.strings();
+        app.set_status_message(strings.status.infra.spotify_playing_elsewhere, 8);
         return;
       }
       let Some(player) = app
@@ -4541,10 +4551,83 @@ mod tests {
     let app = std::sync::Arc::new(tokio::sync::Mutex::new(app_state));
     let mut network = Network::new(None, &app);
 
-    network.restore_native_playback(generation).await;
+    network.restore_native_playback(generation, false).await;
 
     assert!(rx.try_recv().is_err());
     assert!(app.lock().await.status_message().is_none());
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn a_reacquire_restore_is_skipped_when_another_device_started_playing_meanwhile() {
+    use crate::core::app::App;
+    use crate::core::user_config::UserConfig;
+    use std::sync::mpsc::channel;
+    use std::time::SystemTime;
+
+    let (io_tx, rx) = channel();
+    let mut app_state = App::new(io_tx, UserConfig::new(), Some(SystemTime::now()));
+    let generation = app_state.record_native_playback_request(
+      Some("spotify:playlist:ctx".to_string()),
+      None,
+      None,
+      true,
+      false,
+      rspotify::model::enums::RepeatState::Off,
+    );
+    app_state.current_playback_context =
+      Some(crate::core::test_helpers::playing_with_art("a", "u"));
+    let app = std::sync::Arc::new(tokio::sync::Mutex::new(app_state));
+    let mut network = Network::new(None, &app);
+
+    network.restore_native_playback(generation, true).await;
+
+    assert!(
+      rx.try_recv().is_err(),
+      "no recovery was forced over the phone"
+    );
+    let app = app.lock().await;
+    assert_eq!(
+      app.status_message(),
+      Some(crate::core::i18n::EN.status.infra.spotify_playing_elsewhere)
+    );
+    assert_eq!(
+      app.native_playback_restore_generation(),
+      Some(generation),
+      "the snapshot is retained for a later explicit start"
+    );
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn a_reacquire_restore_with_no_other_device_playing_is_not_skipped() {
+    use crate::core::app::App;
+    use crate::core::user_config::UserConfig;
+    use std::sync::mpsc::channel;
+    use std::time::SystemTime;
+
+    let (io_tx, _rx) = channel();
+    let mut app_state = App::new(io_tx, UserConfig::new(), Some(SystemTime::now()));
+    let generation = app_state.record_native_playback_request(
+      Some("spotify:playlist:ctx".to_string()),
+      None,
+      None,
+      true,
+      false,
+      rspotify::model::enums::RepeatState::Off,
+    );
+    let app = std::sync::Arc::new(tokio::sync::Mutex::new(app_state));
+    let mut network = Network::new(None, &app);
+
+    network.restore_native_playback(generation, true).await;
+
+    let app = app.lock().await;
+    assert_eq!(
+      app.status_message(),
+      Some("Native streaming disconnected; attempting recovery."),
+      "the restore reached the no-player check instead of yielding"
+    );
+    assert_eq!(app.native_playback_restore_generation(), Some(generation));
   }
 
   #[tokio::test]

@@ -277,9 +277,7 @@ pub fn handle_app(key: Key, app: &mut App) {
     _ if key == app.user_config.keys.manage_devices => {
       app.apply(Action::Navigate(NavTarget::Devices));
     }
-    // `Key::Unknown` is the disabled sentinel for a displaced default
-    // reconnect binding; unmapped keys (F13+, media keys) also arrive as
-    // Unknown and must not trigger it.
+    // Unknown is the disabled sentinel; unmapped keys also arrive as Unknown.
     _ if key != Key::Unknown && key == app.user_config.keys.reconnect_native_streaming => {
       app.apply(Action::ReconnectNativeStreaming);
     }
@@ -1072,9 +1070,7 @@ mod tests {
 
     let mut app = App::default();
     app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
-    // Exhaust every fallback function key so the implicit reconnect
-    // binding is disabled (the `Key::Unknown` sentinel); unmapped keys
-    // (F13+, media keys) also arrive as Unknown and must not reconnect.
+    // Exhaust every fallback key so the binding is disabled.
     let keybindings: KeyBindingsString = serde_yaml::from_str(
       "help: f8\naudio_analysis: f9\nlyrics_view: f10\nminiplayer_view: f11\n\
        cover_art_view: f12\nadd_item_to_queue: f7\nshow_queue: f6\n\

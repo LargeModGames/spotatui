@@ -1652,9 +1652,7 @@ impl UserConfig {
   }
 
   pub fn load_keybindings(&mut self, keybindings: KeyBindingsString) -> Result<()> {
-    // Only a reconnect value that parses counts as explicit (set where it is
-    // applied below); a rejected one keeps the F8 default and must still
-    // yield to bindings that predate it.
+    // Set below, only once a reconnect value actually parses.
     self.reconnect_key_explicit = false;
     macro_rules! to_keys {
       ($name: ident) => {
@@ -1696,9 +1694,7 @@ impl UserConfig {
     to_keys!(jump_to_artist_album);
     to_keys!(jump_to_context);
     to_keys!(manage_devices);
-    // Not `to_keys!`: this binding alone decides whether the F8 default may
-    // be moved for an older F8 binding, so it is explicit only once a value
-    // has actually been applied.
+    // Not `to_keys!`: explicit only once a value is applied.
     if let Some(key_string) = keybindings.reconnect_native_streaming {
       match parse_key(key_string) {
         Ok(key) => {
@@ -1759,9 +1755,7 @@ impl UserConfig {
     // (help is the obvious one). Handler order would silently shadow that
     // binding, so a defaulted reconnect key yields to an unused function
     // key instead; an explicitly configured reconnect key is left alone.
-    // When every function key is taken there is nowhere to yield to:
-    // disable the implicit binding (`Key::Unknown`, which the handler
-    // never matches) rather than leave it shadowing the older binding.
+    // No free function key: disable rather than shadow the older binding.
     if !self.reconnect_key_explicit && self.keys.reconnect_native_streaming == Key::F8 {
       let named = self.named_action_keys();
       if named.iter().filter(|key| **key == Key::F8).count() > 1 {
@@ -2939,8 +2933,7 @@ impl UserConfig {
       jump_to_artist_album: Some(key_to_config_string(self.keys.jump_to_artist_album)),
       jump_to_context: Some(key_to_config_string(self.keys.jump_to_context)),
       manage_devices: Some(key_to_config_string(self.keys.manage_devices)),
-      // A disabled (Unknown) reconnect binding is implicit, so it is not
-      // persisted as the unparseable "unknown"; the next load re-derives it.
+      // A disabled (Unknown) binding is implicit; don't persist "unknown".
       reconnect_native_streaming: (self.keys.reconnect_native_streaming != Key::Unknown)
         .then(|| key_to_config_string(self.keys.reconnect_native_streaming)),
       decrease_volume: Some(key_to_config_string(self.keys.decrease_volume)),
@@ -4505,9 +4498,6 @@ dj_api_key: null
     use super::{KeyBindingsString, UserConfig};
     use crate::core::input::Key;
 
-    // `ctrl-` does not parse, so the reconnect key stays the F8 default —
-    // and a defaulted key yields to help's older F8 instead of shadowing
-    // it (the reconnect handler runs first).
     let mut config = UserConfig::new();
     config
       .load_keybindings(KeyBindingsString {
@@ -4526,9 +4516,6 @@ dj_api_key: null
     use super::{KeyBindingsString, UserConfig};
     use crate::core::input::Key;
 
-    // Help holds F8 and every other function key the fallback could take
-    // is bound too: the implicit reconnect binding is disabled instead of
-    // staying on F8 and shadowing help.
     let mut config = UserConfig::new();
     config
       .load_keybindings(KeyBindingsString {

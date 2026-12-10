@@ -388,7 +388,7 @@ fn replay_recovery_intent(
       // A bare resume carries no target or position; the snapshot does.
       app.pending_start_playback = None;
       info!("recovery route: RestoreNativePlayback({generation}) (bare parked resume)");
-      app.dispatch(IoEvent::RestoreNativePlayback(generation));
+      app.dispatch(IoEvent::RestoreNativePlayback(generation, false));
     } else {
       info!("recovery route: replay parked StartPlayback");
       app.replay_pending_start_playback();
@@ -404,7 +404,7 @@ fn replay_recovery_intent(
     if app.native_transition_has_advanced(previous_track_id) {
       if let Some(generation) = app.native_playback_restore_generation() {
         info!("recovery route: RestoreNativePlayback({generation}) (transition advanced)");
-        app.dispatch(IoEvent::RestoreNativePlayback(generation));
+        app.dispatch(IoEvent::RestoreNativePlayback(generation, false));
       } else {
         warn!("recovery route: none - transition advanced but the snapshot is gone");
       }
@@ -415,20 +415,19 @@ fn replay_recovery_intent(
       ));
     }
   } else if request.reselect_device || (after_rebuild && request.reacquire) {
-    // A reacquire rebuilds the parked device as it was parked; it is not a
-    // transfer, and unlike a reselect it dispatched no auto-selection to
-    // yield on. If another device started playing during the rebuild,
-    // leave the rebuilt device idle instead of restoring over it: a poll
-    // updates the cached context but never clears the saved snapshot.
-    // An explicit start never reaches here (the parked-start branch above
-    // owns it), and a reselect still yields through its auto-selection.
+    // A reacquire is not a transfer, and (unlike a reselect) dispatched no
+    // auto-selection to yield on: stay idle if another device took over.
     if request.reacquire && !request.reselect_device && app.spotify_playing_elsewhere() {
       info!("recovery route: none - another device started playing during the reacquire");
       let strings = app.strings();
       app.set_status_message(strings.status.infra.spotify_playing_elsewhere, 8);
     } else if let Some(generation) = app.native_playback_restore_generation() {
       info!("recovery route: RestoreNativePlayback({generation}) (reselect or reacquire)");
-      app.dispatch(IoEvent::RestoreNativePlayback(generation));
+      let yield_to_external_playback = request.reacquire && !request.reselect_device;
+      app.dispatch(IoEvent::RestoreNativePlayback(
+        generation,
+        yield_to_external_playback,
+      ));
     } else {
       warn!("recovery route: none - restore requested but the snapshot is gone");
       if after_rebuild {
@@ -2387,15 +2386,11 @@ mod tests {
     }
     assert!(matches!(
       io_rx.try_recv(),
-      Ok(IoEvent::RestoreNativePlayback(g)) if g == snapshot_generation
+      Ok(IoEvent::RestoreNativePlayback(g, false)) if g == snapshot_generation
     ));
     assert!(matches!(io_rx.try_recv(), Err(TryRecvError::Empty)));
   }
 
-  /// A phone that starts playing during a reacquire rebuild wins: the
-  /// rebuilt device comes back idle rather than restoring the snapshot
-  /// over it. The poll that reported the phone updated the cached context
-  /// but left the snapshot in place.
   #[tokio::test(start_paused = true)]
   async fn a_reacquire_during_which_another_device_started_playing_does_not_restore() {
     use crate::core::user_config::UserConfig;
@@ -2414,7 +2409,6 @@ mod tests {
     let app = Arc::new(tokio::sync::Mutex::new(app));
     let (ctx, request_tx) = recovery_context(Arc::clone(&app));
 
-    // The phone starts playing while the parked backend rebuilds.
     let app_for_build = Arc::clone(&app);
     let backend = ScriptedBackend::new(move |attempt, _| -> BuildAttempt<ScriptedPlayer> {
       let app = Arc::clone(&app_for_build);
@@ -2461,7 +2455,6 @@ mod tests {
     );
   }
 
-  /// With no other device playing, a reacquire still restores the snapshot.
   #[tokio::test(start_paused = true)]
   async fn a_reacquire_with_no_other_device_playing_restores_the_snapshot() {
     use crate::core::user_config::UserConfig;
@@ -2512,7 +2505,7 @@ mod tests {
     }
     assert!(matches!(
       io_rx.try_recv(),
-      Ok(IoEvent::RestoreNativePlayback(g)) if g == snapshot_generation
+      Ok(IoEvent::RestoreNativePlayback(g, true)) if g == snapshot_generation
     ));
     assert!(matches!(io_rx.try_recv(), Err(TryRecvError::Empty)));
   }
@@ -2565,7 +2558,7 @@ mod tests {
     }
     while let Ok(event) = io_rx.try_recv() {
       assert!(
-        !matches!(event, IoEvent::RestoreNativePlayback(_)),
+        !matches!(event, IoEvent::RestoreNativePlayback(..)),
         "an expired resume must not restore the snapshot"
       );
     }
@@ -2702,7 +2695,7 @@ mod tests {
       assert!(
         !rx
           .try_iter()
-          .any(|event| matches!(event, IoEvent::RestoreNativePlayback(_))),
+          .any(|event| matches!(event, IoEvent::RestoreNativePlayback(..))),
         "stale snapshot restore with slot_publishes_first={slot_publishes_first}"
       );
     }
