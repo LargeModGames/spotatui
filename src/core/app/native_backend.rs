@@ -1314,8 +1314,9 @@ mod tests {
     let (tx, rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
     app.park_start_playback(Some("spotify:playlist:live".to_string()), None, None, None);
+    let live_press = app.pending_start_playback.as_ref().unwrap().pressed_at;
     let orphan = StartPlaybackRequest {
-      pressed_at: Instant::now(),
+      pressed_at: live_press - Duration::from_secs(1),
       ..StartPlaybackRequest::pressed(None, None, None)
     };
 
