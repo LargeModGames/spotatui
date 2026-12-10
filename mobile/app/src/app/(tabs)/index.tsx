@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { asksDiscover, greeting, madeForYou, recentAlbums, SHELF_MAX } from '@gui/pagesModel';
+import { asksDiscover } from '@gui/pagesModel';
 
 import { Cover } from '@/components/Cover';
 import { Icon } from '@/components/Icon';
@@ -11,6 +11,7 @@ import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
 import { Card, Shelf } from '@/components/Shelf';
 import { StatusScrim } from '@/components/StatusScrim';
 import { useChannel, useCoreSelect, useSend } from '@/core-context';
+import { greeting, madeForYou, recentAlbums, SHELF_MAX } from '@/homeModel';
 import { colors, fonts, type } from '@/theme';
 
 /** Liked Songs plus five playlists fill the 2x3 grid. */
