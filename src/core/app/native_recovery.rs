@@ -226,6 +226,15 @@ impl App {
     self.native_load_watchdog = None;
   }
 
+  /// The play state that the last start, pause or resume asked for.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn native_playback_intent(&self) -> Option<bool> {
+    self
+      .native_playback_recovery
+      .as_ref()
+      .map(|snapshot| snapshot.desired_playing)
+  }
+
   #[cfg(feature = "streaming")]
   pub(crate) fn halt_native_after_unavailable(&mut self) {
     self.native_unavailable_halt = true;
@@ -413,6 +422,15 @@ impl App {
       snapshot.track_duration_ms = None;
       snapshot.position_ms = position_ms;
     }
+  }
+
+  /// The position at which librespot loads `base62_id`. A seek during a load
+  /// starts that load again at the new position.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn native_loading_position_ms(&self, base62_id: &str) -> Option<u32> {
+    let snapshot = self.native_playback_recovery.as_ref()?;
+    let loading = snapshot.loading_track_uri.as_deref()?;
+    uri_matches_base62_id(loading, base62_id).then_some(snapshot.position_ms)
   }
 
   #[cfg(feature = "streaming")]

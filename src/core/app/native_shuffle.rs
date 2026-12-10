@@ -41,6 +41,36 @@ pub struct NativeSpotifyShuffleSession {
   /// Distinguishes an explicit skip to a duplicate track id from a replay of it
   /// and resolves the duplicate in the skipped direction.
   pub pending_manual_skip: Option<bool>,
+  pub start: ShuffleStart,
+}
+
+/// How far a start is. Until it is `Confirmed`, `native_is_playing` and the
+/// position are those of what played before the start.
+#[cfg(feature = "streaming")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShuffleStart {
+  /// The load went out. An event that arrives now is of what played before.
+  Requested,
+  /// The player took a load command, so its events are of this start or of a
+  /// later command.
+  Loading,
+  /// librespot reported the play state of the session's track.
+  Confirmed,
+}
+
+#[cfg(feature = "streaming")]
+impl NativeSpotifyShuffleSession {
+  pub(crate) fn start_pending(&self) -> bool {
+    self.start != ShuffleStart::Confirmed
+  }
+
+  /// Whether `base62_id` is the track at the session's play position.
+  fn is_on(&self, base62_id: &str) -> bool {
+    self
+      .order
+      .get(self.index)
+      .is_some_and(|uri| uri_matches_base62_id(uri, base62_id))
+  }
 }
 
 /// The bare base62 id of a `spotify:<kind>:<id>` URI. librespot 0.8's
@@ -160,6 +190,42 @@ impl App {
       .unwrap_or(true)
   }
 
+  /// The player took a load command. Each load starts with this event, so what
+  /// arrives after it is no longer of what played before the start.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn note_native_shuffle_load(&mut self) {
+    if let Some(session) = self.native_spotify_shuffle.as_mut() {
+      if session.start == ShuffleStart::Requested {
+        session.start = ShuffleStart::Loading;
+      }
+    }
+  }
+
+  /// A `Playing` or `Paused` event for `playing_base62_id` arrived. After the
+  /// start's own `TrackChanged` (it clears `pending_reload`), an event for the
+  /// session's track gives the play state and the position of that track. An
+  /// event of the track that played before confirms nothing.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn confirm_native_shuffle_start(&mut self, playing_base62_id: &str) {
+    if let Some(session) = self.native_spotify_shuffle.as_mut() {
+      if session.pending_reload.is_none() && session.is_on(playing_base62_id) {
+        session.start = ShuffleStart::Confirmed;
+      }
+    }
+  }
+
+  /// The track `failed_base62_id` is unavailable. When it is the session's
+  /// track, no `Playing` follows, so a pending start ends here and the play
+  /// state is that of the player again. A failure of the track before ends nothing.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn end_native_shuffle_start(&mut self, failed_base62_id: &str) {
+    if let Some(session) = self.native_spotify_shuffle.as_mut() {
+      if session.is_on(failed_base62_id) {
+        session.start = ShuffleStart::Confirmed;
+      }
+    }
+  }
+
   /// Flag the client-side shuffle session so the next `TrackChanged` is read as
   /// an explicit skip (`forward` = Next, else Previous) rather than a repeat-one
   /// auto replay. Called from the native Next/Previous transport paths before
@@ -196,6 +262,12 @@ impl App {
         return;
       }
       let prev = session.index.min(len - 1);
+      // Until the player takes the load of the start, an event is of what
+      // played before: it must not take the marker or move the index. A skip,
+      // also one from another device, is a load of its own and comes later.
+      if session.start == ShuffleStart::Requested {
+        return;
+      }
       // A reload we just issued (`playing_track = Index(k)`) makes Spirc emit a
       // TrackChanged for `order[k]`; confirm that index rather than treating it
       // as a forward advance (which would mis-map a duplicate id to a later
@@ -369,6 +441,7 @@ mod tests {
       generation: 1,
       pending_reload: None,
       pending_manual_skip: None,
+      start: ShuffleStart::Confirmed,
     });
 
     // What the event boundary hands over for librespot's full-URI form.
@@ -376,6 +449,158 @@ mod tests {
     app.sync_native_shuffle_index(base62_id_of(&playing_uri));
 
     assert_eq!(app.native_spotify_shuffle.as_ref().unwrap().index, 1);
+  }
+
+  /// A session whose start at index 0 librespot did not confirm yet.
+  #[cfg(feature = "streaming")]
+  fn app_with_a_pending_start(ids: &[&str]) -> App {
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    let order: Vec<String> = ids.iter().map(|id| format!("spotify:track:{id}")).collect();
+    app.native_spotify_shuffle = Some(NativeSpotifyShuffleSession {
+      order: order.clone(),
+      original: order,
+      index: 0,
+      shuffled: true,
+      fetch_complete: false,
+      fetch_failed: false,
+      generation: 1,
+      pending_reload: Some(PendingNativeShuffleReload {
+        index: 0,
+        seek_ms: 0,
+      }),
+      pending_manual_skip: None,
+      start: ShuffleStart::Requested,
+    });
+    app
+  }
+
+  /// A late event of the track that played before the start must not confirm
+  /// the start: only an event after the start's own `TrackChanged` does.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_player_state_confirms_the_start_only_after_its_track_changed() {
+    let mut app = app_with_a_pending_start(&["seed"]);
+    app.note_native_shuffle_load();
+
+    app.confirm_native_shuffle_start("seed");
+    assert!(app.native_spotify_shuffle.as_ref().unwrap().start_pending());
+
+    app.sync_native_shuffle_index("seed");
+    app.confirm_native_shuffle_start("seed");
+    assert!(!app.native_spotify_shuffle.as_ref().unwrap().start_pending());
+  }
+
+  /// The track that played before can still have a `TrackChanged` and a
+  /// `Paused` in the queue when the next start installs its session.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn late_events_of_the_track_before_do_not_confirm_the_start() {
+    let mut app = app_with_a_pending_start(&["seed"]);
+
+    app.sync_native_shuffle_index("before");
+    app.confirm_native_shuffle_start("before");
+    assert!(app.native_spotify_shuffle.as_ref().unwrap().start_pending());
+
+    app.note_native_shuffle_load();
+    app.sync_native_shuffle_index("seed");
+    app.confirm_native_shuffle_start("seed");
+    let session = app.native_spotify_shuffle.as_ref().unwrap();
+    assert!(!session.start_pending());
+    assert_eq!(session.index, 0);
+  }
+
+  /// Liked Songs starts with its full cached list, so the track that played
+  /// before can be in the order of the new session, also next to the start.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn late_events_of_a_track_in_the_order_do_not_move_or_confirm_the_start() {
+    for before in ["next", "far", "last"] {
+      let mut app = app_with_a_pending_start(&["selected", "next", "far", "last"]);
+
+      app.sync_native_shuffle_index(before);
+      app.confirm_native_shuffle_start(before);
+      let session = app.native_spotify_shuffle.as_ref().unwrap();
+      assert_eq!(session.index, 0, "{before}");
+      assert!(session.pending_reload.is_some(), "{before}");
+      assert!(session.start_pending(), "{before}");
+
+      app.note_native_shuffle_load();
+      app.sync_native_shuffle_index("selected");
+      app.confirm_native_shuffle_start("selected");
+      let session = app.native_spotify_shuffle.as_ref().unwrap();
+      assert_eq!(session.index, 0, "{before}");
+      assert!(!session.start_pending(), "{before}");
+    }
+  }
+
+  /// The same track can be selected again when its old events are still in
+  /// the queue.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn late_events_of_the_same_track_do_not_confirm_a_start_before_its_load() {
+    let mut app = app_with_a_pending_start(&["selected", "next"]);
+
+    app.sync_native_shuffle_index("selected");
+    app.confirm_native_shuffle_start("selected");
+    let session = app.native_spotify_shuffle.as_ref().unwrap();
+    assert!(session.pending_reload.is_some());
+    assert!(session.start_pending());
+
+    app.note_native_shuffle_load();
+    app.sync_native_shuffle_index("selected");
+    app.confirm_native_shuffle_start("selected");
+    assert!(!app.native_spotify_shuffle.as_ref().unwrap().start_pending());
+  }
+
+  /// A Next or Previous from another device sets no manual skip flag, and
+  /// Connect can drop the load of the selected track for it.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_skip_from_another_device_during_a_pending_start_moves_the_index() {
+    for (skipped_to, index) in [("next", 1), ("far", 2), ("last", 3)] {
+      let mut app = app_with_a_pending_start(&["selected", "next", "far", "last"]);
+      app.note_native_shuffle_load();
+
+      app.sync_native_shuffle_index(skipped_to);
+      app.confirm_native_shuffle_start(skipped_to);
+
+      let session = app.native_spotify_shuffle.as_ref().unwrap();
+      assert_eq!(session.index, index, "{skipped_to}");
+      assert!(!session.start_pending(), "{skipped_to}");
+    }
+  }
+
+  /// Spirc can fold the start and a skip into one `TrackChanged`.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_manual_skip_during_a_pending_start_still_moves_the_index() {
+    let mut app = app_with_a_pending_start(&["selected", "next"]);
+    app
+      .native_spotify_shuffle
+      .as_mut()
+      .unwrap()
+      .pending_manual_skip = Some(true);
+    app.note_native_shuffle_load();
+
+    app.sync_native_shuffle_index("next");
+    app.confirm_native_shuffle_start("next");
+
+    let session = app.native_spotify_shuffle.as_ref().unwrap();
+    assert_eq!(session.index, 1);
+    assert!(!session.start_pending());
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn only_a_failure_of_the_session_track_ends_the_pending_start() {
+    let mut app = app_with_a_pending_start(&["seed"]);
+
+    app.end_native_shuffle_start("before");
+    assert!(app.native_spotify_shuffle.as_ref().unwrap().start_pending());
+
+    app.end_native_shuffle_start("seed");
+    assert!(!app.native_spotify_shuffle.as_ref().unwrap().start_pending());
   }
 
   #[cfg(feature = "streaming")]
@@ -396,6 +621,7 @@ mod tests {
         seek_ms: 80_000,
       }),
       pending_manual_skip: None,
+      start: ShuffleStart::Confirmed,
     });
 
     app.sync_native_shuffle_index("b");
@@ -423,6 +649,7 @@ mod tests {
         seek_ms: 0,
       }),
       pending_manual_skip: None,
+      start: ShuffleStart::Confirmed,
     });
     app.claim_decoded_sink(Source::YouTube);
 
