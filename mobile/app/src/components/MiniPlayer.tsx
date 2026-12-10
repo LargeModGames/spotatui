@@ -2,9 +2,11 @@ import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { fmt } from '@gui/i18n';
+
 import { Cover } from '@/components/Cover';
 import { Icon } from '@/components/Icon';
-import { useSend } from '@/core-context';
+import { useSend, useStrings } from '@/core-context';
 import { isSpotify, useElapsed, usePlayback } from '@/playback';
 import { colors, fonts, TOUCH } from '@/theme';
 
@@ -13,6 +15,7 @@ import { colors, fonts, TOUCH } from '@/theme';
  * without tabs passes `edge`, so the bar clears the system navigation instead.
  */
 export function MiniPlayer({ edge }: { edge?: boolean }) {
+  const { gui: s, mobile } = useStrings();
   const send = useSend();
   const insets = useSafeAreaInsets();
   const { playback, item } = usePlayback();
@@ -23,7 +26,7 @@ export function MiniPlayer({ edge }: { edge?: boolean }) {
         style={styles.track}
         onPress={() => router.push('/now-playing')}
         accessibilityRole="button"
-        accessibilityLabel={`Now playing: ${item.title}`}>
+        accessibilityLabel={fmt(mobile.now_playing_named, { name: item.title })}>
         <Cover uri={item.image_url} size={40} />
         <View style={styles.words}>
           <Text style={styles.title} numberOfLines={1}>
@@ -34,14 +37,14 @@ export function MiniPlayer({ edge }: { edge?: boolean }) {
           </Text>
         </View>
       </Pressable>
-      <Pressable style={styles.button} onPress={() => router.push('/devices')} accessibilityLabel="Connect to a device">
+      <Pressable style={styles.button} onPress={() => router.push('/devices')} accessibilityLabel={s.connect_device}>
         <Icon name="devices" size={20} color={colors.muted} />
       </Pressable>
       {isSpotify(item.uri) && (
         <Pressable
           style={styles.button}
           onPress={() => send('ToggleSaveCurrentItem')}
-          accessibilityLabel={playback?.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
+          accessibilityLabel={playback?.liked ? s.remove_liked : s.save_liked}
           accessibilityState={{ selected: !!playback?.liked }}>
           <Icon name="heart" size={20} color={playback?.liked ? colors.accent : colors.muted} />
         </Pressable>
@@ -49,7 +52,7 @@ export function MiniPlayer({ edge }: { edge?: boolean }) {
       <Pressable
         style={styles.button}
         onPress={() => send('TogglePlayback')}
-        accessibilityLabel={item.is_playing ? 'Pause' : 'Play'}>
+        accessibilityLabel={item.is_playing ? s.pause : s.play}>
         <Icon name={item.is_playing ? 'pause' : 'play'} size={24} />
       </Pressable>
       <MiniProgress duration={item.duration_ms} />

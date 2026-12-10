@@ -2,13 +2,15 @@ import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { DeviceInfo } from '@gui/bindings/DeviceInfo';
+import { deviceKind, fmt } from '@gui/i18n';
 
 import { Icon, type IconName } from '@/components/Icon';
-import { useChannel, useSend } from '@/core-context';
+import { useChannel, useSend, useStrings } from '@/core-context';
 import { usePlayback } from '@/playback';
 import { colors, fonts, TOUCH } from '@/theme';
 
 export default function DevicesSheet() {
+  const { gui: s, mobile } = useStrings();
   const send = useSend();
   const { playback } = usePlayback();
   const current = playback?.device ?? null;
@@ -22,20 +24,20 @@ export default function DevicesSheet() {
   const volume = playback?.volume ?? active?.volume_percent ?? 0;
   return (
     <View style={styles.sheet}>
-      <Text style={styles.title}>Connect to a device</Text>
+      <Text style={styles.title}>{s.connect_device}</Text>
       <View style={styles.current}>
         <View style={styles.currentRow}>
           <Icon name={iconFor(active?.kind)} size={28} color={colors.accent} />
           <View style={styles.words}>
-            <Text style={styles.currentLabel}>Current device</Text>
+            <Text style={styles.currentLabel}>{s.current_device}</Text>
             <Text style={styles.currentName} numberOfLines={1}>
-              {active?.name ?? current ?? 'None'}
+              {active?.name ?? current ?? s.no_device}
             </Text>
           </View>
         </View>
         <Volume value={volume} onChange={(percent) => send({ SetVolume: percent })} />
       </View>
-      {others.length > 0 && <Text style={styles.subtitle}>Select another device</Text>}
+      {others.length > 0 && <Text style={styles.subtitle}>{s.select_other_device}</Text>}
       <ScrollView style={styles.list}>
         {others.map((device, index) => (
           <Pressable
@@ -44,13 +46,13 @@ export default function DevicesSheet() {
             disabled={!device.id}
             onPress={() => device.id && send({ TransferPlayback: { device_id: device.id, persist: false } })}
             accessibilityRole="button"
-            accessibilityLabel={`Play on ${device.name}`}>
+            accessibilityLabel={fmt(mobile.play_on_device, { name: device.name })}>
             <Icon name={iconFor(device.kind)} size={24} color={colors.muted} />
             <View style={styles.words}>
               <Text style={styles.deviceName} numberOfLines={1}>
                 {device.name}
               </Text>
-              <Text style={styles.kind}>{device.kind}</Text>
+              <Text style={styles.kind}>{deviceKind(device.kind, s)}</Text>
             </View>
           </Pressable>
         ))}
@@ -61,13 +63,14 @@ export default function DevicesSheet() {
 
 /** The volume of the playing device; it follows the finger and is sent on release. */
 function Volume({ value, onChange }: { value: number; onChange: (percent: number) => void }) {
+  const { gui: s } = useStrings();
   const [width, setWidth] = useState(0);
   const [drag, setDrag] = useState<number | null>(null);
   const shown = drag ?? value;
   const at = (x: number) => Math.round(Math.min(1, Math.max(0, x / Math.max(1, width))) * 100);
   return (
     <View style={styles.volume}>
-      <Pressable style={styles.mute} onPress={() => onChange(shown > 0 ? 0 : 50)} accessibilityLabel={shown > 0 ? 'Mute' : 'Unmute'}>
+      <Pressable style={styles.mute} onPress={() => onChange(shown > 0 ? 0 : 50)} accessibilityLabel={shown > 0 ? s.mute : s.unmute}>
         <Icon name={shown > 0 ? 'volume' : 'mute'} size={20} color={colors.muted} />
       </Pressable>
       <View
@@ -82,7 +85,7 @@ function Volume({ value, onChange }: { value: number; onChange: (percent: number
         }}
         onResponderTerminate={() => setDrag(null)}
         accessibilityRole="adjustable"
-        accessibilityLabel="Volume"
+        accessibilityLabel={s.volume}
         accessibilityValue={{ min: 0, max: 100, now: shown }}>
         <View pointerEvents="none" style={styles.rail} />
         <View pointerEvents="none" style={[styles.fill, { width: `${shown}%` }]} />

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import type { NowPlaying } from '@gui/bindings/NowPlaying';
+import type { Strings } from '@gui/bindings/Strings';
 import type { State } from '@gui/connection';
 
 import { useChannel, useConnection, useCoreSelect } from '@/core-context';
@@ -62,20 +63,23 @@ export function isSpotify(uri: string | null | undefined): boolean {
   return !!uri?.startsWith('spotify:');
 }
 
-/** "PLAYING FROM PLAYLIST" from the context URI, and the core's name for it. */
-export function playingFrom(item: NowPlaying | null): { kind: string; name: string | null } {
+/** The playback source label and the core's name for it. */
+export function playingFrom(
+  item: NowPlaying | null,
+  { gui, mobile }: Pick<Strings, 'gui' | 'mobile'>,
+): { kind: string; name: string | null } {
   const context = item?.context_uri;
-  if (!item || !context) return { kind: 'NOW PLAYING', name: null };
+  if (!item || !context) return { kind: gui.now_playing.toUpperCase(), name: null };
   const name = item.context_name;
-  if (context.includes(':collection')) return { kind: 'PLAYING FROM YOUR LIBRARY', name };
+  if (context.includes(':collection')) return { kind: mobile.playing_from_library, name };
   switch (context.split(':')[1]) {
     case 'playlist':
-      return { kind: 'PLAYING FROM PLAYLIST', name };
+      return { kind: mobile.playing_from_playlist, name };
     case 'album':
-      return { kind: 'PLAYING FROM ALBUM', name };
+      return { kind: mobile.playing_from_album, name };
     case 'artist':
-      return { kind: 'PLAYING FROM ARTIST', name };
+      return { kind: mobile.playing_from_artist, name };
     default:
-      return { kind: 'PLAYING FROM', name };
+      return { kind: mobile.playing_from, name };
   }
 }

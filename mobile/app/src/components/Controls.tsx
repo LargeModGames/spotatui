@@ -3,8 +3,10 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { fmt } from '@gui/i18n';
+
 import { Icon } from '@/components/Icon';
-import { useSend } from '@/core-context';
+import { useSend, useStrings } from '@/core-context';
 import { clock, useElapsed, usePlayback } from '@/playback';
 import { colors, fonts, TOUCH } from '@/theme';
 
@@ -23,9 +25,10 @@ export function Chip({ label, on, onPress }: { label: string; on: boolean; onPre
 
 /** The header of a full-screen panel: a close chevron and a centered title. */
 export function PanelHeader({ title, subtitle }: { title: string; subtitle?: string }) {
+  const { mobile } = useStrings();
   return (
     <SafeAreaView edges={['top']} style={styles.header}>
-      <Pressable style={styles.icon} onPress={() => router.back()} accessibilityLabel={`Close ${title}`}>
+      <Pressable style={styles.icon} onPress={() => router.back()} accessibilityLabel={fmt(mobile.close_panel, { title })}>
         <Icon name="down" size={26} />
       </Pressable>
       <View style={styles.headerWords}>
@@ -45,6 +48,7 @@ export function PanelHeader({ title, subtitle }: { title: string; subtitle?: str
 
 /** Previous, play/pause and next, with shuffle and repeat around them unless `compact`. */
 export function Transport({ compact, light }: { compact?: boolean; light?: boolean }) {
+  const { gui: s } = useStrings();
   const send = useSend();
   const { item } = usePlayback();
   const playing = item?.is_playing ?? false;
@@ -55,28 +59,28 @@ export function Transport({ compact, light }: { compact?: boolean; light?: boole
         <Pressable
           style={styles.icon}
           onPress={() => send('ToggleShuffle')}
-          accessibilityLabel="Shuffle"
+          accessibilityLabel={s.shuffle}
           accessibilityState={{ selected: !!item?.shuffle }}>
           <Icon name="shuffle" color={item?.shuffle ? colors.accent : colors.muted} />
         </Pressable>
       )}
-      <Pressable style={styles.skip} onPress={() => send('PreviousTrack')} accessibilityLabel="Previous">
+      <Pressable style={styles.skip} onPress={() => send('PreviousTrack')} accessibilityLabel={s.previous}>
         <Icon name="previous" size={30} />
       </Pressable>
       <Pressable
         style={[styles.play, light && styles.playLight]}
         onPress={() => send('TogglePlayback')}
-        accessibilityLabel={playing ? 'Pause' : 'Play'}>
+        accessibilityLabel={playing ? s.pause : s.play}>
         <Icon name={playing ? 'pause' : 'play'} size={30} color={light ? '#2a213d' : colors.onAccent} />
       </Pressable>
-      <Pressable style={styles.skip} onPress={() => send('NextTrack')} accessibilityLabel="Next">
+      <Pressable style={styles.skip} onPress={() => send('NextTrack')} accessibilityLabel={s.next}>
         <Icon name="next" size={30} />
       </Pressable>
       {!compact && (
         <Pressable
           style={styles.icon}
           onPress={() => send('CycleRepeat')}
-          accessibilityLabel="Repeat"
+          accessibilityLabel={s.repeat}
           accessibilityState={{ selected: repeat !== 'off' }}>
           <Icon name={repeat === 'track' ? 'repeatOne' : 'repeat'} color={repeat !== 'off' ? colors.accent : colors.muted} />
         </Pressable>
@@ -87,6 +91,7 @@ export function Transport({ compact, light }: { compact?: boolean; light?: boole
 
 /** The seek bar: it follows the finger and seeks on release. */
 export function SeekBar() {
+  const { gui: s } = useStrings();
   const send = useSend();
   const { item } = usePlayback();
   const ms = useElapsed();
@@ -111,8 +116,8 @@ export function SeekBar() {
         }}
         onResponderTerminate={() => setDrag(null)}
         accessibilityRole="adjustable"
-        accessibilityLabel="Seek"
-        accessibilityValue={{ text: `${clock(shown)} of ${clock(duration)}` }}>
+        accessibilityLabel={s.seek}
+        accessibilityValue={{ text: fmt(s.seek_position, { position: clock(shown), length: clock(duration) }) }}>
         {/* Only the track takes touches, so locationX is always relative to it. */}
         <View pointerEvents="none" style={styles.rail} />
         <View pointerEvents="none" style={[styles.fill, { width: `${ratio * 100}%` }]} />
@@ -120,7 +125,7 @@ export function SeekBar() {
       </View>
       <View style={styles.times}>
         <Text style={styles.time}>{ms === null ? '--:--' : clock(shown)}</Text>
-        <Text style={styles.time}>{item?.is_live ? 'LIVE' : clock(duration)}</Text>
+        <Text style={styles.time}>{item?.is_live ? s.live.toUpperCase() : clock(duration)}</Text>
       </View>
     </View>
   );

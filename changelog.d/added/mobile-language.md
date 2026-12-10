@@ -1,0 +1,1 @@
+- Use spotatui on Android and iOS in English, Simplified Chinese, or Traditional Chinese. Choose a language in Settings or follow your phone’s preferred language when the core starts.

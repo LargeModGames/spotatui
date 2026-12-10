@@ -2,19 +2,22 @@ import { useCallback, useEffect, useRef } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import type { GuiStrings } from '@gui/i18n';
 import { activeLyric } from '@gui/roomModel';
 
 import { PanelHeader, SeekBar, Transport } from '@/components/Controls';
-import { useChannel } from '@/core-context';
+import { useChannel, useStrings } from '@/core-context';
 import { usePlayback, usePositionSelect } from '@/playback';
 import { colors, fonts, type } from '@/theme';
 
 const BACKGROUND = '#4a3b6b';
 
 export default function LyricsScreen() {
+  const { gui: s } = useStrings();
   const lyrics = useChannel('lyrics');
   const { item } = usePlayback();
   const lines = lyrics?.status === 'found' ? lyrics.lines : [];
+  const notice = note(lyrics?.status, lyrics?.synced ?? false, lines.length, s);
   const line = useCallback(
     (ms: number | null) => (lyrics?.synced && lyrics.status === 'found' ? activeLyric(lyrics.lines, ms ?? 0) : -1),
     [lyrics],
@@ -29,11 +32,9 @@ export default function LyricsScreen() {
   }, [current]);
   return (
     <View style={styles.screen}>
-      <PanelHeader title={item?.title ?? 'Lyrics'} subtitle={item?.artists.join(', ')} />
+      <PanelHeader title={item?.title ?? s.lyrics} subtitle={item?.artists.join(', ')} />
       <ScrollView ref={scroll} contentContainerStyle={styles.lines}>
-        {note(lyrics?.status, lyrics?.synced ?? false, lines.length) && (
-          <Text style={[type.body, styles.note]}>{note(lyrics?.status, lyrics?.synced ?? false, lines.length)}</Text>
-        )}
+        {notice && <Text style={[type.body, styles.note]}>{notice}</Text>}
         {lines.map((line, index) => (
           <Text
             key={index}
@@ -57,10 +58,10 @@ export default function LyricsScreen() {
 }
 
 /** What the page says instead of, or above, the lines. */
-function note(status: string | undefined, synced: boolean, count: number): string | null {
-  if (status === 'loading' || status === 'not_started' || status === undefined) return 'Looking for lyrics…';
-  if (status === 'not_found' || count === 0) return 'No lyrics for this song.';
-  if (!synced) return 'These lyrics are not synced to the song.';
+function note(status: string | undefined, synced: boolean, count: number, s: GuiStrings): string | null {
+  if (status === 'loading' || status === 'not_started' || status === undefined) return s.loading_lyrics;
+  if (status === 'not_found' || count === 0) return s.no_lyrics_sentence;
+  if (!synced) return s.lyrics_not_synced;
   return null;
 }
 

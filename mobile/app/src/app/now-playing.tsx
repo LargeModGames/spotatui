@@ -8,11 +8,13 @@ import { upNext } from '@gui/libraryModel';
 import { SeekBar, Transport } from '@/components/Controls';
 import { Cover } from '@/components/Cover';
 import { Icon } from '@/components/Icon';
-import { useChannel, useSend } from '@/core-context';
+import { useChannel, useSend, useStrings } from '@/core-context';
 import { isSpotify, playingFrom, usePlayback } from '@/playback';
 import { colors, fonts, TOUCH, type } from '@/theme';
 
 export default function NowPlayingScreen() {
+  const strings = useStrings();
+  const { gui: s } = strings;
   const queue = useChannel('queue');
   const send = useSend();
   const { playback, item } = usePlayback();
@@ -23,11 +25,11 @@ export default function NowPlayingScreen() {
     send('RefreshQueue');
   }, [uri, send]);
   const next = upNext(queue, isSpotify(uri))[0];
-  const from = playingFrom(item);
+  const from = playingFrom(item, strings);
   return (
     <SafeAreaView style={styles.screen} edges={['top', 'bottom']}>
       <View style={styles.header}>
-        <Pressable style={styles.icon} onPress={() => router.back()} accessibilityLabel="Close now playing">
+        <Pressable style={styles.icon} onPress={() => router.back()} accessibilityLabel={s.close_now_playing}>
           <Icon name="down" size={26} />
         </Pressable>
         <View style={styles.from}>
@@ -56,7 +58,7 @@ export default function NowPlayingScreen() {
               <Pressable
                 style={styles.icon}
                 onPress={() => send('ToggleSaveCurrentItem')}
-                accessibilityLabel={playback?.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'}>
+                accessibilityLabel={playback?.liked ? s.remove_liked : s.save_liked}>
                 <Icon name="heart" size={24} color={playback?.liked ? colors.accent : colors.muted} />
               </Pressable>
             )}
@@ -64,17 +66,17 @@ export default function NowPlayingScreen() {
           <SeekBar />
           <Transport />
           <View style={styles.tools}>
-            <Pressable style={styles.device} onPress={() => router.push('/devices')} accessibilityLabel="Connect to a device">
+            <Pressable style={styles.device} onPress={() => router.push('/devices')} accessibilityLabel={s.connect_device}>
               <Icon name="devices" size={20} color={colors.accent} />
               <Text style={styles.deviceName} numberOfLines={1}>
-                {(playback?.device ?? 'No device').toUpperCase()}
+                {playback?.device ?? s.no_device}
               </Text>
             </Pressable>
             <View style={styles.toolButtons}>
-              <Pressable style={styles.icon} onPress={() => router.push('/lyrics')} accessibilityLabel="Lyrics">
+              <Pressable style={styles.icon} onPress={() => router.push('/lyrics')} accessibilityLabel={s.lyrics}>
                 <Icon name="lyrics" color={colors.muted} />
               </Pressable>
-              <Pressable style={styles.icon} onPress={() => router.push('/queue')} accessibilityLabel="Queue">
+              <Pressable style={styles.icon} onPress={() => router.push('/queue')} accessibilityLabel={s.queue}>
                 <Icon name="queue" color={colors.muted} />
               </Pressable>
             </View>
@@ -83,7 +85,7 @@ export default function NowPlayingScreen() {
             <Pressable style={styles.next} onPress={() => router.push('/queue')} accessibilityRole="button">
               <Cover uri={next.image_url} size={40} />
               <View style={styles.words}>
-                <Text style={type.label}>UP NEXT</Text>
+                <Text style={type.label}>{s.up_next.toUpperCase()}</Text>
                 <Text style={styles.nextTitle} numberOfLines={1}>
                   {next.name}
                   <Text style={styles.nextArtist}> · {next.artists.join(', ')}</Text>
@@ -94,7 +96,7 @@ export default function NowPlayingScreen() {
           )}
         </>
       ) : (
-        <Text style={[type.body, styles.nothing]}>Nothing is playing</Text>
+        <Text style={[type.body, styles.nothing]}>{s.nothing_is_playing}</Text>
       )}
     </SafeAreaView>
   );

@@ -2,14 +2,17 @@ import { useEffect } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { fmt } from '@gui/i18n';
+
 import { PanelHeader, Transport } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
 import { TrackRow } from '@/components/TrackRow';
-import { useChannel, useSend } from '@/core-context';
-import { isSpotify, playingFrom, usePlayback } from '@/playback';
+import { useChannel, useSend, useStrings } from '@/core-context';
+import { isSpotify, usePlayback } from '@/playback';
 import { colors, fonts, TOUCH, type } from '@/theme';
 
 export default function QueueScreen() {
+  const { gui: s, mobile } = useStrings();
   const queue = useChannel('queue');
   const send = useSend();
   const { item } = usePlayback();
@@ -20,16 +23,16 @@ export default function QueueScreen() {
   const queued = queue?.native ?? [];
   // Spotify's own next tracks only follow while a Spotify track plays.
   const fromSpotify = isSpotify(uri) ? (queue?.spotify.items ?? []).flatMap((entry) => (entry.track ? [entry.track] : [])) : [];
-  const from = playingFrom(item);
+  const contextName = item?.context_uri ? item.context_name : null;
   const now = queue?.now;
   const clear = () => send('ClearQueue');
   return (
     <View style={styles.screen}>
-      <PanelHeader title="Queue" />
+      <PanelHeader title={s.queue} />
       <ScrollView contentContainerStyle={styles.sections}>
         {(now || item) && (
           <View>
-            <Text style={[type.label, styles.section]}>NOW PLAYING</Text>
+            <Text style={[type.label, styles.section]}>{s.now_playing.toUpperCase()}</Text>
             <TrackRow
               image={now?.image_url ?? item?.image_url}
               title={now?.name ?? item?.title ?? ''}
@@ -41,9 +44,9 @@ export default function QueueScreen() {
         {queued.length > 0 && (
           <View>
             <View style={styles.sectionRow}>
-              <Text style={[type.label, styles.section]}>QUEUED BY YOU</Text>
+              <Text style={[type.label, styles.section]}>{s.your_queue.toUpperCase()}</Text>
               <Pressable style={styles.clear} onPress={clear} accessibilityRole="button">
-                <Text style={styles.clearText}>Clear</Text>
+                <Text style={styles.clearText}>{s.clear_queue}</Text>
               </Pressable>
             </View>
             {queued.map((track, position) => (
@@ -57,7 +60,7 @@ export default function QueueScreen() {
                   <Pressable
                     style={styles.icon}
                     onPress={() => send({ RemoveFromQueue: { uri: track.uri!, position } })}
-                    accessibilityLabel={`Remove ${track.name} from queue`}>
+                    accessibilityLabel={fmt(mobile.remove_queued_track, { name: track.name })}>
                     <Icon name="close" size={20} color={colors.muted} />
                   </Pressable>
                 )}
@@ -68,7 +71,7 @@ export default function QueueScreen() {
         {fromSpotify.length > 0 && (
           <View>
             <Text style={[type.label, styles.section]}>
-              {from.name ? `NEXT FROM ${from.name.toUpperCase()}` : 'NEXT UP'}
+              {contextName ? fmt(mobile.next_from, { name: contextName }) : s.up_next.toUpperCase()}
             </Text>
             {fromSpotify.map((track, index) => (
               <TrackRow key={`${index}-${track.uri}`} image={track.image_url} title={track.name} subtitle={track.artists.join(', ')} />
