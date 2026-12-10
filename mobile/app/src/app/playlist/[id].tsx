@@ -3,14 +3,15 @@ import { useEffect } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { listPlayRequest, playRequest } from '@gui/libraryModel';
+import { fmt } from '@gui/i18n';
+import { listPlayRequest, playRequest, songCount } from '@gui/libraryModel';
 import { lengthLine } from '@gui/pagesModel';
 
 import { Cover } from '@/components/Cover';
 import { Icon } from '@/components/Icon';
 import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
 import { TrackRow } from '@/components/TrackRow';
-import { useChannel, useSend } from '@/core-context';
+import { useChannel, useSend, useStrings } from '@/core-context';
 import { usePlayback } from '@/playback';
 import { colors, fonts, TOUCH, type } from '@/theme';
 
@@ -19,6 +20,7 @@ import { colors, fonts, TOUCH, type } from '@/theme';
  * along for a playlist outside the library, such as a Made For You one.
  */
 export default function PlaylistScreen() {
+  const { gui: s, mobile } = useStrings();
   const params = useLocalSearchParams<{ id: string; name?: string; image?: string }>();
   const id = params.id;
   const send = useSend();
@@ -36,7 +38,10 @@ export default function PlaylistScreen() {
   const tracks = liked ? (likedSongs?.tracks ?? []) : table?.uri === uri ? table.tracks : [];
   const hasMore = liked ? !!likedSongs?.has_more : table?.uri === uri && table.has_more;
   const total = liked ? likedSongs?.total : info?.track_count;
-  const name = liked ? 'Liked Songs' : (info?.name ?? params.name ?? 'Playlist');
+  const name = liked ? s.liked_songs : (info?.name ?? params.name ?? s.playlist);
+  const summary = hasMore || tracks.length === 0
+    ? (total == null ? s.loading : songCount(total, s))
+    : lengthLine(tracks, s);
   const image = info?.image_url ?? (params.image || null);
   const mine = !!uri && !!library?.editable.includes(uri) && !info?.collaborative;
   const playsHere = liked ? !!item?.context_uri?.includes(':collection') : !!uri && item?.context_uri === uri;
@@ -59,7 +64,7 @@ export default function PlaylistScreen() {
         contentContainerStyle={{ paddingBottom: MINI_PLAYER_SPACE + insets.bottom }}
         ListHeaderComponent={
           <SafeAreaView edges={['top']} style={styles.header}>
-            <Pressable style={styles.back} onPress={() => router.back()} accessibilityLabel="Back">
+            <Pressable style={styles.back} onPress={() => router.back()} accessibilityLabel={s.back}>
               <Icon name="back" size={24} />
             </Pressable>
             {liked ? (
@@ -71,20 +76,18 @@ export default function PlaylistScreen() {
             )}
             <View style={styles.words}>
               <Text style={styles.name}>{name}</Text>
-              {!liked && (mine || info?.owner) && <Text style={styles.owner}>{mine ? 'By you' : info?.owner}</Text>}
-              <Text style={type.small}>
-                {hasMore || tracks.length === 0 ? (total ? `${total} songs` : 'Loading…') : lengthLine(tracks)}
-              </Text>
+              {!liked && (mine || info?.owner) && <Text style={styles.owner}>{mine ? mobile.by_you : info?.owner}</Text>}
+              <Text style={type.small}>{summary}</Text>
             </View>
             <View style={styles.actions}>
               <Pressable
                 style={styles.shuffle}
                 onPress={() => send({ SetShuffle: !item?.shuffle })}
-                accessibilityLabel="Shuffle"
+                accessibilityLabel={s.shuffle}
                 accessibilityState={{ selected: !!item?.shuffle }}>
                 <Icon name="shuffle" size={24} color={item?.shuffle ? colors.accent : colors.muted} />
               </Pressable>
-              <Pressable style={styles.play} onPress={playAll} accessibilityLabel={playing ? `Pause ${name}` : `Play ${name}`}>
+              <Pressable style={styles.play} onPress={playAll} accessibilityLabel={fmt(playing ? mobile.pause_named : s.play_named, { name })}>
                 <Icon name={playing ? 'pause' : 'play'} size={28} color={colors.onAccent} />
               </Pressable>
             </View>

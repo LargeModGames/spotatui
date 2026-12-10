@@ -7,6 +7,7 @@ import type { AlbumInfo } from '@gui/bindings/AlbumInfo';
 import type { ArtistInfo } from '@gui/bindings/ArtistInfo';
 import type { SearchPayload } from '@gui/bindings/SearchPayload';
 import { sourceOf } from '@gui/format';
+import { fmt, tabLabel } from '@gui/i18n';
 import { playRequest } from '@gui/libraryModel';
 import { tabHasResults, TABS, type Tab } from '@gui/searchModel';
 
@@ -16,7 +17,7 @@ import { Icon } from '@/components/Icon';
 import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
 import { StatusScrim } from '@/components/StatusScrim';
 import { TrackRow } from '@/components/TrackRow';
-import { useChannel, useSend } from '@/core-context';
+import { useChannel, useSend, useStrings } from '@/core-context';
 import { usePlayback } from '@/playback';
 import { colors, fonts, type } from '@/theme';
 
@@ -26,6 +27,7 @@ const ALL_SONGS = 4;
 const TYPE_PAUSE_MS = 350;
 
 export default function SearchScreen() {
+  const { gui: s, mobile } = useStrings();
   const send = useSend();
   const { item } = usePlayback();
   const [text, setText] = useState('');
@@ -57,7 +59,7 @@ export default function SearchScreen() {
     <View style={styles.screen}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: MINI_PLAYER_SPACE }}>
         <SafeAreaView edges={['top']} style={styles.top}>
-          <Text style={type.title}>Search</Text>
+          <Text style={type.title}>{s.search}</Text>
           <View style={styles.field}>
             <Icon name="search" size={20} color={colors.onAccent} />
             <TextInput
@@ -65,13 +67,13 @@ export default function SearchScreen() {
               onChangeText={setText}
               onSubmitEditing={submit}
               returnKeyType="search"
-              placeholder="What do you want to hear?"
+              placeholder={s.search_placeholder}
               placeholderTextColor={colors.dim}
               style={styles.input}
-              accessibilityLabel="Search songs, artists, albums"
+              accessibilityLabel={s.search_intro}
             />
             {text.length > 0 && (
-              <Pressable onPress={() => setText('')} accessibilityLabel="Clear search" style={styles.clear}>
+              <Pressable onPress={() => setText('')} accessibilityLabel={mobile.clear_search} style={styles.clear}>
                 <Icon name="close" size={20} color={colors.onAccent} />
               </Pressable>
             )}
@@ -79,12 +81,12 @@ export default function SearchScreen() {
           {results && (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
               {TABS.filter((each) => tabHasResults(results, each)).map((each) => (
-                <Chip key={each} label={each} on={tab === each} onPress={() => setTab(each)} />
+                <Chip key={each} label={tabLabel(each, s)} on={tab === each} onPress={() => setTab(each)} />
               ))}
             </ScrollView>
           )}
         </SafeAreaView>
-        {query && !results && <Text style={[type.small, styles.status]}>Searching…</Text>}
+        {query && !results && <Text style={[type.small, styles.status]}>{s.searching}</Text>}
         {results && <Results results={results} tab={tab} playingUri={item?.uri ?? null} />}
       </ScrollView>
       <StatusScrim />
@@ -94,27 +96,28 @@ export default function SearchScreen() {
 }
 
 function Results({ results, tab, playingUri }: { results: SearchPayload; tab: Tab; playingUri: string | null }) {
+  const { gui: s, mobile } = useStrings();
   const send = useSend();
   const play = (uri: string | null) => uri && send({ PlayContext: { uri, offset: null } });
   const songs = tab === 'All' ? results.tracks.slice(0, ALL_SONGS) : results.tracks;
   const top = results.artists[0];
   if (tab === 'All' && results.tracks.length === 0 && !top) {
-    return <Text style={[type.small, styles.status]}>No results.</Text>;
+    return <Text style={[type.small, styles.status]}>{mobile.no_results}</Text>;
   }
   return (
     <View style={styles.results}>
       {tab === 'All' && top && (
         <View style={styles.section}>
-          <Text style={[type.heading, styles.heading]}>Top result</Text>
+          <Text style={[type.heading, styles.heading]}>{s.top_result}</Text>
           <Pressable style={styles.topCard} onPress={() => openArtist(top, play)} accessibilityRole="button" accessibilityLabel={top.name}>
             <Cover uri={top.image_url} size={92} radius={46} fallback="speaker" />
             <View style={styles.topWords}>
               <Text style={styles.topName} numberOfLines={2}>
                 {top.name}
               </Text>
-              <Text style={type.small}>Artist</Text>
+              <Text style={type.small}>{s.artist}</Text>
             </View>
-            <Pressable style={styles.playRound} onPress={() => play(top.uri)} accessibilityLabel={`Play ${top.name}`}>
+            <Pressable style={styles.playRound} onPress={() => play(top.uri)} accessibilityLabel={fmt(s.play_named, { name: top.name })}>
               <Icon name="play" size={24} color={colors.onAccent} />
             </Pressable>
           </Pressable>
@@ -122,7 +125,7 @@ function Results({ results, tab, playingUri }: { results: SearchPayload; tab: Ta
       )}
       {(tab === 'All' || tab === 'Songs') && songs.length > 0 && (
         <View>
-          {tab === 'All' && <Text style={[type.heading, styles.heading, styles.songsHeading]}>Songs</Text>}
+          {tab === 'All' && <Text style={[type.heading, styles.heading, styles.songsHeading]}>{s.songs}</Text>}
           {songs.map((track, index) => (
             <TrackRow
               key={`${index}-${track.uri}`}
@@ -140,7 +143,7 @@ function Results({ results, tab, playingUri }: { results: SearchPayload; tab: Ta
       )}
       {tab === 'All' && results.albums.length > 0 && (
         <View style={styles.section}>
-          <Text style={[type.heading, styles.heading]}>Albums</Text>
+          <Text style={[type.heading, styles.heading]}>{s.albums}</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.cards}>
             {results.albums.map((album, index) => (
               <Pressable key={`${index}-${album.uri}`} style={styles.card} onPress={() => openAlbum(album, play)} accessibilityLabel={album.name}>
@@ -158,7 +161,7 @@ function Results({ results, tab, playingUri }: { results: SearchPayload; tab: Ta
       )}
       {tab === 'Artists' &&
         results.artists.map((artist, index) => (
-          <TrackRow key={`${index}-${artist.uri}`} image={artist.image_url} title={artist.name} subtitle="Artist" round fallback="speaker" onPress={() => openArtist(artist, play)} />
+          <TrackRow key={`${index}-${artist.uri}`} image={artist.image_url} title={artist.name} subtitle={s.artist} round fallback="speaker" onPress={() => openArtist(artist, play)} />
         ))}
       {tab === 'Albums' &&
         results.albums.map((album, index) => (
@@ -166,7 +169,7 @@ function Results({ results, tab, playingUri }: { results: SearchPayload; tab: Ta
             key={`${index}-${album.uri}`}
             image={album.image_url}
             title={album.name}
-            subtitle={`Album · ${album.artists.map((artist) => artist.name).join(', ')}`}
+            subtitle={fmt(s.album_by, { artists: album.artists.map((artist) => artist.name).join(', ') })}
             onPress={() => openAlbum(album, play)}
           />
         ))}
@@ -176,7 +179,7 @@ function Results({ results, tab, playingUri }: { results: SearchPayload; tab: Ta
             key={`${index}-${playlist.uri}`}
             image={playlist.image_url}
             title={playlist.name}
-            subtitle={`Playlist · ${playlist.owner}`}
+            subtitle={fmt(mobile.playlist_by, { owner: playlist.owner })}
             onPress={() => router.push({ pathname: '/playlist/[id]', params: { id: playlist.uri } })}
           />
         ))}

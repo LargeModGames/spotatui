@@ -1,15 +1,16 @@
 import type { DiscoverPayload } from '@gui/bindings/DiscoverPayload';
 import type { DiscoverPlaylist } from '@gui/bindings/DiscoverPlaylist';
+import type { MobileStrings } from '@gui/bindings/MobileStrings';
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
 
 /** One row of cards, as Spotify's Home shows it. */
 export const SHELF_MAX = 8;
 
 /** The Home greeting for a local hour. */
-export function greeting(hour: number): string {
-  if (hour >= 5 && hour < 12) return 'Good morning';
-  if (hour >= 12 && hour < 18) return 'Good afternoon';
-  return 'Good evening';
+export function greeting(hour: number, s: MobileStrings): string {
+  if (hour >= 5 && hour < 12) return s.greeting_morning;
+  if (hour >= 12 && hour < 18) return s.greeting_afternoon;
+  return s.greeting_evening;
 }
 
 /** The first track of each album in play order, for the Recently played shelf. */

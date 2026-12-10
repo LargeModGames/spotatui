@@ -10,7 +10,7 @@ import { Icon } from '@/components/Icon';
 import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
 import { Card, Shelf } from '@/components/Shelf';
 import { StatusScrim } from '@/components/StatusScrim';
-import { useChannel, useCoreSelect, useSend } from '@/core-context';
+import { useChannel, useCoreSelect, useSend, useStrings } from '@/core-context';
 import { greeting, madeForYou, recentAlbums, SHELF_MAX } from '@/homeModel';
 import { colors, fonts, type } from '@/theme';
 
@@ -18,6 +18,7 @@ import { colors, fonts, type } from '@/theme';
 const GRID_PLAYLISTS = 5;
 
 export default function HomeScreen() {
+  const { gui: s, mobile } = useStrings();
   const liked = useChannel('liked');
   const discoverPayload = useChannel('discover');
   const library = useChannel('library');
@@ -54,7 +55,7 @@ export default function HomeScreen() {
               hitSlop={6}
               onPress={() => router.push('/settings')}
               accessibilityRole="button"
-              accessibilityLabel="Settings">
+              accessibilityLabel={s.settings}>
               <Icon name="settings" size={18} color={colors.onAccent} />
             </Pressable>
             <Text style={styles.wordmark}>
@@ -62,14 +63,14 @@ export default function HomeScreen() {
             </Text>
           </View>
           <View style={styles.titleRow}>
-            <Text style={type.title}>{greeting(new Date().getHours())}</Text>
+            <Text style={type.title}>{greeting(new Date().getHours(), mobile)}</Text>
             <View style={styles.source}>
               <View style={styles.sourceDot} />
               <Text style={styles.sourceText}>SPOTIFY</Text>
             </View>
           </View>
           <View style={styles.grid}>
-            <Tile title="Liked Songs" onPress={() => router.push({ pathname: '/playlist/[id]', params: { id: 'liked' } })}>
+            <Tile title={s.liked_songs} onPress={() => router.push({ pathname: '/playlist/[id]', params: { id: 'liked' } })}>
               <View style={styles.likedArt}>
                 <Icon name="heart" size={22} />
               </View>
@@ -85,7 +86,7 @@ export default function HomeScreen() {
           </View>
         </SafeAreaView>
         {recent.length > 0 && (
-          <Shelf title="Recently played">
+          <Shelf title={s.recently_played}>
             {recent.map((track) => (
               <Card
                 key={track.album_id}
@@ -98,13 +99,13 @@ export default function HomeScreen() {
           </Shelf>
         )}
         {forYou.length > 0 && (
-          <Shelf title="Made For You">
+          <Shelf title={s.made_for_you}>
             {forYou.map((playlist) => (
               <Card
                 key={playlist.uri}
                 image={playlist.image_url}
                 title={playlist.name}
-                subtitle={playlist.description ?? 'By Spotify'}
+                subtitle={playlist.description ?? s.by_spotify}
                 onPress={() =>
                   router.push({
                     pathname: '/playlist/[id]',

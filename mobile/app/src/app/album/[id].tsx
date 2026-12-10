@@ -3,18 +3,20 @@ import { Fragment, useCallback } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { fmt } from '@gui/i18n';
 import { albumKind, albumPlay, lengthLine, releaseLine, yearOf } from '@gui/pagesModel';
 
 import { Cover } from '@/components/Cover';
 import { Icon } from '@/components/Icon';
 import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
 import { TrackRow } from '@/components/TrackRow';
-import { useChannel, useSend } from '@/core-context';
+import { useChannel, useSend, useStrings } from '@/core-context';
 import { usePlayback } from '@/playback';
 import { colors, fonts, TOUCH, type } from '@/theme';
 
 /** An album by its Spotify id, laid out as in Spotify's app; `name` and `image` show while it loads. */
 export default function AlbumScreen() {
+  const { gui: s, mobile } = useStrings();
   const { id, name, image } = useLocalSearchParams<{ id: string; name?: string; image?: string }>();
   const send = useSend();
   const { item } = usePlayback();
@@ -32,7 +34,7 @@ export default function AlbumScreen() {
   const playsHere = !!album?.uri && item?.context_uri === album.uri;
   const playing = playsHere && !!item?.is_playing;
   const year = yearOf(album?.release_date ?? null);
-  const released = releaseLine(album?.release_date ?? null);
+  const released = releaseLine(album?.release_date ?? null, s);
   const play = (index: number) => {
     const action = album && albumPlay(album, index);
     if (action) send(action);
@@ -45,12 +47,12 @@ export default function AlbumScreen() {
         contentContainerStyle={{ paddingBottom: MINI_PLAYER_SPACE + insets.bottom }}
         ListHeaderComponent={
           <SafeAreaView edges={['top']} style={styles.header}>
-            <Pressable style={styles.back} onPress={() => router.back()} accessibilityLabel="Back">
+            <Pressable style={styles.back} onPress={() => router.back()} accessibilityLabel={s.back}>
               <Icon name="back" size={24} />
             </Pressable>
             <Cover uri={album?.image_url ?? (image || null)} size={240} style={styles.cover} />
             <View style={styles.words}>
-              <Text style={styles.name}>{album?.name ?? name ?? 'Loading…'}</Text>
+              <Text style={styles.name}>{album?.name ?? name ?? s.loading}</Text>
               {album && (
                 <Text style={styles.artists} numberOfLines={2}>
                   {album.artists.map((artist, index) => (
@@ -67,14 +69,14 @@ export default function AlbumScreen() {
                   ))}
                 </Text>
               )}
-              {album && <Text style={type.small}>{[albumKind(album.album_type), year].filter(Boolean).join(' · ')}</Text>}
+              {album && <Text style={type.small}>{[albumKind(album.album_type, s), year].filter(Boolean).join(' · ')}</Text>}
             </View>
             {album && (
               <View style={styles.actions}>
                 <Pressable
                   style={styles.icon}
                   onPress={() => send(saved ? { UnsaveAlbum: id } : { SaveAlbum: id })}
-                  accessibilityLabel={saved ? 'Remove from Your Library' : 'Save to Your Library'}
+                  accessibilityLabel={saved ? s.remove_from_library : s.save_to_library}
                   accessibilityState={{ selected: saved }}>
                   <Icon name={saved ? 'saved' : 'addCircle'} size={26} color={saved ? colors.accent : colors.muted} />
                 </Pressable>
@@ -82,7 +84,7 @@ export default function AlbumScreen() {
                 <Pressable
                   style={styles.icon}
                   onPress={() => send({ SetShuffle: !item?.shuffle })}
-                  accessibilityLabel="Shuffle"
+                  accessibilityLabel={s.shuffle}
                   accessibilityState={{ selected: !!item?.shuffle }}>
                   <Icon name="shuffle" size={24} color={item?.shuffle ? colors.accent : colors.muted} />
                 </Pressable>
@@ -90,7 +92,7 @@ export default function AlbumScreen() {
                   style={styles.play}
                   disabled={tracks.length === 0}
                   onPress={() => (playsHere ? send('TogglePlayback') : play(0))}
-                  accessibilityLabel={playing ? `Pause ${album.name}` : `Play ${album.name}`}>
+                  accessibilityLabel={fmt(playing ? mobile.pause_named : s.play_named, { name: album.name })}>
                   <Icon name={playing ? 'pause' : 'play'} size={28} color={colors.onAccent} />
                 </Pressable>
               </View>
@@ -111,7 +113,7 @@ export default function AlbumScreen() {
           album ? (
             <View style={styles.footer}>
               {released && <Text style={styles.released}>{released}</Text>}
-              <Text style={type.small}>{lengthLine(tracks)}</Text>
+              <Text style={type.small}>{lengthLine(tracks, s)}</Text>
             </View>
           ) : null
         }

@@ -4,13 +4,14 @@ import { FlatList, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import type { ListTarget } from '@gui/bindings/ListTarget';
+import { fmt, tabLabel } from '@gui/i18n';
 import { songCount } from '@gui/libraryModel';
 
 import { Chip } from '@/components/Controls';
 import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
 import { StatusScrim } from '@/components/StatusScrim';
 import { TrackRow } from '@/components/TrackRow';
-import { useChannel, useSend } from '@/core-context';
+import { useChannel, useSend, useStrings } from '@/core-context';
 import { usePlayback } from '@/playback';
 import { colors, type } from '@/theme';
 
@@ -18,6 +19,7 @@ const FILTERS = ['Playlists', 'Albums', 'Artists', 'Podcasts'] as const;
 type Filter = (typeof FILTERS)[number];
 
 export default function LibraryScreen() {
+  const { gui: s, mobile } = useStrings();
   const send = useSend();
   const { item } = usePlayback();
   const [filter, setFilter] = useState<Filter>('Playlists');
@@ -38,8 +40,8 @@ export default function LibraryScreen() {
           key="liked"
           image={null}
           fallback="heart"
-          title="Liked Songs"
-          subtitle={liked?.total ? `Playlist · ${songCount(liked.total)}` : 'Playlist'}
+          title={s.liked_songs}
+          subtitle={liked?.total ? fmt(s.playlist_count, { count: songCount(liked.total, s) }) : s.playlist}
           playing={!!item?.context_uri?.includes(':collection')}
           onPress={() => router.push({ pathname: '/playlist/[id]', params: { id: 'liked' } })}
         />,
@@ -48,7 +50,11 @@ export default function LibraryScreen() {
             key={playlist.uri}
             image={playlist.image_url}
             title={playlist.name}
-            subtitle={`Playlist · ${playlist.track_count ? songCount(playlist.track_count) : playlist.owner}`}
+            subtitle={
+              playlist.track_count
+                ? fmt(s.playlist_count, { count: songCount(playlist.track_count, s) })
+                : fmt(mobile.playlist_by, { owner: playlist.owner })
+            }
             playing={item?.context_uri === playlist.uri}
             onPress={() => router.push({ pathname: '/playlist/[id]', params: { id: playlist.uri } })}
           />
@@ -62,7 +68,7 @@ export default function LibraryScreen() {
             key={`${index}-${album.uri}`}
             image={album.image_url}
             title={album.name}
-            subtitle={`Album · ${album.artists.map((artist) => artist.name).join(', ')}`}
+            subtitle={fmt(s.album_by, { artists: album.artists.map((artist) => artist.name).join(', ') })}
             playing={!!album.uri && item?.context_uri === album.uri}
             onPress={() => play(album.uri)}
           />
@@ -77,7 +83,7 @@ export default function LibraryScreen() {
             key={`${index}-${artist.uri}`}
             image={artist.image_url}
             title={artist.name}
-            subtitle="Artist"
+            subtitle={s.artist}
             round
             fallback="speaker"
             onPress={() => play(artist.uri)}
@@ -88,7 +94,13 @@ export default function LibraryScreen() {
     case 'Podcasts':
       rows.push(
         ...(library?.saved_shows ?? []).map((show, index) => (
-          <TrackRow key={`${index}-${show.uri}`} image={show.image_url} title={show.name} subtitle={`Podcast · ${show.publisher}`} onPress={() => play(show.uri)} />
+          <TrackRow
+            key={`${index}-${show.uri}`}
+            image={show.image_url}
+            title={show.name}
+            subtitle={fmt(s.podcast_by, { publisher: show.publisher })}
+            onPress={() => play(show.uri)}
+          />
         )),
       );
       if (library?.saved_shows_has_more) more = 'SavedShows';
@@ -97,10 +109,10 @@ export default function LibraryScreen() {
   return (
     <View style={styles.screen}>
       <SafeAreaView edges={['top']} style={styles.top}>
-        <Text style={styles.title}>Your Library</Text>
+        <Text style={styles.title}>{s.your_library}</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
           {FILTERS.map((each) => (
-            <Chip key={each} label={each} on={filter === each} onPress={() => pick(each)} />
+            <Chip key={each} label={tabLabel(each, s)} on={filter === each} onPress={() => pick(each)} />
           ))}
         </ScrollView>
       </SafeAreaView>
@@ -110,7 +122,7 @@ export default function LibraryScreen() {
         keyExtractor={(row) => String(row.key)}
         contentContainerStyle={{ paddingTop: 8, paddingBottom: MINI_PLAYER_SPACE }}
         onEndReached={() => more && send({ LoadMore: more })}
-        ListEmptyComponent={<Text style={[type.small, styles.empty]}>Nothing here yet.</Text>}
+        ListEmptyComponent={<Text style={[type.small, styles.empty]}>{s.nothing_here}</Text>}
       />
       <StatusScrim />
       <MiniPlayer />

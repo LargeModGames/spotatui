@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { fmt } from '@gui/i18n';
 import { playRequest } from '@gui/libraryModel';
 import { albumKind, yearOf } from '@gui/pagesModel';
 
@@ -11,7 +12,7 @@ import { Icon } from '@/components/Icon';
 import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
 import { Card, Shelf } from '@/components/Shelf';
 import { TrackRow } from '@/components/TrackRow';
-import { useChannel, useSend } from '@/core-context';
+import { useChannel, useSend, useStrings } from '@/core-context';
 import { usePlayback } from '@/playback';
 import { colors, fonts, TOUCH, type } from '@/theme';
 
@@ -21,6 +22,7 @@ const RELEASES = 4;
 
 /** An artist by its Spotify id, laid out as in Spotify's app; `name` and `image` show while it loads. */
 export default function ArtistScreen() {
+  const { gui: s, mobile } = useStrings();
   const { id, name, image } = useLocalSearchParams<{ id: string; name?: string; image?: string }>();
   const artist = useChannel('artist');
   const send = useSend();
@@ -44,7 +46,7 @@ export default function ArtistScreen() {
   const popular = top.slice(0, more ? POPULAR_MORE : POPULAR);
   const albums = page?.albums ?? [];
   const releases = allReleases ? albums : albums.slice(0, RELEASES);
-  const title = page?.name ?? name ?? 'Artist';
+  const title = page?.name ?? name ?? s.artist;
   const photo = page?.image_url ?? (image || null);
   const heroHeight = Math.round(width * 0.8);
   // As in Spotify's app, a bar with the name fades in when the photo scrolls away.
@@ -75,29 +77,29 @@ export default function ArtistScreen() {
               onPress={() => send(page.following ? { UnfollowArtist: id } : { FollowArtist: id })}
               accessibilityRole="button"
               accessibilityState={{ selected: page.following }}>
-              <Text style={styles.followText}>{page.following ? 'Following' : 'Follow'}</Text>
+              <Text style={styles.followText}>{page.following ? s.following : s.follow}</Text>
             </Pressable>
             <View style={styles.spacer} />
             <Pressable
               style={styles.icon}
               onPress={() => send({ SetShuffle: !item?.shuffle })}
-              accessibilityLabel="Shuffle"
+              accessibilityLabel={s.shuffle}
               accessibilityState={{ selected: !!item?.shuffle }}>
               <Icon name="shuffle" size={24} color={item?.shuffle ? colors.accent : colors.muted} />
             </Pressable>
             <Pressable
               style={styles.play}
               onPress={() => (playsHere ? send('TogglePlayback') : send({ PlayContext: { uri, offset: null } }))}
-              accessibilityLabel={playing ? `Pause ${title}` : `Play ${title}`}>
+              accessibilityLabel={fmt(playing ? mobile.pause_named : s.play_named, { name: title })}>
               <Icon name={playing ? 'pause' : 'play'} size={28} color={colors.onAccent} />
             </Pressable>
           </View>
         ) : (
-          <Text style={[type.small, styles.loading]}>Loading…</Text>
+          <Text style={[type.small, styles.loading]}>{s.loading}</Text>
         )}
         {popular.length > 0 && (
           <View>
-            <Text style={[type.heading, styles.heading]}>Popular</Text>
+            <Text style={[type.heading, styles.heading]}>{s.popular}</Text>
             {popular.map((track, index) => (
               <TrackRow
                 key={`${index}-${track.uri}`}
@@ -113,17 +115,17 @@ export default function ArtistScreen() {
             ))}
             {top.length > POPULAR && (
               <Pressable style={styles.textAction} onPress={() => setMore((shows) => !shows)} accessibilityRole="button">
-                <Text style={styles.textActionLabel}>{more ? 'Show less' : 'See more'}</Text>
+                <Text style={styles.textActionLabel}>{more ? s.show_less : s.see_more}</Text>
               </Pressable>
             )}
           </View>
         )}
         {releases.length > 0 && (
           <View>
-            <Text style={[type.heading, styles.heading]}>Popular releases</Text>
+            <Text style={[type.heading, styles.heading]}>{mobile.popular_releases}</Text>
             {releases.map((album, index) => {
               const year = yearOf(album.release_date);
-              const kind = albumKind(album.album_type);
+              const kind = albumKind(album.album_type, s);
               return (
                 <TrackRow
                   key={album.id ?? `${index}-${album.name}`}
@@ -136,19 +138,19 @@ export default function ArtistScreen() {
             })}
             {albums.length > RELEASES && (
               <Pressable style={styles.pill} onPress={() => setAllReleases((shows) => !shows)} accessibilityRole="button">
-                <Text style={styles.followText}>{allReleases ? 'Show less' : 'See discography'}</Text>
+                <Text style={styles.followText}>{allReleases ? s.show_less : mobile.see_discography}</Text>
               </Pressable>
             )}
           </View>
         )}
         {!!page?.related_artists.length && (
-          <Shelf title="Fans also like">
+          <Shelf title={s.fans_also_like}>
             {page.related_artists.map((artist, index) => (
               <Card
                 key={artist.id ?? `${index}-${artist.name}`}
                 image={artist.image_url}
                 title={artist.name}
-                subtitle="Artist"
+                subtitle={s.artist}
                 round
                 fallback="speaker"
                 onPress={() =>
@@ -164,7 +166,7 @@ export default function ArtistScreen() {
           {title}
         </Text>
       </Animated.View>
-      <Pressable style={[styles.back, { top: insets.top + 8 }]} onPress={() => router.back()} accessibilityLabel="Back">
+      <Pressable style={[styles.back, { top: insets.top + 8 }]} onPress={() => router.back()} accessibilityLabel={s.back}>
         <Icon name="back" size={22} />
       </Pressable>
       <MiniPlayer edge />
