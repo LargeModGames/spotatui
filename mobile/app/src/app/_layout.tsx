@@ -3,7 +3,7 @@ import { DarkTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Connection } from '@gui/connection';
 import { showsOnboarding } from '@gui/connection';
@@ -59,11 +59,20 @@ export default function RootLayout() {
               <Stack.Screen name="lyrics" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
               <Stack.Screen name="queue" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
               <Stack.Screen
+                name="menu"
+                options={{
+                  presentation: 'formSheet',
+                  sheetAllowedDetents: Platform.OS === 'ios' ? [0.5, 1] : 'fitToContents',
+                  sheetCornerRadius: 24,
+                  contentStyle: { backgroundColor: colors.sheet },
+                }}
+              />
+              <Stack.Screen
                 name="devices"
                 options={{
                   presentation: 'formSheet',
-                  sheetAllowedDetents: 'fitToContents',
-                  sheetCornerRadius: 16,
+                  sheetAllowedDetents: Platform.OS === 'ios' ? [0.5, 1] : 'fitToContents',
+                  sheetCornerRadius: 24,
                   contentStyle: { backgroundColor: colors.sheet },
                 }}
               />
