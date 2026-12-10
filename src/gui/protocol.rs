@@ -4,7 +4,8 @@
 
 use crate::core::action::Action;
 use crate::core::app::{
-  AnnouncementLevel, App, DiscoverShelf, DisplayDomain, DisplayRevisions, SessionPlay,
+  AnnouncementLevel, App, BrowseCategory, BrowsePage, DiscoverShelf, DisplayDomain,
+  DisplayRevisions, SessionPlay,
 };
 use crate::core::first_run::compiled_in_sources;
 use crate::core::gui_layout::GuiLayout;
@@ -131,6 +132,11 @@ pub(crate) enum ServerMessage {
   Discover {
     rev: u64,
     payload: Box<DiscoverPayload>,
+  },
+  /// Spotify's "Browse all" tiles and the browse page opened from one.
+  Browse {
+    rev: u64,
+    payload: Box<BrowsePayload>,
   },
   /// The playlist-sync links and the run state.
   PlaylistSync {
@@ -653,6 +659,20 @@ pub(crate) struct DiscoverPayload {
   loading: bool,
   /// `null` until the first fetch lands.
   shelves: Option<Vec<DiscoverShelf>>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
+pub(crate) struct BrowsePayload {
+  /// False without a Spotify session.
+  available: bool,
+  categories_loading: bool,
+  /// `null` until the first fetch lands.
+  categories: Option<Vec<BrowseCategory>>,
+  /// The uri of the page a fetch runs for.
+  page_loading: Option<String>,
+  /// The page of the last fetch that landed.
+  page: Option<BrowsePage>,
 }
 
 #[derive(Serialize)]
@@ -1201,6 +1221,19 @@ fn channel_message(
           available: view.available,
           loading: view.loading,
           shelves: view.shelves.clone(),
+        }),
+      }
+    }
+    DisplayDomain::Browse => {
+      let view = app.browse_view();
+      ServerMessage::Browse {
+        rev,
+        payload: Box::new(BrowsePayload {
+          available: view.available,
+          categories_loading: view.categories_loading,
+          categories: view.categories.clone(),
+          page_loading: view.page_loading.clone(),
+          page: view.page.clone(),
         }),
       }
     }
@@ -2476,6 +2509,7 @@ mod tests {
         "album",
         "session",
         "discover",
+        "browse",
         "playlist_sync",
         "track_table",
         "recently_played",
@@ -3808,6 +3842,100 @@ mod tests {
   }
 
   #[test]
+  fn fetched_browse_categories_push_the_browse_channel() {
+    let (mut app, rx) = app();
+
+    let loading = apply_from_page(&mut app, &action_frame(Action::FetchBrowseCategories));
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::GetBrowseCategories)));
+    assert_eq!(
+      pushed(&loading, "browse")["payload"]["categories_loading"],
+      true
+    );
+
+    let before = app.display_revisions();
+    app.end_browse_categories_fetch(Some(vec![BrowseCategory {
+      uri: "spotify:page:0JQ5DAqbMKFSi39LMRT0Cy".to_string(),
+      title: "Music".to_string(),
+      color: Some("#dc148c".to_string()),
+      image_url: Some("https://i.scdn.co/image/tile".to_string()),
+    }]));
+    app.note_display_changes();
+
+    let browse = &pushed(&diff(&before, &app, Language::En), "browse")["payload"];
+    assert_eq!(
+      browse["categories"],
+      serde_json::json!([{
+        "uri": "spotify:page:0JQ5DAqbMKFSi39LMRT0Cy",
+        "title": "Music",
+        "color": "#dc148c",
+        "image_url": "https://i.scdn.co/image/tile",
+      }])
+    );
+    assert_eq!(browse["categories_loading"], false);
+    assert_eq!(browse["available"], true);
+    assert!(browse["page_loading"].is_null());
+    assert!(browse["page"].is_null());
+  }
+
+  #[test]
+  fn a_browse_page_opened_from_the_page_pushes_its_loading_uri_and_then_its_shelves() {
+    use crate::core::app::{BrowseItem, BrowseShelf};
+    let (mut app, rx) = app();
+    let uri = "spotify:page:0JQ5DAqbMKFz6FAsUtgAab";
+
+    let loading = apply_from_page(
+      &mut app,
+      &action_frame(Action::OpenBrowsePage {
+        uri: uri.to_string(),
+      }),
+    );
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::GetBrowsePage(page)) if page == uri));
+    let browse = &pushed(&loading, "browse")["payload"];
+    assert_eq!(browse["page_loading"], uri);
+    assert!(browse["page"].is_null());
+
+    let before = app.display_revisions();
+    app.end_browse_page_fetch(
+      uri,
+      Some(BrowsePage {
+        uri: uri.to_string(),
+        title: "New Releases".to_string(),
+        color: Some("#006450".to_string()),
+        shelves: vec![BrowseShelf {
+          title: "Hand-picked new releases".to_string(),
+          items: vec![BrowseItem {
+            uri: "spotify:album:7x7rZk8fM299wJZSD7yy3n".to_string(),
+            name: "NITROUS".to_string(),
+            subtitle: Some("Don Toliver".to_string()),
+            image_url: None,
+          }],
+        }],
+      }),
+    );
+    app.note_display_changes();
+
+    let browse = &pushed(&diff(&before, &app, Language::En), "browse")["payload"];
+    assert!(browse["page_loading"].is_null());
+    assert_eq!(
+      browse["page"],
+      serde_json::json!({
+        "uri": uri,
+        "title": "New Releases",
+        "color": "#006450",
+        "shelves": [{
+          "title": "Hand-picked new releases",
+          "items": [{
+            "uri": "spotify:album:7x7rZk8fM299wJZSD7yy3n",
+            "name": "NITROUS",
+            "subtitle": "Don Toliver",
+            "image_url": null,
+          }],
+        }],
+      })
+    );
+  }
+
+  #[test]
   fn an_opened_source_playlist_names_its_rows_only_after_they_land() {
     use crate::core::action::OpenTarget;
     use crate::core::app::TrackTableContext;
@@ -4298,6 +4426,7 @@ mod tests {
     written::<AlbumPayload>(&dir, &cfg);
     written::<SessionPlay>(&dir, &cfg);
     written::<DiscoverPayload>(&dir, &cfg);
+    written::<BrowsePayload>(&dir, &cfg);
     written::<PlaylistSyncPayload>(&dir, &cfg);
     written::<TrackTablePayload>(&dir, &cfg);
     written::<ArtistPayload>(&dir, &cfg);

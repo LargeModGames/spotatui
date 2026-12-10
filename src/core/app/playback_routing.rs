@@ -1062,6 +1062,7 @@ impl App {
       self.display_revisions.bump(DisplayDomain::Queue);
     }
     self.note_discover_changes();
+    self.note_browse_changes();
     self.note_search_liked_changes();
     self.note_track_table_changes();
     self.note_liked_marks_changes();

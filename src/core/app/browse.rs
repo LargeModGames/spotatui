@@ -44,6 +44,20 @@ pub struct BrowsePage {
   pub shelves: Vec<BrowseShelf>,
 }
 
+/// What a frontend shows for Browse; compared on every display pass, so every writer is caught.
+#[derive(Clone, Default, PartialEq)]
+pub struct BrowseView {
+  /// False without a Spotify session.
+  pub available: bool,
+  pub categories_loading: bool,
+  /// `None` until the first fetch lands.
+  pub categories: Option<Vec<BrowseCategory>>,
+  /// The page a fetch runs for.
+  pub page_loading: Option<String>,
+  /// The page of the last fetch that landed.
+  pub page: Option<BrowsePage>,
+}
+
 impl App {
   /// Fetch the "Browse all" tiles once; a running fetch or loaded tiles stop it.
   pub(crate) fn fetch_browse_categories(&mut self) {
@@ -78,6 +92,33 @@ impl App {
     if page.is_some() {
       self.browse_page = page;
     }
+  }
+
+  /// Bump Browse when anything its view reads changed.
+  pub(super) fn note_browse_changes(&mut self) {
+    let view = &self.browse_view;
+    if view.available == self.spotify_connected
+      && view.categories_loading == self.browse_categories_loading
+      && view.categories == self.browse_categories
+      && view.page_loading == self.browse_page_loading
+      && view.page == self.browse_page
+    {
+      return;
+    }
+    self.browse_view = BrowseView {
+      available: self.spotify_connected,
+      categories_loading: self.browse_categories_loading,
+      categories: self.browse_categories.clone(),
+      page_loading: self.browse_page_loading.clone(),
+      page: self.browse_page.clone(),
+    };
+    self.display_revisions.bump(DisplayDomain::Browse);
+  }
+
+  /// The Browse view the Browse revision counted.
+  #[cfg(any(test, feature = "gui"))]
+  pub(crate) fn browse_view(&self) -> &BrowseView {
+    &self.browse_view
   }
 }
 
@@ -189,5 +230,38 @@ mod tests {
     assert_eq!(app.browse_page_loading, None);
     app.open_browse_page("spotify:page:b".to_string());
     assert_eq!(fetches(&rx), 3);
+  }
+
+  #[test]
+  fn the_browse_revision_moves_only_when_its_view_changed() {
+    let (mut app, _rx) = app_with_events();
+    let revision = |app: &App| app.display_revisions().get(DisplayDomain::Browse);
+    app.note_display_changes();
+    let start = revision(&app);
+    assert!(app.browse_view().available);
+
+    app.note_display_changes();
+    assert_eq!(revision(&app), start);
+
+    app.fetch_browse_categories();
+    app.note_display_changes();
+    assert_eq!(revision(&app), start + 1);
+    assert!(app.browse_view().categories_loading);
+
+    app.end_browse_categories_fetch(Some(categories()));
+    app.open_browse_page("spotify:page:a".to_string());
+    app.note_display_changes();
+    assert_eq!(revision(&app), start + 2);
+    assert_eq!(app.browse_view().categories, Some(categories()));
+    assert_eq!(
+      app.browse_view().page_loading.as_deref(),
+      Some("spotify:page:a")
+    );
+
+    app.end_browse_page_fetch("spotify:page:a", Some(page("spotify:page:a")));
+    app.note_display_changes();
+    assert_eq!(revision(&app), start + 3);
+    assert_eq!(app.browse_view().page, Some(page("spotify:page:a")));
+    assert_eq!(app.browse_view().page_loading, None);
   }
 }

@@ -489,6 +489,7 @@ pub struct App {
   browse_page: Option<BrowsePage>,
   /// The uri of the browse page a fetch runs for.
   browse_page_loading: Option<String>,
+  browse_view: BrowseView,
   /// The liked marks the Search revision last counted.
   search_liked_view: Vec<String>,
   /// The liked marks the LikedMarks revision last counted.

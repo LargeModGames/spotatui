@@ -2630,6 +2630,42 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_landed_browse_page_reaches_the_browse_view() {
+    let (app, _io_rx) = app_with_a_session_and_channel();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    network.rate_gate = requests::RateLimitGate::default();
+    let _spotify = requests::fake::use_scripted_spotify(|method, path| {
+      assert_eq!(
+        (method.as_str(), path),
+        ("GET", "browse/pages/0JQ5DAqbMKFz6FAsUtgAab")
+      );
+      Ok(serde_json::json!({
+        "uri": BROWSE_PAGE,
+        "title": "New Releases",
+        "color": "#006450",
+        "shelves": [{ "title": "Hand-picked new releases", "items": [{
+          "uri": "spotify:album:7x7rZk8fM299wJZSD7yy3n",
+          "name": "NITROUS",
+          "subtitle": "Don Toliver",
+          "image_url": null,
+        }]}],
+      }))
+    });
+    app.lock().await.open_browse_page(BROWSE_PAGE.to_string());
+
+    network
+      .handle_network_event(IoEvent::GetBrowsePage(BROWSE_PAGE.to_string()))
+      .await;
+
+    let app = app.lock().await;
+    let view = app.browse_view();
+    assert_eq!(view.page_loading, None);
+    let page = view.page.as_ref().expect("the page landed");
+    assert_eq!(page.uri, BROWSE_PAGE);
+    assert_eq!(page.shelves[0].items[0].name, "NITROUS");
+  }
+
+  #[tokio::test]
   async fn a_waiting_pairing_code_uses_the_language_selected_after_login_started() {
     use crate::core::i18n::Language;
     let app = app_without_a_session();
