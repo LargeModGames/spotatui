@@ -8,7 +8,12 @@
     "scheme": "spotatui",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "bundleIdentifier": "com.largemodgames.spotatui",
+      "icon": "./assets/expo.icon",
+      "infoPlist": {
+        "UIBackgroundModes": ["audio"],
+        "NSLocalNetworkUsageDescription": "spotatui finds playback devices on your network."
+      }
     },
     "android": {
       "package": "com.largemodgames.spotatui",
@@ -40,6 +45,9 @@
           "android": {
             "minSdkVersion": 26,
             "buildArchs": ["arm64-v8a", "x86_64"]
+          },
+          "ios": {
+            "deploymentTarget": "17.0"
           }
         }
       ]
