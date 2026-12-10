@@ -2608,7 +2608,7 @@ impl UserConfig {
       if named_keys.contains(&key) {
         // A plugin predating the reconnect default keeps its key: only a
         // defaulted (never an explicitly configured) reconnect key, and
-        // only when it is the sole named holder, yields to a fallback.
+        // only when it is the sole named holder, yields.
         let yield_reconnect = !self.reconnect_key_explicit
           && key == self.keys.reconnect_native_streaming
           && named_keys.iter().filter(|k| **k == key).count() == 1;
@@ -2627,6 +2627,16 @@ impl UserConfig {
             self.keys.reconnect_native_streaming = fallback;
             if let Some(slot) = named_keys.iter_mut().find(|k| **k == key) {
               *slot = fallback;
+            }
+          }
+          None if yield_reconnect => {
+            log::warn!(
+              "[config] plugin_commands: '{cmd_name}' keeps '{key_str}'; disabling native \
+               streaming reconnect (no function key is free)"
+            );
+            self.keys.reconnect_native_streaming = Key::Unknown;
+            if let Some(slot) = named_keys.iter_mut().find(|k| **k == key) {
+              *slot = Key::Unknown;
             }
           }
           None => {
@@ -4572,6 +4582,38 @@ dj_api_key: null
 
     assert!(config.plugin_command_keys.is_empty());
     assert_eq!(config.keys.reconnect_native_streaming, Key::F8);
+  }
+
+  #[test]
+  fn a_plugin_command_on_f8_is_kept_when_no_function_key_is_free() {
+    use super::{KeyBindingsString, UserConfig};
+    use crate::core::input::Key;
+    use std::collections::HashMap;
+
+    let mut config = UserConfig::new();
+    config
+      .load_keybindings(KeyBindingsString {
+        audio_analysis: Some("f9".into()),
+        lyrics_view: Some("f10".into()),
+        miniplayer_view: Some("f11".into()),
+        cover_art_view: Some("f12".into()),
+        add_item_to_queue: Some("f7".into()),
+        show_queue: Some("f6".into()),
+        remove_from_queue: Some("f5".into()),
+        open_settings: Some("f4".into()),
+        save_settings: Some("f3".into()),
+        listening_party: Some("f2".into()),
+        like_track: Some("f1".into()),
+        ..Default::default()
+      })
+      .unwrap();
+    config.load_plugin_commands(HashMap::from([("my_cmd".to_string(), "f8".to_string())]));
+
+    assert_eq!(
+      config.plugin_command_keys.get(&Key::F8),
+      Some(&"my_cmd".to_string())
+    );
+    assert_eq!(config.keys.reconnect_native_streaming, Key::Unknown);
   }
 
   #[test]
