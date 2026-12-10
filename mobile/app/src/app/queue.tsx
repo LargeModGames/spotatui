@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { PanelHeader, Transport } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
@@ -11,6 +11,7 @@ import { colors, fonts, TOUCH, type } from '@/theme';
 
 export default function QueueScreen() {
   const queue = useChannel('queue');
+  const insets = useSafeAreaInsets();
   const send = useSend();
   const { item } = usePlayback();
   const uri = item?.uri ?? null;
@@ -76,9 +77,9 @@ export default function QueueScreen() {
           </View>
         )}
       </ScrollView>
-      <SafeAreaView edges={['bottom']} style={styles.footer}>
+      <View style={[styles.footer, { paddingBottom: 12 + insets.bottom }]}>
         <Transport />
-      </SafeAreaView>
+      </View>
     </View>
   );
 }

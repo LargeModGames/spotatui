@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { DeviceInfo } from '@gui/bindings/DeviceInfo';
 
@@ -7,6 +7,9 @@ import { Icon, type IconName } from '@/components/Icon';
 import { useChannel, useSend } from '@/core-context';
 import { usePlayback } from '@/playback';
 import { colors, fonts, TOUCH } from '@/theme';
+
+/** An iOS sheet lays out only a scroll view that is its whole content, so there the sheet scrolls and not the list. */
+const SHEET_SCROLLS = Platform.OS === 'ios';
 
 export default function DevicesSheet() {
   const send = useSend();
@@ -20,8 +23,25 @@ export default function DevicesSheet() {
   const active = devices.find((device) => device.name === current) ?? devices.find((device) => device.is_active);
   const others = devices.filter((device) => device !== active);
   const volume = playback?.volume ?? active?.volume_percent ?? 0;
-  return (
-    <View style={styles.sheet}>
+  const rows = others.map((device, index) => (
+    <Pressable
+      key={device.id ?? `${index}-${device.name}`}
+      style={styles.device}
+      disabled={!device.id}
+      onPress={() => device.id && send({ TransferPlayback: { device_id: device.id, persist: false } })}
+      accessibilityRole="button"
+      accessibilityLabel={`Play on ${device.name}`}>
+      <Icon name={iconFor(device.kind)} size={24} color={colors.muted} />
+      <View style={styles.words}>
+        <Text style={styles.deviceName} numberOfLines={1}>
+          {device.name}
+        </Text>
+        <Text style={styles.kind}>{device.kind}</Text>
+      </View>
+    </Pressable>
+  ));
+  const body = (
+    <>
       <Text style={styles.title}>Connect to a device</Text>
       <View style={styles.current}>
         <View style={styles.currentRow}>
@@ -36,26 +56,13 @@ export default function DevicesSheet() {
         <Volume value={volume} onChange={(percent) => send({ SetVolume: percent })} />
       </View>
       {others.length > 0 && <Text style={styles.subtitle}>Select another device</Text>}
-      <ScrollView style={styles.list}>
-        {others.map((device, index) => (
-          <Pressable
-            key={device.id ?? `${index}-${device.name}`}
-            style={styles.device}
-            disabled={!device.id}
-            onPress={() => device.id && send({ TransferPlayback: { device_id: device.id, persist: false } })}
-            accessibilityRole="button"
-            accessibilityLabel={`Play on ${device.name}`}>
-            <Icon name={iconFor(device.kind)} size={24} color={colors.muted} />
-            <View style={styles.words}>
-              <Text style={styles.deviceName} numberOfLines={1}>
-                {device.name}
-              </Text>
-              <Text style={styles.kind}>{device.kind}</Text>
-            </View>
-          </Pressable>
-        ))}
-      </ScrollView>
-    </View>
+      {SHEET_SCROLLS ? <View style={styles.rows}>{rows}</View> : <ScrollView style={styles.list}>{rows}</ScrollView>}
+    </>
+  );
+  return SHEET_SCROLLS ? (
+    <ScrollView contentContainerStyle={styles.sheet}>{body}</ScrollView>
+  ) : (
+    <View style={styles.sheet}>{body}</View>
   );
 }
 
@@ -126,6 +133,7 @@ const styles = StyleSheet.create({
   percent: { width: 40, textAlign: 'right', fontFamily: fonts.regular, fontSize: 12, color: colors.muted },
   // A home full of Cast and Connect speakers scrolls inside the sheet.
   list: { maxHeight: 360, marginHorizontal: -16 },
+  rows: { marginHorizontal: -16 },
   subtitle: { marginTop: 24, marginBottom: 4, fontFamily: fonts.bold, fontSize: 14, color: colors.text },
   device: { height: 60, flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 24 },
   deviceName: { fontFamily: fonts.semibold, fontSize: 15, color: colors.text },
