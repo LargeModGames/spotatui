@@ -799,6 +799,7 @@ impl Network {
         {
           app.pending_playlist_open = None;
         }
+        app.note_display_changes();
         return;
       }
       io_event = match self.hold_back_if_rate_limited(io_event).await {
@@ -2585,6 +2586,28 @@ mod tests {
       .await;
 
     assert_eq!(ask_for_browse(&mut *app.lock().await, &io_rx), (1, 1));
+  }
+
+  #[tokio::test]
+  async fn the_browse_view_stops_loading_when_the_auth_gate_drops_its_fetches() {
+    let (app, io_rx) = app_with_a_session_and_channel();
+    {
+      let mut app = app.lock().await;
+      app.fetch_browse_categories();
+      app.open_browse_page(BROWSE_PAGE.to_string());
+      app.note_display_changes();
+      assert!(app.browse_view().categories_loading);
+      assert_eq!(app.browse_view().page_loading.as_deref(), Some(BROWSE_PAGE));
+    }
+
+    let mut network = Network::new(None, &app);
+    for event in io_rx.try_iter() {
+      network.handle_network_event(event).await;
+    }
+
+    let app = app.lock().await;
+    assert!(!app.browse_view().categories_loading);
+    assert_eq!(app.browse_view().page_loading, None);
   }
 
   #[tokio::test]
