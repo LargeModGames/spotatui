@@ -1601,7 +1601,7 @@ async fn handle_player_events(
           let mut app = app.lock().await;
           app.song_progress_ms = 0;
           app.native_track_info = None;
-          app.end_native_shuffle_start();
+          app.end_native_shuffle_start(app::base62_id_of(&track_id.to_string()));
           app.native_load_watchdog = None;
           app.native_restore_pending = None;
           app.pending_start_playback = None;

@@ -47,6 +47,17 @@ pub struct NativeSpotifyShuffleSession {
   pub start_pending: bool,
 }
 
+#[cfg(feature = "streaming")]
+impl NativeSpotifyShuffleSession {
+  /// Whether `base62_id` is the track at the session's play position.
+  fn is_on(&self, base62_id: &str) -> bool {
+    self
+      .order
+      .get(self.index)
+      .is_some_and(|uri| uri_matches_base62_id(uri, base62_id))
+  }
+}
+
 /// The bare base62 id of a `spotify:<kind>:<id>` URI. librespot 0.8's
 /// `SpotifyUri` Display prints the full URI while every app-side comparison
 /// uses the bare id, so player-event handlers normalize through this once at
@@ -171,22 +182,21 @@ impl App {
   #[cfg(feature = "streaming")]
   pub(crate) fn confirm_native_shuffle_start(&mut self, playing_base62_id: &str) {
     if let Some(session) = self.native_spotify_shuffle.as_mut() {
-      let plays_the_session_track = session
-        .order
-        .get(session.index)
-        .is_some_and(|uri| uri_matches_base62_id(uri, playing_base62_id));
-      if session.pending_reload.is_none() && plays_the_session_track {
+      if session.pending_reload.is_none() && session.is_on(playing_base62_id) {
         session.start_pending = false;
       }
     }
   }
 
-  /// The loading track is unavailable. No `Playing` follows, so a pending start
-  /// ends here and the play state is that of the player again.
+  /// The track `failed_base62_id` is unavailable. When it is the session's
+  /// track, no `Playing` follows, so a pending start ends here and the play
+  /// state is that of the player again. A failure of the track before ends nothing.
   #[cfg(feature = "streaming")]
-  pub(crate) fn end_native_shuffle_start(&mut self) {
+  pub(crate) fn end_native_shuffle_start(&mut self, failed_base62_id: &str) {
     if let Some(session) = self.native_spotify_shuffle.as_mut() {
-      session.start_pending = false;
+      if session.is_on(failed_base62_id) {
+        session.start_pending = false;
+      }
     }
   }
 
@@ -472,6 +482,34 @@ mod tests {
     let session = app.native_spotify_shuffle.as_ref().unwrap();
     assert!(!session.start_pending);
     assert_eq!(session.index, 0);
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn only_a_failure_of_the_session_track_ends_the_pending_start() {
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.native_spotify_shuffle = Some(NativeSpotifyShuffleSession {
+      order: vec!["spotify:track:seed".to_string()],
+      original: vec!["spotify:track:seed".to_string()],
+      index: 0,
+      shuffled: true,
+      fetch_complete: false,
+      fetch_failed: false,
+      generation: 1,
+      pending_reload: Some(PendingNativeShuffleReload {
+        index: 0,
+        seek_ms: 0,
+      }),
+      pending_manual_skip: None,
+      start_pending: true,
+    });
+
+    app.end_native_shuffle_start("before");
+    assert!(app.native_spotify_shuffle.as_ref().unwrap().start_pending);
+
+    app.end_native_shuffle_start("seed");
+    assert!(!app.native_spotify_shuffle.as_ref().unwrap().start_pending);
   }
 
   #[cfg(feature = "streaming")]

@@ -1563,7 +1563,7 @@ mod tests {
   #[tokio::test]
   async fn an_unavailable_track_ends_the_wait_and_does_not_force_playback() {
     let app = app_with_a_pending_start(4);
-    app.lock().await.end_native_shuffle_start();
+    app.lock().await.end_native_shuffle_start("seed");
 
     let started = Instant::now();
     wait_for_confirmed_start(&app, 4, Duration::from_secs(5)).await;
