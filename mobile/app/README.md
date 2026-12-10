@@ -33,8 +33,19 @@ reloads through Metro.
 
 ## iOS (experimental)
 
-There is no iOS app in this folder yet. The core builds for `aarch64-apple-ios`,
-and `../core/src/ios.rs` exports its C entry: `spotatui_start` and `spotatui_free`.
+The same Expo app builds for iOS on a Mac. The core builds for
+`aarch64-apple-ios`, `../core/src/ios.rs` exports its C entry (`spotatui_start`
+and `spotatui_free`), and the Swift half of `modules/spotatui-core` calls it.
+There is no simulator build: the core library has one slice, arm64 devices.
+
+The `Mobile iOS` workflow (`.github/workflows/mobile-ios.yml`) builds the app
+on macOS without a signature and uploads `spotatui-unsigned.ipa`. Sign and
+install that file with your own Apple account, for example with
+`xtool install`.
+
+To build on a Mac, build the core as below (no `export` lines are necessary
+there), copy `libspotatui_mobile.a` to `modules/spotatui-core/ios/`, and run
+`npx expo run:ios --device` from `mobile/app`.
 
 On Linux, the build uses the Darwin SDK that [xtool](https://github.com/xtool-org/xtool)
 installs. From `mobile/core`, after `rustup target add aarch64-apple-ios`:
@@ -50,7 +61,8 @@ export COREAUDIO_SDK_PATH=$SDKROOT
 cargo rustc --target aarch64-apple-ios --crate-type staticlib
 ```
 
-The result is `target/aarch64-apple-ios/debug/libspotatui_mobile.a`. A Swift app
-links it, calls `spotatui_start` with its Application Support and Caches folders,
-and connects to the URL it returns. The app needs the `audio` background mode and
-an `AVAudioSession` in the `playback` category.
+The result is `target/aarch64-apple-ios/debug/libspotatui_mobile.a`. An app
+that links it calls `spotatui_start` with its Application Support and Caches
+folders and connects to the URL it returns. The app needs the `audio` background
+mode and an `AVAudioSession` in the `playback` category. The Xcode project
+itself does not build on Linux: it needs `ibtool`, `actool` and `xcodebuild`.

@@ -45,6 +45,9 @@ example
 # the core library, built by cargo ndk
 modules/spotatui-core/android/src/main/jniLibs/
 
+# the core library for iOS, built by cargo
+modules/spotatui-core/ios/libspotatui_mobile.a
+
 # Gradle output of the local modules
 modules/*/android/build/
 modules/*/android/.gradle/
