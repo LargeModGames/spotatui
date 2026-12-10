@@ -1751,6 +1751,8 @@
       "infra": {
         "audio_disconnected": "Audio output device disconnected.",
         "audio_init_failed": "Audio output init failed: {error}",
+        "browse_missing": "Spotify did not send the browse page",
+        "browse_unavailable": "Browse is unavailable: every known hash of its query is retired",
         "cast_access_token_missing": "no accessToken in the device-auth reply",
         "cast_client_id_missing": "no clientID in getInfoResponse",
         "cast_login_refused": "the speaker refused the login: {reply}",
@@ -3923,6 +3925,8 @@
       "infra": {
         "audio_disconnected": "音频输出设备已断开。",
         "audio_init_failed": "音频输出初始化失败：{error}",
+        "browse_missing": "Spotify 未返回浏览页面",
+        "browse_unavailable": "浏览不可用：所有已知的查询标识均已失效",
         "cast_access_token_missing": "device-auth 回复中缺少 accessToken",
         "cast_client_id_missing": "getInfoResponse 中缺少 clientID",
         "cast_login_refused": "音箱拒绝登录：{reply}",
@@ -6095,6 +6099,8 @@
       "infra": {
         "audio_disconnected": "音訊輸出裝置已中斷連線。",
         "audio_init_failed": "音訊輸出初始化失敗：{error}",
+        "browse_missing": "Spotify 未傳回瀏覽頁面",
+        "browse_unavailable": "瀏覽無法使用：所有已知的查詢識別碼均已失效",
         "cast_access_token_missing": "device-auth 回覆中缺少 accessToken",
         "cast_client_id_missing": "getInfoResponse 中缺少 clientID",
         "cast_login_refused": "喇叭拒絕登入：{reply}",

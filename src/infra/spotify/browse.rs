@@ -1,4 +1,5 @@
-//! Spotify's Made For You page through Pathfinder's persisted `browsePage` query.
+//! Spotify's browse pages through Pathfinder's persisted queries: Made For You,
+//! the "Browse all" tiles and the page of one tile.
 
 use super::router::localized_api_error;
 use super::session::SpotifySession;
@@ -9,8 +10,12 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Persisted query hashes, newest first; a retired one answers HTTP 412.
-const BROWSE_PAGE_HASHES: &[&str] =
-  &["f5c4e6d668f5716464a231c1cc8b22c1cbf6ad68b09929fd7de813a30581298b"];
+const BROWSE_PAGE_HASHES: &[&str] = &[
+  "6725ed9af4252225fb94a93debf333e019889f1e2ee732642a3285d0f342ed2d",
+  "f5c4e6d668f5716464a231c1cc8b22c1cbf6ad68b09929fd7de813a30581298b",
+];
+const BROWSE_ALL_HASHES: &[&str] =
+  &["dbd8b55e09a58afc52eab438bc228ba28fd72ac2f2148c6c26354980e4579001"];
 const MADE_FOR_YOU_PAGE: &str = "spotify:page:0JQ5DAt0tbjZptfcdMSKl3";
 /// The AI DJ: listed on the page, but librespot cannot play it.
 const DJ_PLAYLIST: &str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq";
@@ -31,15 +36,16 @@ static BROWSE_PAGE: Query = Query {
   field: "browse",
 };
 
+static BROWSE_ALL: Query = Query {
+  operation: "browseAll",
+  hashes: BROWSE_ALL_HASHES,
+  working: AtomicUsize::new(0),
+  field: "browseStart",
+};
+
 /// `GET views/made-for-x`: `{sections: [{title, playlists: [{uri, name, description, image_url}]}]}`.
 pub async fn made_for_you(session: &SpotifySession) -> anyhow::Result<Value> {
-  let variables = json!({
-    "uri": MADE_FOR_YOU_PAGE,
-    "pagePagination": { "offset": 0, "limit": 20 },
-    "sectionPagination": { "offset": 0, "limit": 20 },
-    "browseEndUserIntegration": "INTEGRATION_WEB_PLAYER",
-    "includeEpisodeContentRatingsV2": false,
-  });
+  let variables = page_variables(MADE_FOR_YOU_PAGE);
   let page = page(session, &BROWSE_PAGE, variables, |s, refused| {
     if refused {
       s.status.infra.made_for_you_missing
@@ -50,6 +56,43 @@ pub async fn made_for_you(session: &SpotifySession) -> anyhow::Result<Value> {
   })
   .await?;
   Ok(json!({ "sections": sections(&page) }))
+}
+
+/// `GET browse/categories`: `{categories: [{uri, title, color, image_url}]}`.
+pub async fn browse_categories(session: &SpotifySession) -> anyhow::Result<Value> {
+  let variables = json!({
+    "pagePagination": { "offset": 0, "limit": 10 },
+    "sectionPagination": { "offset": 0, "limit": 99 },
+    "browseEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+  });
+  let start = page(session, &BROWSE_ALL, variables, no_browse_page).await?;
+  Ok(json!({ "categories": categories(&start) }))
+}
+
+/// `GET browse/pages/{id}`: `{uri, title, color, shelves: [{title, items: [{uri, name, subtitle, image_url}]}]}`.
+pub async fn browse_page(session: &SpotifySession, id: &str) -> anyhow::Result<Value> {
+  let uri = format!("spotify:page:{id}");
+  let page = page(session, &BROWSE_PAGE, page_variables(&uri), no_browse_page).await?;
+  Ok(browse_page_json(&uri, &page))
+}
+
+fn page_variables(uri: &str) -> Value {
+  json!({
+    "uri": uri,
+    "pagePagination": { "offset": 0, "limit": 20 },
+    "sectionPagination": { "offset": 0, "limit": 20 },
+    "browseEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+    "includeEpisodeContentRatingsV2": false,
+  })
+}
+
+fn no_browse_page(strings: &Strings, refused: bool) -> String {
+  if refused {
+    strings.status.infra.browse_missing
+  } else {
+    strings.status.infra.browse_unavailable
+  }
+  .to_string()
 }
 
 /// The page a query answers with, asked with each hash from the one that answered last.
@@ -99,25 +142,127 @@ async fn page(
   ))
 }
 
-fn sections(page: &Value) -> Vec<Value> {
+/// The titled sections of a page with the items `keep` takes; a section left empty is dropped.
+fn shelves<'a>(
+  page: &'a Value,
+  keep: impl Fn(&'a Value) -> Option<Value> + 'a,
+) -> impl Iterator<Item = (&'a str, Vec<Value>)> {
   page["sections"]["items"]
     .as_array()
     .into_iter()
     .flatten()
-    .filter_map(|section| {
+    .filter_map(move |section| {
       let title = &section["data"]["title"];
       let title = title["transformedLabel"]
         .as_str()
         .or_else(|| title["text"].as_str())?;
-      let playlists: Vec<Value> = section["sectionItems"]["items"]
+      let items: Vec<Value> = section["sectionItems"]["items"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|item| playlist(&item["content"]["data"]))
+        .filter_map(&keep)
         .collect();
-      (!playlists.is_empty()).then(|| json!({ "title": title, "playlists": playlists }))
+      (!items.is_empty()).then_some((title, items))
+    })
+}
+
+fn sections(page: &Value) -> Vec<Value> {
+  shelves(page, |item| playlist(&item["content"]["data"]))
+    .map(|(title, playlists)| json!({ "title": title, "playlists": playlists }))
+    .collect()
+}
+
+fn categories(start: &Value) -> Vec<Value> {
+  start["sections"]["items"]
+    .as_array()
+    .into_iter()
+    .flatten()
+    .flat_map(|section| {
+      section["sectionItems"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    })
+    .filter_map(|item| {
+      let (uri, title, card) = page_tile(item)?;
+      Some(json!({
+        "uri": uri,
+        "title": title,
+        "color": card["backgroundColor"]["hex"],
+        "image_url": card["artwork"]["sources"][0]["url"],
+      }))
     })
     .collect()
+}
+
+fn browse_page_json(uri: &str, page: &Value) -> Value {
+  let header = &page["header"];
+  let shelves: Vec<Value> = shelves(page, card)
+    .map(|(title, items)| json!({ "title": title, "items": items }))
+    .collect();
+  json!({
+    "uri": uri,
+    "title": header["title"]["transformedLabel"].as_str().unwrap_or_default(),
+    "color": header["color"]["hex"],
+    "shelves": shelves,
+  })
+}
+
+/// A tile that opens a page: its uri, its title and its card.
+fn page_tile(item: &Value) -> Option<(&str, &str, &Value)> {
+  let data = &item["content"]["data"];
+  if data["__typename"] != "BrowseSectionContainer" {
+    return None;
+  }
+  let uri = item["uri"].as_str()?;
+  if !uri.starts_with("spotify:page:") {
+    return None;
+  }
+  let card = &data["data"]["cardRepresentation"];
+  Some((uri, card["title"]["transformedLabel"].as_str()?, card))
+}
+
+/// A playlist, an album or a page below this one as `{uri, name, subtitle, image_url}`.
+fn card(item: &Value) -> Option<Value> {
+  let data = &item["content"]["data"];
+  match data["__typename"].as_str()? {
+    "Playlist" => playlist(data).map(|playlist| {
+      json!({
+        "uri": playlist["uri"],
+        "name": playlist["name"],
+        "subtitle": playlist["description"],
+        "image_url": playlist["image_url"],
+      })
+    }),
+    "Album" => {
+      let uri = data["uri"].as_str()?;
+      if !uri.starts_with("spotify:album:") {
+        return None;
+      }
+      let artists: Vec<&str> = data["artists"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|artist| artist["profile"]["name"].as_str())
+        .collect();
+      Some(json!({
+        "uri": uri,
+        "name": data["name"].as_str().unwrap_or_default(),
+        "subtitle": (!artists.is_empty()).then(|| artists.join(", ")),
+        "image_url": data["coverArt"]["sources"][0]["url"],
+      }))
+    }
+    "BrowseSectionContainer" => {
+      let (uri, name, card) = page_tile(item)?;
+      Some(json!({
+        "uri": uri,
+        "name": name,
+        "subtitle": null,
+        "image_url": card["artwork"]["sources"][0]["url"],
+      }))
+    }
+    _ => None,
+  }
 }
 
 fn playlist(data: &Value) -> Option<Value> {
@@ -241,6 +386,114 @@ mod tests {
           "image_url": "https://i.scdn.co/image/a",
         }]},
       ])
+    );
+  }
+
+  fn tile(typename: &str, uri: &str, title: &str) -> Value {
+    json!({
+      "uri": uri,
+      "content": { "data": { "__typename": typename, "data": { "cardRepresentation": {
+        "title": { "transformedLabel": title },
+        "backgroundColor": { "hex": "#dc148c" },
+        "artwork": { "sources": [{ "url": "https://i.scdn.co/image/tile" }] },
+      }}}},
+    })
+  }
+
+  #[test]
+  fn categories_keep_the_page_tiles_of_every_section_and_drop_other_cards() {
+    let start = json!({ "sections": { "items": [
+      { "data": { "title": { "transformedLabel": "Browse all" } }, "sectionItems": { "items": [
+        tile("BrowseSectionContainer", "spotify:page:music", "Music"),
+        { "uri": "spotify:xlink:live", "content": { "data": {
+          "__typename": "BrowseClientFeature",
+          "title": { "transformedLabel": "Live Events" },
+        }}},
+        tile("BrowseSectionContainer", "spotify:xlink:charts", "Charts"),
+      ]}},
+      { "data": { "title": { "transformedLabel": "More" } }, "sectionItems": { "items": [
+        tile("BrowseSectionContainer", "spotify:page:rock", "Rock"),
+      ]}},
+    ]}});
+
+    assert_eq!(
+      Value::Array(categories(&start)),
+      json!([
+        {
+          "uri": "spotify:page:music",
+          "title": "Music",
+          "color": "#dc148c",
+          "image_url": "https://i.scdn.co/image/tile",
+        },
+        {
+          "uri": "spotify:page:rock",
+          "title": "Rock",
+          "color": "#dc148c",
+          "image_url": "https://i.scdn.co/image/tile",
+        },
+      ])
+    );
+  }
+
+  #[test]
+  fn a_page_keeps_playlists_albums_and_sub_pages_and_drops_empty_shelves() {
+    let album = json!({ "content": { "data": {
+      "__typename": "Album",
+      "uri": "spotify:album:nitrous",
+      "name": "NITROUS",
+      "artists": { "items": [
+        { "profile": { "name": "Don Toliver" } },
+        { "profile": { "name": "Travis Scott" } },
+      ]},
+      "coverArt": { "sources": [{ "url": "https://i.scdn.co/image/cover" }] },
+    }}});
+    let page = json!({
+      "header": { "title": { "transformedLabel": "New Releases" }, "color": { "hex": "#006450" } },
+      "sections": { "items": [
+        { "data": { "title": { "transformedLabel": "The best new releases" } }, "sectionItems": { "items": [
+          item("Playlist", DJ_PLAYLIST, "DJ", ""),
+          item("Playlist", "spotify:playlist:nmf", "New Music Friday", "<a href=x>Slayyyter</a> &amp; more"),
+          album,
+          item("Episode", "spotify:episode:e", "An episode", ""),
+        ]}},
+        { "data": { "title": { "transformedLabel": "Podcasts" } }, "sectionItems": { "items": [
+          item("Episode", "spotify:episode:e", "An episode", ""),
+        ]}},
+        { "data": { "title": { "text": "Genres" } }, "sectionItems": { "items": [
+          tile("BrowseSectionContainer", "spotify:page:rock", "Rock"),
+        ]}},
+      ]},
+    });
+
+    assert_eq!(
+      browse_page_json("spotify:page:new", &page),
+      json!({
+        "uri": "spotify:page:new",
+        "title": "New Releases",
+        "color": "#006450",
+        "shelves": [
+          { "title": "The best new releases", "items": [
+            {
+              "uri": "spotify:playlist:nmf",
+              "name": "New Music Friday",
+              "subtitle": "Slayyyter & more",
+              "image_url": "https://i.scdn.co/image/a",
+            },
+            {
+              "uri": "spotify:album:nitrous",
+              "name": "NITROUS",
+              "subtitle": "Don Toliver, Travis Scott",
+              "image_url": "https://i.scdn.co/image/cover",
+            },
+          ]},
+          { "title": "Genres", "items": [{
+            "uri": "spotify:page:rock",
+            "name": "Rock",
+            "subtitle": null,
+            "image_url": "https://i.scdn.co/image/tile",
+          }]},
+        ],
+      })
     );
   }
 
