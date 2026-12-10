@@ -89,21 +89,27 @@ const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const LOOK_CHECK_EVERY: Duration = Duration::from_secs(1);
 
 pub async fn run_gui() -> Result<()> {
-  run(None).await
+  run(None, None).await
 }
 
 /// The GUI inside a desktop shell's window instead of the system browser.
 pub async fn run_gui_hosted(host: GuiHost) -> Result<()> {
-  run(Some(host)).await
+  run(Some(host), None).await
 }
 
-async fn run(host: Option<GuiHost>) -> Result<()> {
+/// The hosted GUI with the shell's preferred locale for Automatic language.
+pub async fn run_gui_hosted_with_locale(host: GuiHost, locale: &str) -> Result<()> {
+  let system = (!locale.trim().is_empty()).then(|| Language::parse(locale).unwrap_or(Language::En));
+  run(Some(host), system).await
+}
+
+async fn run(host: Option<GuiHost>, system: Option<Language>) -> Result<()> {
   // The crash notice's "rerun with --debug" must still work.
   super::start_logging(std::env::args().skip(1).any(|arg| arg == "--debug"))?;
   log::info!("spotatui-gui {} starting up", env!("CARGO_PKG_VERSION"));
   bootstrap::init_audio_backend();
   bootstrap::install_panic_hook();
-  let result = launch_gui(host).await;
+  let result = launch_gui(host, system).await;
   if let Err(e) = &result {
     // A windowed binary has no stderr to show this on.
     log::error!("{e:#}");
@@ -170,7 +176,7 @@ fn preload_language(path: Option<&Path>, system: Language) -> Language {
     .resolve(system)
 }
 
-async fn launch_gui(host: Option<GuiHost>) -> Result<()> {
+async fn launch_gui(host: Option<GuiHost>, system: Option<Language>) -> Result<()> {
   let hosted = host.is_some();
   #[cfg(all(feature = "macos-media", target_os = "macos"))]
   if hosted {
@@ -200,7 +206,7 @@ async fn launch_gui(host: Option<GuiHost>) -> Result<()> {
   }
   // The page answers the first-launch questions, so it must be up before boot asks them.
   let default_config = crate::core::paths::app_config_dir().map(|dir| dir.join("config.yml"));
-  let system_language = system_language();
+  let system_language = system.unwrap_or_else(system_language);
   let language = preload_language(default_config.as_deref(), system_language);
   let onboarding = Arc::new(BrowserOnboarding::with_language(language));
   let (boot_done, apps) = tokio::sync::watch::channel(None);
@@ -658,6 +664,7 @@ mod tests {
       Language::ZhHans
     );
     assert_eq!(preload_language(None, Language::En), Language::En);
+    assert_eq!(preload_language(None, Language::ZhHant), Language::ZhHant);
   }
 
   fn behavior(disable_auto_update: bool) -> BehaviorConfig {

@@ -34,7 +34,7 @@ reloads through Metro.
 ## iOS (experimental)
 
 The same Expo app builds for iOS on a Mac. The core builds for
-`aarch64-apple-ios`, `../core/src/ios.rs` exports its C entry (`spotatui_start`
+`aarch64-apple-ios`, `../core/src/ios.rs` exports its C entry (`spotatui_start_with_locale`
 and `spotatui_free`), and the Swift half of `modules/spotatui-core` calls it.
 There is no simulator build: the core library has one slice, arm64 devices.
 
@@ -62,7 +62,7 @@ cargo rustc --target aarch64-apple-ios --crate-type staticlib
 ```
 
 The result is `target/aarch64-apple-ios/debug/libspotatui_mobile.a`. An app
-that links it calls `spotatui_start` with its Application Support and Caches
-folders and connects to the URL it returns. The app needs the `audio` background
+that links it calls `spotatui_start_with_locale` with its Application Support and Caches
+folders and preferred locale, then connects to the URL it returns. The app needs the `audio` background
 mode and an `AVAudioSession` in the `playback` category. The Xcode project
 itself does not build on Linux: it needs `ibtool`, `actool` and `xcodebuild`.

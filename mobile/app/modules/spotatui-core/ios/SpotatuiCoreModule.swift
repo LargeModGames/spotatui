@@ -38,9 +38,10 @@ private func startCore() throws -> String {
   let manager = FileManager.default
   let files = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].path
   let cache = manager.urls(for: .cachesDirectory, in: .userDomainMask)[0].path
+  let locale = Locale.preferredLanguages.first ?? ""
   try manager.createDirectory(atPath: files, withIntermediateDirectories: true)
   var error: UnsafeMutablePointer<CChar>?
-  guard let url = spotatui_start(files, cache, &error) else {
+  guard let url = spotatui_start_with_locale(files, cache, locale, &error) else {
     let text = error.map { String(cString: $0) } ?? "the core returned no URL"
     spotatui_free(error)
     throw Exception(name: "CoreStartError", description: text)

@@ -3642,12 +3642,20 @@ mod tests {
     let initial = pushed(&resync(&app, None), "settings");
     assert_eq!(initial["payload"]["language"], "en");
     assert_eq!(initial["payload"]["strings"]["gui"]["settings"], "Settings");
+    assert_eq!(
+      initial["payload"]["strings"]["mobile"]["starting"],
+      "Starting spotatui…"
+    );
     let before = app.display_revisions();
     app.user_config.behavior.language = Language::ZhHant;
     app.refresh_language();
     let changed = pushed(&diff(&before, &app, Language::En), "settings");
     assert_eq!(changed["payload"]["language"], "zh-Hant");
     assert_eq!(changed["payload"]["strings"]["gui"]["settings"], "設定");
+    assert_eq!(
+      changed["payload"]["strings"]["mobile"]["starting"],
+      "正在啟動 spotatui…"
+    );
     let language = changed["payload"]["rows"]
       .as_array()
       .unwrap()
@@ -3698,6 +3706,10 @@ mod tests {
     assert_eq!(
       message["payload"]["strings"]["gui"]["continue_button"],
       "继续"
+    );
+    assert_eq!(
+      message["payload"]["strings"]["mobile"]["starting"],
+      "正在启动 spotatui…"
     );
   }
 

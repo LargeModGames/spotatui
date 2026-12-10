@@ -23,7 +23,8 @@ class SpotatuiCoreModule : Module() {
       SpotatuiMedia.context = context.applicationContext
       withContext(Dispatchers.IO) {
         SpotatuiNative.setContext(context)
-        SpotatuiNative.start(context.filesDir.absolutePath, context.cacheDir.absolutePath)
+        val locale = context.resources.configuration.locales.get(0)?.toLanguageTag().orEmpty()
+        SpotatuiNative.startWithLocale(context.filesDir.absolutePath, context.cacheDir.absolutePath, locale)
       }
     }
 

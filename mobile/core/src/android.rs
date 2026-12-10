@@ -126,11 +126,12 @@ pub extern "system" fn Java_expo_modules_spotatuicore_SpotatuiNative_command(
 
 /// Starts the core and returns its launch URL; throws when the core cannot start.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_expo_modules_spotatuicore_SpotatuiNative_start(
+pub extern "system" fn Java_expo_modules_spotatuicore_SpotatuiNative_startWithLocale(
   mut env: JNIEnv,
   _class: JClass,
   files: JString,
   cache: JString,
+  locale: JString,
 ) -> jstring {
   let dirs = env.get_string(&files).and_then(|files| {
     Ok(crate::Dirs {
@@ -140,7 +141,7 @@ pub extern "system" fn Java_expo_modules_spotatuicore_SpotatuiNative_start(
   });
   let url = dirs
     .map_err(anyhow::Error::from)
-    .and_then(|dirs| crate::start(&dirs))
+    .and_then(|dirs| crate::start(&dirs, env.get_string(&locale)?.into()))
     .and_then(|url| Ok(env.new_string(url)?));
   match url {
     Ok(url) => url.into_raw(),

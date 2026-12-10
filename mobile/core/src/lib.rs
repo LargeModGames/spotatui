@@ -37,7 +37,7 @@ static CORE: Mutex<Option<(Core, watch::Sender<bool>)>> = Mutex::new(None);
 static MEDIA_COMMANDS: Mutex<Option<UnboundedSender<MediaCommand>>> = Mutex::new(None);
 
 /// Starts the core once and returns its launch URL; a later call returns the first URL.
-pub fn start(dirs: &Dirs) -> Result<String> {
+pub fn start(dirs: &Dirs, locale: String) -> Result<String> {
   let mut core = CORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
   let (urls, close) = match core.take() {
     Some((Core::Serving(url), close)) => {
@@ -46,7 +46,7 @@ pub fn start(dirs: &Dirs) -> Result<String> {
     }
     // A start that timed out still runs: wait for it again, never start a second core.
     Some((Core::Starting(urls), close)) => (urls, close),
-    None => spawn_core(dirs)?,
+    None => spawn_core(dirs, locale)?,
   };
   match urls.recv_timeout(START_LIMIT) {
     Ok(Ok(url)) => {
@@ -63,7 +63,7 @@ pub fn start(dirs: &Dirs) -> Result<String> {
 }
 
 /// Starts the core's threads and returns the receiver of its launch URL.
-fn spawn_core(dirs: &Dirs) -> Result<(Urls, watch::Sender<bool>)> {
+fn spawn_core(dirs: &Dirs, locale: String) -> Result<(Urls, watch::Sender<bool>)> {
   set_dirs(dirs);
   let (close, closed) = watch::channel(false);
   let (url_tx, url_rx) = mpsc::channel::<Result<String, String>>();
@@ -99,7 +99,7 @@ fn spawn_core(dirs: &Dirs) -> Result<(Urls, watch::Sender<bool>)> {
         .enable_all()
         .build()
         .map_err(anyhow::Error::from)
-        .and_then(|runtime| runtime.block_on(spotatui::run_gui_hosted(host)));
+        .and_then(|runtime| runtime.block_on(spotatui::run_gui_hosted_with_locale(host, &locale)));
       if let Err(e) = result {
         let _ = error_tx.send(Err(format!("{e:#}")));
       }

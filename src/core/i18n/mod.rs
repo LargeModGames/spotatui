@@ -5,6 +5,7 @@ pub mod help;
 mod locale;
 mod message;
 pub(crate) use message::LocalizedMessage;
+pub mod mobile;
 pub mod onboarding;
 pub mod popups;
 pub mod recap;
@@ -25,6 +26,7 @@ pub struct Strings {
   pub popups: popups::PopupStrings,
   pub status: StatusStrings,
   pub gui: gui::GuiStrings,
+  pub mobile: mobile::MobileStrings,
   pub screens: screens::ScreenStrings,
   pub settings: settings::SettingsStrings,
   pub sidebar: sidebar::SidebarStrings,
@@ -42,6 +44,7 @@ pub static EN: Strings = Strings {
     tools: tools::EN,
   },
   gui: gui::EN,
+  mobile: mobile::EN,
   screens: screens::EN,
   settings: settings::EN,
   sidebar: sidebar::EN,
@@ -61,6 +64,7 @@ pub static ZH_HANS: Strings = Strings {
     tools: tools::ZH_HANS,
   },
   gui: gui::ZH_HANS,
+  mobile: mobile::ZH_HANS,
   screens: screens::ZH_HANS,
   settings: settings::ZH_HANS,
   sidebar: sidebar::ZH_HANS,
@@ -81,6 +85,7 @@ pub static ZH_HANT: Strings = Strings {
     tools: tools::ZH_HANT,
   },
   gui: gui::ZH_HANT,
+  mobile: mobile::ZH_HANT,
   screens: screens::ZH_HANT,
   settings: settings::ZH_HANT,
   sidebar: sidebar::ZH_HANT,

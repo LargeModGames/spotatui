@@ -21,8 +21,8 @@ mod streaming;
 
 #[cfg(feature = "gui")]
 pub use gui::{
-  run_gui, run_gui_hosted, GuiHost, MediaCommand, MediaLink, MediaState, SetWindow, UpdateLink,
-  WindowMode,
+  run_gui, run_gui_hosted, run_gui_hosted_with_locale, GuiHost, MediaCommand, MediaLink,
+  MediaState, SetWindow, UpdateLink, WindowMode,
 };
 
 use crate::core::migrations::apply_legacy_state_file_migrations;
