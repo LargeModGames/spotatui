@@ -1,5 +1,6 @@
 //! A bounded child runner. No shell, process-name lookup, or process-group kill.
 use super::CommandError;
+use crate::core::i18n::LocalizedMessage;
 use anyhow::{bail, Context, Result};
 use std::{process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command};
@@ -53,9 +54,9 @@ pub(super) async fn run(mut command: Command, deadline: Duration, label: &str) -
       let _ = child.kill().await;
       let _ = child.wait().await;
       return match other {
-        Err(_) => Err(anyhow::anyhow!(
-          "Music helper timed out ({label}); Music may be busy, or macOS Automation permission may be missing"
-        )),
+        Err(elapsed) => Err(elapsed).with_context(|| {
+          format!("Music helper timed out ({label}); Music may be busy, or macOS Automation permission may be missing")
+        }),
         Ok(Err(error)) => Err(error.into()),
         Ok(Ok(_)) => unreachable!(),
       };
@@ -77,10 +78,18 @@ pub(super) async fn run(mut command: Command, deadline: Duration, label: &str) -
   String::from_utf8(out).context("Music returned invalid UTF-8")
 }
 
-/// A readiness probe failed or ran out of time before the real command was
-/// sent, so Music never got that command. A typed error keeps its type.
+fn music_not_ready() -> anyhow::Error {
+  let reason =
+    LocalizedMessage::new(|strings| strings.status.infra.music_launch_not_ready.to_string());
+  CommandError::LaunchFailed(reason.into()).into()
+}
+
+/// A readiness probe failed before the real command was sent, so Music never
+/// got that command. Keep specific command errors, including permission denial.
 fn not_delivered(error: anyhow::Error) -> anyhow::Error {
-  if error.is::<CommandError>() {
+  if error.is::<tokio::time::error::Elapsed>() {
+    music_not_ready()
+  } else if error.is::<CommandError>() {
     error
   } else {
     CommandError::LaunchFailed(error).into()
@@ -107,7 +116,7 @@ where
   loop {
     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
     if left.is_zero() {
-      return Err(CommandError::LaunchFailed(anyhow::anyhow!("Music did not start")).into());
+      return Err(music_not_ready());
     }
     if ready(left).await.map_err(not_delivered)? {
       return answer(command_timeout).await;
@@ -164,10 +173,50 @@ mod tests {
     )
     .await
     .unwrap_err();
-    assert!(error.to_string().contains("did not start"));
+    assert_eq!(
+      error.to_string(),
+      "Cannot launch Music: Music did not start"
+    );
     // The real command was never sent: the claim may be released.
     assert!(crate::infra::apple_music::event_not_delivered(&error));
     assert!(start.elapsed() < Duration::from_secs(1));
+    use crate::core::i18n::Language;
+    assert_eq!(
+      crate::infra::apple_music::error_text(&error, Language::ZhHans),
+      "无法启动“音乐”：“音乐”启动后未响应"
+    );
+    assert_eq!(
+      crate::infra::apple_music::error_text(&error, Language::ZhHant),
+      "無法啟動「音樂」：「音樂」啟動後未回應"
+    );
+  }
+
+  #[tokio::test]
+  async fn a_hung_music_readiness_probe_is_localized_without_sending_the_command() {
+    let error = answer_after_launch(
+      Duration::from_millis(50),
+      Duration::from_millis(10),
+      Duration::from_secs(8),
+      |left| async move {
+        let mut child = Command::new("sleep");
+        child.arg("20");
+        run(child, left, "snapshot").await.map(|_| true)
+      },
+      |_| async { panic!("a command must not be sent after a probe times out") },
+    )
+    .await
+    .unwrap_err();
+
+    use crate::core::i18n::Language;
+    assert!(crate::infra::apple_music::event_not_delivered(&error));
+    assert_eq!(
+      crate::infra::apple_music::error_text(&error, Language::ZhHans),
+      "无法启动“音乐”：“音乐”启动后未响应"
+    );
+    assert_eq!(
+      crate::infra::apple_music::error_text(&error, Language::ZhHant),
+      "無法啟動「音樂」：「音樂」啟動後未回應"
+    );
   }
 
   #[tokio::test]

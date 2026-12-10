@@ -1,0 +1,1 @@
+- **Apple Music errors follow the interface language.** Simplified and Traditional Chinese cover Automation permission, helper startup, Music launch and readiness, pause confirmation, and library reload errors.
