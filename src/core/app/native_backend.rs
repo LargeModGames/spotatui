@@ -378,6 +378,9 @@ impl App {
 
   /// Ask the recovery loop to rebuild a parked backend. True while parked, so
   /// the caller holds its start back instead of routing it to another device.
+  /// The request's `reacquire` flag is its non-transfer intent: the recovery
+  /// replay rechecks for another device playing before restoring, so a
+  /// device that started during the rebuild keeps the playback.
   #[cfg(feature = "streaming")]
   pub(crate) fn reacquire_parked_backend(&mut self) -> bool {
     self.reacquire_parked_backend_with(true)

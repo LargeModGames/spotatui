@@ -415,7 +415,18 @@ fn replay_recovery_intent(
       ));
     }
   } else if request.reselect_device || (after_rebuild && request.reacquire) {
-    if let Some(generation) = app.native_playback_restore_generation() {
+    // A reacquire rebuilds the parked device as it was parked; it is not a
+    // transfer, and unlike a reselect it dispatched no auto-selection to
+    // yield on. If another device started playing during the rebuild,
+    // leave the rebuilt device idle instead of restoring over it: a poll
+    // updates the cached context but never clears the saved snapshot.
+    // An explicit start never reaches here (the parked-start branch above
+    // owns it), and a reselect still yields through its auto-selection.
+    if request.reacquire && !request.reselect_device && app.spotify_playing_elsewhere() {
+      info!("recovery route: none - another device started playing during the reacquire");
+      let strings = app.strings();
+      app.set_status_message(strings.status.infra.spotify_playing_elsewhere, 8);
+    } else if let Some(generation) = app.native_playback_restore_generation() {
       info!("recovery route: RestoreNativePlayback({generation}) (reselect or reacquire)");
       app.dispatch(IoEvent::RestoreNativePlayback(generation));
     } else {
@@ -2345,6 +2356,74 @@ mod tests {
     replay_recovery_intent(&mut app, &request, Some("spotatui"), false);
 
     assert!(app.pending_start_playback.is_none());
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::RestoreNativePlayback(g)) if g == generation
+    ));
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+  }
+
+  /// A phone that starts playing during a reacquire rebuild wins: the
+  /// rebuilt device comes back idle rather than restoring the snapshot
+  /// over it. The poll that reported the phone updated the cached context
+  /// but left the snapshot in place.
+  #[test]
+  fn a_reacquire_during_which_another_device_started_playing_does_not_restore() {
+    use crate::core::user_config::UserConfig;
+    use crate::infra::network::IoEvent;
+    use std::sync::mpsc::{channel, TryRecvError};
+    use std::time::SystemTime;
+
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.last_track_id = Some("spotify:track:old".to_string());
+    assert!(app.prepare_native_playback_recovery(42_000, true).is_some());
+    // The phone started playing while the parked backend rebuilt.
+    app.current_playback_context = Some(crate::core::test_helpers::playing_with_art("a", "u"));
+    let request = StreamingRecoveryRequest {
+      reacquire: true,
+      restore_playback: true,
+      ..StreamingRecoveryRequest::default()
+    };
+
+    replay_recovery_intent(&mut app, &request, Some("spotatui"), false);
+
+    assert!(
+      matches!(rx.try_recv(), Err(TryRecvError::Empty)),
+      "no restore over the phone, and no auto-selection to transfer it"
+    );
+    assert_eq!(
+      app.status_message(),
+      Some(crate::core::i18n::EN.status.infra.spotify_playing_elsewhere)
+    );
+    assert!(
+      app.native_playback_restore_generation().is_some(),
+      "the snapshot survives for a later explicit start"
+    );
+  }
+
+  /// With no other device playing, a reacquire still restores the snapshot.
+  #[test]
+  fn a_reacquire_with_no_other_device_playing_restores_the_snapshot() {
+    use crate::core::user_config::UserConfig;
+    use crate::infra::network::IoEvent;
+    use std::sync::mpsc::{channel, TryRecvError};
+    use std::time::SystemTime;
+
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.last_track_id = Some("spotify:track:old".to_string());
+    let generation = app
+      .prepare_native_playback_recovery(42_000, true)
+      .expect("a retained snapshot");
+    let request = StreamingRecoveryRequest {
+      reacquire: true,
+      restore_playback: true,
+      ..StreamingRecoveryRequest::default()
+    };
+
+    replay_recovery_intent(&mut app, &request, Some("spotatui"), false);
+
     assert!(matches!(
       rx.try_recv(),
       Ok(IoEvent::RestoreNativePlayback(g)) if g == generation
