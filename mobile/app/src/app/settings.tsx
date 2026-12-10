@@ -5,32 +5,33 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import type { Action } from '@gui/bindings/Action';
 import type { SettingRow } from '@gui/bindings/SettingRow';
-import { commitValue, optionLabel, sections, setSetting } from '@gui/settingsModel';
+import { commitValue, sections, setSetting } from '@gui/settingsModel';
 
 import { Icon } from '@/components/Icon';
 import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
-import { useChannel, useSend } from '@/core-context';
+import { useChannel, useSend, useStrings } from '@/core-context';
 import { colors, fonts, TOUCH, type } from '@/theme';
 
 type Send = (action: Action) => void;
 
 /** The settings the core offers a phone, grouped as on the browser's Settings page. */
 export default function SettingsScreen() {
+  const { gui: s } = useStrings();
   const rows = useChannel('settings')?.rows ?? null;
   const send = useSend();
   const insets = useSafeAreaInsets();
   return (
     <View style={styles.screen}>
       <SafeAreaView edges={['top']} style={styles.header}>
-        <Pressable style={styles.back} onPress={() => router.back()} accessibilityLabel="Back">
+        <Pressable style={styles.back} onPress={() => router.back()} accessibilityLabel={s.back}>
           <Icon name="back" size={24} />
         </Pressable>
-        <Text style={styles.title}>Settings</Text>
+        <Text style={styles.title}>{s.settings}</Text>
         <View style={styles.spacer} />
       </SafeAreaView>
       <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: MINI_PLAYER_SPACE + insets.bottom }}>
-        {rows === null && <Text style={type.small}>Loading…</Text>}
-        {sections(rows ?? [], false).map((section) => (
+        {rows === null && <Text style={type.small}>{s.loading}</Text>}
+        {sections(rows ?? [], false, '', s).map((section) => (
           <View key={section.group}>
             <Text style={[type.heading, { marginTop: 24, marginBottom: 4 }]}>{section.heading}</Text>
             {section.rows.map((row) => (
@@ -72,14 +73,13 @@ function SettingItem({ row, send }: { row: SettingRow; send: Send }) {
         <>
           <Pressable style={[styles.item, styles.inline]} onPress={() => setOpen(true)} accessibilityRole="button">
             {words(true)}
-            <Text style={type.small}>{optionLabel(row.id, v.value)}</Text>
+            <Text style={type.small}>{v.labels[v.options.indexOf(v.value)] ?? v.value}</Text>
             <Icon name="forward" size={18} color={colors.dim} />
           </Pressable>
           {open && (
             <ChoiceSheet
-              row={row}
-              value={v.value}
-              options={v.options}
+              title={row.name}
+              choice={v}
               onPick={(option) => {
                 if (option !== v.value) send(setSetting(row.id, { Text: option }));
               }}
@@ -107,15 +107,13 @@ function SettingItem({ row, send }: { row: SettingRow; send: Send }) {
 }
 
 function ChoiceSheet({
-  row,
-  value,
-  options,
+  title,
+  choice,
   onPick,
   onClose,
 }: {
-  row: SettingRow;
-  value: string;
-  options: string[];
+  title: string;
+  choice: Extract<SettingRow['value'], { kind: 'choice' }>;
   onPick: (option: string) => void;
   onClose: () => void;
 }) {
@@ -130,10 +128,10 @@ function ChoiceSheet({
       onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose} />
       <View style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
-        <Text style={[type.bodyBold, styles.sheetTitle]}>{row.name}</Text>
+        <Text style={[type.bodyBold, styles.sheetTitle]}>{title}</Text>
         <ScrollView>
-          {options.map((option) => {
-            const checked = option === value;
+          {choice.options.map((option, index) => {
+            const checked = option === choice.value;
             return (
               <Pressable
                 key={option}
@@ -144,7 +142,7 @@ function ChoiceSheet({
                 }}
                 accessibilityRole="radio"
                 accessibilityState={{ checked }}>
-                <Text style={[styles.name, checked && { color: colors.accent }]}>{optionLabel(row.id, option)}</Text>
+                <Text style={[styles.name, checked && { color: colors.accent }]}>{choice.labels[index] ?? option}</Text>
                 {checked && <Icon name="saved" size={20} color={colors.accent} />}
               </Pressable>
             );
@@ -181,6 +179,7 @@ function SettingField({ row, send }: { row: SettingRow; send: Send }) {
 }
 
 function SecretField({ row, set, send }: { row: SettingRow; set: boolean; send: Send }) {
+  const { gui: s } = useStrings();
   const [draft, setDraft] = useState('');
   return (
     <TextInput
@@ -193,7 +192,7 @@ function SecretField({ row, set, send }: { row: SettingRow; set: boolean; send: 
         setDraft('');
       }}
       secureTextEntry
-      placeholder={set ? 'Saved' : 'Not set'}
+      placeholder={set ? s.secret_saved : s.secret_not_set}
       placeholderTextColor={colors.dim}
       autoComplete="new-password"
       accessibilityLabel={row.name}

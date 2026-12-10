@@ -1,10 +1,15 @@
 import { createContext, useCallback, useContext, useSyncExternalStore, type ReactNode } from 'react';
 
 import type { Action } from '@gui/bindings/Action';
+import type { Strings } from '@gui/bindings/Strings';
+import tables from '@gui/bindings/strings.json';
 import type { Connection, State } from '@gui/connection';
 import type { ChannelMessage, Kind } from '@gui/store';
 
 const CoreContext = createContext<Connection | null>(null);
+
+/** The same bootstrap table as the GUI, used before the core sends hello. */
+export const EN_STRINGS: Strings = tables.EN;
 
 type ChannelPayload<K extends Kind> = Extract<ChannelMessage, { kind: K }>['payload'];
 
@@ -22,6 +27,10 @@ export function useConnection(): Connection {
 export function useCoreSelect<T>(select: (state: State) => T): T {
   const connection = useConnection();
   return useSyncExternalStore(connection.subscribe, () => select(connection.getState()));
+}
+
+export function useStrings(): Strings {
+  return useCoreSelect((state) => state.localization?.strings ?? EN_STRINGS);
 }
 
 /** One channel's payload, undefined until the core pushed it. */

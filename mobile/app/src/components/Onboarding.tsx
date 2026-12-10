@@ -6,6 +6,7 @@ import type { OnboardingQuestion } from '@gui/bindings/OnboardingQuestion';
 import type { OnboardingReply } from '@gui/bindings/OnboardingReply';
 import type { OnboardingView } from '@gui/bindings/OnboardingView';
 
+import { useStrings } from '@/core-context';
 import { colors, fonts, type } from '@/theme';
 
 /** The core's first-launch questions; a link in the transcript (the Spotify login) opens on tap. */
@@ -45,6 +46,7 @@ function Question({
   question: OnboardingQuestion;
   onReply: (reply: OnboardingReply) => void;
 }) {
+  const { gui: s, mobile } = useStrings();
   const [text, setText] = useState('');
   switch (ask.kind) {
     case 'Line':
@@ -58,7 +60,7 @@ function Question({
             style={styles.input}
             placeholderTextColor={colors.dim}
           />
-          <Button label="Continue" onPress={() => onReply({ seq, answer: { kind: 'Line', text } })} />
+          <Button label={s.continue_button} onPress={() => onReply({ seq, answer: { kind: 'Line', text } })} />
         </View>
       );
     case 'Confirm':
@@ -67,12 +69,12 @@ function Question({
           <Text style={type.heading}>{ask.title}</Text>
           <Text style={type.small}>{ask.body}</Text>
           <Text style={type.body}>{ask.question}</Text>
-          <Button label="Yes" onPress={() => onReply({ seq, answer: { kind: 'Confirm', yes: true } })} />
-          <Button label="No" quiet onPress={() => onReply({ seq, answer: { kind: 'Confirm', yes: false } })} />
+          <Button label={s.yes} onPress={() => onReply({ seq, answer: { kind: 'Confirm', yes: true } })} />
+          <Button label={s.no} quiet onPress={() => onReply({ seq, answer: { kind: 'Confirm', yes: false } })} />
         </View>
       );
     case 'PickSources':
-      return <Text style={type.small}>This build has only Spotify, so the core does not ask this.</Text>;
+      return <Text style={type.small}>{mobile.onboarding_spotify_only}</Text>;
   }
 }
 

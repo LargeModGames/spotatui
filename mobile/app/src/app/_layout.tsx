@@ -7,10 +7,11 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Connection } from '@gui/connection';
 import { showsOnboarding } from '@gui/connection';
+import { fmt } from '@gui/i18n';
 
 import { Onboarding } from '@/components/Onboarding';
 import { connect } from '@/core';
-import { CoreProvider, useConnectionSend, useCoreSelect } from '@/core-context';
+import { CoreProvider, EN_STRINGS, useConnectionSend, useCoreSelect, useStrings } from '@/core-context';
 import { colors, fontFiles, TOUCH, type } from '@/theme';
 
 SplashScreen.preventAutoHideAsync();
@@ -38,14 +39,14 @@ export default function RootLayout() {
       {error ? (
         // A start that timed out keeps its core, so a retry can still reach it.
         <Message
-          text={error}
+          text={fmt(EN_STRINGS.gui.start_failed, { error })}
           onRetry={() => {
             setError(null);
             setAttempt((n) => n + 1);
           }}
         />
       ) : !connection ? (
-        <Message text="Starting spotatui…" />
+        <Message text={EN_STRINGS.mobile.starting} />
       ) : (
         <CoreProvider connection={connection}>
           <Gate>
@@ -77,12 +78,13 @@ export default function RootLayout() {
 
 /** The app once the core has booted; before that its connection state or first-launch questions. */
 function Gate({ children }: { children: ReactNode }) {
+  const { gui: s, mobile } = useStrings();
   const expired = useCoreSelect((state) => state.expired);
   const connected = useCoreSelect((state) => state.connected);
   const onboarding = useCoreSelect((state) => (state.onboarding && showsOnboarding(state) ? state.onboarding : null));
   const send = useConnectionSend();
-  if (expired) return <Message text="The connection to spotatui was refused or closed." />;
-  if (!connected) return <Message text="Connecting…" />;
+  if (expired) return <Message text={mobile.connection_closed} />;
+  if (!connected) return <Message text={s.connecting} />;
   if (onboarding) return <Onboarding view={onboarding} onReply={(reply) => send({ type: 'onboarding', reply })} />;
   return children;
 }
@@ -93,7 +95,7 @@ function Message({ text, onRetry }: { text: string; onRetry?: () => void }) {
       <Text style={type.body}>{text}</Text>
       {onRetry && (
         <Pressable style={styles.retry} onPress={onRetry} accessibilityRole="button">
-          <Text style={[type.body, styles.retryLabel]}>Try again</Text>
+          <Text style={[type.body, styles.retryLabel]}>{EN_STRINGS.gui.try_again}</Text>
         </Pressable>
       )}
     </View>
