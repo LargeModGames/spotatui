@@ -3,6 +3,8 @@
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "ios")]
+mod ios;
 
 use anyhow::{Context, Result, anyhow};
 use spotatui::{MediaCommand, MediaLink, MediaState};
