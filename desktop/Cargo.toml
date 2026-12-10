@@ -4,7 +4,7 @@
 name = "spotatui-desktop"
 version = "0.49.0"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.95"
 publish = false
 
 [build-dependencies]
