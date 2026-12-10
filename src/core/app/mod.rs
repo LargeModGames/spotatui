@@ -53,12 +53,12 @@ use std::{
 use std::time::SystemTime;
 use unicode_width::UnicodeWidthStr;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use arboard::Clipboard;
-/// arboard has no Android backend, so the clipboard is never available there.
-#[cfg(target_os = "android")]
+/// arboard has no Android or iOS backend, so the clipboard is never available there.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub enum Clipboard {}
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 impl Clipboard {
   fn new() -> Result<Self, ()> {
     Err(())
@@ -106,7 +106,7 @@ mod display_revisions;
 mod dj;
 mod friends;
 mod help;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod keep_awake;
 mod keybindings;
 mod layout;
@@ -459,7 +459,7 @@ pub struct App {
   #[cfg(feature = "streaming")]
   native_shuffle_generation: u64,
   /// Prevent idle/sleep during playback
-  #[cfg(not(target_os = "android"))]
+  #[cfg(not(any(target_os = "android", target_os = "ios")))]
   keepawake: keep_awake::KeepAwake,
   /// Timestamp of the last native device activation
   #[allow(dead_code)]

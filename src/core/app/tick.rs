@@ -241,7 +241,7 @@ impl App {
     }
 
     self.poll_current_playback();
-    #[cfg_attr(target_os = "android", allow(unused_variables))]
+    #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(unused_variables))]
     let playing_now = self.user_config.behavior.keepawake_enabled
       && if self.apple_music_owns_playback() {
         self
@@ -256,7 +256,7 @@ impl App {
           self.current_playback_context.as_ref().map(|c| c.is_playing),
         )
       };
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     self.keepawake.request(playing_now);
 
     // Music's last reported position, advanced while it plays.

@@ -137,9 +137,14 @@ percent-encoding = "2.3.2"
 # librespot's TLS: native-tls on desktops, rustls on Android, where native-tls
 # would mean an OpenSSL build with the NDK. The two are mutually exclusive.
 [target.'cfg(not(target_os = "android"))'.dependencies]
-# Android has no backend; there the media session's foreground service keeps playback alive.
-keepawake = "0.6"
 librespot-core = { version = "=0.8.10", package = "spotatui-librespot-core", optional = true, default-features = false, features = ["native-tls"] }
+
+# The phones have no backend; there the media session keeps playback alive.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+keepawake = "0.6"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+librespot-playback = { version = "=0.8.10", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 librespot-core = { version = "=0.8.10", package = "spotatui-librespot-core", optional = true, default-features = false, features = ["rustls-tls-webpki-roots"] }
