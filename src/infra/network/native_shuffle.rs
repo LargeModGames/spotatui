@@ -982,16 +982,20 @@ async fn finish_full_context_fetch(
     // resume into the seed-only order and must be converted to the context
     // route (mirror of the suspend-time fallback).
     let mut convert_suspend_to_context = false;
-    let pending_seek_ms = match guard.native_spotify_shuffle.as_ref() {
-      Some(session) if session.generation == generation => {
-        session.pending_reload.map(|pending| pending.seek_ms)
-      }
+    let (pending_seek_ms, loading_seek_ms) = match guard.native_spotify_shuffle.as_ref() {
+      Some(session) if session.generation == generation => (
+        session.pending_reload.map(|pending| pending.seek_ms),
+        session
+          .order
+          .get(session.index)
+          .and_then(|uri| guard.native_loading_position_ms(crate::core::app::base62_id_of(uri))),
+      ),
       _ => return,
     };
-    // An unconfirmed start has no position of its own yet: a late event of the
-    // track before can have taken the pending marker.
+    // An unconfirmed start has no play position yet. Only the position of its
+    // own load is known, and that holds a seek made during the load.
     let seek_ms = if start_pending {
-      0
+      loading_seek_ms.unwrap_or(0)
     } else {
       full_fetch_reload_seek_ms(observed_progress_ms, pending_seek_ms)
     };
@@ -1542,6 +1546,39 @@ mod tests {
       session.pending_reload.map(|pending| pending.seek_ms),
       Some(0)
     );
+  }
+
+  /// A seek while the track loads makes librespot load it again at that
+  /// position; a load of another track says nothing about this start.
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn an_unconfirmed_start_reloads_at_the_position_of_its_own_load() {
+    for (loading, seek_ms) in [("seed", 30_000), ("before", 0)] {
+      let app = app_with_a_pending_start(4);
+      {
+        let mut guard = app.lock().await;
+        guard.record_native_playback_request(
+          Some("spotify:playlist:shuffled".to_string()),
+          None,
+          None,
+          true,
+          true,
+          rspotify::model::enums::RepeatState::Off,
+        );
+        guard.note_native_shuffle_load();
+        guard.observe_native_loading(format!("spotify:track:{loading}"), 30_000);
+      }
+
+      finish_full_context_fetch(&app, 4, Ok((uris(&["a", "seed", "b"]), false))).await;
+
+      let guard = app.lock().await;
+      let session = guard.native_spotify_shuffle.as_ref().unwrap();
+      assert_eq!(
+        session.pending_reload.map(|pending| pending.seek_ms),
+        Some(seek_ms),
+        "{loading}"
+      );
+    }
   }
 
   /// The tick moves `song_progress_ms` later than the player reports its

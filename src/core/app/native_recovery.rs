@@ -424,6 +424,15 @@ impl App {
     }
   }
 
+  /// The position at which librespot loads `base62_id`. A seek during a load
+  /// starts that load again at the new position.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn native_loading_position_ms(&self, base62_id: &str) -> Option<u32> {
+    let snapshot = self.native_playback_recovery.as_ref()?;
+    let loading = snapshot.loading_track_uri.as_deref()?;
+    uri_matches_base62_id(loading, base62_id).then_some(snapshot.position_ms)
+  }
+
   #[cfg(feature = "streaming")]
   pub(crate) fn observe_native_track_changed(
     &mut self,
