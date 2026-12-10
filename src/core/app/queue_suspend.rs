@@ -509,7 +509,7 @@ mod tests {
       generation: 42,
       pending_reload: None,
       pending_manual_skip: None,
-      start_pending: false,
+      start: ShuffleStart::Confirmed,
     };
 
     // Auto advance under repeat-one replays the current index in place.
@@ -571,7 +571,7 @@ mod tests {
       generation: 7,
       pending_reload: None,
       pending_manual_skip: None,
-      start_pending: false,
+      start: ShuffleStart::Confirmed,
     });
 
     let playing_uri = "spotify:track:c".to_string();
@@ -607,7 +607,7 @@ mod tests {
       generation: 1,
       pending_reload: None,
       pending_manual_skip: None,
-      start_pending: false,
+      start: ShuffleStart::Confirmed,
     });
 
     app.suspend_native_spotify_context_for_queue(crate::infra::queue::SuspendCause::AutoAdvance);
@@ -639,7 +639,7 @@ mod tests {
       generation: 2,
       pending_reload: None,
       pending_manual_skip: None,
-      start_pending: false,
+      start: ShuffleStart::Confirmed,
     });
 
     app.suspend_native_spotify_context_for_queue(crate::infra::queue::SuspendCause::AutoAdvance);
@@ -673,7 +673,7 @@ mod tests {
       generation: 5,
       pending_reload: None,
       pending_manual_skip: None,
-      start_pending: false,
+      start: ShuffleStart::Confirmed,
     });
     // The suspension carries the context captured when it was created; by
     // disconnect time the live context may describe the queued track instead.

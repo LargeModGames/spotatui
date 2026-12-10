@@ -1656,6 +1656,9 @@ async fn handle_player_events(
         }
       }
       PlayerEvent::Preloading { .. } => {}
+      PlayerEvent::PlayRequestIdChanged { .. } => {
+        app.lock().await.note_native_shuffle_load();
+      }
       _ => {}
     }
 

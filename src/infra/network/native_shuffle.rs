@@ -181,7 +181,7 @@ fn pending_start_plays(app: &App, generation: u64) -> Option<bool> {
   app
     .native_spotify_shuffle
     .as_ref()
-    .is_some_and(|session| session.generation == generation && session.start_pending)
+    .is_some_and(|session| session.generation == generation && session.start_pending())
     .then(|| app.native_playback_intent().unwrap_or(true))
 }
 
@@ -205,7 +205,7 @@ async fn wait_for_confirmed_start(app: &Arc<Mutex<App>>, generation: u64, limit:
       let pending = guard
         .native_spotify_shuffle
         .as_ref()
-        .is_some_and(|session| session.generation == generation && session.start_pending);
+        .is_some_and(|session| session.generation == generation && session.start_pending());
       pending && guard.native_context_should_drive() && guard.queue_suspended.is_none()
     };
     if !waits || Instant::now() >= deadline {
@@ -399,7 +399,7 @@ impl Network {
           seek_ms: 0,
         }),
         pending_manual_skip: None,
-        start_pending: true,
+        start: crate::core::app::ShuffleStart::Requested,
       });
       // Park the ORIGINAL request so zombie-session recovery replays it
       // through this same interception, and arm the load watchdog like the
@@ -595,7 +595,7 @@ impl Network {
             // No reload here: Spirc keeps playing its own context.
             pending_reload: None,
             pending_manual_skip: None,
-            start_pending: false,
+            start: crate::core::app::ShuffleStart::Confirmed,
           });
           generation
         };
@@ -637,7 +637,7 @@ impl Network {
             // The reload below plays index 0.
             pending_reload: Some(PendingNativeShuffleReload { index: 0, seek_ms }),
             pending_manual_skip: None,
-            start_pending: false,
+            start: crate::core::app::ShuffleStart::Confirmed,
           });
           app
             .streaming_player
@@ -1185,7 +1185,7 @@ mod tests {
         generation: 9,
         pending_reload: None,
         pending_manual_skip: None,
-        start_pending: false,
+        start: crate::core::app::ShuffleStart::Confirmed,
       });
       // The suspend computed from the seed-only order: an exhausted resume.
       app.queue_suspended = Some(SuspendedContext::SpotifyShuffled {
@@ -1244,7 +1244,7 @@ mod tests {
       generation,
       pending_reload: None,
       pending_manual_skip: None,
-      start_pending: false,
+      start: crate::core::app::ShuffleStart::Confirmed,
     });
     app.claim_decoded_sink(crate::core::source::Source::Qobuz);
     let app = Arc::new(Mutex::new(app));
@@ -1478,7 +1478,7 @@ mod tests {
         seek_ms: 0,
       }),
       pending_manual_skip: None,
-      start_pending: true,
+      start: crate::core::app::ShuffleStart::Requested,
     });
     Arc::new(Mutex::new(app))
   }
@@ -1493,6 +1493,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(150)).await;
         let mut guard = app.lock().await;
         // TrackChanged for the seed, then Playing.
+        guard.note_native_shuffle_load();
         guard.sync_native_shuffle_index("seed");
         guard.confirm_native_shuffle_start("seed");
       })
@@ -1509,7 +1510,11 @@ mod tests {
     assert!(waited < Duration::from_secs(4), "returned after {waited:?}");
     player_events.await.unwrap();
     let guard = app.lock().await;
-    assert!(!guard.native_spotify_shuffle.as_ref().unwrap().start_pending);
+    assert!(!guard
+      .native_spotify_shuffle
+      .as_ref()
+      .unwrap()
+      .start_pending());
   }
 
   /// The wait ran out after the start's own `TrackChanged`, with no play
@@ -1521,10 +1526,11 @@ mod tests {
     {
       let mut guard = app.lock().await;
       guard.song_progress_ms = 90_000;
+      guard.note_native_shuffle_load();
       guard.sync_native_shuffle_index("seed");
       let session = guard.native_spotify_shuffle.as_ref().unwrap();
       assert!(session.pending_reload.is_none());
-      assert!(session.start_pending);
+      assert!(session.start_pending());
     }
 
     finish_full_context_fetch(&app, 4, Ok((uris(&["a", "seed", "b"]), false))).await;
@@ -1546,6 +1552,7 @@ mod tests {
     let app = app_with_a_pending_start(4);
     {
       let mut guard = app.lock().await;
+      guard.note_native_shuffle_load();
       guard.sync_native_shuffle_index("seed");
       guard.confirm_native_shuffle_start("seed");
       guard.song_progress_ms = 0;
@@ -1660,7 +1667,11 @@ mod tests {
     );
     assert!(waited < Duration::from_secs(3), "returned after {waited:?}");
     let guard = app.lock().await;
-    assert!(guard.native_spotify_shuffle.as_ref().unwrap().start_pending);
+    assert!(guard
+      .native_spotify_shuffle
+      .as_ref()
+      .unwrap()
+      .start_pending());
   }
 
   #[cfg(feature = "streaming")]
