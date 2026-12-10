@@ -346,6 +346,7 @@ impl Network {
           seek_ms: 0,
         }),
         pending_manual_skip: None,
+        start_pending: true,
       });
       // Park the ORIGINAL request so zombie-session recovery replays it
       // through this same interception, and arm the load watchdog like the
@@ -541,6 +542,7 @@ impl Network {
             // No reload here: Spirc keeps playing its own context.
             pending_reload: None,
             pending_manual_skip: None,
+            start_pending: false,
           });
           generation
         };
@@ -582,6 +584,7 @@ impl Network {
             // The reload below plays index 0.
             pending_reload: Some(PendingNativeShuffleReload { index: 0, seek_ms }),
             pending_manual_skip: None,
+            start_pending: false,
           });
           app
             .streaming_player
@@ -1109,6 +1112,7 @@ mod tests {
         generation: 9,
         pending_reload: None,
         pending_manual_skip: None,
+        start_pending: false,
       });
       // The suspend computed from the seed-only order: an exhausted resume.
       app.queue_suspended = Some(SuspendedContext::SpotifyShuffled {
@@ -1167,6 +1171,7 @@ mod tests {
       generation,
       pending_reload: None,
       pending_manual_skip: None,
+      start_pending: false,
     });
     app.claim_decoded_sink(crate::core::source::Source::Qobuz);
     let app = Arc::new(Mutex::new(app));

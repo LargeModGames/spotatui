@@ -1064,6 +1064,7 @@ async fn handle_player_events(
         {
           let mut app_lock = app.lock().await;
           app_lock.native_is_playing = Some(true);
+          app_lock.confirm_native_shuffle_start();
           app_lock.clear_native_unavailable_halt();
           app_lock.observe_native_position(position_ms, true);
           // A real Playing event proves the session is alive: disarm the load
@@ -1137,6 +1138,7 @@ async fn handle_player_events(
         {
           let mut app_lock = app.lock().await;
           app_lock.native_is_playing = Some(false);
+          app_lock.confirm_native_shuffle_start();
           app_lock.observe_native_position(position_ms, false);
           let restore_confirmed =
             app_lock.observe_native_playback_state(track_uri, position_ms, false);

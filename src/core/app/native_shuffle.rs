@@ -41,6 +41,10 @@ pub struct NativeSpotifyShuffleSession {
   /// Distinguishes an explicit skip to a duplicate track id from a replay of it
   /// and resolves the duplicate in the skipped direction.
   pub pending_manual_skip: Option<bool>,
+  /// True from a start until librespot reports the play state of the first
+  /// track. Until then `native_is_playing` and the position are those of what
+  /// played before the start.
+  pub start_pending: bool,
 }
 
 /// The bare base62 id of a `spotify:<kind>:<id>` URI. librespot 0.8's
@@ -158,6 +162,18 @@ impl App {
           .map(|ctx| ctx.is_playing)
       })
       .unwrap_or(true)
+  }
+
+  /// A `Playing` or `Paused` event arrived. After the start's own
+  /// `TrackChanged` (it clears `pending_reload`), that event gives the play
+  /// state and the position of the session's first track.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn confirm_native_shuffle_start(&mut self) {
+    if let Some(session) = self.native_spotify_shuffle.as_mut() {
+      if session.pending_reload.is_none() {
+        session.start_pending = false;
+      }
+    }
   }
 
   /// Flag the client-side shuffle session so the next `TrackChanged` is read as
@@ -369,6 +385,7 @@ mod tests {
       generation: 1,
       pending_reload: None,
       pending_manual_skip: None,
+      start_pending: false,
     });
 
     // What the event boundary hands over for librespot's full-URI form.
@@ -376,6 +393,37 @@ mod tests {
     app.sync_native_shuffle_index(base62_id_of(&playing_uri));
 
     assert_eq!(app.native_spotify_shuffle.as_ref().unwrap().index, 1);
+  }
+
+  /// A late event of the track that played before the start must not confirm
+  /// the start: only an event after the start's own `TrackChanged` does.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_player_state_confirms_the_start_only_after_its_track_changed() {
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.native_spotify_shuffle = Some(NativeSpotifyShuffleSession {
+      order: vec!["spotify:track:seed".to_string()],
+      original: vec!["spotify:track:seed".to_string()],
+      index: 0,
+      shuffled: true,
+      fetch_complete: false,
+      fetch_failed: false,
+      generation: 1,
+      pending_reload: Some(PendingNativeShuffleReload {
+        index: 0,
+        seek_ms: 0,
+      }),
+      pending_manual_skip: None,
+      start_pending: true,
+    });
+
+    app.confirm_native_shuffle_start();
+    assert!(app.native_spotify_shuffle.as_ref().unwrap().start_pending);
+
+    app.sync_native_shuffle_index("seed");
+    app.confirm_native_shuffle_start();
+    assert!(!app.native_spotify_shuffle.as_ref().unwrap().start_pending);
   }
 
   #[cfg(feature = "streaming")]
@@ -396,6 +444,7 @@ mod tests {
         seek_ms: 80_000,
       }),
       pending_manual_skip: None,
+      start_pending: false,
     });
 
     app.sync_native_shuffle_index("b");
@@ -423,6 +472,7 @@ mod tests {
         seek_ms: 0,
       }),
       pending_manual_skip: None,
+      start_pending: false,
     });
     app.claim_decoded_sink(Source::YouTube);
 
