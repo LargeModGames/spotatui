@@ -100,6 +100,7 @@ use std::sync::mpsc::channel;
 mod album_theme;
 mod apple_music;
 mod audio_analysis;
+mod browse;
 mod construction;
 mod discover;
 mod display_revisions;
@@ -153,6 +154,7 @@ mod welcome;
 mod test_support;
 
 pub use audio_analysis::*;
+pub use browse::*;
 pub use discover::*;
 pub use display_revisions::*;
 pub use friends::*;
@@ -480,6 +482,13 @@ pub struct App {
   discover_shelves: Option<Vec<DiscoverShelf>>,
   discover_loading: bool,
   discover_view: DiscoverView,
+  /// Spotify's "Browse all" tiles; `None` until the first fetch lands.
+  browse_categories: Option<Vec<BrowseCategory>>,
+  browse_categories_loading: bool,
+  /// The browse page of the last fetch that landed.
+  browse_page: Option<BrowsePage>,
+  /// The uri of the browse page a fetch runs for.
+  browse_page_loading: Option<String>,
   /// The liked marks the Search revision last counted.
   search_liked_view: Vec<String>,
   /// The liked marks the LikedMarks revision last counted.

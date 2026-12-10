@@ -416,8 +416,9 @@ mod tests {
       ]}},
     ]}});
 
+    let tiles = Value::Array(categories(&start));
     assert_eq!(
-      Value::Array(categories(&start)),
+      tiles,
       json!([
         {
           "uri": "spotify:page:music",
@@ -433,6 +434,8 @@ mod tests {
         },
       ])
     );
+    let typed: Vec<crate::core::app::BrowseCategory> = serde_json::from_value(tiles).unwrap();
+    assert_eq!(typed[1].title, "Rock");
   }
 
   #[test]
@@ -465,8 +468,9 @@ mod tests {
       ]},
     });
 
+    let answer = browse_page_json("spotify:page:new", &page);
     assert_eq!(
-      browse_page_json("spotify:page:new", &page),
+      answer,
       json!({
         "uri": "spotify:page:new",
         "title": "New Releases",
@@ -495,6 +499,8 @@ mod tests {
         ],
       })
     );
+    let typed: crate::core::app::BrowsePage = serde_json::from_value(answer).unwrap();
+    assert_eq!(typed.shelves[1].items[0].subtitle, None);
   }
 
   #[test]

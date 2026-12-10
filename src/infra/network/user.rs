@@ -1,6 +1,6 @@
 use super::requests::is_rate_limited_error;
 use super::{ids, IoEvent, Network};
-use crate::core::app::{ActiveBlock, DiscoverShelf, RouteId, UserInfo};
+use crate::core::app::{ActiveBlock, BrowseCategory, BrowsePage, DiscoverShelf, RouteId, UserInfo};
 use crate::core::plugin_api::TrackInfo;
 use anyhow::anyhow;
 
@@ -55,6 +55,12 @@ impl Network {
 #[derive(Deserialize)]
 struct MadeForYou {
   sections: Vec<DiscoverShelf>,
+}
+
+/// The router's `browse/categories` answer.
+#[derive(Deserialize)]
+struct BrowseCategories {
+  categories: Vec<BrowseCategory>,
 }
 
 #[cfg(feature = "streaming")]
@@ -130,6 +136,8 @@ pub trait UserNetwork {
   /// picker (used by plugin data reads).
   async fn get_devices(&mut self, navigate: bool);
   async fn get_made_for_you(&mut self);
+  async fn get_browse_categories(&mut self);
+  async fn get_browse_page(&mut self, uri: String);
   /// `navigate: false` refreshes the data without opening the screen (used by
   /// plugin data reads).
   #[allow(dead_code)]
@@ -204,6 +212,35 @@ impl UserNetwork for Network {
     self
       .finish_made_for_you(result.map(|page| page.sections))
       .await;
+  }
+
+  async fn get_browse_categories(&mut self) {
+    let result = self
+      .spotify_get_typed::<BrowseCategories>("browse/categories", &[])
+      .await;
+    let mut app = self.app.lock().await;
+    match result {
+      Ok(answer) => app.end_browse_categories_fetch(Some(answer.categories)),
+      Err(error) => {
+        app.end_browse_categories_fetch(None);
+        self.handle_error_with_app(&mut app, error);
+      }
+    }
+  }
+
+  async fn get_browse_page(&mut self, uri: String) {
+    let id = uri.strip_prefix("spotify:page:").unwrap_or(&uri);
+    let result = self
+      .spotify_get_typed::<BrowsePage>(&format!("browse/pages/{id}"), &[])
+      .await;
+    let mut app = self.app.lock().await;
+    match result {
+      Ok(page) => app.end_browse_page_fetch(&uri, Some(page)),
+      Err(error) => {
+        app.end_browse_page_fetch(&uri, None);
+        self.handle_error_with_app(&mut app, error);
+      }
+    }
   }
 
   async fn get_recently_played(&mut self, navigate: bool) {

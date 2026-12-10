@@ -199,6 +199,10 @@ pub enum IoEvent {
   GetLyrics(String, Vec<String>, f64, Option<String>),
   /// Fetch Spotify's Made For You page for Discover.
   GetMadeForYou,
+  /// Fetch Spotify's "Browse all" tiles.
+  GetBrowseCategories,
+  /// Fetch one browse page by its `spotify:page:` URI.
+  GetBrowsePage(String),
   /// Fetch all playlist tracks and apply sorting
   FetchAllPlaylistTracksAndSort(String),
   /// Start hosting a listening party
@@ -783,6 +787,12 @@ impl Network {
         if matches!(io_event, IoEvent::GetMadeForYou) {
           app.end_discover_fetch(None);
         }
+        if matches!(io_event, IoEvent::GetBrowseCategories) {
+          app.end_browse_categories_fetch(None);
+        }
+        if let IoEvent::GetBrowsePage(uri) = &io_event {
+          app.end_browse_page_fetch(uri, None);
+        }
         if pending_playlist_id
           .as_deref()
           .is_some_and(|id| app.pending_playlist_open.as_deref() == Some(id))
@@ -1141,6 +1151,12 @@ impl Network {
       }
       IoEvent::GetMadeForYou => {
         self.get_made_for_you().await;
+      }
+      IoEvent::GetBrowseCategories => {
+        self.get_browse_categories().await;
+      }
+      IoEvent::GetBrowsePage(uri) => {
+        self.get_browse_page(uri).await;
       }
       IoEvent::FetchAllPlaylistTracksAndSort(playlist_id) => {
         if let Some(id) = ids::playlist_id(&playlist_id) {
@@ -2525,6 +2541,92 @@ mod tests {
     let app = app.lock().await;
     assert!(!app.api_error().is_empty());
     assert_eq!(app.get_current_route().id, crate::core::app::RouteId::Error);
+  }
+
+  #[test]
+  fn the_browse_fetches_stay_on_the_pump_behind_the_auth_gate() {
+    for event in [
+      IoEvent::GetBrowseCategories,
+      IoEvent::GetBrowsePage(String::new()),
+    ] {
+      assert!(!Network::event_bypasses_spotify_auth(&event));
+      assert!(!Network::runs_on_service_lane(&event));
+      assert!(!Network::runs_on_spotify_lane(&event));
+      assert!(!Network::event_is_transport(&event));
+    }
+  }
+
+  const BROWSE_PAGE: &str = "spotify:page:0JQ5DAqbMKFz6FAsUtgAab";
+
+  /// Starts both browse fetches and returns how many of each the pump got so far.
+  fn ask_for_browse(app: &mut App, io_rx: &std::sync::mpsc::Receiver<IoEvent>) -> (usize, usize) {
+    app.fetch_browse_categories();
+    app.open_browse_page(BROWSE_PAGE.to_string());
+    let sent: Vec<IoEvent> = io_rx.try_iter().collect();
+    let count = |wanted: fn(&IoEvent) -> bool| sent.iter().filter(|event| wanted(event)).count();
+    (
+      count(|event| matches!(event, IoEvent::GetBrowseCategories)),
+      count(|event| matches!(event, IoEvent::GetBrowsePage(uri) if uri == BROWSE_PAGE)),
+    )
+  }
+
+  #[tokio::test]
+  async fn browse_fetches_dropped_at_the_auth_gate_can_be_asked_again() {
+    let (app, io_rx) = app_with_a_session_and_channel();
+    assert_eq!(ask_for_browse(&mut *app.lock().await, &io_rx), (1, 1));
+    assert_eq!(ask_for_browse(&mut *app.lock().await, &io_rx), (0, 0));
+
+    let mut network = Network::new(None, &app);
+    network
+      .handle_network_event(IoEvent::GetBrowseCategories)
+      .await;
+    network
+      .handle_network_event(IoEvent::GetBrowsePage(BROWSE_PAGE.to_string()))
+      .await;
+
+    assert_eq!(ask_for_browse(&mut *app.lock().await, &io_rx), (1, 1));
+  }
+
+  #[tokio::test]
+  async fn rate_limited_browse_fetches_clear_loading_without_opening_an_error_route() {
+    let (app, io_rx) = app_with_a_session_and_channel();
+    let mut network = rate_limited_pump_network(&app).await;
+    assert_eq!(ask_for_browse(&mut *app.lock().await, &io_rx), (1, 1));
+    let route = app.lock().await.get_current_route().id.clone();
+
+    network.get_browse_categories().await;
+    network.get_browse_page(BROWSE_PAGE.to_string()).await;
+
+    let mut app = app.lock().await;
+    assert_eq!(app.get_current_route().id, route);
+    assert!(app.api_error().is_empty());
+    assert!(app.status_message_is_error());
+    assert_eq!(ask_for_browse(&mut app, &io_rx), (1, 1));
+  }
+
+  #[tokio::test]
+  async fn landed_browse_categories_are_not_fetched_again() {
+    let (app, io_rx) = app_with_a_session_and_channel();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    network.rate_gate = requests::RateLimitGate::default();
+    let _spotify = requests::fake::use_scripted_spotify(|method, path| {
+      assert_eq!((method.as_str(), path), ("GET", "browse/categories"));
+      Ok(serde_json::json!({ "categories": [{
+        "uri": "spotify:page:music",
+        "title": "Music",
+        "color": "#dc148c",
+        "image_url": null,
+      }]}))
+    });
+    app.lock().await.fetch_browse_categories();
+
+    network
+      .handle_network_event(IoEvent::GetBrowseCategories)
+      .await;
+
+    let mut app = app.lock().await;
+    assert!(app.api_error().is_empty());
+    assert_eq!(ask_for_browse(&mut app, &io_rx).0, 1);
   }
 
   #[tokio::test]

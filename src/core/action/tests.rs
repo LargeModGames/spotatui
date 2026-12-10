@@ -3203,6 +3203,46 @@ fn a_failed_discover_fetch_keeps_the_shelves_already_shown() {
   assert_eq!(app.discover_shelves().len(), 2);
 }
 
+#[test]
+fn fetching_the_browse_categories_dispatches_one_fetch_while_it_runs() {
+  let (mut app, rx) = app_with_channel();
+
+  app.apply(Action::FetchBrowseCategories);
+  app.apply(Action::FetchBrowseCategories);
+
+  assert!(matches!(rx.try_recv(), Ok(IoEvent::GetBrowseCategories)));
+  assert!(rx.try_recv().is_err(), "expected no second IoEvent");
+}
+
+#[test]
+fn opening_a_browse_page_fetches_it_by_uri() {
+  let (mut app, rx) = app_with_channel();
+  let uri = "spotify:page:0JQ5DAqbMKFz6FAsUtgAab";
+
+  app.apply(Action::OpenBrowsePage {
+    uri: uri.to_string(),
+  });
+
+  assert!(matches!(rx.try_recv(), Ok(IoEvent::GetBrowsePage(page)) if page == uri));
+}
+
+#[test]
+fn opening_a_uri_that_is_not_a_page_is_ignored() {
+  let (mut app, rx) = app_with_channel();
+
+  for uri in [
+    "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+    "spotify:xlink:0JQ5DAozXW0GUBAKjHsifL",
+    "",
+  ] {
+    app.apply(Action::OpenBrowsePage {
+      uri: uri.to_string(),
+    });
+  }
+
+  assert!(rx.try_recv().is_err(), "expected no IoEvent dispatched");
+}
+
 // --- the create-playlist form and the friends social graph ---
 
 use crate::core::app::FriendSearchResult;
