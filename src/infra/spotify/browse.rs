@@ -7,6 +7,7 @@ use crate::core::i18n::{LocalizedMessage, Strings};
 use librespot_core::error::ErrorKind;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
+use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Persisted query hashes, newest first; a retired one answers HTTP 412.
@@ -95,23 +96,34 @@ fn no_browse_page(strings: &Strings, refused: bool) -> String {
   .to_string()
 }
 
-/// The page a query answers with, asked with each hash from the one that answered last.
+/// The page a query answers with.
 async fn page(
   session: &SpotifySession,
   query: &Query,
   variables: Value,
   no_page: impl Fn(&Strings, bool) -> String,
 ) -> anyhow::Result<Value> {
+  let client = session.session().spclient();
+  page_from(query, no_page, |hash| {
+    client.pathfinder_query(query.operation, hash, variables.clone())
+  })
+  .await
+}
+
+/// The page `ask` answers with, asked with each hash from the one that answered last.
+async fn page_from<A>(
+  query: &Query,
+  no_page: impl Fn(&Strings, bool) -> String,
+  ask: impl Fn(&'static str) -> A,
+) -> anyhow::Result<Value>
+where
+  A: Future<Output = Result<Value, librespot_core::Error>>,
+{
   let start = query.working.load(Ordering::Relaxed);
   let mut refused = false;
   for step in 0..query.hashes.len() {
     let index = (start + step) % query.hashes.len();
-    match session
-      .session()
-      .spclient()
-      .pathfinder_query(query.operation, query.hashes[index], variables.clone())
-      .await
-    {
+    match ask(query.hashes[index]).await {
       // A failed page still answers HTTP 200, with a `GenericError` typename.
       Ok(mut answer) if answer["data"][query.field]["__typename"] == "BrowseSectionContainer" => {
         query.working.store(index, Ordering::Relaxed);
@@ -343,6 +355,101 @@ fn entity(name: &str) -> Option<char> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::core::i18n::EN;
+  use crate::infra::network::requests::SpotifyApiError;
+  use librespot_core::Error;
+  use std::cell::RefCell;
+
+  fn query(working: usize) -> Query {
+    Query {
+      operation: "browsePage",
+      hashes: &["aaaaaaaa", "bbbbbbbb", "cccccccc"],
+      working: AtomicUsize::new(working),
+      field: "browse",
+    }
+  }
+
+  fn found() -> Result<Value, Error> {
+    Ok(json!({ "data": { "browse": {
+      "__typename": "BrowseSectionContainer",
+      "uri": "spotify:page:a",
+    }}}))
+  }
+
+  fn refused() -> Result<Value, Error> {
+    Ok(json!({ "data": { "browse": { "__typename": "GenericError" } } }))
+  }
+
+  fn retired() -> Result<Value, Error> {
+    Err(Error::failed_precondition("HTTP 412"))
+  }
+
+  /// Runs the loop with `answer` in place of Pathfinder; returns its result and the hashes it asked.
+  async fn ask(
+    query: &Query,
+    answer: impl Fn(&str) -> Result<Value, Error>,
+  ) -> (anyhow::Result<Value>, Vec<&'static str>) {
+    let asked = RefCell::new(Vec::new());
+    let result = page_from(query, no_browse_page, |hash| {
+      asked.borrow_mut().push(hash);
+      std::future::ready(answer(hash))
+    })
+    .await;
+    (result, asked.into_inner())
+  }
+
+  fn message(result: anyhow::Result<Value>) -> String {
+    let error = result.unwrap_err().downcast::<SpotifyApiError>().unwrap();
+    assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+    error.body
+  }
+
+  #[tokio::test]
+  async fn the_hashes_are_asked_from_the_one_that_answered_last_and_the_new_one_is_kept() {
+    let query = query(1);
+
+    let (page, asked) = ask(&query, |hash| match hash {
+      "bbbbbbbb" => refused(),
+      "cccccccc" => retired(),
+      _ => found(),
+    })
+    .await;
+
+    assert_eq!(asked, ["bbbbbbbb", "cccccccc", "aaaaaaaa"]);
+    assert_eq!(page.unwrap()["uri"], "spotify:page:a");
+    assert_eq!(query.working.load(Ordering::Relaxed), 0);
+
+    let (_, asked) = ask(&query, |_| found()).await;
+    assert_eq!(asked, ["aaaaaaaa"]);
+  }
+
+  #[tokio::test]
+  async fn no_page_reads_missing_after_a_refusal_and_unavailable_when_every_hash_is_retired() {
+    let query = query(1);
+
+    let (all_retired, asked) = ask(&query, |_| retired()).await;
+    assert_eq!(asked, ["bbbbbbbb", "cccccccc", "aaaaaaaa"]);
+    assert_eq!(message(all_retired), EN.status.infra.browse_unavailable);
+
+    let (one_refused, _) = ask(&query, |hash| match hash {
+      "cccccccc" => refused(),
+      _ => retired(),
+    })
+    .await;
+    assert_eq!(message(one_refused), EN.status.infra.browse_missing);
+    assert_eq!(query.working.load(Ordering::Relaxed), 1);
+  }
+
+  #[tokio::test]
+  async fn an_error_that_is_not_a_retired_hash_ends_the_loop() {
+    let query = query(0);
+
+    let (result, asked) = ask(&query, |_| Err(Error::not_found("HTTP 404"))).await;
+
+    assert_eq!(asked, ["aaaaaaaa"]);
+    let error = result.unwrap_err().downcast::<SpotifyApiError>().unwrap();
+    assert_eq!(error.status, StatusCode::NOT_FOUND);
+  }
 
   fn item(typename: &str, uri: &str, name: &str, description: &str) -> Value {
     json!({ "content": { "data": {
