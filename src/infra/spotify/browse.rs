@@ -2,7 +2,7 @@
 
 use super::router::localized_api_error;
 use super::session::SpotifySession;
-use crate::core::i18n::LocalizedMessage;
+use crate::core::i18n::{LocalizedMessage, Strings};
 use librespot_core::error::ErrorKind;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
@@ -15,7 +15,21 @@ const MADE_FOR_YOU_PAGE: &str = "spotify:page:0JQ5DAt0tbjZptfcdMSKl3";
 /// The AI DJ: listed on the page, but librespot cannot play it.
 const DJ_PLAYLIST: &str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq";
 
-static WORKING_HASH: AtomicUsize = AtomicUsize::new(0);
+/// A persisted Pathfinder query and the hash that answered last.
+struct Query {
+  operation: &'static str,
+  hashes: &'static [&'static str],
+  working: AtomicUsize,
+  /// The field of `data` that holds the page.
+  field: &'static str,
+}
+
+static BROWSE_PAGE: Query = Query {
+  operation: "browsePage",
+  hashes: BROWSE_PAGE_HASHES,
+  working: AtomicUsize::new(0),
+  field: "browse",
+};
 
 /// `GET views/made-for-x`: `{sections: [{title, playlists: [{uri, name, description, image_url}]}]}`.
 pub async fn made_for_you(session: &SpotifySession) -> anyhow::Result<Value> {
@@ -26,33 +40,54 @@ pub async fn made_for_you(session: &SpotifySession) -> anyhow::Result<Value> {
     "browseEndUserIntegration": "INTEGRATION_WEB_PLAYER",
     "includeEpisodeContentRatingsV2": false,
   });
-  let start = WORKING_HASH.load(Ordering::Relaxed);
+  let page = page(session, &BROWSE_PAGE, variables, |s, refused| {
+    if refused {
+      s.status.infra.made_for_you_missing
+    } else {
+      s.status.infra.made_for_you_unavailable
+    }
+    .to_string()
+  })
+  .await?;
+  Ok(json!({ "sections": sections(&page) }))
+}
+
+/// The page a query answers with, asked with each hash from the one that answered last.
+async fn page(
+  session: &SpotifySession,
+  query: &Query,
+  variables: Value,
+  no_page: impl Fn(&Strings, bool) -> String,
+) -> anyhow::Result<Value> {
+  let start = query.working.load(Ordering::Relaxed);
   let mut refused = false;
-  for step in 0..BROWSE_PAGE_HASHES.len() {
-    let index = (start + step) % BROWSE_PAGE_HASHES.len();
+  for step in 0..query.hashes.len() {
+    let index = (start + step) % query.hashes.len();
     match session
       .session()
       .spclient()
-      .pathfinder_query("browsePage", BROWSE_PAGE_HASHES[index], variables.clone())
+      .pathfinder_query(query.operation, query.hashes[index], variables.clone())
       .await
     {
       // A failed page still answers HTTP 200, with a `GenericError` typename.
-      Ok(answer) if answer["data"]["browse"]["__typename"] == "BrowseSectionContainer" => {
-        WORKING_HASH.store(index, Ordering::Relaxed);
-        return Ok(json!({ "sections": sections(&answer["data"]["browse"]) }));
+      Ok(mut answer) if answer["data"][query.field]["__typename"] == "BrowseSectionContainer" => {
+        query.working.store(index, Ordering::Relaxed);
+        return Ok(answer["data"][query.field].take());
       }
       Ok(answer) => {
         refused = true;
         log::warn!(
-          "browsePage gave no page: {} {}",
-          answer["data"]["browse"]["__typename"],
+          "{} gave no page: {} {}",
+          query.operation,
+          answer["data"][query.field]["__typename"],
           answer["errors"]
         );
       }
       Err(e) if e.kind == ErrorKind::FailedPrecondition => {
         log::warn!(
-          "browsePage hash {} is retired",
-          &BROWSE_PAGE_HASHES[index][..8]
+          "{} hash {} is retired",
+          query.operation,
+          &query.hashes[index][..8]
         );
       }
       Err(e) => return Err(super::router::upstream_error(e)),
@@ -60,14 +95,7 @@ pub async fn made_for_you(session: &SpotifySession) -> anyhow::Result<Value> {
   }
   Err(localized_api_error(
     StatusCode::SERVICE_UNAVAILABLE,
-    LocalizedMessage::new(|s| {
-      if refused {
-        s.status.infra.made_for_you_missing
-      } else {
-        s.status.infra.made_for_you_unavailable
-      }
-      .to_string()
-    }),
+    LocalizedMessage::new(|s| no_page(s, refused)),
   ))
 }
 
