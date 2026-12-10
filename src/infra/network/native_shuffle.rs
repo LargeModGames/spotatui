@@ -178,18 +178,21 @@ const START_CONFIRM_STEP: Duration = Duration::from_millis(50);
 /// Wait until librespot reported the play state of the session's first track,
 /// the session is gone, or `limit` passed. Before that report the reload would
 /// keep the state from before the start: a paused player pauses the new track,
-/// and a playing one starts it again from 0.
+/// and a playing one starts it again from 0. Behind a queued track or another
+/// player the fetch only folds the order in, so nothing waits there.
 #[cfg(feature = "streaming")]
 async fn wait_for_confirmed_start(app: &Arc<Mutex<App>>, generation: u64, limit: Duration) {
   let deadline = Instant::now() + limit;
   loop {
-    let pending = app
-      .lock()
-      .await
-      .native_spotify_shuffle
-      .as_ref()
-      .is_some_and(|session| session.generation == generation && session.start_pending);
-    if !pending || Instant::now() >= deadline {
+    let waits = {
+      let guard = app.lock().await;
+      let pending = guard
+        .native_spotify_shuffle
+        .as_ref()
+        .is_some_and(|session| session.generation == generation && session.start_pending);
+      pending && guard.native_context_should_drive() && guard.queue_suspended.is_none()
+    };
+    if !waits || Instant::now() >= deadline {
       return;
     }
     tokio::time::sleep(START_CONFIRM_STEP).await;
@@ -968,7 +971,13 @@ async fn finish_full_context_fetch(
       }
       _ => return,
     };
-    let seek_ms = full_fetch_reload_seek_ms(observed_progress_ms, pending_seek_ms);
+    // An unconfirmed start has no position of its own yet: a late event of the
+    // track before can have taken the pending marker.
+    let seek_ms = if start_pending {
+      0
+    } else {
+      full_fetch_reload_seek_ms(observed_progress_ms, pending_seek_ms)
+    };
     let reload = {
       let Some(session) = guard.native_spotify_shuffle.as_mut() else {
         return;
@@ -1463,7 +1472,7 @@ mod tests {
         let mut guard = app.lock().await;
         // TrackChanged for the seed, then Playing.
         guard.sync_native_shuffle_index("seed");
-        guard.confirm_native_shuffle_start();
+        guard.confirm_native_shuffle_start("seed");
       })
     };
 
@@ -1479,6 +1488,93 @@ mod tests {
     player_events.await.unwrap();
     let guard = app.lock().await;
     assert!(!guard.native_spotify_shuffle.as_ref().unwrap().start_pending);
+  }
+
+  /// The wait ran out, and a late `TrackChanged` of the track before took the
+  /// pending marker: the reload must not seek to that track's position.
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn an_unconfirmed_start_reloads_from_the_beginning() {
+    let app = app_with_a_pending_start(4);
+    {
+      let mut guard = app.lock().await;
+      guard.song_progress_ms = 90_000;
+      guard.sync_native_shuffle_index("before");
+      let session = guard.native_spotify_shuffle.as_ref().unwrap();
+      assert!(session.pending_reload.is_none());
+      assert!(session.start_pending);
+    }
+
+    finish_full_context_fetch(&app, 4, Ok((uris(&["a", "seed", "b"]), false))).await;
+
+    let guard = app.lock().await;
+    let session = guard.native_spotify_shuffle.as_ref().unwrap();
+    assert_eq!(session.order.len(), 3);
+    assert_eq!(
+      session.pending_reload.map(|pending| pending.seek_ms),
+      Some(0)
+    );
+  }
+
+  /// The tick moves `song_progress_ms` later than the player reports its
+  /// position, so a fast fetch must read the clock.
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn a_confirmed_reload_keeps_the_position_of_the_native_clock() {
+    let app = app_with_a_pending_start(4);
+    {
+      let mut guard = app.lock().await;
+      guard.sync_native_shuffle_index("seed");
+      guard.confirm_native_shuffle_start("seed");
+      guard.song_progress_ms = 0;
+      guard.observe_native_position(5_000, true);
+    }
+
+    finish_full_context_fetch(&app, 4, Ok((uris(&["a", "seed", "b"]), false))).await;
+
+    let guard = app.lock().await;
+    let seek_ms = guard
+      .native_spotify_shuffle
+      .as_ref()
+      .and_then(|session| session.pending_reload)
+      .map(|pending| pending.seek_ms);
+    assert!(seek_ms.is_some_and(|ms| ms >= 5_000), "seek {seek_ms:?}");
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn the_reload_does_not_wait_behind_a_queued_track() {
+    let app = app_with_a_pending_start(4);
+    app.lock().await.queue_suspended =
+      Some(crate::core::queue::SuspendedContext::SpotifyShuffled {
+        resume_index: None,
+        generation: 4,
+        context_uri: None,
+        resume_track_uri: None,
+      });
+
+    let started = Instant::now();
+    wait_for_confirmed_start(&app, 4, Duration::from_secs(5)).await;
+
+    assert!(started.elapsed() < Duration::from_secs(1));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn an_unavailable_track_ends_the_wait_and_does_not_force_playback() {
+    let app = app_with_a_pending_start(4);
+    app.lock().await.end_native_shuffle_start();
+
+    let started = Instant::now();
+    wait_for_confirmed_start(&app, 4, Duration::from_secs(5)).await;
+
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let guard = app.lock().await;
+    let start_pending = guard
+      .native_spotify_shuffle
+      .as_ref()
+      .is_some_and(|session| session.start_pending);
+    assert!(!full_fetch_reload_plays(true, start_pending, false));
   }
 
   #[cfg(feature = "streaming")]

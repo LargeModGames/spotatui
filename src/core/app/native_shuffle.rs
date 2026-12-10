@@ -164,15 +164,29 @@ impl App {
       .unwrap_or(true)
   }
 
-  /// A `Playing` or `Paused` event arrived. After the start's own
-  /// `TrackChanged` (it clears `pending_reload`), that event gives the play
-  /// state and the position of the session's first track.
+  /// A `Playing` or `Paused` event for `playing_base62_id` arrived. After the
+  /// start's own `TrackChanged` (it clears `pending_reload`), an event for the
+  /// session's track gives the play state and the position of that track. An
+  /// event of the track that played before confirms nothing.
   #[cfg(feature = "streaming")]
-  pub(crate) fn confirm_native_shuffle_start(&mut self) {
+  pub(crate) fn confirm_native_shuffle_start(&mut self, playing_base62_id: &str) {
     if let Some(session) = self.native_spotify_shuffle.as_mut() {
-      if session.pending_reload.is_none() {
+      let plays_the_session_track = session
+        .order
+        .get(session.index)
+        .is_some_and(|uri| uri_matches_base62_id(uri, playing_base62_id));
+      if session.pending_reload.is_none() && plays_the_session_track {
         session.start_pending = false;
       }
+    }
+  }
+
+  /// The loading track is unavailable. No `Playing` follows, so a pending start
+  /// ends here and the play state is that of the player again.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn end_native_shuffle_start(&mut self) {
+    if let Some(session) = self.native_spotify_shuffle.as_mut() {
+      session.start_pending = false;
     }
   }
 
@@ -418,12 +432,46 @@ mod tests {
       start_pending: true,
     });
 
-    app.confirm_native_shuffle_start();
+    app.confirm_native_shuffle_start("seed");
     assert!(app.native_spotify_shuffle.as_ref().unwrap().start_pending);
 
     app.sync_native_shuffle_index("seed");
-    app.confirm_native_shuffle_start();
+    app.confirm_native_shuffle_start("seed");
     assert!(!app.native_spotify_shuffle.as_ref().unwrap().start_pending);
+  }
+
+  /// The track that played before can still have a `TrackChanged` and a
+  /// `Paused` in the queue when the next start installs its session.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn late_events_of_the_track_before_do_not_confirm_the_start() {
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.native_spotify_shuffle = Some(NativeSpotifyShuffleSession {
+      order: vec!["spotify:track:seed".to_string()],
+      original: vec!["spotify:track:seed".to_string()],
+      index: 0,
+      shuffled: true,
+      fetch_complete: false,
+      fetch_failed: false,
+      generation: 1,
+      pending_reload: Some(PendingNativeShuffleReload {
+        index: 0,
+        seek_ms: 0,
+      }),
+      pending_manual_skip: None,
+      start_pending: true,
+    });
+
+    app.sync_native_shuffle_index("before");
+    app.confirm_native_shuffle_start("before");
+    assert!(app.native_spotify_shuffle.as_ref().unwrap().start_pending);
+
+    app.sync_native_shuffle_index("seed");
+    app.confirm_native_shuffle_start("seed");
+    let session = app.native_spotify_shuffle.as_ref().unwrap();
+    assert!(!session.start_pending);
+    assert_eq!(session.index, 0);
   }
 
   #[cfg(feature = "streaming")]
