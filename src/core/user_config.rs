@@ -2162,7 +2162,9 @@ impl UserConfig {
       self.behavior.enable_media_keys = enable_media_keys;
     }
     if let Some(enable_streaming) = behavior_config.enable_streaming {
-      self.behavior.enable_streaming = enable_streaming;
+      // A phone always runs the player and has no row to turn it back on.
+      self.behavior.enable_streaming =
+        enable_streaming || cfg!(any(target_os = "android", target_os = "ios"));
     }
     if let Some(name) = behavior_config.streaming_device_name {
       let name = name.trim();
