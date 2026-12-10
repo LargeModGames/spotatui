@@ -84,15 +84,20 @@ impl App {
     }
   }
 
-  /// End the fetch of one open; an answer for an open that a later one replaced is dropped.
-  pub(crate) fn end_browse_page_fetch(&mut self, generation: u64, page: Option<BrowsePage>) {
+  /// End the fetch of one open; false for an open that a later one replaced, whose answer is dropped.
+  pub(crate) fn end_browse_page_fetch(
+    &mut self,
+    generation: u64,
+    page: Option<BrowsePage>,
+  ) -> bool {
     if generation != self.browse_page_generation {
-      return;
+      return false;
     }
     self.browse_page_loading = None;
     if page.is_some() {
       self.browse_page = page;
     }
+    true
   }
 
   /// Bump Browse when anything its view reads changed.

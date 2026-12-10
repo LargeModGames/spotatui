@@ -235,10 +235,13 @@ impl UserNetwork for Network {
       .await;
     let mut app = self.app.lock().await;
     match result {
-      Ok(page) => app.end_browse_page_fetch(generation, Some(page)),
+      Ok(page) => {
+        app.end_browse_page_fetch(generation, Some(page));
+      }
       Err(error) => {
-        app.end_browse_page_fetch(generation, None);
-        self.handle_error_with_app(&mut app, error);
+        if app.end_browse_page_fetch(generation, None) {
+          self.handle_error_with_app(&mut app, error);
+        }
       }
     }
   }

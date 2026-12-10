@@ -2666,6 +2666,39 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_failed_browse_page_shows_its_error_only_while_it_is_the_open_page() {
+    let (app, io_rx) = app_with_a_session_and_channel();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    network.rate_gate = requests::RateLimitGate::default();
+    let _spotify = requests::fake::use_scripted_spotify(|_, _| Err(anyhow!("no page")));
+    {
+      let mut app = app.lock().await;
+      app.open_browse_page(BROWSE_PAGE.to_string());
+      app.open_browse_page("spotify:page:later".to_string());
+    }
+    let mut fetches = io_rx.try_iter();
+
+    network
+      .handle_network_event(fetches.next().expect("the first fetch"))
+      .await;
+    {
+      let app = app.lock().await;
+      assert!(app.api_error().is_empty());
+      assert_eq!(
+        app.browse_view().page_loading.as_deref(),
+        Some("spotify:page:later")
+      );
+    }
+
+    network
+      .handle_network_event(fetches.next().expect("the second fetch"))
+      .await;
+    let app = app.lock().await;
+    assert!(!app.api_error().is_empty());
+    assert_eq!(app.browse_view().page_loading, None);
+  }
+
+  #[tokio::test]
   async fn a_waiting_pairing_code_uses_the_language_selected_after_login_started() {
     use crate::core::i18n::Language;
     let app = app_without_a_session();
