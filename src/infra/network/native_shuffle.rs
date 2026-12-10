@@ -46,7 +46,7 @@ use rspotify::prelude::*;
 #[cfg(feature = "streaming")]
 use std::sync::Arc;
 #[cfg(feature = "streaming")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 #[cfg(feature = "streaming")]
 use tokio::sync::Mutex;
 
@@ -160,6 +160,40 @@ pub(crate) fn same_track_multiset(a: &[String], b: &[String]) -> bool {
 #[cfg_attr(not(feature = "streaming"), allow(dead_code))]
 fn full_fetch_reload_seek_ms(observed_progress_ms: u128, pending_seek_ms: Option<u32>) -> u32 {
   pending_seek_ms.unwrap_or_else(|| u32::try_from(observed_progress_ms).unwrap_or(u32::MAX))
+}
+
+/// Whether the reload after the full fetch plays. A start that librespot did
+/// not confirm in time keeps its own intent, which is to play.
+#[cfg_attr(not(feature = "streaming"), allow(dead_code))]
+fn full_fetch_reload_plays(drive: bool, start_pending: bool, is_playing: bool) -> bool {
+  drive && (start_pending || is_playing)
+}
+
+/// How long a finished context fetch waits for librespot to confirm the start.
+#[cfg(feature = "streaming")]
+const START_CONFIRM_LIMIT: Duration = Duration::from_secs(10);
+#[cfg(feature = "streaming")]
+const START_CONFIRM_STEP: Duration = Duration::from_millis(50);
+
+/// Wait until librespot reported the play state of the session's first track,
+/// the session is gone, or `limit` passed. Before that report the reload would
+/// keep the state from before the start: a paused player pauses the new track,
+/// and a playing one starts it again from 0.
+#[cfg(feature = "streaming")]
+async fn wait_for_confirmed_start(app: &Arc<Mutex<App>>, generation: u64, limit: Duration) {
+  let deadline = Instant::now() + limit;
+  loop {
+    let pending = app
+      .lock()
+      .await
+      .native_spotify_shuffle
+      .as_ref()
+      .is_some_and(|session| session.generation == generation && session.start_pending);
+    if !pending || Instant::now() >= deadline {
+      return;
+    }
+    tokio::time::sleep(START_CONFIRM_STEP).await;
+  }
 }
 
 /// Load the session's play order into Spirc as a flat track list. Spirc-side
@@ -771,6 +805,7 @@ impl Network {
           result => break result,
         }
       };
+      wait_for_confirmed_start(&app, generation, START_CONFIRM_LIMIT).await;
       finish_full_context_fetch(&app, generation, result).await;
     });
   }
@@ -891,8 +926,20 @@ async fn finish_full_context_fetch(
     // Another player holds the sink with librespot paused behind it: the new
     // order may be loaded, but must not start or take the other's position.
     let drive = guard.native_context_should_drive();
-    let observed_progress_ms = if drive { guard.song_progress_ms } else { 0 };
-    let start_playing = drive && guard.native_shuffle_is_playing();
+    let observed_progress_ms = if drive {
+      // The clock is more exact than the progress that the tick moves.
+      guard
+        .native_position_ms(Instant::now())
+        .map_or(guard.song_progress_ms, u128::from)
+    } else {
+      0
+    };
+    let start_pending = guard
+      .native_spotify_shuffle
+      .as_ref()
+      .is_some_and(|session| session.generation == generation && session.start_pending);
+    let start_playing =
+      full_fetch_reload_plays(drive, start_pending, guard.native_shuffle_is_playing());
     // The session may be suspended behind a queued track; folding the context
     // in is fine, but reloading Spirc would hijack the sink from the queue.
     let queue_active = guard.queue_owns_playback() || guard.queue_suspended.is_some();
@@ -1360,6 +1407,107 @@ mod tests {
   #[test]
   fn pending_mid_track_reload_preserves_its_captured_position() {
     assert_eq!(full_fetch_reload_seek_ms(81_000, Some(80_000)), 80_000);
+  }
+
+  #[test]
+  fn an_unconfirmed_start_reload_plays_against_a_stale_paused_state() {
+    assert!(full_fetch_reload_plays(true, true, false));
+  }
+
+  #[test]
+  fn a_confirmed_reload_keeps_the_play_state() {
+    assert!(full_fetch_reload_plays(true, false, true));
+    assert!(!full_fetch_reload_plays(true, false, false));
+  }
+
+  #[test]
+  fn a_reload_behind_another_player_does_not_play() {
+    assert!(!full_fetch_reload_plays(false, true, true));
+  }
+
+  /// A seed-only session whose start librespot did not confirm yet.
+  #[cfg(feature = "streaming")]
+  fn app_with_a_pending_start(generation: u64) -> Arc<Mutex<App>> {
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut app = App::new(
+      tx,
+      crate::core::user_config::UserConfig::new(),
+      Some(std::time::SystemTime::now()),
+    );
+    app.native_spotify_shuffle = Some(crate::core::app::NativeSpotifyShuffleSession {
+      order: uris(&["seed"]),
+      original: uris(&["seed"]),
+      index: 0,
+      shuffled: true,
+      fetch_complete: false,
+      fetch_failed: false,
+      generation,
+      pending_reload: Some(PendingNativeShuffleReload {
+        index: 0,
+        seek_ms: 0,
+      }),
+      pending_manual_skip: None,
+      start_pending: true,
+    });
+    Arc::new(Mutex::new(app))
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn the_reload_waits_until_the_player_confirms_the_start() {
+    let app = app_with_a_pending_start(4);
+    let player_events = {
+      let app = Arc::clone(&app);
+      tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let mut guard = app.lock().await;
+        // TrackChanged for the seed, then Playing.
+        guard.sync_native_shuffle_index("seed");
+        guard.confirm_native_shuffle_start();
+      })
+    };
+
+    let started = Instant::now();
+    wait_for_confirmed_start(&app, 4, Duration::from_secs(5)).await;
+
+    let waited = started.elapsed();
+    assert!(
+      waited >= Duration::from_millis(100),
+      "returned after {waited:?}"
+    );
+    assert!(waited < Duration::from_secs(4), "returned after {waited:?}");
+    player_events.await.unwrap();
+    let guard = app.lock().await;
+    assert!(!guard.native_spotify_shuffle.as_ref().unwrap().start_pending);
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn the_reload_does_not_wait_for_a_replaced_session() {
+    let app = app_with_a_pending_start(5);
+
+    let started = Instant::now();
+    wait_for_confirmed_start(&app, 4, Duration::from_secs(5)).await;
+
+    assert!(started.elapsed() < Duration::from_secs(1));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn the_reload_stops_waiting_at_the_limit() {
+    let app = app_with_a_pending_start(4);
+
+    let started = Instant::now();
+    wait_for_confirmed_start(&app, 4, Duration::from_millis(120)).await;
+
+    let waited = started.elapsed();
+    assert!(
+      waited >= Duration::from_millis(120),
+      "returned after {waited:?}"
+    );
+    assert!(waited < Duration::from_secs(3), "returned after {waited:?}");
+    let guard = app.lock().await;
+    assert!(guard.native_spotify_shuffle.as_ref().unwrap().start_pending);
   }
 
   #[cfg(feature = "streaming")]
