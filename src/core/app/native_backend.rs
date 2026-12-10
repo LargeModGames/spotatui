@@ -227,9 +227,14 @@ impl App {
     if !self.native_should_drive() || self.soloist_engine_installed() {
       return;
     }
-    let position_ms = u32::try_from(self.song_progress_ms).unwrap_or(u32::MAX);
-    let is_playing = self.native_is_playing.unwrap_or(false);
-    self.prepare_native_playback_recovery(position_ms, is_playing);
+    // Only copy the live position while native playback is live on this
+    // device; an idle player or another device's poll would otherwise
+    // overwrite the saved position.
+    if self.native_playback_recovery.is_none() || self.has_fresh_native_activity() {
+      let position_ms = u32::try_from(self.song_progress_ms).unwrap_or(u32::MAX);
+      let is_playing = self.native_is_playing.unwrap_or(false);
+      self.prepare_native_playback_recovery(position_ms, is_playing);
+    }
     self.tear_down_native_for_recovery(reselect_device, true);
   }
 
@@ -1290,6 +1295,33 @@ mod tests {
     assert!(requests.try_recv().is_err());
     assert_eq!(app.native_recovery_generation(), generation);
     assert_eq!(saved_position(&app), Some(90_000));
+  }
+
+  #[test]
+  fn forced_recovery_keeps_the_saved_position_when_no_native_playback_is_live() {
+    let (mut app, mut requests) = app_with_saved_playback();
+    // An idle replacement player: no track info, not playing. The live
+    // position is another device's (or the teardown's reset zero), never the
+    // saved playback's, so it must not overwrite the snapshot.
+    app.native_is_playing = Some(false);
+    app.song_progress_ms = 7_000;
+
+    app.force_native_streaming_recovery(true);
+
+    assert_eq!(saved_position(&app), Some(90_000));
+    let request = next_request(&mut requests);
+    assert!(request.restore_playback && request.reselect_device);
+  }
+
+  #[test]
+  fn forced_recovery_reads_the_live_position_into_the_snapshot_when_native_playback_is_live() {
+    let (mut app, _requests) = app_with_saved_playback();
+    app.native_track_info = Some(NativeTrackInfo::default());
+    app.song_progress_ms = 42_000;
+
+    app.force_native_streaming_recovery(true);
+
+    assert_eq!(saved_position(&app), Some(42_000));
   }
 
   #[test]
