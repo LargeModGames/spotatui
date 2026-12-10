@@ -384,7 +384,10 @@ impl YouTubeSource {
     .context("collecting yt-dlp output")?;
 
     if !status.success() {
-      let (detail, retry_embedded) = ytdlp_exit_detail(&String::from_utf8_lossy(&stderr));
+      let (detail, retry_embedded) = ytdlp_exit_detail(
+        &String::from_utf8_lossy(&stderr),
+        &String::from_utf8_lossy(&stdout),
+      );
       let error = anyhow::Error::new(YtdlpExitError {
         message: format!("yt-dlp failed ({status}): {detail}"),
         retry_embedded: status.code().is_some() && retry_embedded,
@@ -413,7 +416,7 @@ impl std::fmt::Display for YtdlpExitError {
 
 impl std::error::Error for YtdlpExitError {}
 
-fn ytdlp_exit_detail(stderr: &str) -> (String, bool) {
+fn ytdlp_exit_detail(stderr: &str, stdout: &str) -> (String, bool) {
   // Progress or debug lines can follow the final yt-dlp error.
   let mut lines = stderr.lines().rev();
   let Some(error) = lines.find_map(ytdlp_error_message) else {
@@ -444,9 +447,18 @@ fn ytdlp_exit_detail(stderr: &str) -> (String, bool) {
           .any(|prefix| line.starts_with(prefix))
     });
   let last_line = diagnostics.next();
+  // aria2c normally logs to stdout, alongside yt-dlp's JSON metadata.
+  let aria2c_stdout = if downloader == "aria2c" { stdout } else { "" };
   let response = last_line
     .into_iter()
     .chain(diagnostics)
+    .chain(
+      aria2c_stdout
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('{')),
+    )
     .find_map(|line| external_http_status(downloader, line).map(|status| (line, status)));
   let detail = match response.map(|(line, _)| line).or(last_line) {
     Some(diagnostic) => format!("{diagnostic} | {summary}"),
@@ -482,10 +494,13 @@ fn external_http_status(downloader: &str, diagnostic: &str) -> Option<u16> {
   let diagnostic = diagnostic.to_ascii_lowercase();
   let response = match downloader {
     "wget" => diagnostic.rsplit_once("error ")?.1,
-    "axel" => diagnostic
-      .strip_prefix("http/")?
-      .split_ascii_whitespace()
-      .nth(1)?,
+    "axel" => match diagnostic.strip_prefix("error ") {
+      Some(error) => return error.split_once(':')?.0.parse().ok(),
+      None => diagnostic
+        .strip_prefix("http/")?
+        .split_ascii_whitespace()
+        .nth(1)?,
+    },
     "curl" => diagnostic.strip_prefix("curl: (22) the requested url returned error: ")?,
     "aria2c" => {
       diagnostic
@@ -975,7 +990,7 @@ mod tests {
 
   #[test]
   fn embedded_retry_requires_a_matching_error_line() {
-    let retry = |stderr: &str| ytdlp_exit_detail(stderr).1;
+    let retry = |stderr: &str| ytdlp_exit_detail(stderr, "").1;
     for detail in [
       "A PO Token is required",
       "A PO-token is required",
@@ -1238,10 +1253,59 @@ printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
 "#;
 
     #[tokio::test]
+    async fn aria2c_download_uses_stdout_for_its_latest_http_status() {
+      let response = "The response status is not successful. status=";
+      for (diagnostics, latest) in [
+        (format!("{response}403"), Some(403)),
+        (format!("{response}403\n{response}503"), Some(503)),
+        (String::new(), None),
+      ] {
+        let (dir, mut source) = fake_ytdlp(&format!(
+          r#"
+for arg do
+  if [ "$arg" = "{EMBEDDED_PLAYER_CLIENTS}" ]; then
+    {WRITE_AUDIO}
+    exit 0
+  fi
+done
+printf '%s\n' '{{"id":"5NV6Rdv1a3I","title":"{response}403","duration":1}}'
+printf '%s\n' '{diagnostics}'
+printf '%s\n' 'ERROR: aria2c exited with code 22' >&2
+exit 1
+"#
+        ));
+        source.extra_args = Some(r#"["--downloader","aria2c"]"#.into());
+
+        let dest = dir.path().join("audio.m4a");
+        let result = source.download_audio("5NV6Rdv1a3I", &dest).await;
+        let argv = std::fs::read_to_string(dir.path().join("yt-dlp.args")).unwrap();
+        assert!(argv.contains("--downloader\naria2c\n"), "{argv}");
+        let retried = argv.lines().any(|arg| arg == EMBEDDED_PLAYER_CLIENTS);
+        assert_eq!(retried, latest == Some(403), "{result:?}");
+        if retried {
+          assert_eq!(result.unwrap().unwrap().name, "Song");
+          assert_eq!(std::fs::read(&dest).unwrap(), b"audio");
+        } else {
+          let error = result.unwrap_err().to_string();
+          assert!(error.contains("aria2c exited with code 22"), "{error}");
+          if let Some(status) = latest {
+            assert!(error.contains(&format!("{response}{status}")), "{error}");
+          }
+        }
+      }
+    }
+
+    #[tokio::test]
     async fn axel_download_uses_the_latest_http_status_to_decide_whether_to_retry() {
       let forbidden = "HTTP/1.1 403 Forbidden";
       let unavailable = "HTTP/1.1 503 Service Unavailable";
-      for final_status in [forbidden, unavailable] {
+      for (first, latest) in [
+        (forbidden, None),
+        (forbidden, Some(unavailable)),
+        ("ERROR 403: Forbidden.", None),
+        (forbidden, Some("ERROR 503: Service Unavailable.")),
+        ("ERROR 403: Forbidden.", Some(unavailable)),
+      ] {
         let (dir, mut source) = fake_ytdlp(&format!(
           r#"
 for arg do
@@ -1257,11 +1321,7 @@ exit "$code"
 "#
         ));
         let axel = dir.path().join("axel");
-        let mut diagnostics = forbidden.to_string();
-        if final_status == unavailable {
-          diagnostics.push('\n');
-          diagnostics.push_str(unavailable);
-        }
+        let diagnostics = format!("{first}\n{}", latest.unwrap_or_default());
         std::fs::write(
           &axel,
           format!("#!/bin/sh\nprintf '%s\\n' '{diagnostics}'\nexit 7\n"),
@@ -1275,14 +1335,14 @@ exit "$code"
         let argv = std::fs::read_to_string(dir.path().join("yt-dlp.args")).unwrap();
         assert!(argv.contains("--downloader\naxel\n"), "{argv}");
         let retried = argv.lines().any(|arg| arg == EMBEDDED_PLAYER_CLIENTS);
-        assert_eq!(retried, final_status == forbidden, "{result:?}");
-        if retried {
-          assert_eq!(result.unwrap().unwrap().name, "Song");
-          assert_eq!(std::fs::read(&dest).unwrap(), b"audio");
-        } else {
+        assert_eq!(retried, latest.is_none(), "{result:?}");
+        if let Some(final_status) = latest {
           let error = result.unwrap_err().to_string();
           assert!(error.contains(final_status), "{error}");
           assert!(error.contains("axel exited with code 7"), "{error}");
+        } else {
+          assert_eq!(result.unwrap().unwrap().name, "Song");
+          assert_eq!(std::fs::read(&dest).unwrap(), b"audio");
         }
       }
     }
