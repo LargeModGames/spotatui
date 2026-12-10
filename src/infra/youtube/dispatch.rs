@@ -39,7 +39,7 @@ use crate::core::source::{Searcher, Source};
 use crate::infra::audio::LocalPlayer;
 use crate::infra::network::IoEvent;
 use crate::infra::queue::{
-  advance_index, apply_resolved, is_placeholder, replay_file, snapshot_tracks, ResumePoint,
+  advance_index, apply_resolved, replay_file, snapshot_tracks, ResumePoint,
 };
 
 /// Skip direction within the YouTube queue.
@@ -683,11 +683,9 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
   }
   let index = start_idx.min(tracks.len() - 1);
 
-  // A livestream (duration 0 in the search row) never finishes downloading —
-  // the tempfile fetch would just spin until the timeout. Refuse up front. A
-  // placeholder for an off-screen URI also reads 0, but only because its
-  // duration is unknown: that one downloads (#716).
-  if tracks[index].duration_ms == 0 && !is_placeholder(&tracks[index]) {
+  // Refuse known live streams up front. A row with unknown duration can
+  // still be playable, and the downloader checks the resolved video's status.
+  if !tracks[index].is_playable {
     set_error(
       app,
       crate::infra::app_strings(app)
@@ -929,7 +927,7 @@ async fn replay_current(app: &Arc<Mutex<App>>) -> bool {
 enum Plan {
   Play(String, String),
   BadUri,
-  /// The target row is a livestream (duration 0) — its download never ends.
+  /// The target row is marked as a live or upcoming stream.
   Live,
 }
 
@@ -959,7 +957,7 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize, resume: Opt
     }
     return;
   };
-  let plan = if track.duration_ms == 0 && !is_placeholder(track) {
+  let plan = if !track.is_playable {
     Plan::Live
   } else {
     match track.uri.as_deref().map(video_id_from_uri) {
@@ -1297,6 +1295,90 @@ mod tests {
     }
   }
 
+  fn app_with_youtube_session(row: TrackInfo) -> Arc<Mutex<App>> {
+    let tempfile = NamedTempFile::new().unwrap();
+    // A path underneath a regular file cannot resolve to a real executable.
+    let missing = tempfile
+      .path()
+      .join("yt-dlp")
+      .to_string_lossy()
+      .into_owned();
+    let mut state = test_app();
+    state.user_config.behavior.ytdlp_path = Some(missing.clone());
+    state.youtube_playback = Some(YouTubePlaybackState {
+      player: Arc::new(LocalPlayer::without_audio_device()),
+      source: Arc::new(YouTubeSource::new(Some(missing))),
+      tracks: vec![row],
+      index: 0,
+      advancing: false,
+      tempfile,
+      shuffle_backup: None,
+      resume_at: None,
+      fetch_id: next_fetch_id(),
+      fetch: None,
+      pending_index: None,
+      staging: None,
+      replay_waits: false,
+    });
+    Arc::new(Mutex::new(state))
+  }
+
+  #[tokio::test]
+  async fn a_non_live_video_with_unknown_duration_reaches_the_downloader() {
+    let video = serde_json::from_str(
+      r#"{"id":"recorded123","title":"Recorded set","duration":null,"live_status":"not_live"}"#,
+    )
+    .unwrap();
+    let row = super::super::video_to_track_info(&video);
+    let app = app_with_youtube_session(row.clone());
+    let uri = row.uri.clone().unwrap();
+    app
+      .lock()
+      .await
+      .set_search_results(crate::core::app::SearchResult {
+        tracks: Some(Paged {
+          items: vec![row],
+          total: 1,
+          ..Default::default()
+        }),
+        ..Default::default()
+      });
+    assert!(route_youtube_event(&app, &IoEvent::StartPlayback(Some(uri), None, None)).await);
+    assert!(app
+      .lock()
+      .await
+      .status_message()
+      .is_some_and(|m| m.contains("yt-dlp")));
+
+    play_index(&app, 0, None).await;
+    assert!(app
+      .lock()
+      .await
+      .youtube_playback
+      .as_ref()
+      .is_some_and(|s| { s.pending_index == Some(0) && s.fetch.is_some() }));
+  }
+
+  #[tokio::test]
+  async fn a_saved_youtube_video_without_duration_reaches_the_downloader() {
+    let saved = serde_yaml::from_str("video_id: saved123\ntitle: Saved recording").unwrap();
+    let row = super::super::playlists::stored_to_track_info(&saved);
+    let app = app_with_youtube_session(row);
+
+    let resume = ResumePoint {
+      position_ms: 50,
+      paused: true,
+    };
+    play_index(&app, 0, Some(resume)).await;
+
+    let guard = app.lock().await;
+    let session = guard.youtube_playback.as_ref().unwrap();
+    assert_eq!(session.pending_index, Some(0));
+    assert!(session.fetch.is_some());
+    assert_eq!(session.resume_at.unwrap().position_ms, 50);
+    assert!(session.resume_at.unwrap().paused);
+  }
+
   /// Search/transport events that are not YouTube's must fall through.
   #[tokio::test]
   async fn foreign_events_fall_through_without_a_session() {
@@ -1326,14 +1408,11 @@ mod tests {
 
   /// A youtube: start with no matching browse row (an MCP or AI DJ
   /// `play_now`) is ours and goes on to the download instead of being refused
-  /// as a livestream (#716). yt-dlp points at a path that does not exist, so
-  /// the start fails right after: at the download, or earlier at the audio
-  /// output where there is none.
+  /// as a livestream (#716). The fixture supplies an in-memory player and a
+  /// yt-dlp path that cannot be executed.
   #[tokio::test]
   async fn an_off_screen_youtube_start_is_not_refused_as_a_livestream() {
-    let mut app = test_app();
-    app.user_config.behavior.ytdlp_path = Some("/nonexistent/spotatui-test/yt-dlp".to_string());
-    let app = Arc::new(Mutex::new(app));
+    let app = app_with_youtube_session(video("youtube:current", "Current video"));
     assert!(
       route_youtube_event(
         &app,
@@ -1342,54 +1421,57 @@ mod tests {
       .await
     );
     let guard = app.lock().await;
-    assert!(guard.youtube_playback.is_none());
-    let message = guard.status_message().unwrap_or_default().to_lowercase();
+    let message = guard.status_message().unwrap_or_default();
     assert!(
-      !message.contains("live streams"),
-      "an off-screen URI must not be refused as live, got {message:?}"
-    );
-    assert!(
-      message.contains("yt-dlp") || message.contains("audio output"),
-      "the start should reach the player and the download, got {message:?}"
+      message.contains("yt-dlp"),
+      "the start should reach the download, got {message:?}"
     );
   }
 
-  /// Livestream rows (duration 0) are refused up front with a clear message —
-  /// their download never finishes, so starting one would hang "Fetching…"
-  /// until the timeout.
+  /// A known live or upcoming stream gets a clear message before downloading.
   #[tokio::test]
-  async fn livestream_rows_are_refused_without_session() {
-    let app = Arc::new(Mutex::new(test_app()));
-    {
-      let mut guard = app.lock().await;
-      let mut live = video("youtube:live12345", "24/7 Lofi Radio");
-      live.duration_ms = 0;
-      guard.set_search_results(crate::core::app::SearchResult {
-        tracks: Some(Paged {
-          items: vec![live],
-          total: 1,
+  async fn known_stream_rows_are_refused_from_search_and_the_queue() {
+    for live_status in ["is_live", "is_upcoming"] {
+      let video = serde_json::from_value(serde_json::json!({
+        "id": "live12345",
+        "title": "Lofi Radio",
+        "duration": 60,
+        "live_status": live_status
+      }))
+      .unwrap();
+      let row = super::super::video_to_track_info(&video);
+      let app = app_with_youtube_session(row.clone());
+      let uri = row.uri.clone().unwrap();
+      app
+        .lock()
+        .await
+        .set_search_results(crate::core::app::SearchResult {
+          tracks: Some(Paged {
+            items: vec![row],
+            total: 1,
+            ..Default::default()
+          }),
           ..Default::default()
-        }),
-        ..Default::default()
-      });
+        });
+      assert!(route_youtube_event(&app, &IoEvent::StartPlayback(Some(uri), None, None)).await);
+      {
+        let mut guard = app.lock().await;
+        assert_eq!(
+          guard.status_message(),
+          Some(guard.strings().status.infra.youtube_no_live)
+        );
+        let session = guard.youtube_playback.as_ref().unwrap();
+        assert!(session.fetch.is_none());
+        guard.clear_status_message();
+      }
+      play_index(&app, 0, None).await;
+      let guard = app.lock().await;
+      assert!(guard.youtube_playback.is_none());
+      assert_eq!(
+        guard.status_message(),
+        Some(guard.strings().status.infra.youtube_no_live)
+      );
     }
-    assert!(
-      route_youtube_event(
-        &app,
-        &IoEvent::StartPlayback(None, Some(vec!["youtube:live12345".to_string()]), Some(0))
-      )
-      .await,
-      "livestream start is ours (consumed)"
-    );
-    let guard = app.lock().await;
-    assert!(guard.youtube_playback.is_none(), "no session published");
-    assert!(
-      guard
-        .status_message()
-        .is_some_and(|m| m.contains("Live streams")),
-      "user gets an actionable message, got {:?}",
-      guard.status_message()
-    );
   }
 
   /// Full local-playlist lifecycle through the dispatch, exactly as the

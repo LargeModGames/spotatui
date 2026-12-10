@@ -1,0 +1,1 @@
+- Allow YouTube recordings with unknown durations and distinguish them from live and upcoming streams in search.

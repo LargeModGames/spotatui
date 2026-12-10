@@ -398,12 +398,14 @@ impl YouTubeSource {
     )
   }
 
+  /// Recordings from search that can be used as sync candidates.
   pub(crate) async fn sync_search(&self, query: &str) -> Result<Vec<SyncTrack>> {
     Ok(
       self
         .search_tracks(query)
         .await?
         .into_iter()
+        .filter(|track| track.is_playable)
         .map(track_info_to_sync_track)
         .collect(),
     )
@@ -597,6 +599,10 @@ fn download_args<'a>(dest: &'a str, url: &'a str, embedded_fallback: bool) -> Ve
     "--no-simulate",
     "--print",
     METADATA_TEMPLATE,
+    // A saved row or bare URI might have no live status. Let the extractor
+    // check once it has the page and fail before starting an endless download.
+    "--break-match-filters",
+    "!is_live",
     "-f",
     FORMAT_SELECTOR,
     "--no-playlist",
@@ -636,7 +642,8 @@ impl Searcher for YouTubeSource {
 /// - `uri` = `youtube:<video-id>`.
 /// - `artists` (the subtitle column) = the channel name.
 /// - `album` = a `"YouTube • 863M views"` style summary.
-/// - `duration_ms` = 0 for livestreams (the playbar's LIVE sentinel).
+/// - `is_playable` = false for known live or upcoming streams.
+/// - `duration_ms` = 0 for livestreams and rows with no known duration.
 fn video_to_track_info(v: &YtVideo) -> TrackInfo {
   let channel = v
     .channel
@@ -645,14 +652,19 @@ fn video_to_track_info(v: &YtVideo) -> TrackInfo {
     .unwrap_or_default()
     .trim()
     .to_string();
-  youtube_track_info(
+  let mut track = youtube_track_info(
     &v.id,
     v.title.trim().to_string(),
     vec![channel],
     video_summary(v.view_count),
     v.duration.map(|s| (s * 1000.0) as u64).unwrap_or(0),
     v.thumbnail.clone(),
-  )
+  );
+  if v.is_live_or_upcoming() {
+    track.duration_ms = 0;
+    track.is_playable = false;
+  }
+  track
 }
 
 fn song_to_track_info(song: MusicTrack) -> TrackInfo {
@@ -700,16 +712,12 @@ pub(super) fn youtube_track_info(
 /// anything else on stdout (a notice, an older yt-dlp printing nothing) gives
 /// `None`, never an error.
 ///
-/// A line with no duration gives `None` as well: a row with a 0 duration reads
-/// as a livestream, so a revisit would refuse to play a video that just
-/// downloaded in full. The placeholder stays replayable instead.
 fn track_from_download_output(stdout: &str, video_id: &str) -> Option<TrackInfo> {
   stdout
     .lines()
     .rev()
     .filter_map(|line| serde_json::from_str::<YtVideo>(line.trim()).ok())
     .find(|v| v.id == video_id && !v.title.trim().is_empty())
-    .filter(|v| v.duration.is_some_and(|secs| secs > 0.0))
     .map(|v| video_to_track_info(&v))
 }
 
@@ -784,7 +792,7 @@ mod tests {
     r#"{"id": "5NV6Rdv1a3I", "title": " Daft Punk - Get Lucky (Official Audio) ", "channel": "Daft Punk", "uploader": "Daft Punk", "duration": 249.0, "view_count": 863781229}"#,
     "\n",
     "not json at all\n",
-    r#"{"id": "dQw4w9WgXcQ", "title": "Live now", "uploader": "Some Channel", "duration": null}"#,
+    r#"{"id": "dQw4w9WgXcQ", "title": "Live now", "uploader": "Some Channel", "duration": null, "live_status": "is_live"}"#,
     "\n",
   );
 
@@ -809,8 +817,49 @@ mod tests {
     // back to uploader.
     let live = video_to_track_info(&videos[1]);
     assert_eq!(live.duration_ms, 0);
+    assert!(!live.is_playable);
     assert_eq!(live.artists, vec!["Some Channel"]);
     assert_eq!(live.album, "YouTube");
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn sync_search_excludes_known_streams_and_keeps_recordings_without_duration() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mock = dir.path().join("yt-dlp-fixture");
+    std::fs::write(
+      &mock,
+      concat!(
+        "#!/bin/sh\n/bin/cat <<'RESULTS'\n",
+        "{\"id\":\"live\",\"title\":\"Song\",\"live_status\":\"is_live\"}\n",
+        "{\"id\":\"upcoming\",\"title\":\"Song\",\"live_status\":\"is_upcoming\"}\n",
+        "{\"id\":\"recorded\",\"title\":\"Song\",\"live_status\":\"not_live\"}\n",
+        "{\"id\":\"unknown\",\"title\":\"Song\"}\n",
+        "RESULTS\n",
+      ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (base_url, server) = music::tests::serve(vec![(
+      "500 Internal Server Error",
+      "application/json",
+      "{}",
+    )])
+    .await;
+    let source = YouTubeSource {
+      ytdlp: mock.to_str().unwrap().into(),
+      extra_args: None,
+      music: Arc::new(MusicSearch::new(&base_url)),
+    };
+
+    let candidates = source.sync_search("Song").await.unwrap();
+    server.await.unwrap();
+
+    let keys: Vec<_> = candidates.iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(keys, ["recorded", "unknown"]);
+    assert!(candidates.iter().all(|row| row.duration_ms.is_none()));
   }
 
   #[test]
@@ -886,6 +935,9 @@ mod tests {
       assert_eq!(args[print + 1], METADATA_TEMPLATE);
       // Without it `--print` turns the download into a dry run.
       assert!(args.contains(&"--no-simulate"));
+      assert!(args
+        .windows(2)
+        .any(|pair| pair == ["--break-match-filters", "!is_live"]));
       assert_eq!(args[args.len() - 3..], ["-o", "dest.m4a", url]);
     }
   }
@@ -922,15 +974,14 @@ mod tests {
   }
 
   #[test]
-  fn a_download_with_no_duration_keeps_the_row_out_of_the_livestream_check() {
+  fn a_download_with_no_duration_still_reports_playable_metadata() {
     for duration in ["null", "0"] {
       let stdout = format!(
         r#"{{"id": "5NV6Rdv1a3I", "title": "Daft Punk - Get Lucky", "duration": {duration}}}"#
       );
-      assert!(
-        track_from_download_output(&stdout, "5NV6Rdv1a3I").is_none(),
-        "duration {duration} would turn the row into Plan::Live on a revisit"
-      );
+      let track = track_from_download_output(&stdout, "5NV6Rdv1a3I").unwrap();
+      assert_eq!(track.duration_ms, 0);
+      assert!(track.is_playable);
     }
   }
 

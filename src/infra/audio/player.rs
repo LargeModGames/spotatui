@@ -311,6 +311,23 @@ impl LocalPlayer {
     }
   }
 
+  #[cfg(all(test, feature = "youtube"))]
+  pub(crate) fn without_audio_device() -> Self {
+    let (mixer, _) = rodio::mixer::mixer(
+      std::num::NonZeroU16::new(1).unwrap(),
+      std::num::NonZeroU32::new(44_100).unwrap(),
+    );
+    let (keepalive, _) = mpsc::channel();
+    Self::from_sink(Sink::new(Arc::new(Output {
+      mixer,
+      _keepalive: keepalive,
+      lost: Arc::new(AtomicBool::new(false)),
+      device_name: None,
+      #[cfg(all(feature = "local-files", feature = "internet-radio"))]
+      seek_probe: Mutex::new(None),
+    })))
+  }
+
   /// Start a stage: the generation it must still hold at each sink transition.
   /// A caller that reserves it ahead of [`stage_file_at`](Self::stage_file_at)
   /// supersedes every stage that started before.
