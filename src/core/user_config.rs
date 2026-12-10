@@ -1759,16 +1759,29 @@ impl UserConfig {
     // (help is the obvious one). Handler order would silently shadow that
     // binding, so a defaulted reconnect key yields to an unused function
     // key instead; an explicitly configured reconnect key is left alone.
+    // When every function key is taken there is nowhere to yield to:
+    // disable the implicit binding (`Key::Unknown`, which the handler
+    // never matches) rather than leave it shadowing the older binding.
     if !self.reconnect_key_explicit && self.keys.reconnect_native_streaming == Key::F8 {
       let named = self.named_action_keys();
       if named.iter().filter(|key| **key == Key::F8).count() > 1 {
-        if let Some(fallback) = Self::reconnect_fallback_key(&named) {
-          log::warn!(
-            "[config] keybindings.reconnect_native_streaming: f8 is already bound; \
-             using {} for native streaming reconnect",
-            key_to_config_string(&fallback)
-          );
-          self.keys.reconnect_native_streaming = fallback;
+        match Self::reconnect_fallback_key(&named) {
+          Some(fallback) => {
+            log::warn!(
+              "[config] keybindings.reconnect_native_streaming: f8 is already bound; \
+               using {} for native streaming reconnect",
+              key_to_config_string(&fallback)
+            );
+            self.keys.reconnect_native_streaming = fallback;
+          }
+          None => {
+            log::warn!(
+              "[config] keybindings.reconnect_native_streaming: f8 is already bound and no \
+               function key is free; disabling native streaming reconnect \
+               (bind reconnect_native_streaming to re-enable it)"
+            );
+            self.keys.reconnect_native_streaming = Key::Unknown;
+          }
         }
       }
     }
@@ -2926,7 +2939,10 @@ impl UserConfig {
       jump_to_artist_album: Some(key_to_config_string(self.keys.jump_to_artist_album)),
       jump_to_context: Some(key_to_config_string(self.keys.jump_to_context)),
       manage_devices: Some(key_to_config_string(self.keys.manage_devices)),
-      reconnect_native_streaming: Some(key_to_config_string(self.keys.reconnect_native_streaming)),
+      // A disabled (Unknown) reconnect binding is implicit, so it is not
+      // persisted as the unparseable "unknown"; the next load re-derives it.
+      reconnect_native_streaming: (self.keys.reconnect_native_streaming != Key::Unknown)
+        .then(|| key_to_config_string(self.keys.reconnect_native_streaming)),
       decrease_volume: Some(key_to_config_string(self.keys.decrease_volume)),
       increase_volume: Some(key_to_config_string(self.keys.increase_volume)),
       toggle_playback: Some(key_to_config_string(self.keys.toggle_playback)),
@@ -4503,6 +4519,37 @@ dj_api_key: null
 
     assert_eq!(config.keys.help, Key::F8);
     assert_eq!(config.keys.reconnect_native_streaming, Key::F9);
+  }
+
+  #[test]
+  fn a_defaulted_reconnect_key_is_disabled_when_no_function_key_is_free() {
+    use super::{KeyBindingsString, UserConfig};
+    use crate::core::input::Key;
+
+    // Help holds F8 and every other function key the fallback could take
+    // is bound too: the implicit reconnect binding is disabled instead of
+    // staying on F8 and shadowing help.
+    let mut config = UserConfig::new();
+    config
+      .load_keybindings(KeyBindingsString {
+        help: Some("f8".into()),
+        audio_analysis: Some("f9".into()),
+        lyrics_view: Some("f10".into()),
+        miniplayer_view: Some("f11".into()),
+        cover_art_view: Some("f12".into()),
+        add_item_to_queue: Some("f7".into()),
+        show_queue: Some("f6".into()),
+        remove_from_queue: Some("f5".into()),
+        open_settings: Some("f4".into()),
+        save_settings: Some("f3".into()),
+        listening_party: Some("f2".into()),
+        like_track: Some("f1".into()),
+        ..Default::default()
+      })
+      .unwrap();
+
+    assert_eq!(config.keys.help, Key::F8);
+    assert_eq!(config.keys.reconnect_native_streaming, Key::Unknown);
   }
 
   #[test]

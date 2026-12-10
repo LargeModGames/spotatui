@@ -277,7 +277,10 @@ pub fn handle_app(key: Key, app: &mut App) {
     _ if key == app.user_config.keys.manage_devices => {
       app.apply(Action::Navigate(NavTarget::Devices));
     }
-    _ if key == app.user_config.keys.reconnect_native_streaming => {
+    // `Key::Unknown` is the disabled sentinel for a displaced default
+    // reconnect binding; unmapped keys (F13+, media keys) also arrive as
+    // Unknown and must not trigger it.
+    _ if key != Key::Unknown && key == app.user_config.keys.reconnect_native_streaming => {
       app.apply(Action::ReconnectNativeStreaming);
     }
     _ if key == app.user_config.keys.decrease_volume => {
@@ -1061,6 +1064,33 @@ mod tests {
       app.status_message(),
       Some("Native streaming isn't running in this session, so there is nothing to reconnect.")
     );
+  }
+
+  #[test]
+  fn a_disabled_reconnect_binding_never_fires_on_unknown_keys() {
+    use crate::core::user_config::KeyBindingsString;
+
+    let mut app = App::default();
+    app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
+    // Exhaust every fallback function key so the implicit reconnect
+    // binding is disabled (the `Key::Unknown` sentinel); unmapped keys
+    // (F13+, media keys) also arrive as Unknown and must not reconnect.
+    let keybindings: KeyBindingsString = serde_yaml::from_str(
+      "help: f8\naudio_analysis: f9\nlyrics_view: f10\nminiplayer_view: f11\n\
+       cover_art_view: f12\nadd_item_to_queue: f7\nshow_queue: f6\n\
+       remove_from_queue: f5\nopen_settings: f4\nsave_settings: f3\n\
+       listening_party: f2\nlike_track: f1\n",
+    )
+    .unwrap();
+    app.user_config.load_keybindings(keybindings).unwrap();
+    assert_eq!(
+      app.user_config.keys.reconnect_native_streaming,
+      Key::Unknown
+    );
+
+    handle_app(Key::Unknown, &mut app);
+
+    assert!(app.status_message().is_none());
   }
 
   #[test]
