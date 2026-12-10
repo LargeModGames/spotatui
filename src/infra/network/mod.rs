@@ -2649,6 +2649,11 @@ mod tests {
 
     let mut app = app.lock().await;
     assert!(app.api_error().is_empty());
+    let view = app.browse_view();
+    assert!(!view.categories_loading);
+    let tiles = view.categories.as_ref().expect("the categories landed");
+    assert_eq!(tiles[0].uri, "spotify:page:music");
+    assert_eq!(tiles[0].title, "Music");
     assert_eq!(ask_for_browse(&mut app, &io_rx).0, 1);
   }
 
