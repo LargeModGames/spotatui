@@ -1,0 +1,1 @@
+- **Copy a playlist link in the GUI**: Spotify playlist pages get the same Copy link button as album pages. It copies the playlist's open.spotify.com link ([#1056](https://github.com/LargeModGames/spotatui/issues/1056)).

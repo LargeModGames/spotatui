@@ -13,6 +13,7 @@ import {
   discoverView,
   loadLatch,
   lengthLine,
+  playlistLink,
   radioRows,
   releaseLine,
   trackKey,
@@ -194,10 +195,39 @@ describe("copyLink", () => {
       { NotifyError: ["Could not copy the link.", 4] },
     ]);
   });
+
+  it("copies the playlist link", async () => {
+    const sent: Action[] = [];
+    const written: string[] = [];
+    await copyLink(
+      "https://open.spotify.com/playlist/mix",
+      "copied_playlist_link",
+      (a) => sent.push(a),
+      {
+        writeText: async (text) => {
+          written.push(text);
+        },
+      },
+    );
+    expect(written).toEqual(["https://open.spotify.com/playlist/mix"]);
+    expect(sent).toEqual([{ Notify: ["Copied the playlist link.", 3] }]);
+  });
+});
+
+describe("playlistLink", () => {
+  it("builds the playlist link only from a spotify:playlist: URI", () => {
+    expect(playlistLink("spotify:playlist:mix")).toBe(
+      "https://open.spotify.com/playlist/mix",
+    );
+    expect(playlistLink("spotify:playlist:")).toBeNull();
+    expect(playlistLink("youtube:playlist:mix")).toBeNull();
+    expect(playlistLink("spotify:album:al")).toBeNull();
+  });
 });
 
 for (const key of [
   "copied_album_link",
+  "copied_playlist_link",
   "copied_song_link",
   "copied_show_link",
   "copied_episode_link",
