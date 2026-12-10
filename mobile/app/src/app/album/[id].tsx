@@ -88,6 +88,7 @@ export default function AlbumScreen() {
           duration={clock(track.duration_ms)}
           playing={!!track.uri && track.uri === item?.uri}
           onPress={() => play(index)}
+          onQueue={() => send({ QueueTrack: track })}
           onMore={() =>
             openTrackMenu(track, !!likedSongs?.tracks.some((liked) => liked.uri === track.uri), editable, send)
           }

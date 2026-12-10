@@ -199,6 +199,7 @@ function Results({ results, tab, playingUri }: { results: SearchPayload; tab: Ta
                 const action = playRequest(results.tracks, results.tracks.indexOf(track));
                 if (action) send(action);
               }}
+              onQueue={() => send({ QueueTrack: track })}
             />
           ))}
         </View>

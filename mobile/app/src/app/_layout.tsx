@@ -51,9 +51,10 @@ export default function RootLayout() {
           <Gate>
             <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }}>
               <Stack.Screen name="(tabs)" />
-              <Stack.Screen name="playlist/[id]" />
-              <Stack.Screen name="artist/[id]" />
-              <Stack.Screen name="album/[id]" />
+              {/* A swipe to the right on a song row adds it to the queue, so these screens go back from the left edge only. */}
+              <Stack.Screen name="playlist/[id]" options={EDGE_BACK} />
+              <Stack.Screen name="artist/[id]" options={EDGE_BACK} />
+              <Stack.Screen name="album/[id]" options={EDGE_BACK} />
               <Stack.Screen name="settings" />
               <Stack.Screen name="now-playing" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
               <Stack.Screen name="lyrics" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
@@ -108,6 +109,9 @@ function Message({ text, onRetry }: { text: string; onRetry?: () => void }) {
     </View>
   );
 }
+
+/** From iOS 26 a swipe from any point of a screen goes back, unless the screen turns that off. */
+const EDGE_BACK = { fullScreenGestureEnabled: false };
 
 const styles = StyleSheet.create({
   message: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: colors.background },

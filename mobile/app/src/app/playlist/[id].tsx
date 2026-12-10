@@ -136,6 +136,7 @@ export default function PlaylistScreen() {
           subtitle={row.track.artists.join(', ')}
           playing={!!row.track.uri && row.track.uri === item?.uri}
           onPress={() => playAt(index)}
+          onQueue={() => send({ QueueTrack: row.track })}
           onMore={() =>
             openTrackMenu(
               row.track,

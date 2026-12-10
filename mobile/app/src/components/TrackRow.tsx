@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Animated, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 
 import { Cover } from '@/components/Cover';
 import { Icon, type IconName } from '@/components/Icon';
@@ -8,6 +8,7 @@ import { colors, fonts, TOUCH } from '@/theme';
 /**
  * One list row: an optional rank, the cover, the title (accent while it plays) and a
  * second line. `duration` and `onMore` add a time and a menu button at the end.
+ * With `onQueue`, a swipe to the right calls it.
  */
 export function TrackRow({
   image,
@@ -22,6 +23,7 @@ export function TrackRow({
   inset = 16,
   onPress,
   onMore,
+  onQueue,
   children,
 }: {
   image: string | null | undefined;
@@ -36,9 +38,10 @@ export function TrackRow({
   inset?: number;
   onPress?: () => void;
   onMore?: () => void;
+  onQueue?: () => void;
   children?: ReactNode;
 }) {
-  return (
+  const row = (
     <View style={[styles.row, { paddingLeft: inset, paddingRight: onMore ? inset - 16 : inset }]}>
       <Pressable style={styles.main} onPress={onPress} disabled={!onPress} accessibilityRole="button" accessibilityLabel={title}>
         {rank !== undefined && <Text style={[styles.rank, playing && styles.accent]}>{rank}</Text>}
@@ -67,10 +70,101 @@ export function TrackRow({
       )}
     </View>
   );
+  return onQueue ? (
+    <QueueSwipe onQueue={onQueue} edge={Math.max(inset - ROW_PADDING, 0)}>
+      {row}
+    </QueueSwipe>
+  ) : (
+    row
+  );
+}
+
+/** The space between the edge of a sheet and the content of its rows. */
+const ROW_PADDING = 20;
+const QUEUE_PANEL = 84;
+/** How long the check stays in view before the row closes. */
+const QUEUE_HOLD_MS = 450;
+
+/** How far the row moves for a drag of `dx`: slower than the finger, and much slower past the panel. */
+function pull(dx: number): number {
+  const moved = Math.max(dx, 0) / 1.4;
+  return moved > QUEUE_PANEL ? QUEUE_PANEL + (moved - QUEUE_PANEL) / 6 : moved;
+}
+
+/**
+ * A swipe to the right adds the row's song to the queue, then the row closes again.
+ * `edge` is where the row's sheet starts. A row at rest holds no panel and no icon,
+ * because each part in a row slows a long list.
+ */
+function QueueSwipe({ onQueue, edge, children }: { onQueue: () => void; edge: number; children: ReactNode }) {
+  const [state, setState] = useState<'idle' | 'drag' | 'added'>('idle');
+  const [x] = useState(() => new Animated.Value(0));
+  const origin = useRef({ x: 0, y: 0 });
+  const hold = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (hold.current) clearTimeout(hold.current);
+    },
+    [],
+  );
+  const dragged = (event: GestureResponderEvent) => ({
+    dx: event.nativeEvent.pageX - origin.current.x,
+    dy: event.nativeEvent.pageY - origin.current.y,
+  });
+  const move = (toValue: number, duration: number, then?: () => void) =>
+    Animated.timing(x, { toValue, duration, useNativeDriver: false }).start(then);
+  const close = () => move(0, 180, () => setState('idle'));
+  const settle = (add: boolean) => {
+    if (!add) return close();
+    onQueue();
+    setState('added');
+    move(QUEUE_PANEL, 120);
+    hold.current = setTimeout(close, QUEUE_HOLD_MS);
+  };
+  // The amber area that the row uncovers: from `edge` to where the row moved.
+  const width = x.interpolate({ inputRange: [edge, edge + 1], outputRange: [0, 1], extrapolateLeft: 'clamp' });
+  return (
+    <View>
+      {state !== 'idle' && (
+        <Animated.View style={[styles.queue, edge > 0 && styles.queueInSheet, { left: edge, width }]}>
+          <Icon name={state === 'added' ? 'check' : 'queueAdd'} size={22} color={colors.onAccent} />
+        </Animated.View>
+      )}
+      <Animated.View
+        style={{ transform: [{ translateX: x }] }}
+        onStartShouldSetResponderCapture={(event) => {
+          origin.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY };
+          return false;
+        }}
+        onMoveShouldSetResponder={(event) => {
+          const { dx, dy } = dragged(event);
+          return state === 'idle' && dx > 12 && dx > Math.abs(dy) * 2;
+        }}
+        onResponderGrant={() => setState('drag')}
+        onResponderMove={(event) => x.setValue(pull(dragged(event).dx))}
+        onResponderRelease={(event) => settle(pull(dragged(event).dx) >= QUEUE_PANEL * 0.6)}
+        onResponderTerminate={() => settle(false)}>
+        {children}
+      </Animated.View>
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
   row: { height: 62, flexDirection: 'row', alignItems: 'center' },
+  queue: {
+    position: 'absolute',
+    left: 0,
+    top: 5,
+    bottom: 5,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.accent,
+    borderTopRightRadius: 16,
+    borderBottomRightRadius: 16,
+  },
+  queueInSheet: { borderTopLeftRadius: 16, borderBottomLeftRadius: 16 },
   main: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 13 },
   words: { flex: 1, minWidth: 0, gap: 3 },
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
