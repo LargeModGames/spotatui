@@ -449,13 +449,14 @@ fn ytdlp_exit_detail(stderr: &str, stdout: &str) -> (String, bool) {
   let last_line = diagnostics.next();
   // aria2c normally logs to stdout, alongside yt-dlp's JSON metadata.
   let aria2c_stdout = if downloader == "aria2c" { stdout } else { "" };
+  // aria2c logs to one stream per call, so searching each newest-first finds the last response.
   let response = last_line
     .into_iter()
     .chain(diagnostics)
     .chain(
       aria2c_stdout
-        .lines()
-        .rev()
+        .rsplit('\r')
+        .flat_map(|chunk| chunk.lines().rev())
         .map(str::trim)
         .filter(|line| !line.starts_with('{')),
     )
@@ -495,7 +496,16 @@ fn external_http_status(downloader: &str, diagnostic: &str) -> Option<u16> {
   let response = match downloader {
     "wget" => diagnostic.rsplit_once("error ")?.1,
     "axel" => match diagnostic.strip_prefix("error ") {
-      Some(error) => return error.split_once(':')?.0.parse().ok(),
+      Some(error) => {
+        let (status, _) = error.split_once(':')?;
+        if status.len() != 3 {
+          return None;
+        }
+        return status
+          .parse()
+          .ok()
+          .filter(|status| (300..600).contains(status));
+      }
       None => diagnostic
         .strip_prefix("http/")?
         .split_ascii_whitespace()
@@ -1031,6 +1041,44 @@ mod tests {
     }
   }
 
+  #[test]
+  fn wget_and_default_downloader_ignore_stdout_on_failure() {
+    for (stderr, stdout) in [
+      (
+        "ERROR: wget exited with code 8",
+        "12:34:56 ERROR 403: Forbidden.",
+      ),
+      (
+        "ERROR: unable to download video data",
+        "ERROR: HTTP Error 403: Forbidden",
+      ),
+    ] {
+      assert_eq!(
+        ytdlp_exit_detail(stderr, stdout),
+        (stderr.to_owned(), false)
+      );
+    }
+  }
+
+  #[test]
+  fn axel_error_prefix_requires_a_three_digit_http_status() {
+    for (code, expected) in [
+      ("22", None),
+      ("299", None),
+      ("300", Some(300)),
+      ("599", Some(599)),
+      ("600", None),
+      ("0403", None),
+    ] {
+      let diagnostic = format!("error {code}: download failed");
+      assert_eq!(
+        external_http_status("axel", &diagnostic),
+        expected,
+        "{diagnostic}"
+      );
+    }
+  }
+
   #[cfg(unix)]
   async fn run_fake_download(primary: &str, fallback: &str) -> (Vec<bool>, Result<String>) {
     let (_primary_dir, primary) = config_isolation::fake_ytdlp(primary);
@@ -1258,6 +1306,7 @@ printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
       for (diagnostics, latest) in [
         (format!("{response}403"), Some(403)),
         (format!("{response}403\n{response}503"), Some(503)),
+        (format!("{response}403\r{response}503"), Some(503)),
         (String::new(), None),
       ] {
         let (dir, mut source) = fake_ytdlp(&format!(
@@ -1268,7 +1317,7 @@ for arg do
     exit 0
   fi
 done
-printf '%s\n' '{{"id":"5NV6Rdv1a3I","title":"{response}403","duration":1}}'
+printf '%s\r%s\n' '[#123456 0B/0B CN:1 DL:0B]' '{{"id":"5NV6Rdv1a3I","title":"{response}403","duration":1}}'
 printf '%s\n' '{diagnostics}'
 printf '%s\n' 'ERROR: aria2c exited with code 22' >&2
 exit 1
