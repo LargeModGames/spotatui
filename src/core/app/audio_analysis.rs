@@ -190,7 +190,12 @@ impl App {
   }
 
   /// Whether the analysis screen shows the Spotify pitch view instead of a capture style.
+  /// MilkDrop takes its place, because it needs the capture.
   pub fn pitch_view_shows(&self) -> bool {
+    #[cfg(feature = "milkdrop")]
+    if self.view.milkdrop {
+      return false;
+    }
     self.pitch_view_available() && self.runtime_state.pitch_view_chosen
   }
 
@@ -507,6 +512,21 @@ mod tests {
     assert_eq!(key_label(Some(0), Some(false)), "C major");
   }
 
+  #[cfg(feature = "milkdrop")]
+  #[test]
+  fn milkdrop_takes_the_place_of_the_pitch_view_and_gives_it_back() {
+    let (mut app, _rx) = app_with_events();
+    app.sync_audio_analysis(Some("track1"));
+    app.get_audio_analysis();
+    assert!(app.pitch_view_shows());
+
+    app.view.milkdrop = true;
+    assert!(!app.pitch_view_shows());
+
+    app.view.milkdrop = false;
+    assert!(app.pitch_view_shows());
+  }
+
   #[test]
   fn a_spotify_track_gets_the_pitch_view_on_the_analysis_screen() {
     let (mut app, rx) = app_with_events();
@@ -560,16 +580,18 @@ mod tests {
 
     app.cycle_visualizer_style();
     assert!(app.pitch_view_shows());
-    assert_eq!(
-      app.user_config.behavior.visualizer_style,
-      VisualizerStyle::Cassette
-    );
+    assert_eq!(app.user_config.behavior.visualizer_style, last_style());
+  }
+
+  /// The last style in the cycle, which depends on the features built in.
+  fn last_style() -> VisualizerStyle {
+    *VisualizerStyle::all().last().unwrap()
   }
 
   #[test]
   fn v_skips_the_pitch_view_without_a_spotify_track() {
     let (mut app, _rx) = app_on_the_analysis_screen();
-    app.user_config.behavior.visualizer_style = VisualizerStyle::Cassette;
+    app.user_config.behavior.visualizer_style = last_style();
     app.sync_audio_analysis(None);
 
     app.cycle_visualizer_style();
@@ -584,7 +606,7 @@ mod tests {
   #[test]
   fn the_style_action_still_cycles_away_from_the_analysis_screen() {
     let (mut app, _rx) = app_with_events();
-    app.user_config.behavior.visualizer_style = VisualizerStyle::Cassette;
+    app.user_config.behavior.visualizer_style = last_style();
     app.sync_audio_analysis(Some("track1"));
 
     app.cycle_visualizer_style();

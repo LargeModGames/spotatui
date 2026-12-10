@@ -310,7 +310,7 @@ pub enum IoEvent {
   /// `internet-radio` feature.
   #[cfg_attr(not(feature = "internet-radio"), allow(dead_code))]
   GetRadioSearchResults(String, u64),
-  /// Run a YouTube search (via yt-dlp) and populate `app.search_results`:
+  /// Run a YouTube search (YouTube Music, else yt-dlp) and populate `app.search_results`:
   /// the query, the source revision and the search generation.
   /// Only read by `infra::youtube::dispatch`; an inert no-op without the
   /// `youtube` feature.
