@@ -1,0 +1,1 @@
+- **The DJ and MCP can search without a Spotify login**: in a build with YouTube, `search_tracks` returns YouTube results instead of a "catalogue unavailable" error ([#1109](https://github.com/LargeModGames/spotatui/issues/1109)).

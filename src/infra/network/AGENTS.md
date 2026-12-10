@@ -29,6 +29,8 @@ worth knowing before adding an event:
   handler that needs Spotify (the Spotify lyrics) calls only the free funnel
   `requests::spotify_api_request_json_for`, which applies the shared rate window
   and the deadline, and falls back when that call fails.
+  The pump also uses the service lane for a read-only `search_tracks` that
+  resolves through YouTube because its current Spotify session is absent.
 - **Spotify lane**: `Network::runs_on_spotify_lane` lists slow Spotify work (the
   DJ crawl, the DJ tool calls) that runs in order on one worker beside the pump,
   with a `Network` from `spotify_lane_network` (the pump's client, limits,

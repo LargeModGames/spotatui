@@ -370,24 +370,15 @@ pub enum IoEvent {
   /// carries the request's number, so an older request arriving late does nothing.
   #[cfg(feature = "soloist")]
   ApplyPlaybackEngine(u64),
-  /// A DJ tool call that needs the live Spotify client, plus the channel to
-  /// answer on.
+  /// A catalogue-backed DJ tool call, its reply channel, and its deadline.
   ///
-  /// Runs on the **Spotify** lane, not the service lane: resolving a track name
-  /// to a URI needs the real Spotify client, and the service lane deliberately
-  /// builds its `Network` with `None` for it. It does bypass the auth *gate* so
-  /// the handler can answer an unauthenticated caller with a useful message
-  /// rather than silently dropping the response channel.
+  /// The pump routes YouTube fallback searches to the service lane and other
+  /// calls to the ordered Spotify lane. The call bypasses the auth gate so the
+  /// handler can send a useful reply to an unauthenticated caller.
   ///
   /// Boxed because the payload is much larger than the other variants.
   #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
-  DjToolCall(
-    Box<(
-      crate::infra::dj::tools::DjToolCall,
-      tokio::sync::oneshot::Sender<crate::infra::dj::tools::ToolOutcome>,
-      Option<crate::infra::dj::DjTurn>,
-    )>,
-  ),
+  DjToolCall(Box<crate::infra::dj::exec::ToolRequest>),
   /// Ask the in-TUI DJ's brain for tracks. Optionally carries the listener's
   /// words; `None` means "keep the queue going in the current direction".
   ///
@@ -1134,8 +1125,7 @@ impl Network {
       }
       #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
       IoEvent::DjToolCall(payload) => {
-        let (call, responder, turn) = *payload;
-        self.run_dj_tool_call(call, responder, turn).await;
+        self.run_dj_tool_call(*payload).await;
       }
       #[cfg(feature = "ai-dj")]
       IoEvent::AskDj(request) => {
@@ -2195,20 +2185,14 @@ mod tests {
     );
   }
 
-  /// `DjToolCall` is the one event that bypasses the auth gate *without* moving
-  /// onto the service lane, so it gets its own assertion.
-  ///
-  /// Both halves matter. It must stay off the service lane because resolving a
-  /// track name needs the real Spotify client, and the service lane builds its
-  /// `Network` with `None` for it. It must bypass the gate so the handler can
-  /// answer an unauthenticated caller with a diagnosable message instead of
-  /// dropping the `oneshot`. Both front doors block on that channel: an MCP
-  /// client through the server, and the in-TUI DJ through its own tool loop.
+  /// The static lane policy keeps catalogue calls on the Spotify lane and
+  /// lets the handler report missing auth. The pump checks for YouTube fallback
+  /// using the live session before applying this policy.
   #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
   #[test]
   fn dj_tool_calls_bypass_auth_and_run_on_the_spotify_lane() {
     let (tx, _rx) = tokio::sync::oneshot::channel();
-    let event = IoEvent::DjToolCall(Box::new((
+    let event = IoEvent::DjToolCall(Box::new(crate::infra::dj::exec::ToolRequest::new(
       crate::infra::dj::tools::DjToolCall::GetNowPlaying,
       tx,
       None,
@@ -2219,6 +2203,16 @@ mod tests {
       "the service lane has no Spotify client, so the resolver could not run there"
     );
     assert!(Network::runs_on_spotify_lane(&event));
+    let app = Arc::new(Mutex::new(App::default()));
+    let search = crate::infra::dj::tools::DjToolCall::SearchTracks {
+      query: "night".into(),
+      limit: 1,
+    };
+    assert!(!Network::new(Some(SpotifyLogin::new()), &app).uses_youtube_tool_search(&search));
+    assert_eq!(
+      Network::new(None, &app).uses_youtube_tool_search(&search),
+      cfg!(feature = "youtube")
+    );
   }
 
   /// The crawl and the tool calls share one ordered lane, and nothing on it is

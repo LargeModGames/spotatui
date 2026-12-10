@@ -235,7 +235,13 @@ pub(super) async fn start_tokio(
     // rate-limited Spotify calls on this serial pump (and vice versa). The one
     // Spotify call here, the lyrics of a Spotify track, goes through the free
     // request funnel, so it keeps the shared rate window and the deadline.
-    if Network::runs_on_service_lane(&io_event) {
+    // Resolve the YouTube fallback using the pump's current login before
+    // moving its read-only search to the lane that has no Spotify client.
+    let use_service_lane = Network::runs_on_service_lane(&io_event);
+    #[cfg(all(feature = "youtube", any(feature = "ai-dj", feature = "mcp-server")))]
+    let use_service_lane = use_service_lane
+      || matches!(&io_event, IoEvent::DjToolCall(request) if network.uses_youtube_tool_search(&request.call));
+    if use_service_lane {
       let mut service_network = Network::new(None, &network.app);
       tokio::spawn(async move {
         service_network.handle_network_event(io_event).await;
@@ -385,6 +391,205 @@ pub(super) async fn start_tokio(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(all(
+    unix,
+    feature = "youtube",
+    any(feature = "ai-dj", feature = "mcp-server")
+  ))]
+  mod youtube_tool_search {
+    use super::*;
+    use crate::core::app::App;
+    use crate::core::i18n::Language;
+    use crate::infra::dj::exec::{AppExecutor, ToolExecutor, ToolRequest};
+    use crate::infra::dj::tools::{parse_call, DjToolCall};
+    use serde_json::json;
+    use std::{
+      os::unix::fs::PermissionsExt,
+      path::{Path, PathBuf},
+      sync::{mpsc, Arc},
+      time::Duration,
+    };
+    use tokio::sync::Mutex;
+    use tokio::time::Instant;
+
+    fn fake_ytdlp(dir: &Path, commands: &str) -> PathBuf {
+      let probe = dir.join("yt-fixture");
+      std::fs::write(&probe, format!("#!/bin/sh\n{commands}\n")).unwrap();
+      std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+      probe
+    }
+
+    fn tool_pump(
+      probe: &Path,
+    ) -> (
+      AppExecutor,
+      mpsc::Sender<IoEvent>,
+      tokio::task::JoinHandle<()>,
+    ) {
+      let mut app = App::default();
+      app.user_config.behavior.ytdlp_path = Some(probe.to_str().unwrap().to_owned());
+      let app = Arc::new(Mutex::new(app));
+      let (tx, rx) = mpsc::channel();
+      let executor = AppExecutor::silent(Arc::clone(&app), tx.clone());
+      let pump = tokio::spawn(async move {
+        start_tokio(rx, &mut Network::new(None, &app), RadioRestore::new()).await;
+      });
+      (executor, tx, pump)
+    }
+
+    async fn started_pid(probe: &Path) -> libc::pid_t {
+      let started = probe.with_extension("started");
+      tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+          if let Ok(pid) = std::fs::read_to_string(&started) {
+            if let Ok(pid) = pid.trim().parse() {
+              return pid;
+            }
+          }
+          tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+      })
+      .await
+      .expect("the YouTube search must be in flight")
+    }
+
+    fn search_call() -> DjToolCall {
+      DjToolCall::SearchTracks {
+        query: "night".into(),
+        limit: 1,
+      }
+    }
+
+    #[tokio::test]
+    async fn a_search_without_spotify_uses_youtube_through_the_pump() {
+      let dir = tempfile::tempdir().unwrap();
+      let probe = fake_ytdlp(
+        dir.path(),
+        r#"
+query=
+for argument do
+  query="$argument"
+done
+[ "$query" = "ytsearch20:night" ] || exit 2
+printf '%s\n' '{"id":"MV_3Dpw-BRY","title":"Nightcall","channel":"Kavinsky","duration":258}' '{"id":"5NV6Rdv1a3I","title":"Get Lucky","channel":"Daft Punk","duration":249}'
+"#,
+      );
+      let (executor, tx, pump) = tool_pump(&probe);
+      let call = parse_call("search_tracks", &json!({"query":"night", "limit":1})).unwrap();
+      let outcome = executor.call(call).await;
+      drop(executor);
+      drop(tx);
+      pump.await.unwrap();
+
+      assert!(!outcome.is_error, "{}", outcome.text);
+      let structured = outcome.structured.unwrap();
+      assert_eq!(structured["source"], "youtube");
+      assert_eq!(structured["ownership"], "unknown");
+      assert_eq!(structured["tracks"].as_array().unwrap().len(), 1);
+      assert_eq!(structured["tracks"][0]["uri"], "youtube:MV_3Dpw-BRY");
+      assert!(structured["tracks"][0].get("owned").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_slow_youtube_search_leaves_the_spotify_lane_free() {
+      let dir = tempfile::tempdir().unwrap();
+      let probe = fake_ytdlp(
+        dir.path(),
+        r#"printf '%s\n' "$$" > "$0.started"
+exec /bin/sleep 30"#,
+      );
+      let (executor, tx, pump) = tool_pump(&probe);
+      let executor = Arc::new(executor);
+      let searching = Arc::clone(&executor);
+      let search = tokio::spawn(async move { searching.call(search_call()).await });
+      started_pid(&probe).await;
+
+      let spotify = tokio::time::timeout(
+        Duration::from_secs(2),
+        executor.call(DjToolCall::ListDevices),
+      )
+      .await;
+      let search_pending = !search.is_finished();
+      search.abort();
+      let _ = search.await;
+      drop(executor);
+      drop(tx);
+      pump.await.unwrap();
+
+      assert!(search_pending);
+      assert!(
+        spotify
+          .expect("Spotify lane must answer while YouTube is running")
+          .is_error
+      );
+    }
+
+    #[tokio::test]
+    async fn a_youtube_search_past_its_deadline_does_not_start_a_child() {
+      let dir = tempfile::tempdir().unwrap();
+      let probe = fake_ytdlp(dir.path(), r#"printf '%s\n' "$$" > "$0.started""#);
+      let (executor, tx, pump) = tool_pump(&probe);
+      let (responder, response) = tokio::sync::oneshot::channel();
+      let request = ToolRequest {
+        call: search_call(),
+        responder,
+        turn: None,
+        deadline: Instant::now(),
+      };
+      tx.send(IoEvent::DjToolCall(Box::new(request))).unwrap();
+      let outcome = response.await.unwrap();
+      drop(tx);
+      drop(executor);
+      pump.await.unwrap();
+
+      assert!(!probe.with_extension("started").exists());
+      assert!(outcome.is_error);
+      assert_eq!(outcome.text, Language::En.strings().status.tools.timed_out);
+    }
+
+    #[tokio::test]
+    async fn a_running_youtube_search_stops_at_the_callers_deadline() {
+      let dir = tempfile::tempdir().unwrap();
+      let probe = fake_ytdlp(
+        dir.path(),
+        r#"printf '%s\n' "$$" > "$0.started"
+exec /bin/sleep 30"#,
+      );
+      let (executor, tx, pump) = tool_pump(&probe);
+      let (responder, response) = tokio::sync::oneshot::channel();
+      let request = ToolRequest {
+        call: search_call(),
+        responder,
+        turn: None,
+        deadline: Instant::now() + Duration::from_secs(1),
+      };
+      tx.send(IoEvent::DjToolCall(Box::new(request))).unwrap();
+      let pid = started_pid(&probe).await;
+      let outcome = tokio::time::timeout(Duration::from_secs(3), response).await;
+      drop(tx);
+      drop(executor);
+      pump.await.unwrap();
+
+      let outcome = outcome
+        .expect("the child must use the queued deadline")
+        .unwrap();
+      assert!(outcome.is_error);
+      assert_eq!(outcome.text, Language::En.strings().status.tools.timed_out);
+      tokio::time::timeout(Duration::from_secs(3), async {
+        // Signal zero only queries the verified fixture process.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+          tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+          std::io::Error::last_os_error().raw_os_error(),
+          Some(libc::ESRCH)
+        );
+      })
+      .await
+      .expect("the yt-dlp fixture child must be gone");
+    }
+  }
 
   #[test]
   fn a_bare_resume_always_has_a_taker() {

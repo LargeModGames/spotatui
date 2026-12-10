@@ -2165,7 +2165,8 @@
         "vibe_off": "The built-in DJ's auto-queue is off, so nothing will act on it until the user turns it on; queue tracks yourself in the meantime. get_listening_history returns it either way.",
         "vibe_on": "The built-in DJ will follow it from its next refill.",
         "vibe_set": "DJ vibe set to: {vibe}. {effect}",
-        "vibe_unavailable": "This build has no built-in auto-queue DJ, so nothing will act on it automatically. It is stored and returned by get_listening_history, so you can follow it yourself when you queue."
+        "vibe_unavailable": "This build has no built-in auto-queue DJ, so nothing will act on it automatically. It is stored and returned by get_listening_history, so you can follow it yourself when you queue.",
+        "youtube_ownership_unknown": "Spotify library ownership is unknown for YouTube results."
       }
     }
   },
@@ -4335,7 +4336,8 @@
         "vibe_off": "内置 DJ 的自动补充队列已关闭，开启后才会生效；目前请手动加入歌曲。get_listening_history 仍会返回此氛围。",
         "vibe_on": "内置 DJ 将从下次补充队列起遵循此氛围。",
         "vibe_set": "DJ 氛围已设为：{vibe}。{effect}",
-        "vibe_unavailable": "此版本没有内置自动补充队列 DJ，不会自动应用此氛围。氛围已保存，可由 get_listening_history 读取后用于加入歌曲。"
+        "vibe_unavailable": "此版本没有内置自动补充队列 DJ，不会自动应用此氛围。氛围已保存，可由 get_listening_history 读取后用于加入歌曲。",
+        "youtube_ownership_unknown": "YouTube 结果的 Spotify 收藏状态未知。"
       }
     }
   },
@@ -6505,7 +6507,8 @@
         "vibe_off": "內建 DJ 的自動補充佇列已關閉，開啟後才會生效；目前請手動加入歌曲。get_listening_history 仍會傳回此氛圍。",
         "vibe_on": "內建 DJ 將從下次補充佇列起遵循此氛圍。",
         "vibe_set": "DJ 氛圍已設為：{vibe}。{effect}",
-        "vibe_unavailable": "此版本沒有內建自動補充佇列 DJ，不會自動套用此氛圍。氛圍已儲存，可由 get_listening_history 讀取後用於加入歌曲。"
+        "vibe_unavailable": "此版本沒有內建自動補充佇列 DJ，不會自動套用此氛圍。氛圍已儲存，可由 get_listening_history 讀取後用於加入歌曲。",
+        "youtube_ownership_unknown": "YouTube 結果的 Spotify 收藏狀態未知。"
       }
     }
   }

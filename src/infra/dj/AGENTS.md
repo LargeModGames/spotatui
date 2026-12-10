@@ -12,15 +12,20 @@ are capped at `WRITE_BATCH`, and `remove_from_playlist` is the one
 - **Lanes**: `AskDj` / `DjTopUp` run on the service lane (a brain call can take
   minutes; they touch only `App` and use `dispatch_without_spinner` - plain
   `dispatch` would pin the global spinner for the whole call). `DjToolCall` /
-  `DjIndexLibrary` run on the ordered Spotify lane beside the pump because they
-  need the real Spotify client; one lane, so `queue_tracks(exclude_owned)` finds
-  the index a crawl ahead of it built. `DjToolCall` additionally bypasses the
+  `DjIndexLibrary` usually run on the ordered Spotify lane beside the pump, so
+  `queue_tracks(exclude_owned)` finds the index a crawl ahead of it built. When
+  the pump has no Spotify session, a YouTube `search_tracks` runs on the service
+  lane with the caller's original deadline, including time before it launches
+  yt-dlp. `DjToolCall` bypasses the
   auth gate so an unauthenticated MCP caller gets a diagnosable error instead of
   a dropped oneshot; `DjIndexLibrary` does not.
-- **A call with no Spotify item never reaches the lane**:
+- **Calls without catalogue work**:
   `DjToolCall::needs_network` reads the URIs, so a `play_now` or `queue_tracks`
   of other sources' URIs is answered in the executor on a `Network` with no
   client, with no session needed. `exclude_owned` only checks Spotify tracks.
+  Without a session, `needs_spotify_session` still lets through what YouTube
+  can answer in a `youtube` build: `search_tracks` (YouTube results with
+  Spotify library ownership marked unknown) and named `queue_tracks` items.
   A call whose caller already timed out (`responder.is_closed()`) runs nothing.
 - **Turn guards**: `DjTurn::is_current` requires `thinking` and a matching
   generation and turn sequence. Refills also require auto-queue on and neither
