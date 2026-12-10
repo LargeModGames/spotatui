@@ -162,11 +162,27 @@ fn full_fetch_reload_seek_ms(observed_progress_ms: u128, pending_seek_ms: Option
   pending_seek_ms.unwrap_or_else(|| u32::try_from(observed_progress_ms).unwrap_or(u32::MAX))
 }
 
-/// Whether the reload after the full fetch plays. A start that librespot did
-/// not confirm in time keeps its own intent, which is to play.
+/// Whether the reload after the full fetch plays. For a start that librespot
+/// did not confirm in time, `is_playing` is the state from before the start,
+/// so `pending_start_plays` decides.
 #[cfg_attr(not(feature = "streaming"), allow(dead_code))]
-fn full_fetch_reload_plays(drive: bool, start_pending: bool, is_playing: bool) -> bool {
-  drive && (start_pending || is_playing)
+fn full_fetch_reload_plays(
+  drive: bool,
+  pending_start_plays: Option<bool>,
+  is_playing: bool,
+) -> bool {
+  drive && pending_start_plays.unwrap_or(is_playing)
+}
+
+/// The play state for a start that librespot did not confirm: the recorded
+/// intent, so a pause after the start holds. `None` for a confirmed start.
+#[cfg(feature = "streaming")]
+fn pending_start_plays(app: &App, generation: u64) -> Option<bool> {
+  app
+    .native_spotify_shuffle
+    .as_ref()
+    .is_some_and(|session| session.generation == generation && session.start_pending)
+    .then(|| app.native_playback_intent().unwrap_or(true))
 }
 
 /// How long a finished context fetch waits for librespot to confirm the start.
@@ -937,12 +953,13 @@ async fn finish_full_context_fetch(
     } else {
       0
     };
-    let start_pending = guard
-      .native_spotify_shuffle
-      .as_ref()
-      .is_some_and(|session| session.generation == generation && session.start_pending);
-    let start_playing =
-      full_fetch_reload_plays(drive, start_pending, guard.native_shuffle_is_playing());
+    let pending_start_plays = pending_start_plays(&guard, generation);
+    let start_pending = pending_start_plays.is_some();
+    let start_playing = full_fetch_reload_plays(
+      drive,
+      pending_start_plays,
+      guard.native_shuffle_is_playing(),
+    );
     // The session may be suspended behind a queued track; folding the context
     // in is fine, but reloading Spirc would hijack the sink from the queue.
     let queue_active = guard.queue_owns_playback() || guard.queue_suspended.is_some();
@@ -1420,18 +1437,23 @@ mod tests {
 
   #[test]
   fn an_unconfirmed_start_reload_plays_against_a_stale_paused_state() {
-    assert!(full_fetch_reload_plays(true, true, false));
+    assert!(full_fetch_reload_plays(true, Some(true), false));
+  }
+
+  #[test]
+  fn an_unconfirmed_start_reload_keeps_a_pause_from_after_the_start() {
+    assert!(!full_fetch_reload_plays(true, Some(false), true));
   }
 
   #[test]
   fn a_confirmed_reload_keeps_the_play_state() {
-    assert!(full_fetch_reload_plays(true, false, true));
-    assert!(!full_fetch_reload_plays(true, false, false));
+    assert!(full_fetch_reload_plays(true, None, true));
+    assert!(!full_fetch_reload_plays(true, None, false));
   }
 
   #[test]
   fn a_reload_behind_another_player_does_not_play() {
-    assert!(!full_fetch_reload_plays(false, true, true));
+    assert!(!full_fetch_reload_plays(false, Some(true), true));
   }
 
   /// A seed-only session whose start librespot did not confirm yet.
@@ -1490,8 +1512,8 @@ mod tests {
     assert!(!guard.native_spotify_shuffle.as_ref().unwrap().start_pending);
   }
 
-  /// The wait ran out, and a late `TrackChanged` of the track before took the
-  /// pending marker: the reload must not seek to that track's position.
+  /// The wait ran out after the start's own `TrackChanged`, with no play
+  /// state yet: the position is still that of the track before.
   #[cfg(feature = "streaming")]
   #[tokio::test]
   async fn an_unconfirmed_start_reloads_from_the_beginning() {
@@ -1499,7 +1521,7 @@ mod tests {
     {
       let mut guard = app.lock().await;
       guard.song_progress_ms = 90_000;
-      guard.sync_native_shuffle_index("before");
+      guard.sync_native_shuffle_index("seed");
       let session = guard.native_spotify_shuffle.as_ref().unwrap();
       assert!(session.pending_reload.is_none());
       assert!(session.start_pending);
@@ -1570,11 +1592,46 @@ mod tests {
 
     assert!(started.elapsed() < Duration::from_secs(1));
     let guard = app.lock().await;
-    let start_pending = guard
-      .native_spotify_shuffle
-      .as_ref()
-      .is_some_and(|session| session.start_pending);
-    assert!(!full_fetch_reload_plays(true, start_pending, false));
+    assert_eq!(pending_start_plays(&guard, 4), None);
+    assert!(!full_fetch_reload_plays(true, None, false));
+  }
+
+  /// A pause while the track loads gets no `Paused` event before the wait
+  /// runs out, so only the recorded intent knows of it.
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn a_pause_after_an_unconfirmed_start_keeps_the_reload_paused() {
+    let app = app_with_a_pending_start(4);
+    let mut guard = app.lock().await;
+    guard.record_native_playback_request(
+      Some("spotify:playlist:shuffled".to_string()),
+      None,
+      None,
+      true,
+      true,
+      rspotify::model::enums::RepeatState::Off,
+    );
+    assert_eq!(pending_start_plays(&guard, 4), Some(true));
+
+    guard.pause_native_playback();
+
+    assert_eq!(pending_start_plays(&guard, 4), Some(false));
+    assert!(!full_fetch_reload_plays(
+      true,
+      pending_start_plays(&guard, 4),
+      true
+    ));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn an_unconfirmed_start_with_no_recorded_intent_plays() {
+    let app = app_with_a_pending_start(4);
+    let guard = app.lock().await;
+
+    assert_eq!(guard.native_playback_intent(), None);
+    assert_eq!(pending_start_plays(&guard, 4), Some(true));
+    assert_eq!(pending_start_plays(&guard, 5), None);
   }
 
   #[cfg(feature = "streaming")]

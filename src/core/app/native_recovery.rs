@@ -226,6 +226,15 @@ impl App {
     self.native_load_watchdog = None;
   }
 
+  /// The play state that the last start, pause or resume asked for.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn native_playback_intent(&self) -> Option<bool> {
+    self
+      .native_playback_recovery
+      .as_ref()
+      .map(|snapshot| snapshot.desired_playing)
+  }
+
   #[cfg(feature = "streaming")]
   pub(crate) fn halt_native_after_unavailable(&mut self) {
     self.native_unavailable_halt = true;
