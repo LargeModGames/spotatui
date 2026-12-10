@@ -22,6 +22,24 @@ function elapsedAt(state: State, now: number): number | null {
   return isPlaying(state) ? position.ms + Math.max(0, now - position.at) : position.ms;
 }
 
+/** How often a playing position is read. A progress line and a sung word need no more, and a read on each frame fills the JS thread. */
+const TICK_MS = 100;
+
+/** Every mounted position reader. One timer calls them together, so React commits once for each tick. */
+const readers = new Set<() => void>();
+let ticker: ReturnType<typeof setInterval> | undefined;
+
+function onTick(read: () => void): () => void {
+  readers.add(read);
+  ticker ??= setInterval(() => readers.forEach((reader) => reader()), TICK_MS);
+  return () => {
+    readers.delete(read);
+    if (readers.size > 0) return;
+    clearInterval(ticker);
+    ticker = undefined;
+  };
+}
+
 /** `select` over the interpolated position; the caller re-renders only when its result changes, so pass a stable `select`. */
 export function usePositionSelect<T extends number | string | boolean | null>(select: (ms: number | null) => T): T {
   const connection = useConnection();
@@ -32,13 +50,10 @@ export function usePositionSelect<T extends number | string | boolean | null>(se
     read();
     const unsubscribe = connection.subscribe(read);
     if (!playing) return unsubscribe;
-    let frame = requestAnimationFrame(function step() {
-      read();
-      frame = requestAnimationFrame(step);
-    });
+    const stop = onTick(read);
     return () => {
       unsubscribe();
-      cancelAnimationFrame(frame);
+      stop();
     };
   }, [connection, select, playing]);
   return value;
@@ -46,7 +61,7 @@ export function usePositionSelect<T extends number | string | boolean | null>(se
 
 const identity = (ms: number | null) => ms;
 
-/** The position every frame while playing, null while stale; call it only in a small leaf. */
+/** The position at each tick while playing, null while stale; call it only in a small leaf. */
 export function useElapsed(): number | null {
   return usePositionSelect(identity);
 }
