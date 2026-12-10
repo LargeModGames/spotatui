@@ -30,3 +30,27 @@ emulator, `x86_64-linux-android`) Rust targets.
 
 A change in Rust or Kotlin needs steps 1 and 2 again; a change in TypeScript
 reloads through Metro.
+
+## iOS (experimental)
+
+There is no iOS app in this folder yet. The core builds for `aarch64-apple-ios`,
+and `../core/src/ios.rs` exports its C entry: `spotatui_start` and `spotatui_free`.
+
+On Linux, the build uses the Darwin SDK that [xtool](https://github.com/xtool-org/xtool)
+installs. From `mobile/core`, after `rustup target add aarch64-apple-ios`:
+
+```sh
+export SDKROOT=~/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk
+export IPHONEOS_DEPLOYMENT_TARGET=17.0
+export CC_aarch64_apple_ios=clang CXX_aarch64_apple_ios=clang++ AR_aarch64_apple_ios=llvm-ar
+export CFLAGS_aarch64_apple_ios="--target=arm64-apple-ios17.0 -isysroot $SDKROOT"
+export CXXFLAGS_aarch64_apple_ios="$CFLAGS_aarch64_apple_ios"
+export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="$CFLAGS_aarch64_apple_ios"
+export COREAUDIO_SDK_PATH=$SDKROOT
+cargo rustc --target aarch64-apple-ios --crate-type staticlib
+```
+
+The result is `target/aarch64-apple-ios/debug/libspotatui_mobile.a`. A Swift app
+links it, calls `spotatui_start` with its Application Support and Caches folders,
+and connects to the URL it returns. The app needs the `audio` background mode and
+an `AVAudioSession` in the `playback` category.

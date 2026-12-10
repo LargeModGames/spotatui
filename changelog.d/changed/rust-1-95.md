@@ -1,0 +1,1 @@
+- **The minimum Rust version is 1.95**: the librespot fork 0.8.10 needs it. A build from source with an older Rust stops with a version error; the release binaries are not affected.

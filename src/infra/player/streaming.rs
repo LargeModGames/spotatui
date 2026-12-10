@@ -907,7 +907,7 @@ impl StreamingPlayer {
     // Create Connect configuration
     let connect_config = ConnectConfig {
       name: config.device_name.clone(),
-      device_type: if cfg!(target_os = "android") {
+      device_type: if cfg!(any(target_os = "android", target_os = "ios")) {
         DeviceType::Smartphone
       } else {
         DeviceType::Computer

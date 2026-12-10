@@ -1309,7 +1309,7 @@ fn show(app: &App) -> ShowPayload {
 }
 
 fn settings(app: &App) -> Vec<SettingRow> {
-  settings_for(app, cfg!(target_os = "android"))
+  settings_for(app, cfg!(any(target_os = "android", target_os = "ios")))
 }
 
 fn settings_for(app: &App, phone: bool) -> Vec<SettingRow> {

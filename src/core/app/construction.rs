@@ -152,7 +152,7 @@ impl Default for App {
       native_spotify_shuffle: None,
       #[cfg(feature = "streaming")]
       native_shuffle_generation: 0,
-      #[cfg(not(target_os = "android"))]
+      #[cfg(not(any(target_os = "android", target_os = "ios")))]
       keepawake: Default::default(),
       last_device_activation: None,
       native_activation_pending: false,

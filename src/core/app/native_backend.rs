@@ -588,7 +588,7 @@ impl App {
         is_private_session: false,
         is_restricted: false,
         name: device_name,
-        _type: if cfg!(target_os = "android") {
+        _type: if cfg!(any(target_os = "android", target_os = "ios")) {
           DeviceType::Smartphone
         } else {
           DeviceType::Computer
