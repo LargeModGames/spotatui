@@ -236,6 +236,18 @@ impl App {
         return;
       }
       let prev = session.index.min(len - 1);
+      // Before the start's own TrackChanged, an event for another track is of
+      // what played before the start: it must not take the marker or move the
+      // index. A manual skip is the user's own move.
+      let before_the_start = session.start_pending
+        && session.pending_manual_skip.is_none()
+        && session.pending_reload.is_some_and(|pending| {
+          pending.index < len
+            && !uri_matches_base62_id(&session.order[pending.index], playing_base62_id)
+        });
+      if before_the_start {
+        return;
+      }
       // A reload we just issued (`playing_track = Index(k)`) makes Spirc emit a
       // TrackChanged for `order[k]`; confirm that index rather than treating it
       // as a forward advance (which would mis-map a duplicate id to a later
@@ -419,16 +431,15 @@ mod tests {
     assert_eq!(app.native_spotify_shuffle.as_ref().unwrap().index, 1);
   }
 
-  /// A late event of the track that played before the start must not confirm
-  /// the start: only an event after the start's own `TrackChanged` does.
+  /// A session whose start at index 0 librespot did not confirm yet.
   #[cfg(feature = "streaming")]
-  #[test]
-  fn a_player_state_confirms_the_start_only_after_its_track_changed() {
+  fn app_with_a_pending_start(ids: &[&str]) -> App {
     let (tx, _rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    let order: Vec<String> = ids.iter().map(|id| format!("spotify:track:{id}")).collect();
     app.native_spotify_shuffle = Some(NativeSpotifyShuffleSession {
-      order: vec!["spotify:track:seed".to_string()],
-      original: vec!["spotify:track:seed".to_string()],
+      order: order.clone(),
+      original: order,
       index: 0,
       shuffled: true,
       fetch_complete: false,
@@ -441,6 +452,15 @@ mod tests {
       pending_manual_skip: None,
       start_pending: true,
     });
+    app
+  }
+
+  /// A late event of the track that played before the start must not confirm
+  /// the start: only an event after the start's own `TrackChanged` does.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_player_state_confirms_the_start_only_after_its_track_changed() {
+    let mut app = app_with_a_pending_start(&["seed"]);
 
     app.confirm_native_shuffle_start("seed");
     assert!(app.native_spotify_shuffle.as_ref().unwrap().start_pending);
@@ -455,23 +475,7 @@ mod tests {
   #[cfg(feature = "streaming")]
   #[test]
   fn late_events_of_the_track_before_do_not_confirm_the_start() {
-    let (tx, _rx) = channel();
-    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    app.native_spotify_shuffle = Some(NativeSpotifyShuffleSession {
-      order: vec!["spotify:track:seed".to_string()],
-      original: vec!["spotify:track:seed".to_string()],
-      index: 0,
-      shuffled: true,
-      fetch_complete: false,
-      fetch_failed: false,
-      generation: 1,
-      pending_reload: Some(PendingNativeShuffleReload {
-        index: 0,
-        seek_ms: 0,
-      }),
-      pending_manual_skip: None,
-      start_pending: true,
-    });
+    let mut app = app_with_a_pending_start(&["seed"]);
 
     app.sync_native_shuffle_index("before");
     app.confirm_native_shuffle_start("before");
@@ -484,26 +488,50 @@ mod tests {
     assert_eq!(session.index, 0);
   }
 
+  /// Liked Songs starts with its full cached list, so the track that played
+  /// before can be in the order of the new session.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn late_events_of_a_track_in_the_order_do_not_move_or_confirm_the_start() {
+    let mut app = app_with_a_pending_start(&["selected", "before", "other"]);
+
+    app.sync_native_shuffle_index("before");
+    app.confirm_native_shuffle_start("before");
+    let session = app.native_spotify_shuffle.as_ref().unwrap();
+    assert_eq!(session.index, 0);
+    assert!(session.pending_reload.is_some());
+    assert!(session.start_pending);
+
+    app.sync_native_shuffle_index("selected");
+    app.confirm_native_shuffle_start("selected");
+    let session = app.native_spotify_shuffle.as_ref().unwrap();
+    assert_eq!(session.index, 0);
+    assert!(!session.start_pending);
+  }
+
+  /// Spirc can fold the start and a skip into one `TrackChanged`.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_manual_skip_during_a_pending_start_still_moves_the_index() {
+    let mut app = app_with_a_pending_start(&["selected", "next"]);
+    app
+      .native_spotify_shuffle
+      .as_mut()
+      .unwrap()
+      .pending_manual_skip = Some(true);
+
+    app.sync_native_shuffle_index("next");
+    app.confirm_native_shuffle_start("next");
+
+    let session = app.native_spotify_shuffle.as_ref().unwrap();
+    assert_eq!(session.index, 1);
+    assert!(!session.start_pending);
+  }
+
   #[cfg(feature = "streaming")]
   #[test]
   fn only_a_failure_of_the_session_track_ends_the_pending_start() {
-    let (tx, _rx) = channel();
-    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    app.native_spotify_shuffle = Some(NativeSpotifyShuffleSession {
-      order: vec!["spotify:track:seed".to_string()],
-      original: vec!["spotify:track:seed".to_string()],
-      index: 0,
-      shuffled: true,
-      fetch_complete: false,
-      fetch_failed: false,
-      generation: 1,
-      pending_reload: Some(PendingNativeShuffleReload {
-        index: 0,
-        seek_ms: 0,
-      }),
-      pending_manual_skip: None,
-      start_pending: true,
-    });
+    let mut app = app_with_a_pending_start(&["seed"]);
 
     app.end_native_shuffle_start("before");
     assert!(app.native_spotify_shuffle.as_ref().unwrap().start_pending);
