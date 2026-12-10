@@ -549,22 +549,16 @@ async fn skip(app: &Arc<Mutex<App>>, direction: Direction) -> bool {
     let Some(s) = guard.subsonic_playback.as_mut() else {
       return false; // not ours
     };
+    let forward = matches!(direction, Direction::Next);
+    let Some(target) = advance_index(s.index, s.tracks.len(), mode, forward) else {
+      return true; // A boundary skip leaves a pending replay alone.
+    };
     // Guard the empty-sink download window from spurious auto-advance.
     s.advancing = true;
-    let forward = matches!(direction, Direction::Next);
-    advance_index(s.index, s.tracks.len(), mode, forward)
+    target
   };
 
-  match target {
-    Some(idx) => play_index(app, idx).await,
-    None => {
-      // Queue boundary: clear the optimistic guard so it doesn't wedge
-      // auto-advance off for the rest of the track.
-      if let Some(s) = app.lock().await.subsonic_playback.as_mut() {
-        s.advancing = false;
-      }
-    }
-  }
+  play_index(app, target).await;
   true
 }
 
@@ -1012,6 +1006,51 @@ mod tests {
     assert_eq!(
       app.track_table.tracks[0].uri.as_deref(),
       Some("subsonic:track:7")
+    );
+  }
+
+  #[tokio::test]
+  async fn next_at_the_subsonic_boundary_keeps_a_pending_device_replay_protected() {
+    let tempfile = NamedTempFile::new().unwrap();
+    let player = Arc::new(LocalPlayer::without_audio_device(false));
+    let mut state = App::default();
+    state.subsonic_playback = Some(SubsonicPlaybackState {
+      player: Arc::clone(&player),
+      source: Arc::new(SubsonicSource {
+        base_url: String::new(),
+        username: String::new(),
+        password: String::new(),
+        http: reqwest::Client::builder().no_proxy().build().unwrap(),
+        request_timeout: Duration::from_secs(1),
+      }),
+      tracks: snapshot_tracks(&[], None, &["subsonic:track:1".to_string()]),
+      index: 0,
+      advancing: true,
+      tempfile,
+      shuffle_backup: None,
+      // The driver reopened the sink and enqueued ReplayCurrentTrack.
+      resume_at: Some(crate::infra::queue::ResumePoint {
+        position_ms: 250,
+        paused: true,
+      }),
+    });
+    let app = Arc::new(Mutex::new(state));
+    assert!(player.is_finished());
+
+    assert!(route_subsonic_event(&app, &IoEvent::NextTrack).await);
+
+    let guard = app.lock().await;
+    let playback = guard.subsonic_playback.as_ref().unwrap();
+    assert_eq!(
+      crate::infra::queue::advance_decision(
+        player.is_finished(),
+        playback.advancing,
+        false,
+        0,
+        guard.decoded_repeat,
+      ),
+      crate::infra::queue::Decision::None,
+      "the empty sink belongs to a scheduled device replay",
     );
   }
 

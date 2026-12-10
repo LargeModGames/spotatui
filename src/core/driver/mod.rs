@@ -617,12 +617,12 @@ impl Driver {
           if plan::native_queue_advance_due(d.player.is_finished(), d.advancing) =>
         {
           d.advancing = true; // atomic check-and-set: one dispatch only
-          true
+          Some(d.fetch_id)
         }
-        _ => false,
+        _ => None,
       };
-      if advance {
-        app.dispatch_decoded_followup(IoEvent::AdvanceNativeQueue);
+      if let Some(fetch_id) = advance {
+        app.dispatch_decoded_followup(IoEvent::AdvanceDecodedQueueTrack(fetch_id));
       }
     }
 

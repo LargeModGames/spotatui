@@ -219,15 +219,7 @@ impl LocalPlayer {
   pub(crate) fn playing_for_test() -> (Arc<Self>, rodio::mixer::MixerSource) {
     let channels = std::num::NonZeroU16::new(1).unwrap();
     let rate = std::num::NonZeroU32::new(44_100).unwrap();
-    let (mixer, output) = rodio::mixer::mixer(channels, rate);
-    let (keepalive, _) = mpsc::channel();
-    let player = Self::from_sink(Sink::new(Arc::new(Output {
-      mixer,
-      _keepalive: keepalive,
-      lost: Arc::new(AtomicBool::new(false)),
-      device_name: None,
-      seek_probe: Mutex::new(None),
-    })));
+    let (player, output) = Self::empty_for_test(false);
     player.player().append(rodio::buffer::SamplesBuffer::new(
       channels,
       rate,
@@ -309,6 +301,45 @@ impl LocalPlayer {
     if let Some(cancel) = cancel {
       cancel();
     }
+  }
+
+  #[cfg(all(
+    test,
+    any(
+      feature = "local-files",
+      feature = "subsonic",
+      feature = "qobuz",
+      all(feature = "queue-download", feature = "streaming")
+    )
+  ))]
+  pub(crate) fn without_audio_device(device_removed: bool) -> Self {
+    Self::empty_for_test(device_removed).0
+  }
+
+  #[cfg(all(
+    test,
+    any(
+      feature = "local-files",
+      feature = "subsonic",
+      feature = "qobuz",
+      all(feature = "queue-download", feature = "streaming")
+    )
+  ))]
+  fn empty_for_test(device_removed: bool) -> (Self, rodio::mixer::MixerSource) {
+    let (mixer, output) = rodio::mixer::mixer(
+      std::num::NonZeroU16::new(1).unwrap(),
+      std::num::NonZeroU32::new(44_100).unwrap(),
+    );
+    let (keepalive, _) = mpsc::channel();
+    let player = Self::from_sink(Sink::new(Arc::new(Output {
+      mixer,
+      _keepalive: keepalive,
+      lost: Arc::new(AtomicBool::new(device_removed)),
+      device_name: None,
+      #[cfg(all(feature = "local-files", feature = "internet-radio"))]
+      seek_probe: Mutex::new(None),
+    })));
+    (player, output)
   }
 
   /// Start a stage: the generation it must still hold at each sink transition.
@@ -774,6 +805,11 @@ impl LocalPlayer {
       }
     }
     let sink = self.live_player()?;
+    // rodio keeps a seek queued on an empty player and applies it to the
+    // next source appended. A seek with nothing loaded should have no effect.
+    if sink.empty() {
+      return Ok(());
+    }
     match self.bounded(move || sink.try_seek(pos)) {
       Some(result) => result.map_err(|e| anyhow::anyhow!("seeking local audio: {e}")),
       None => anyhow::bail!("audio output device stopped responding"),
@@ -903,6 +939,36 @@ fn default_output_key() -> Option<String> {
 #[cfg(test)]
 pub(super) mod tests {
   use super::*;
+
+  #[cfg(feature = "qobuz")]
+  #[test]
+  fn a_seek_on_an_empty_player_does_not_move_the_next_track() {
+    use std::num::{NonZeroU16, NonZeroU32};
+
+    let (player, samples) = LocalPlayer::empty_for_test(false);
+    assert!(player.is_finished());
+    player.seek(Duration::from_secs(1)).unwrap();
+
+    let data = [vec![0.25; 44_100], vec![0.75; 44_100]].concat();
+    let track = rodio::buffer::SamplesBuffer::new(
+      NonZeroU16::new(1).unwrap(),
+      NonZeroU32::new(44_100).unwrap(),
+      data,
+    );
+    player
+      .play_prepared(PreparedStream {
+        source: Box::new(track),
+        cancel: None,
+      })
+      .unwrap();
+
+    // The in-memory mixer can start with a keepalive buffer of silence.
+    assert_eq!(
+      samples.take(44_100).find(|sample| *sample != 0.0),
+      Some(0.25),
+      "the new track must start at zero"
+    );
+  }
 
   #[test]
   fn the_first_reopen_is_due_at_once() {

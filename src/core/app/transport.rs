@@ -441,6 +441,11 @@ impl App {
     // the suspended context when the queue drains).
     if self.queue_owns_playback() {
       self.song_progress_ms = 0;
+      #[cfg(feature = "audio-decode-queue")]
+      if let Some(fetch_id) = self.queue_now_decoded_fetch_id() {
+        self.dispatch(IoEvent::SkipDecodedQueueTrack(fetch_id));
+        return;
+      }
       self.dispatch(IoEvent::AdvanceNativeQueue);
       return;
     }

@@ -145,6 +145,12 @@ pub enum IoEvent {
   /// this fetch ID. Consumed by the serial queue router.
   #[cfg(feature = "queue-download")]
   AdvanceNativeQueueAfterFetchFailure(u64),
+  /// Advance after a decoded track ends, provided the same slot is current.
+  #[cfg(feature = "audio-decode-queue")]
+  AdvanceDecodedQueueTrack(u64),
+  /// Skip the decoded slot with this ID and play its successor, even if paused.
+  #[cfg(feature = "audio-decode-queue")]
+  SkipDecodedQueueTrack(u64),
   /// Give up the native queue slot without playing anything else: run the same
   /// teardown a drained queue does (stop the slot, resume the suspended
   /// context). Dispatched by the driver's tick when the slot's output device is
@@ -501,6 +507,14 @@ impl IoEvent {
   /// startup radio restore that has not taken the sink yet.
   #[cfg(feature = "internet-radio")]
   pub(crate) fn supersedes_radio_restore(&self) -> bool {
+    #[cfg(feature = "audio-decode-queue")]
+    if matches!(
+      self,
+      IoEvent::AdvanceDecodedQueueTrack(_) | IoEvent::SkipDecodedQueueTrack(_)
+    ) {
+      return true;
+    }
+
     matches!(
       self,
       IoEvent::StartPlayback(..)
@@ -1061,6 +1075,8 @@ impl Network {
       // Consumed by the queue router before it reaches the network; only lands
       // here if the router somehow let it through. No Spotify work to do.
       IoEvent::AdvanceNativeQueue | IoEvent::FinishNativeQueue => {}
+      #[cfg(feature = "audio-decode-queue")]
+      IoEvent::AdvanceDecodedQueueTrack(_) | IoEvent::SkipDecodedQueueTrack(_) => {}
       #[cfg(feature = "queue-download")]
       IoEvent::AdvanceNativeQueueAfterFetchFailure(_) => {}
       #[cfg(feature = "local-files")]
@@ -1230,7 +1246,7 @@ impl Network {
       IoEvent::AppleMusicVolume { generation, .. } => {
         self.app.lock().await.finish_apple_music_volume(generation);
       }
-      // Radio browse/search events are handled by infra::radio::dispatch before
+      // Radio events are handled by infra::radio::dispatch before
       // reaching the network; they only arrive here when the feature is off.
       IoEvent::GetRadioStations | IoEvent::GetRadioSearchResults(..) => {}
       // YouTube search/playlist events are handled by infra::youtube::dispatch
@@ -2241,6 +2257,10 @@ mod tests {
       IoEvent::AdvanceNativeQueue,
       #[cfg(feature = "queue-download")]
       IoEvent::AdvanceNativeQueueAfterFetchFailure(1),
+      #[cfg(feature = "audio-decode-queue")]
+      IoEvent::AdvanceDecodedQueueTrack(1),
+      #[cfg(feature = "audio-decode-queue")]
+      IoEvent::SkipDecodedQueueTrack(1),
       IoEvent::FinishNativeQueue,
     ] {
       assert!(!Network::runs_on_service_lane(&event));

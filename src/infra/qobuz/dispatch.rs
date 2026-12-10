@@ -1005,22 +1005,14 @@ async fn skip(app: &Arc<Mutex<App>>, direction: Direction) -> bool {
     let Some(s) = guard.qobuz_playback.as_mut() else {
       return false;
     };
-    s.advancing = true;
     let forward = matches!(direction, Direction::Next);
-    advance_index(s.index, s.tracks.len(), mode, forward)
+    let Some(target) = advance_index(s.index, s.tracks.len(), mode, forward) else {
+      return true; // A boundary skip leaves an in-flight stage alone.
+    };
+    s.advancing = true;
+    target
   };
-  match target {
-    Some(idx) => play_index(app, idx, None).await,
-    None => {
-      // Queue boundary: clear the guard so auto-advance is not wedged off. A
-      // pending first download keeps it (the sink is still empty).
-      if let Some(s) = app.lock().await.qobuz_playback.as_mut() {
-        if s.tempfile.is_some() {
-          s.advancing = false;
-        }
-      }
-    }
-  }
+  play_index(app, target, None).await;
   true
 }
 
@@ -1158,6 +1150,56 @@ mod tests {
     fn drop(&mut self) {
       LOGIN_IN_PROGRESS.store(false, Ordering::SeqCst);
     }
+  }
+
+  #[tokio::test]
+  async fn next_at_the_qobuz_boundary_leaves_pending_staging_protected() {
+    let tempfile = NamedTempFile::new().unwrap();
+    let player = Arc::new(LocalPlayer::without_audio_device(false));
+    let mut state = App::default();
+    state.qobuz_playback = Some(QobuzPlaybackState {
+      player: Arc::clone(&player),
+      source: Arc::new(QobuzSource {
+        app_id: String::new(),
+        secret: String::new(),
+        token: String::new(),
+        base: String::new(),
+        http: reqwest::Client::builder().no_proxy().build().unwrap(),
+      }),
+      tracks: snapshot_tracks(&[], None, &["qobuz:track:1".to_string()]),
+      index: 0,
+      advancing: true,
+      // commit_fetch has published the file, but has yet to stage the decoder.
+      tempfile: Some(tempfile),
+      complete: Default::default(),
+      quality: Some(StreamQuality {
+        sample_rate: 44_100,
+        bits_per_sample: 16,
+        flac: true,
+      }),
+      shuffle_backup: None,
+      fetch_id: 1,
+      resume_at: None,
+      fetch: None,
+    });
+    let app = Arc::new(Mutex::new(state));
+    assert!(player.is_finished());
+
+    assert!(route_qobuz_event(&app, &IoEvent::NextTrack).await);
+
+    let guard = app.lock().await;
+    let playback = guard.qobuz_playback.as_ref().unwrap();
+    assert_eq!(
+      crate::infra::queue::advance_decision(
+        player.is_finished(),
+        playback.advancing,
+        false,
+        0,
+        guard.decoded_repeat,
+      ),
+      crate::infra::queue::Decision::None,
+      "the empty sink belongs to an in-flight stage",
+    );
   }
 
   #[test]
