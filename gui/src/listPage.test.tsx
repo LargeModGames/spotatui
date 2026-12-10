@@ -190,6 +190,16 @@ describe("ListPage shuffle button", () => {
   });
 });
 
+describe("ListPage playlist link", () => {
+  it("shows the playlist link button only on a Spotify playlist", () => {
+    expect(page(mix)).toContain('aria-label="Copy link"');
+    expect(page({ page: "liked" })).not.toContain('aria-label="Copy link"');
+    expect(page({ ...mix, source: "Local" })).not.toContain(
+      'aria-label="Copy link"',
+    );
+  });
+});
+
 describe("ListPage hover titles", () => {
   it("cut off names show the full name on hover", () => {
     const name = "A very long song title that the list cuts off";

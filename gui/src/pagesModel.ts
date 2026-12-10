@@ -106,11 +106,20 @@ export function radioRows(
   return table && table.radio === seed ? table.tracks : null;
 }
 
+/** The open.spotify.com link of a Spotify playlist URI; null for any other URI. */
+export function playlistLink(uri: string): string | null {
+  const prefix = "spotify:playlist:";
+  if (!uri.startsWith(prefix)) return null;
+  const id = uri.slice(prefix.length);
+  return id ? `https://open.spotify.com/playlist/${id}` : null;
+}
+
 /** Copy a link and report it in a toast, the way the track menu does. */
 export function copyLink(
   text: string,
   done:
     | "copied_album_link"
+    | "copied_playlist_link"
     | "copied_song_link"
     | "copied_show_link"
     | "copied_episode_link"
