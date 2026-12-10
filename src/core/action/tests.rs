@@ -3243,6 +3243,19 @@ fn opening_a_uri_that_is_not_a_page_is_ignored() {
   assert!(rx.try_recv().is_err(), "expected no IoEvent dispatched");
 }
 
+#[test]
+fn opening_a_page_uri_with_an_empty_or_split_id_is_ignored() {
+  let (mut app, rx) = app_with_channel();
+
+  for uri in ["spotify:page:", "spotify:page:/", "spotify:page:a/b"] {
+    app.apply(Action::OpenBrowsePage {
+      uri: uri.to_string(),
+    });
+  }
+
+  assert!(rx.try_recv().is_err(), "expected no IoEvent dispatched");
+}
+
 // --- the create-playlist form and the friends social graph ---
 
 use crate::core::app::FriendSearchResult;

@@ -242,7 +242,8 @@ impl App {
       Action::OpenLibrary(target) => self.open_library_section(target),
       Action::FetchBrowseCategories => self.fetch_browse_categories(),
       Action::OpenBrowsePage { uri } => {
-        if uri.starts_with("spotify:page:") {
+        let id = uri.strip_prefix("spotify:page:");
+        if id.is_some_and(|id| !id.is_empty() && !id.contains('/')) {
           self.open_browse_page(uri);
         }
       }
