@@ -47,6 +47,18 @@
   self-update falls back to an OS+arch asset match, and the release job's `.deb`
   lookup matches `spotatui_*_<arch>.deb`.
 
+## Mobile app
+
+- `mobile-ios.yml` is the only place that compiles the Swift half of
+  `mobile/app/modules/spotatui-core` and links the iOS app. It runs on
+  `macos-latest` for pull requests that change `mobile/**` or the workflow
+  file, and on `workflow_dispatch`. A change in `src/` alone does not run it.
+- It builds `gui/dist`, then the core as a static library for
+  `aarch64-apple-ios` with `--locked` against `mobile/core/Cargo.lock`, then
+  the Xcode project from `expo prebuild`. The build is not signed; the
+  artifact `spotatui-ios-unsigned` is an `.ipa` for a developer to sign.
+- There is no Android job.
+
 ## Release page
 
 - `release` creates a draft; `publish` (after `desktop` and `desktop-manifest`)
