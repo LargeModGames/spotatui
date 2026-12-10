@@ -3889,14 +3889,17 @@ mod tests {
         uri: uri.to_string(),
       }),
     );
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::GetBrowsePage(page)) if page == uri));
+    let Ok(IoEvent::GetBrowsePage(page, generation)) = rx.try_recv() else {
+      panic!("expected a browse page fetch");
+    };
+    assert_eq!(page, uri);
     let browse = &pushed(&loading, "browse")["payload"];
     assert_eq!(browse["page_loading"], uri);
     assert!(browse["page"].is_null());
 
     let before = app.display_revisions();
     app.end_browse_page_fetch(
-      uri,
+      generation,
       Some(BrowsePage {
         uri: uri.to_string(),
         title: "New Releases".to_string(),

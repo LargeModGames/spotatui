@@ -137,7 +137,7 @@ pub trait UserNetwork {
   async fn get_devices(&mut self, navigate: bool);
   async fn get_made_for_you(&mut self);
   async fn get_browse_categories(&mut self);
-  async fn get_browse_page(&mut self, uri: String);
+  async fn get_browse_page(&mut self, uri: String, generation: u64);
   /// `navigate: false` refreshes the data without opening the screen (used by
   /// plugin data reads).
   #[allow(dead_code)]
@@ -228,16 +228,16 @@ impl UserNetwork for Network {
     }
   }
 
-  async fn get_browse_page(&mut self, uri: String) {
+  async fn get_browse_page(&mut self, uri: String, generation: u64) {
     let id = uri.strip_prefix("spotify:page:").unwrap_or(&uri);
     let result = self
       .spotify_get_typed::<BrowsePage>(&format!("browse/pages/{id}"), &[])
       .await;
     let mut app = self.app.lock().await;
     match result {
-      Ok(page) => app.end_browse_page_fetch(&uri, Some(page)),
+      Ok(page) => app.end_browse_page_fetch(generation, Some(page)),
       Err(error) => {
-        app.end_browse_page_fetch(&uri, None);
+        app.end_browse_page_fetch(generation, None);
         self.handle_error_with_app(&mut app, error);
       }
     }

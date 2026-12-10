@@ -489,6 +489,8 @@ pub struct App {
   browse_page: Option<BrowsePage>,
   /// The uri of the browse page a fetch runs for.
   browse_page_loading: Option<String>,
+  /// Counts the browse page opens; a fetch answers for the count it carries.
+  browse_page_generation: u64,
   browse_view: BrowseView,
   /// The liked marks the Search revision last counted.
   search_liked_view: Vec<String>,

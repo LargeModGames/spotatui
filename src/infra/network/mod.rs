@@ -201,8 +201,8 @@ pub enum IoEvent {
   GetMadeForYou,
   /// Fetch Spotify's "Browse all" tiles.
   GetBrowseCategories,
-  /// Fetch one browse page by its `spotify:page:` URI.
-  GetBrowsePage(String),
+  /// Fetch one browse page by its `spotify:page:` URI, for the open with this count.
+  GetBrowsePage(String, u64),
   /// Fetch all playlist tracks and apply sorting
   FetchAllPlaylistTracksAndSort(String),
   /// Start hosting a listening party
@@ -790,8 +790,8 @@ impl Network {
         if matches!(io_event, IoEvent::GetBrowseCategories) {
           app.end_browse_categories_fetch(None);
         }
-        if let IoEvent::GetBrowsePage(uri) = &io_event {
-          app.end_browse_page_fetch(uri, None);
+        if let IoEvent::GetBrowsePage(_, generation) = &io_event {
+          app.end_browse_page_fetch(*generation, None);
         }
         if pending_playlist_id
           .as_deref()
@@ -1155,8 +1155,8 @@ impl Network {
       IoEvent::GetBrowseCategories => {
         self.get_browse_categories().await;
       }
-      IoEvent::GetBrowsePage(uri) => {
-        self.get_browse_page(uri).await;
+      IoEvent::GetBrowsePage(uri, generation) => {
+        self.get_browse_page(uri, generation).await;
       }
       IoEvent::FetchAllPlaylistTracksAndSort(playlist_id) => {
         if let Some(id) = ids::playlist_id(&playlist_id) {
@@ -2547,7 +2547,7 @@ mod tests {
   fn the_browse_fetches_stay_on_the_pump_behind_the_auth_gate() {
     for event in [
       IoEvent::GetBrowseCategories,
-      IoEvent::GetBrowsePage(String::new()),
+      IoEvent::GetBrowsePage(String::new(), 0),
     ] {
       assert!(!Network::event_bypasses_spotify_auth(&event));
       assert!(!Network::runs_on_service_lane(&event));
@@ -2566,7 +2566,7 @@ mod tests {
     let count = |wanted: fn(&IoEvent) -> bool| sent.iter().filter(|event| wanted(event)).count();
     (
       count(|event| matches!(event, IoEvent::GetBrowseCategories)),
-      count(|event| matches!(event, IoEvent::GetBrowsePage(uri) if uri == BROWSE_PAGE)),
+      count(|event| matches!(event, IoEvent::GetBrowsePage(uri, _) if uri == BROWSE_PAGE)),
     )
   }
 
@@ -2581,7 +2581,7 @@ mod tests {
       .handle_network_event(IoEvent::GetBrowseCategories)
       .await;
     network
-      .handle_network_event(IoEvent::GetBrowsePage(BROWSE_PAGE.to_string()))
+      .handle_network_event(IoEvent::GetBrowsePage(BROWSE_PAGE.to_string(), 1))
       .await;
 
     assert_eq!(ask_for_browse(&mut *app.lock().await, &io_rx), (1, 1));
@@ -2595,7 +2595,7 @@ mod tests {
     let route = app.lock().await.get_current_route().id.clone();
 
     network.get_browse_categories().await;
-    network.get_browse_page(BROWSE_PAGE.to_string()).await;
+    network.get_browse_page(BROWSE_PAGE.to_string(), 1).await;
 
     let mut app = app.lock().await;
     assert_eq!(app.get_current_route().id, route);
@@ -2654,7 +2654,7 @@ mod tests {
     app.lock().await.open_browse_page(BROWSE_PAGE.to_string());
 
     network
-      .handle_network_event(IoEvent::GetBrowsePage(BROWSE_PAGE.to_string()))
+      .handle_network_event(IoEvent::GetBrowsePage(BROWSE_PAGE.to_string(), 1))
       .await;
 
     let app = app.lock().await;

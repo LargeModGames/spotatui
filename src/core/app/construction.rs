@@ -22,6 +22,7 @@ impl Default for App {
       browse_categories_loading: false,
       browse_page: None,
       browse_page_loading: None,
+      browse_page_generation: 0,
       browse_view: BrowseView::default(),
       search_liked_view: Vec::new(),
       liked_marks_view: Vec::new(),

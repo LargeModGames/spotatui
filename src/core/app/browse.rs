@@ -78,14 +78,15 @@ impl App {
   /// Fetch one page; a second call for the uri that already loads does nothing.
   pub(crate) fn open_browse_page(&mut self, uri: String) {
     if self.browse_page_loading.as_deref() != Some(uri.as_str()) {
+      self.browse_page_generation += 1;
       self.browse_page_loading = Some(uri.clone());
-      self.dispatch(IoEvent::GetBrowsePage(uri));
+      self.dispatch(IoEvent::GetBrowsePage(uri, self.browse_page_generation));
     }
   }
 
-  /// End the fetch for `uri`; an answer for a uri that no longer loads is dropped.
-  pub(crate) fn end_browse_page_fetch(&mut self, uri: &str, page: Option<BrowsePage>) {
-    if self.browse_page_loading.as_deref() != Some(uri) {
+  /// End the fetch of one open; an answer for an open that a later one replaced is dropped.
+  pub(crate) fn end_browse_page_fetch(&mut self, generation: u64, page: Option<BrowsePage>) {
+    if generation != self.browse_page_generation {
       return;
     }
     self.browse_page_loading = None;
@@ -155,10 +156,16 @@ mod tests {
       .filter(|event| {
         matches!(
           event,
-          IoEvent::GetBrowseCategories | IoEvent::GetBrowsePage(_)
+          IoEvent::GetBrowseCategories | IoEvent::GetBrowsePage(..)
         )
       })
       .count()
+  }
+
+  /// Opens `uri` and returns the count of that open.
+  fn open(app: &mut App, uri: &str) -> u64 {
+    app.open_browse_page(uri.to_string());
+    app.browse_page_generation
   }
 
   #[test]
@@ -194,41 +201,62 @@ mod tests {
   fn opening_the_page_that_already_loads_does_not_fetch_it_twice() {
     let (mut app, rx) = app_with_events();
 
-    app.open_browse_page("spotify:page:a".to_string());
-    app.open_browse_page("spotify:page:a".to_string());
+    let generation = open(&mut app, "spotify:page:a");
+    assert_eq!(open(&mut app, "spotify:page:a"), generation);
 
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::GetBrowsePage(uri)) if uri == "spotify:page:a"));
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::GetBrowsePage(uri, sent)) if uri == "spotify:page:a" && sent == generation
+    ));
     assert_eq!(fetches(&rx), 0);
   }
 
   #[test]
   fn a_page_answer_for_a_uri_that_no_longer_loads_is_dropped() {
     let (mut app, rx) = app_with_events();
-    app.open_browse_page("spotify:page:a".to_string());
-    app.open_browse_page("spotify:page:b".to_string());
+    let a = open(&mut app, "spotify:page:a");
+    let b = open(&mut app, "spotify:page:b");
     assert_eq!(fetches(&rx), 2);
 
-    app.end_browse_page_fetch("spotify:page:a", Some(page("spotify:page:a")));
+    app.end_browse_page_fetch(a, Some(page("spotify:page:a")));
     assert_eq!(app.browse_page, None);
     assert_eq!(app.browse_page_loading.as_deref(), Some("spotify:page:b"));
 
-    app.end_browse_page_fetch("spotify:page:b", Some(page("spotify:page:b")));
+    app.end_browse_page_fetch(b, Some(page("spotify:page:b")));
     assert_eq!(app.browse_page, Some(page("spotify:page:b")));
+    assert_eq!(app.browse_page_loading, None);
+  }
+
+  #[test]
+  fn the_first_answer_for_a_page_opened_again_is_dropped() {
+    let (mut app, rx) = app_with_events();
+    let first = open(&mut app, "spotify:page:a");
+    open(&mut app, "spotify:page:b");
+    let third = open(&mut app, "spotify:page:a");
+    assert_eq!(fetches(&rx), 3);
+
+    app.end_browse_page_fetch(first, None);
+    assert_eq!(app.browse_page_loading.as_deref(), Some("spotify:page:a"));
+    open(&mut app, "spotify:page:a");
+    assert_eq!(fetches(&rx), 0);
+
+    app.end_browse_page_fetch(third, Some(page("spotify:page:a")));
+    assert_eq!(app.browse_page, Some(page("spotify:page:a")));
     assert_eq!(app.browse_page_loading, None);
   }
 
   #[test]
   fn a_failed_page_fetch_keeps_the_page_already_shown_and_can_be_asked_again() {
     let (mut app, rx) = app_with_events();
-    app.open_browse_page("spotify:page:a".to_string());
-    app.end_browse_page_fetch("spotify:page:a", Some(page("spotify:page:a")));
-    app.open_browse_page("spotify:page:b".to_string());
+    let a = open(&mut app, "spotify:page:a");
+    app.end_browse_page_fetch(a, Some(page("spotify:page:a")));
+    let b = open(&mut app, "spotify:page:b");
 
-    app.end_browse_page_fetch("spotify:page:b", None);
+    app.end_browse_page_fetch(b, None);
 
     assert_eq!(app.browse_page, Some(page("spotify:page:a")));
     assert_eq!(app.browse_page_loading, None);
-    app.open_browse_page("spotify:page:b".to_string());
+    open(&mut app, "spotify:page:b");
     assert_eq!(fetches(&rx), 3);
   }
 
@@ -249,7 +277,7 @@ mod tests {
     assert!(app.browse_view().categories_loading);
 
     app.end_browse_categories_fetch(Some(categories()));
-    app.open_browse_page("spotify:page:a".to_string());
+    let generation = open(&mut app, "spotify:page:a");
     app.note_display_changes();
     assert_eq!(revision(&app), start + 2);
     assert_eq!(app.browse_view().categories, Some(categories()));
@@ -258,7 +286,7 @@ mod tests {
       Some("spotify:page:a")
     );
 
-    app.end_browse_page_fetch("spotify:page:a", Some(page("spotify:page:a")));
+    app.end_browse_page_fetch(generation, Some(page("spotify:page:a")));
     app.note_display_changes();
     assert_eq!(revision(&app), start + 3);
     assert_eq!(app.browse_view().page, Some(page("spotify:page:a")));

@@ -3223,7 +3223,7 @@ fn opening_a_browse_page_fetches_it_by_uri() {
     uri: uri.to_string(),
   });
 
-  assert!(matches!(rx.try_recv(), Ok(IoEvent::GetBrowsePage(page)) if page == uri));
+  assert!(matches!(rx.try_recv(), Ok(IoEvent::GetBrowsePage(page, _)) if page == uri));
 }
 
 #[test]
