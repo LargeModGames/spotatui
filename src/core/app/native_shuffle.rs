@@ -58,6 +58,15 @@ impl NativeSpotifyShuffleSession {
   }
 }
 
+/// Whether `base62_id` is the track at `index` or one step before or after it.
+#[cfg(feature = "streaming")]
+fn is_within_a_step(order: &[String], index: usize, base62_id: &str) -> bool {
+  let len = order.len();
+  [index, (index + 1) % len, (index + len - 1) % len]
+    .into_iter()
+    .any(|at| uri_matches_base62_id(&order[at], base62_id))
+}
+
 /// The bare base62 id of a `spotify:<kind>:<id>` URI. librespot 0.8's
 /// `SpotifyUri` Display prints the full URI while every app-side comparison
 /// uses the bare id, so player-event handlers normalize through this once at
@@ -236,14 +245,18 @@ impl App {
         return;
       }
       let prev = session.index.min(len - 1);
-      // Before the start's own TrackChanged, an event for another track is of
-      // what played before the start: it must not take the marker or move the
-      // index. A manual skip is the user's own move.
+      // Before the start's own TrackChanged, an event for a track far from the
+      // start is of what played before it: it must not take the marker or move
+      // the index. A manual skip is the user's own move, and a skip from
+      // another device lands one step from the start.
+      //
+      // Residual, intentionally unhandled: a late event of a track that is one
+      // step from the start in the new order reads as such a skip. The start's
+      // own TrackChanged then moves the index back.
       let before_the_start = session.start_pending
         && session.pending_manual_skip.is_none()
         && session.pending_reload.is_some_and(|pending| {
-          pending.index < len
-            && !uri_matches_base62_id(&session.order[pending.index], playing_base62_id)
+          pending.index < len && !is_within_a_step(&session.order, pending.index, playing_base62_id)
         });
       if before_the_start {
         return;
@@ -493,7 +506,7 @@ mod tests {
   #[cfg(feature = "streaming")]
   #[test]
   fn late_events_of_a_track_in_the_order_do_not_move_or_confirm_the_start() {
-    let mut app = app_with_a_pending_start(&["selected", "before", "other"]);
+    let mut app = app_with_a_pending_start(&["selected", "next", "before", "last"]);
 
     app.sync_native_shuffle_index("before");
     app.confirm_native_shuffle_start("before");
@@ -507,6 +520,23 @@ mod tests {
     let session = app.native_spotify_shuffle.as_ref().unwrap();
     assert_eq!(session.index, 0);
     assert!(!session.start_pending);
+  }
+
+  /// A Next or Previous from another device sets no manual skip flag, and
+  /// Connect can drop the load of the selected track for it.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_skip_from_another_device_during_a_pending_start_moves_the_index() {
+    for (skipped_to, index) in [("next", 1), ("last", 3)] {
+      let mut app = app_with_a_pending_start(&["selected", "next", "before", "last"]);
+
+      app.sync_native_shuffle_index(skipped_to);
+      app.confirm_native_shuffle_start(skipped_to);
+
+      let session = app.native_spotify_shuffle.as_ref().unwrap();
+      assert_eq!(session.index, index, "{skipped_to}");
+      assert!(!session.start_pending, "{skipped_to}");
+    }
   }
 
   /// Spirc can fold the start and a skip into one `TrackChanged`.
