@@ -35,7 +35,6 @@ export const TrackTable = memo(function TrackTable({
   open,
   rowContext,
   reveal,
-  setReveal,
 }: {
   s?: GuiStrings;
   label: string;
@@ -52,7 +51,6 @@ export const TrackTable = memo(function TrackTable({
   /** What the list adds to a row's menu; `index` is the row's index in `tracks`. */
   rowContext?: (track: TrackInfo, index: number) => RowContext;
   reveal?: number;
-  setReveal?: (n: number) => void;
 }) {
   const list = useRef<HTMLDivElement>(null);
   const actions = useContext(TrackActionsContext);
@@ -70,13 +68,12 @@ export const TrackTable = memo(function TrackTable({
       setMenu({ index, at, track, context: rowContext?.(track, index) });
   };
   const keys = useMemo(() => rowKeys(tracks), [tracks]);
-  const cursorTrack = tracks[cursor];
   // The cursor row follows a key press, a page that lands under the cursor, and a reorder.
   useLayoutEffect(() => {
     list.current
       ?.querySelector('[aria-selected="true"]')
       ?.scrollIntoView({ block: "nearest" });
-  }, [cursor, reveal ?? 0]);
+  }, [cursor]);
 
   return (
     <div className={showAlbum ? "track-table" : "track-table no-album"}>

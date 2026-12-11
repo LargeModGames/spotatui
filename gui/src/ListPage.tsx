@@ -91,7 +91,6 @@ export function ListPage({
   const [filter, setFilter] = useState("");
   const [shownFor, setShownFor] = useState<typeof shown>(shown);
   const [sortDefault, setSortDefault] = useState(initialSort);
-  const [reveal, setReveal] = useState(0);
   if (shownFor !== shown) {
     setShownFor(shown);
     setWant(0);
@@ -190,7 +189,6 @@ export function ListPage({
       if (!move) return;
       event.preventDefault();
       setWant(move.next);
-      setReveal((n) => n + 1);
       if (move.loadMore)
         send({ LoadMore: playlist ? "PlaylistTracks" : "SavedTracks" });
     },
@@ -346,8 +344,6 @@ export function ListPage({
           onPlay={play}
           open={open}
           rowContext={rowContext}
-          reveal={reveal}
-          setReveal={setReveal}
         />
       )}
     </section>
