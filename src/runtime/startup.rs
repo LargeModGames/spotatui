@@ -1232,6 +1232,10 @@ async fn handle_mpris_events(
         let current_ms = app_lock.song_progress_ms as i64;
         let offset_ms = offset_micros / 1000;
         let new_position_ms = (current_ms + offset_ms).max(0) as u32;
+        if app_lock.queue_now_is_spotify() {
+          app_lock.seek_to(new_position_ms);
+          continue;
+        }
         app_lock.song_progress_ms = new_position_ms as u128;
         app_lock.dispatch_spotify_fallback(IoEvent::Seek(new_position_ms));
         drop(app_lock);
@@ -1253,6 +1257,10 @@ async fn handle_mpris_events(
         }
         // Fallback: dispatch Seek IoEvent
         let mut app_lock = app.lock().await;
+        if app_lock.queue_now_is_spotify() {
+          app_lock.seek_to(new_position_ms);
+          continue;
+        }
         app_lock.song_progress_ms = new_position_ms as u128;
         app_lock.dispatch_spotify_fallback(IoEvent::Seek(new_position_ms));
         drop(app_lock);
@@ -1412,14 +1420,14 @@ async fn route_decoded_mpris_event(
     MprisEvent::Seek(offset_micros) => {
       let offset_ms = offset_micros / 1000;
       let new_position_ms = (position_ms + offset_ms).max(0) as u32;
-      app_lock.dispatch(IoEvent::Seek(new_position_ms));
+      app_lock.dispatch_decoded_seek(new_position_ms);
       drop(app_lock);
       mpris_manager.emit_seeked(new_position_ms as u64);
       true
     }
     MprisEvent::SetPosition(position_micros) => {
       let new_position_ms = (position_micros / 1000).max(0) as u32;
-      app_lock.dispatch(IoEvent::Seek(new_position_ms));
+      app_lock.dispatch_decoded_seek(new_position_ms);
       drop(app_lock);
       mpris_manager.emit_seeked(new_position_ms as u64);
       true
@@ -1843,6 +1851,10 @@ async fn handle_windows_media_events(
           }
         }
         let mut app_lock = app.lock().await;
+        if app_lock.queue_now_is_spotify() {
+          app_lock.seek_to(pos as u32);
+          continue;
+        }
         app_lock.song_progress_ms = pos as u128;
         app_lock.dispatch_spotify_fallback(IoEvent::Seek(pos as u32));
       }
@@ -1894,7 +1906,7 @@ async fn route_decoded_windows_event(
     }
     WindowsMediaEvent::SetPosition(pos) => {
       app_lock.song_progress_ms = *pos as u128;
-      app_lock.dispatch(IoEvent::Seek(*pos as u32));
+      app_lock.dispatch_decoded_seek(*pos as u32);
     }
   }
   true

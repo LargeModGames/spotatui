@@ -37,11 +37,8 @@ use rspotify::{
 };
 use std::cell::Cell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-// Bare `Arc` here is only ever named by the streaming player, the MPRIS manager,
-// and the decoded queue-slot accessors below (whose gate is the queueable
-// sources, not `audio-decode` — a radio-only build has no queue slot).
-#[cfg(any(feature = "queue", all(feature = "mpris", target_os = "linux")))]
 use std::sync::Arc;
 use std::{
   cmp::{max, min},
@@ -175,7 +172,8 @@ pub use plugins::*;
 pub use queue::*;
 pub use route::*;
 pub use scrollable_pages::*;
-pub use seek::*;
+#[cfg(feature = "streaming")]
+pub use seek::SEEK_POSITION_IGNORE_MS;
 pub use session::*;
 pub use settings_schema::*;
 pub use status::*;
@@ -200,10 +198,16 @@ pub struct App {
   /// dispatches while we're just waiting for confirmation.
   pub last_dispatched_volume: Option<u8>,
   pub instant_since_last_current_playback_poll: Instant,
+  /// Receipt time of the Spotify position the next tick has yet to consume.
+  polled_progress_at: Option<Instant>,
   /// `timestamp` of the playback state the track-end poll already ran for.
   track_end_polled_for: Option<chrono::DateTime<chrono::Utc>>,
   /// When the poll after a Web API command is due.
   command_poll_at: Option<Instant>,
+  pending_spotify_playing: Option<Arc<SpotifyControlRequest>>,
+  pending_spotify_shuffle: Option<Arc<SpotifyControlRequest>>,
+  spotify_control_sequence: u64,
+  confirmed_spotify_shuffle_sequence: u64,
   navigation_stack: Vec<Route>,
   pub spectrum_data: Option<crate::infra::audio::SpectrumData>,
   pub audio_capture_active: bool,
@@ -263,6 +267,9 @@ pub struct App {
   /// [`Self::queue_owns_playback`] accessor.
   #[cfg(feature = "queue")]
   pub queue_now: Option<crate::infra::queue::QueueNowPlaying>,
+  /// Identifies an occurrence in the Spotify queue, even when the URI repeats.
+  #[cfg(feature = "streaming")]
+  spotify_queue_slot_generation: u64,
   /// Bounded retry guard for the native-Spotify queue slot. When a queued
   /// Spotify track is playing via a direct `player.load` (no Spirc context) and
   /// Spirc self-advances to a different track, the player-event handler reissues
@@ -355,15 +362,15 @@ pub struct App {
   pub last_native_seek: Option<Instant>,
   /// Pending seek position to send to player (throttled to avoid overwhelming librespot)
   #[cfg(feature = "streaming")]
-  pending_native_seek: Option<u32>,
-  /// Last time an API seek was sent (for throttling external device control)
-  last_api_seek: Option<Instant>,
-  /// Pending seek position for API (throttled to avoid overwhelming Spotify API)
-  pending_api_seek: Option<u32>,
+  pending_native_seek: Option<seek::PendingNativeSeek>,
+  /// Request identity for seeks queued within the same Spotify slot.
+  #[cfg(feature = "streaming")]
+  spotify_queue_seek_sequence: u64,
+  api_seek: Option<seek::ApiSeek>,
   /// Last time a decoded-source seek was dispatched (for throttling drags)
   last_source_seek: Option<Instant>,
-  /// Pending decoded-source seek position (throttled; drags coalesce to the last target)
-  pending_source_seek: Option<u32>,
+  /// Pending source seek (throttled; drags coalesce to the last target)
+  pending_source_seek: Option<seek::SourceSeek>,
   pub track_table: TrackTable,
   pub episode_table_context: EpisodeTableContext,
   pub selected_show_simplified: Option<SelectedShow>,
@@ -791,7 +798,26 @@ impl App {
   }
 
   pub fn dispatch(&mut self, action: IoEvent) {
-    self.try_dispatch(action);
+    let starts_or_transfers_playback = matches!(
+      action,
+      IoEvent::StartPlayback(Some(_), _, _)
+        | IoEvent::StartPlayback(_, Some(_), _)
+        | IoEvent::TransferPlaybackToDevice(..)
+    );
+    let invalidates_seek = starts_or_transfers_playback
+      || matches!(
+        action,
+        IoEvent::NextTrack | IoEvent::PreviousTrack | IoEvent::ForcePreviousTrack
+      );
+    if !self.try_dispatch(action) {
+      return;
+    }
+    if invalidates_seek {
+      self.api_seek = None;
+    }
+    if starts_or_transfers_playback {
+      self.pending_spotify_playing = None;
+    }
   }
 
   fn try_dispatch(&mut self, action: IoEvent) -> bool {

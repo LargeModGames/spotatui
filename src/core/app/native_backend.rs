@@ -731,10 +731,10 @@ impl App {
   }
 
   /// The native position at `now`, or `None` before librespot reported one.
-  /// A seek the throttle still holds is where the playbar already is.
+  /// Outside the queue, the playbar previews a seek the throttle still holds.
   pub(crate) fn native_position_ms(&self, now: Instant) -> Option<u32> {
     let clock = self.native_clock?;
-    if let Some(pending) = self.pending_native_seek {
+    if let Some(seek::PendingNativeSeek::Direct(pending)) = self.pending_native_seek {
       return Some(pending);
     }
     let duration_ms = self
@@ -886,7 +886,7 @@ mod tests {
     let (tx, _rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
     app.anchor_native_position(15_000, true);
-    app.pending_native_seek = Some(20_000);
+    app.pending_native_seek = Some(seek::PendingNativeSeek::Direct(20_000));
     assert_eq!(app.native_position_ms(Instant::now()), Some(20_000));
   }
 

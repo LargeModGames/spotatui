@@ -259,12 +259,18 @@ impl App {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     self.keepawake.request(playing_now);
 
+    self.discard_stale_api_seek();
+
     // Music's last reported position, advanced while it plays.
     if self.apple_music_owns_playback() {
       self.song_progress_ms = self.apple_music_position_ms() as u128;
       return;
     }
+    if self.queue_owns_playback() || self.active_decoded_source() {
+      return;
+    }
 
+    let polled_at = self.polled_progress_at.take();
     if let Some(CurrentPlaybackContext {
       item: Some(item),
       progress,
@@ -285,19 +291,10 @@ impl App {
         // No recent native update - fall through to API-based calculation as fallback
       }
 
-      let ms_since_poll = self
-        .instant_since_last_current_playback_poll
-        .elapsed()
-        .as_millis();
-
-      // Skip position updates if we recently seeked (let UI show our target position)
-      let recently_seeked = self
-        .last_api_seek
-        .is_some_and(|t| t.elapsed().as_millis() < SEEK_POSITION_IGNORE_MS);
-
-      if recently_seeked {
-        return; // Don't overwrite our seek target
+      if self.api_seek_holds_progress() {
+        return;
       }
+      let seek_settles_at = self.api_seek_settles_at();
 
       let duration_ms = match item {
         PlayableItem::Track(track) => track.duration.num_milliseconds() as u128,
@@ -305,14 +302,19 @@ impl App {
         _ => return,
       };
 
-      // Resync from fresh API data (within 300ms of poll) to correct drift
-      if ms_since_poll < 300 {
+      // A slow tick can use a real position once the seek has settled.
+      // Keep the older zero fallback for polls within the original 300 ms window.
+      if let Some(polled_at) = polled_at.filter(|at| {
+        !self.is_streaming_active
+          && seek_settles_at.is_none_or(|until| *at >= until)
+          && (progress.is_some() || at.elapsed() < Duration::from_millis(300))
+      }) {
         let polled_ms = progress
           .as_ref()
           .map(|p| p.num_milliseconds() as u128)
           .unwrap_or(0);
         self.song_progress_ms = if *is_playing {
-          (polled_ms + ms_since_poll).min(duration_ms)
+          (polled_ms + polled_at.elapsed().as_millis()).min(duration_ms)
         } else {
           polled_ms
         };
@@ -348,9 +350,10 @@ mod tests {
   ) -> (App, std::sync::mpsc::Receiver<IoEvent>) {
     let (tx, rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(std::time::SystemTime::now()));
-    app.current_playback_context = Some(elsewhere_context(progress_ms));
+    let polled_at = Instant::now() - polled_ago;
+    app.set_polled_playback(elsewhere_context(progress_ms), polled_at);
     app.is_streaming_active = false;
-    app.instant_since_last_current_playback_poll = Instant::now() - polled_ago;
+    app.instant_since_last_current_playback_poll = polled_at;
     (app, rx)
   }
 
@@ -407,6 +410,90 @@ mod tests {
     app.current_playback_context = Some(paused);
     app.poll_current_playback();
     assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn a_spotify_progress_sample_survives_a_tick_under_a_decoded_owner() {
+    let (mut app, _rx) = app_playing_elsewhere(100_000, Duration::from_secs(1));
+    app.user_config.behavior.keepawake_enabled = false;
+    app.claim_decoded_sink(Source::Local);
+    app.song_progress_ms = 20_000;
+    let mut paused = elsewhere_context(100_000);
+    paused.is_playing = false;
+    let sampled_at = Instant::now() - Duration::from_secs(1);
+    app.apply_playback_poll(paused, sampled_at, sampled_at);
+
+    app.update_on_tick(Duration::from_millis(250));
+    assert_eq!(app.song_progress_ms, 20_000);
+
+    app.release_decoded_sink_claim();
+    app.update_on_tick(Duration::from_millis(250));
+    assert_eq!(app.song_progress_ms, 100_000);
+    assert!(app.polled_progress_at.is_none());
+  }
+
+  #[test]
+  fn a_bound_play_resumes_from_the_paused_position_sample() {
+    let (mut app, rx) = app_playing_elsewhere(10_000, Duration::ZERO);
+    app.user_config.behavior.keepawake_enabled = false;
+    let mut paused = elsewhere_context(10_000);
+    paused.is_playing = false;
+    let before_play = Instant::now() - Duration::from_millis(800);
+    app.set_polled_playback(paused.clone(), before_play);
+    app.update_on_tick(Duration::from_millis(800));
+    assert_eq!(app.song_progress_ms, 10_000);
+
+    app.song_progress_ms = 9_000;
+    app.last_tick_at = before_play;
+    app.set_polled_playback(paused, before_play);
+    app.toggle_playback();
+    let Ok(IoEvent::SpotifyControl(play)) = rx.try_recv() else {
+      panic!("expected the bound Play");
+    };
+    assert!(play.enabled && app.spotify_control_is_current(&play));
+    let resume_started = Instant::now();
+    app.apply_spotify_control_result(&play);
+    assert_eq!(app.song_progress_ms, 10_000);
+    app.update_on_tick(Duration::from_millis(800));
+
+    let after_play = app.song_progress_ms;
+    let max_position = 10_000 + resume_started.elapsed().as_millis();
+    assert!(
+      (10_000..=max_position).contains(&after_play),
+      "{after_play} ms"
+    );
+    app.update_on_tick(Duration::from_millis(50));
+    assert_eq!(app.song_progress_ms, after_play + 50);
+  }
+
+  #[test]
+  fn a_bound_pause_without_polled_progress_freezes_the_displayed_position() {
+    let (mut app, rx) = app_playing_elsewhere(60_000, Duration::ZERO);
+    app.user_config.behavior.keepawake_enabled = false;
+    app.update_on_tick(Duration::ZERO);
+    let displayed_ms = app.song_progress_ms;
+
+    let mut polled = elsewhere_context(0);
+    polled.progress = None;
+    let received_at = Instant::now();
+    app.apply_playback_poll(polled, received_at, received_at);
+    app.toggle_playback();
+    let Ok(IoEvent::SpotifyControl(pause)) = rx.try_recv() else {
+      panic!("expected the bound Pause");
+    };
+    assert!(!pause.enabled && app.spotify_control_is_current(&pause));
+
+    let min_position = displayed_ms + app.last_tick_at.elapsed().as_millis();
+    app.apply_spotify_control_result(&pause);
+    let paused_ms = app.song_progress_ms;
+    let max_position = displayed_ms + app.last_tick_at.elapsed().as_millis();
+    assert!(
+      (min_position..=max_position).contains(&paused_ms),
+      "{paused_ms} ms"
+    );
+
+    app.update_on_tick(Duration::from_millis(250));
+    assert_eq!(app.song_progress_ms, paused_ms);
   }
 
   #[test]
@@ -610,6 +697,42 @@ mod tests {
       "{}",
       app.song_progress_ms
     );
+  }
+
+  #[test]
+  fn a_slow_first_tick_consumes_a_new_remote_progress_snapshot() {
+    let tick_elapsed = Duration::from_millis(500);
+    let (mut app, _rx) = app_playing_elsewhere(10_000, Duration::from_millis(400));
+    app.user_config.behavior.keepawake_enabled = false;
+    app.song_progress_ms = 170_000;
+
+    let polled_at = app.instant_since_last_current_playback_poll;
+    let expected_min = 10_000 + polled_at.elapsed().as_millis();
+    app.update_on_tick(tick_elapsed);
+    let expected_max = 10_000 + polled_at.elapsed().as_millis();
+    assert!((expected_min..=expected_max).contains(&app.song_progress_ms));
+
+    // A retry can reset the poll timer without publishing another position.
+    let progress = app.song_progress_ms;
+    app.instant_since_last_current_playback_poll = Instant::now();
+    app.update_on_tick(tick_elapsed);
+    assert_eq!(app.song_progress_ms, progress + 500);
+  }
+
+  #[test]
+  fn a_slow_tick_without_polled_progress_advances_the_displayed_position() {
+    let (mut app, _rx) = app_playing_elsewhere(60_000, Duration::ZERO);
+    app.user_config.behavior.keepawake_enabled = false;
+    app.song_progress_ms = 60_000;
+
+    let mut polled = elsewhere_context(0);
+    polled.progress = None;
+    let received_at = Instant::now() - Duration::from_millis(400);
+    app.instant_since_last_current_playback_poll = received_at;
+    app.apply_playback_poll(polled, received_at, received_at);
+    app.update_on_tick(Duration::from_millis(500));
+
+    assert_eq!(app.song_progress_ms, 60_500);
   }
 
   #[cfg(feature = "streaming")]
