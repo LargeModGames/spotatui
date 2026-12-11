@@ -24,6 +24,7 @@
           patchelf
           llvmPackages.clang
           llvmPackages.libclang
+          rustPlatform.bindgenHook
         ];
         buildInputs =
           with pkgs;
@@ -53,7 +54,23 @@
             cargoLock = {
               lockFile = ./Cargo.lock;
             };
+            # The release binaries' features (cd.yml) on top of `default`.
+            buildFeatures = [
+              "cover-art"
+              "mcp-server"
+              "ai-dj"
+              "local-files"
+              "subsonic"
+              "internet-radio"
+              "youtube"
+              "qobuz"
+              "soloist"
+            ]
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ "audio-viz" ]
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ "apple-music" ];
             inherit nativeBuildInputs buildInputs;
+            # The radio tests build an HTTP client, which loads the CA store.
+            nativeCheckInputs = [ pkgs.cacert ];
             meta = with pkgs.lib; {
               description = "Terminal music player for Spotify, local files, Subsonic, radio, YouTube, Qobuz";
               homepage = "https://github.com/LargeModGames/spotatui";
