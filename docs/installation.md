@@ -124,6 +124,15 @@ services.pipewire = {
 };
 ```
 
+The [Soloist](soloist.md) engine is a binary spotatui downloads from Spotify. It is built for generic Linux, so NixOS runs it only through `nix-ld`:
+
+```nix
+programs.nix-ld = {
+  enable = true;
+  libraries = [ pkgs.stdenv.cc.cc.lib ];
+};
+```
+
 The flake provides `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`. nixpkgs 26.11 dropped Intel Macs, so on those use Homebrew, the one-line installer, or a release tarball.
 
 ---
