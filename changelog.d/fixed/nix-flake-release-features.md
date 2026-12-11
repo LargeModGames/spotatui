@@ -1,0 +1,1 @@
+- **The Nix flake builds the release features**: it built only the default set, so Nix users had no album art and none of the other sources, the MCP server or the AI DJ. It now builds the same features as the release binaries.
