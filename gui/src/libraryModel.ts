@@ -87,24 +87,28 @@ export function clampCursor(want: number, length: number): number {
   return Math.min(Math.max(want, 0), length - 1);
 }
 
-/** Where a key moves the cursor, and whether the list end asks for the next page. */
+/** Where a key moves the cursor, and whether the key or a scroll to that row asks for the next page. */
 export function step(
   key: string,
   cursor: number,
   length: number,
   hasMore: boolean,
-): { next: number; loadMore: boolean } | null {
+): { next: number; loadMore: boolean; scrollLoad: boolean } | null {
   switch (key) {
     case "Home":
-      return { next: 0, loadMore: false };
+      return { next: 0, loadMore: false, scrollLoad: false };
     case "End":
-      return { next: length - 1, loadMore: false };
+      return { next: length - 1, loadMore: false, scrollLoad: false };
     case "j":
     case "ArrowDown":
-      return { next: cursor + 1, loadMore: cursor >= length - 1 && hasMore };
+      return {
+        next: cursor + 1,
+        loadMore: cursor >= length - 1 && hasMore,
+        scrollLoad: true,
+      };
     case "k":
     case "ArrowUp":
-      return { next: cursor - 1, loadMore: false };
+      return { next: cursor - 1, loadMore: false, scrollLoad: true };
     default:
       return null;
   }
