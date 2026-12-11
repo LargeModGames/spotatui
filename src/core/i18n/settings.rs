@@ -211,6 +211,8 @@ pub struct SettingsStrings {
   pub keys_jump_to_context_description: &'static str,
   pub keys_manage_devices_name: &'static str,
   pub keys_manage_devices_description: &'static str,
+  pub keys_reconnect_native_streaming_name: &'static str,
+  pub keys_reconnect_native_streaming_description: &'static str,
   pub keys_listening_party_name: &'static str,
   pub keys_listening_party_description: &'static str,
   pub keys_decrease_volume_name: &'static str,
@@ -763,6 +765,10 @@ impl SettingsStrings {
       "keys.manage_devices" => (
         self.keys_manage_devices_name,
         self.keys_manage_devices_description,
+      ),
+      "keys.reconnect_native_streaming" => (
+        self.keys_reconnect_native_streaming_name,
+        self.keys_reconnect_native_streaming_description,
       ),
       "keys.listening_party" => (
         self.keys_listening_party_name,

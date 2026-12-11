@@ -1,0 +1,1 @@
+- **Reconnect native streaming with `F8`**: press `F8` (rebindable as `reconnect_native_streaming`) to rebuild the native Connect device after a start or a recovery gave up, or to restart Soloist when it is the engine. Presses are ignored while a rebuild is already in flight, and the startup failure message now names the key instead of telling you to restart spotatui.

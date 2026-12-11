@@ -218,18 +218,86 @@ impl App {
   }
 
   /// Tear down the current native session — even one that still passes
-  /// `is_connected` — and request recovery. Called by the disconnect check
-  /// above and by the load watchdog, which catches zombie sessions (half-open
-  /// TCP: `is_connected` true, Spirc commands silently dropped).
+  /// `is_connected` — and request recovery. The disconnect check, the load
+  /// watchdog (half-open TCP: `is_connected` true, Spirc commands silently
+  /// dropped) and [`Self::reconnect_native_streaming`] all start here.
   #[cfg(feature = "streaming")]
   pub fn force_native_streaming_recovery(&mut self, reselect_device: bool) {
     // A librespot recovery would clear Soloist's device id.
     if !self.native_should_drive() || self.soloist_engine_installed() {
       return;
     }
-    let position_ms = u32::try_from(self.song_progress_ms).unwrap_or(u32::MAX);
-    let is_playing = self.native_is_playing.unwrap_or(false);
-    self.prepare_native_playback_recovery(position_ms, is_playing);
+    // Only copy the live position while native playback is live on this
+    // device; an idle player or another device's poll would otherwise
+    // overwrite the saved position.
+    if self.native_playback_recovery.is_none() || self.has_fresh_native_activity() {
+      let position_ms = u32::try_from(self.song_progress_ms).unwrap_or(u32::MAX);
+      let is_playing = self.native_is_playing.unwrap_or(false);
+      self.prepare_native_playback_recovery(position_ms, is_playing);
+    }
+    self.tear_down_native_for_recovery(reselect_device, true);
+  }
+
+  /// Rebuild the native backend on request: the way back after a start or a
+  /// recovery that gave up, or for a session that looks live but is not.
+  /// Under Soloist this restarts that engine instead (see
+  /// `App::restart_soloist`). Exists in every build so the `Action` arm
+  /// needs no `#[cfg]`.
+  pub fn reconnect_native_streaming(&mut self) {
+    if self.apple_music_owns_playback() || self.active_decoded_source() {
+      self.set_status_message(self.strings().status.app.another_source_playing, 4);
+      return;
+    }
+    #[cfg(feature = "streaming")]
+    {
+      // While a rebuild or a Soloist start or restart is in flight, a further request is ignored.
+      if self.native_backend_pending {
+        return;
+      }
+      if self.streaming_recovery_tx.is_some() && !self.soloist_engine_installed() {
+        self.reconnect_native_backend();
+        return;
+      }
+      #[cfg(feature = "soloist")]
+      if self.soloist_engine_selected() && self.user_config.behavior.enable_streaming {
+        self.restart_soloist();
+        return;
+      }
+    }
+    self.set_status_message(self.strings().status.app.native_reconnect_unavailable, 6);
+  }
+
+  /// The streaming half of [`Self::reconnect_native_streaming`], for a
+  /// supervisor that can answer. Restores only spotatui's own snapshot, and
+  /// never while another device plays: reconnecting is not a transfer.
+  /// Debounced: while a rebuild is in flight a further request is ignored
+  /// outright, so a key held or hammered down cannot restart (and re-tear
+  /// down) the rebuild it is waiting on.
+  #[cfg(feature = "streaming")]
+  fn reconnect_native_backend(&mut self) {
+    if self.native_backend_pending {
+      return;
+    }
+    let restore = !self.spotify_playing_elsewhere() && self.native_playback_recovery.is_some();
+    match reconnect_route(
+      restore,
+      self.native_backend_parked(),
+      self.streaming_player.is_some(),
+    ) {
+      ReconnectRoute::Reacquire => {
+        self.reacquire_parked_backend();
+      }
+      ReconnectRoute::Force => self.force_native_streaming_recovery(true),
+      ReconnectRoute::Resend { restore } => {
+        self.tear_down_native_for_recovery(restore, restore);
+      }
+    }
+  }
+
+  /// The teardown half of a forced recovery, for a caller that chose the
+  /// restore intent itself. `restore_playback` false asks for an idle device.
+  #[cfg(feature = "streaming")]
+  fn tear_down_native_for_recovery(&mut self, reselect_device: bool, restore_playback: bool) {
     if let Some(player) = self.streaming_player.take() {
       // Stop the old spirc before dropping our reference so the dead session
       // doesn't linger as a ghost Connect device (#297).
@@ -265,7 +333,7 @@ impl App {
         .send(crate::infra::player::StreamingRecoveryRequest {
           generation,
           reselect_device,
-          restore_playback: true,
+          restore_playback,
           continue_after_track: None,
           reacquire: false,
         })
@@ -617,6 +685,32 @@ impl App {
   }
 }
 
+/// How a reconnect reaches the recovery loop.
+#[cfg(feature = "streaming")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReconnectRoute {
+  /// Ask for a rebuild, restoring the saved snapshot as it is: with no live
+  /// player the app's position is a reset zero or another device's.
+  Resend { restore: bool },
+  /// A parked backend comes back as it was parked.
+  Reacquire,
+  /// Only a live player's state is worth reading into the snapshot first.
+  Force,
+}
+
+/// Route for a reconnect that is not already in flight (the caller ignores
+/// those), so no arm has to answer for a pending rebuild.
+#[cfg(feature = "streaming")]
+fn reconnect_route(restore: bool, parked: bool, live_player: bool) -> ReconnectRoute {
+  if restore && parked {
+    ReconnectRoute::Reacquire
+  } else if restore && live_player {
+    ReconnectRoute::Force
+  } else {
+    ReconnectRoute::Resend { restore }
+  }
+}
+
 /// librespot reports about once a second; past this gap the clock waits for the next report.
 #[cfg(feature = "streaming")]
 const NATIVE_CLOCK_REACH: Duration = Duration::from_secs(2);
@@ -750,6 +844,7 @@ impl App {
 #[cfg(all(test, feature = "streaming"))]
 mod tests {
   use super::*;
+  use crate::core::app::test_support::*;
 
   fn clock(ms: u32, at: Instant, running: bool) -> NativeClock {
     NativeClock { ms, at, running }
@@ -1093,6 +1188,239 @@ mod tests {
 
     assert!(app.is_streaming_active);
     assert!(rx.try_recv().is_err());
+  }
+
+  /// An app whose recovery supervisor can answer, with the request receiver.
+  fn app_with_supervisor() -> (
+    App,
+    tokio::sync::mpsc::UnboundedReceiver<crate::infra::player::StreamingRecoveryRequest>,
+  ) {
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    let (recovery_tx, recovery_rx) = tokio::sync::mpsc::unbounded_channel();
+    app.streaming_recovery_tx = Some(recovery_tx);
+    (app, recovery_rx)
+  }
+
+  /// spotatui was 90 s into a playlist when its backend was lost.
+  fn app_with_saved_playback() -> (
+    App,
+    tokio::sync::mpsc::UnboundedReceiver<crate::infra::player::StreamingRecoveryRequest>,
+  ) {
+    let (mut app, requests) = app_with_supervisor();
+    app.record_native_playback_request(
+      Some("spotify:playlist:p".to_string()),
+      None,
+      None,
+      true,
+      false,
+      RepeatState::Off,
+    );
+    app.set_native_recovery_position(90_000);
+    (app, requests)
+  }
+
+  /// Another device sits on a context, playing or paused.
+  fn phone_playing(playing: bool) -> CurrentPlaybackContext {
+    let mut context = make_external_context();
+    context.is_playing = playing;
+    context
+  }
+
+  fn saved_position(app: &App) -> Option<u32> {
+    app
+      .native_playback_recovery
+      .as_ref()
+      .map(|snapshot| snapshot.position_ms)
+  }
+
+  fn next_request(
+    requests: &mut tokio::sync::mpsc::UnboundedReceiver<
+      crate::infra::player::StreamingRecoveryRequest,
+    >,
+  ) -> crate::infra::player::StreamingRecoveryRequest {
+    requests.try_recv().expect("one rebuild request")
+  }
+
+  #[test]
+  fn reconnect_restores_the_saved_position_after_a_recovery_gave_up() {
+    let (mut app, mut requests) = app_with_saved_playback();
+    // The teardown reset the live position; nothing is pending any more.
+    app.song_progress_ms = 0;
+    let generation = app.native_recovery_generation();
+
+    app.reconnect_native_streaming();
+
+    let request = next_request(&mut requests);
+    assert!(request.restore_playback && request.reselect_device && !request.reacquire);
+    assert!(request.generation > generation);
+    assert!(app.native_backend_pending);
+    assert_eq!(saved_position(&app), Some(90_000));
+    assert!(requests.try_recv().is_err());
+  }
+
+  #[test]
+  fn reconnect_while_a_rebuild_is_in_flight_is_ignored() {
+    let (mut app, mut requests) = app_with_saved_playback();
+    app.native_backend_pending = true;
+    app.native_is_playing = Some(false);
+    app.song_progress_ms = 0;
+    let generation = app.native_recovery_generation();
+
+    app.reconnect_native_streaming();
+
+    assert!(
+      requests.try_recv().is_err(),
+      "no second rebuild request while one is in flight"
+    );
+    assert_eq!(app.native_recovery_generation(), generation);
+    assert!(app.native_backend_pending);
+    assert_eq!(saved_position(&app), Some(90_000));
+  }
+
+  #[test]
+  fn a_second_reconnect_while_the_first_is_in_flight_is_ignored() {
+    let (mut app, mut requests) = app_with_saved_playback();
+    app.song_progress_ms = 0;
+
+    app.reconnect_native_streaming();
+    let first = next_request(&mut requests);
+    assert!(first.restore_playback && first.reselect_device);
+    assert!(app.native_backend_pending);
+    let generation = app.native_recovery_generation();
+
+    // The second press (a held or hammered keybind) asks for the same rebuild.
+    app.reconnect_native_streaming();
+
+    assert!(requests.try_recv().is_err());
+    assert_eq!(app.native_recovery_generation(), generation);
+    assert_eq!(saved_position(&app), Some(90_000));
+  }
+
+  #[test]
+  fn forced_recovery_keeps_the_saved_position_when_no_native_playback_is_live() {
+    let (mut app, mut requests) = app_with_saved_playback();
+    // An idle replacement player: no track info, not playing. The live
+    // position is another device's (or the teardown's reset zero), never the
+    // saved playback's, so it must not overwrite the snapshot.
+    app.native_is_playing = Some(false);
+    app.song_progress_ms = 7_000;
+
+    app.force_native_streaming_recovery(true);
+
+    assert_eq!(saved_position(&app), Some(90_000));
+    let request = next_request(&mut requests);
+    assert!(request.restore_playback && request.reselect_device);
+  }
+
+  #[test]
+  fn forced_recovery_reads_the_live_position_into_the_snapshot_when_native_playback_is_live() {
+    let (mut app, _requests) = app_with_saved_playback();
+    app.native_track_info = Some(NativeTrackInfo::default());
+    app.song_progress_ms = 42_000;
+
+    app.force_native_streaming_recovery(true);
+
+    assert_eq!(saved_position(&app), Some(42_000));
+  }
+
+  #[test]
+  fn reconnect_leaves_playback_on_another_device_alone() {
+    let (mut app, mut requests) = app_with_saved_playback();
+    app.current_playback_context = Some(phone_playing(true));
+
+    app.reconnect_native_streaming();
+
+    let request = next_request(&mut requests);
+    assert!(!request.restore_playback && !request.reselect_device && !request.reacquire);
+    assert_eq!(saved_position(&app), Some(90_000));
+    assert!(
+      app.spotify_playing_elsewhere(),
+      "the other device still reads as the one playing"
+    );
+  }
+
+  #[test]
+  fn reconnect_while_in_flight_is_ignored_even_when_playback_moved() {
+    let (mut app, mut requests) = app_with_saved_playback();
+    app.native_backend_pending = true;
+    app.current_playback_context = Some(phone_playing(true));
+
+    app.reconnect_native_streaming();
+
+    assert!(
+      requests.try_recv().is_err(),
+      "the in-flight rebuild is neither resent nor re-aimed"
+    );
+    assert!(app.native_backend_pending);
+    assert_eq!(saved_position(&app), Some(90_000));
+  }
+
+  #[test]
+  fn reconnect_builds_an_idle_device_when_spotatui_saved_no_playback() {
+    let (mut app, mut requests) = app_with_supervisor();
+    // A context another device sits on paused is not spotatui's to take.
+    app.current_playback_context = Some(phone_playing(false));
+
+    app.reconnect_native_streaming();
+
+    let request = next_request(&mut requests);
+    assert!(!request.restore_playback && !request.reselect_device && !request.reacquire);
+    assert!(
+      app.native_playback_recovery.is_none(),
+      "no snapshot was adopted"
+    );
+    assert!(app.native_backend_pending);
+  }
+
+  #[test]
+  fn reconnect_reacquires_a_parked_backend_as_it_was_parked() {
+    let (mut app, _rx, mut requests) = parked_native_app();
+    app.set_native_recovery_position(90_000);
+    // Whatever plays now must not be read into the parked snapshot.
+    app.song_progress_ms = 7_000;
+
+    app.reconnect_native_streaming();
+
+    let request = next_request(&mut requests);
+    assert!(request.restore_playback && request.reacquire && !request.reselect_device);
+    assert_eq!(saved_position(&app), Some(90_000));
+    assert!(app.native_backend_pending);
+    assert_eq!(app.status_message(), Some("Reconnecting native streaming…"));
+  }
+
+  #[test]
+  fn reconnect_is_refused_while_a_decoded_source_owns_the_sink() {
+    let (mut app, mut requests) = app_with_saved_playback();
+    app.claim_decoded_sink(Source::Qobuz);
+
+    app.reconnect_native_streaming();
+
+    assert!(requests.try_recv().is_err());
+    assert!(!app.native_backend_pending);
+    assert_eq!(app.status_message(), Some("Another source owns playback"));
+  }
+
+  #[test]
+  fn only_a_live_player_is_read_into_the_snapshot() {
+    use ReconnectRoute::{Force, Reacquire, Resend};
+    // A published player: refresh from it, or tear it down without a restore.
+    assert_eq!(reconnect_route(true, false, true), Force);
+    assert_eq!(
+      reconnect_route(false, false, true),
+      Resend { restore: false }
+    );
+    // A parked backend comes back as it was parked.
+    assert_eq!(reconnect_route(true, true, false), Reacquire);
+    // No player at all: the saved snapshot goes out as it is.
+    assert_eq!(
+      reconnect_route(true, false, false),
+      Resend { restore: true }
+    );
+    assert_eq!(
+      reconnect_route(false, true, false),
+      Resend { restore: false }
+    );
   }
 
   #[test]

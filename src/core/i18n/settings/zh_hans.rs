@@ -187,6 +187,8 @@ pub const ZH_HANS: SettingsStrings = SettingsStrings {
   keys_jump_to_context_description: "前往当前播放所属列表",
   keys_manage_devices_name: "切换音源",
   keys_manage_devices_description: "打开音源和设备选择器",
+  keys_reconnect_native_streaming_name: "重新连接内置播放",
+  keys_reconnect_native_streaming_description: "重建内置播放后端；使用 Soloist 引擎时重启 Soloist",
   keys_decrease_volume_name: "降低音量",
   keys_decrease_volume_description: "降低播放音量",
   keys_increase_volume_name: "提高音量",

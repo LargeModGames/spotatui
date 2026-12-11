@@ -277,6 +277,10 @@ pub fn handle_app(key: Key, app: &mut App) {
     _ if key == app.user_config.keys.manage_devices => {
       app.apply(Action::Navigate(NavTarget::Devices));
     }
+    // Unknown is the disabled sentinel; unmapped keys also arrive as Unknown.
+    _ if key != Key::Unknown && key == app.user_config.keys.reconnect_native_streaming => {
+      app.apply(Action::ReconnectNativeStreaming);
+    }
     _ if key == app.user_config.keys.decrease_volume => {
       app.apply(Action::VolumeDown);
     }
@@ -1044,6 +1048,45 @@ mod tests {
     // force_previous_track dispatches through App which requires no io_tx in tests,
     // so just confirm the route didn't change (it shouldn't navigate anywhere)
     assert_eq!(app.get_current_route().active_block, ActiveBlock::Empty);
+  }
+
+  #[test]
+  fn f8_reconnects_native_streaming_from_anywhere() {
+    let mut app = App::default();
+    app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
+
+    handle_app(Key::F8, &mut app);
+
+    // No recovery supervisor in this app: the action explains instead of waiting.
+    assert_eq!(
+      app.status_message(),
+      Some("Native streaming isn't running in this session, so there is nothing to reconnect.")
+    );
+  }
+
+  #[test]
+  fn a_disabled_reconnect_binding_never_fires_on_unknown_keys() {
+    use crate::core::user_config::KeyBindingsString;
+
+    let mut app = App::default();
+    app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
+    // Exhaust every fallback key so the binding is disabled.
+    let keybindings: KeyBindingsString = serde_yaml::from_str(
+      "help: f8\naudio_analysis: f9\nlyrics_view: f10\nminiplayer_view: f11\n\
+       cover_art_view: f12\nadd_item_to_queue: f7\nshow_queue: f6\n\
+       remove_from_queue: f5\nopen_settings: f4\nsave_settings: f3\n\
+       listening_party: f2\nlike_track: f1\n",
+    )
+    .unwrap();
+    app.user_config.load_keybindings(keybindings).unwrap();
+    assert_eq!(
+      app.user_config.keys.reconnect_native_streaming,
+      Key::Unknown
+    );
+
+    handle_app(Key::Unknown, &mut app);
+
+    assert!(app.status_message().is_none());
   }
 
   #[test]

@@ -85,6 +85,7 @@ impl App {
       Action::ClearQueue => self.clear_native_queue(),
       Action::RefreshQueue => self.dispatch_without_spinner(IoEvent::GetQueue),
       Action::RefreshDevices => self.dispatch_without_spinner(IoEvent::GetDevicesSilent),
+      Action::ReconnectNativeStreaming => self.reconnect_native_streaming(),
       Action::Search(query) => {
         let country = self.get_user_country();
         let source_rev = self.source_revision();

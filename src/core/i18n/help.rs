@@ -7,6 +7,7 @@ use super::format_template;
 pub struct HelpStrings {
   pub arrow_key_template: &'static str,
   pub key_alternative_template: &'static str,
+  pub key_disabled: &'static str,
   pub next_page: &'static str,
   pub previous_page: &'static str,
   pub playlist_start: &'static str,
@@ -52,6 +53,7 @@ pub struct HelpStrings {
   pub cover_art: &'static str,
   pub back: &'static str,
   pub source_device: &'static str,
+  pub reconnect_streaming: &'static str,
   pub settings_open: &'static str,
   pub settings_save: &'static str,
   pub settings_button: &'static str,
@@ -182,6 +184,7 @@ pub struct HelpStrings {
 pub const EN: HelpStrings = HelpStrings {
   arrow_key_template: "{key} Arrow Key",
   key_alternative_template: "{first} or {second}",
+  key_disabled: "disabled",
   next_page: "Scroll down to next result page",
   previous_page: "Scroll up to previous result page",
   playlist_start: "Jump to start of playlist",
@@ -227,6 +230,7 @@ pub const EN: HelpStrings = HelpStrings {
   cover_art: "Go to cover art view",
   back: "Go back or exit when nowhere left to back to",
   source_device: "Switch music source / select playback device",
+  reconnect_streaming: "Reconnect native streaming",
   settings_open: "Open settings",
   settings_save: "Save settings",
   settings_button: "Press the selected setting's button",
@@ -358,6 +362,7 @@ pub const EN: HelpStrings = HelpStrings {
 pub const ZH_HANS: HelpStrings = HelpStrings {
   arrow_key_template: "{key} 方向键",
   key_alternative_template: "{first} 或 {second}",
+  key_disabled: "已停用",
   next_page: "向下翻到下一页",
   previous_page: "向上翻到上一页",
   playlist_start: "跳到播放列表开头",
@@ -399,6 +404,7 @@ pub const ZH_HANS: HelpStrings = HelpStrings {
   cover_art: "打开封面界面",
   back: "返回；无处可返回时退出",
   source_device: "切换音源或选择播放设备",
+  reconnect_streaming: "重新连接内置播放",
   settings_open: "打开设置",
   settings_save: "保存设置",
   hover_mode: "进入区域选择模式",
@@ -528,6 +534,7 @@ pub const ZH_HANS: HelpStrings = HelpStrings {
 pub const ZH_HANT: HelpStrings = HelpStrings {
   arrow_key_template: "{key} 方向鍵",
   key_alternative_template: "{first} 或 {second}",
+  key_disabled: "已停用",
   next_page: "向下翻到下一頁",
   previous_page: "向上翻到上一頁",
   playlist_start: "跳到播放清單開頭",
@@ -569,6 +576,7 @@ pub const ZH_HANT: HelpStrings = HelpStrings {
   cover_art: "開啟封面畫面",
   back: "返回；無處可返回時離開",
   source_device: "切換來源或選擇播放裝置",
+  reconnect_streaming: "重新連線內建串流",
   settings_open: "開啟設定",
   settings_save: "儲存設定",
   hover_mode: "進入區域選取模式",
