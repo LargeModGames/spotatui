@@ -415,19 +415,15 @@ fn replay_recovery_intent(
       ));
     }
   } else if request.reselect_device || (after_rebuild && request.reacquire) {
-    // A reacquire is not a transfer, and (unlike a reselect) dispatched no
-    // auto-selection to yield on: stay idle if another device took over.
+    // Neither a reacquire nor a reselect is a transfer: the restore yields
+    // to external playback on arrival, even if selection is deferred.
     if request.reacquire && !request.reselect_device && app.spotify_playing_elsewhere() {
       info!("recovery route: none - another device started playing during the reacquire");
       let strings = app.strings();
       app.set_status_message(strings.status.infra.spotify_playing_elsewhere, 8);
     } else if let Some(generation) = app.native_playback_restore_generation() {
       info!("recovery route: RestoreNativePlayback({generation}) (reselect or reacquire)");
-      let yield_to_external_playback = request.reacquire && !request.reselect_device;
-      app.dispatch(IoEvent::RestoreNativePlayback(
-        generation,
-        yield_to_external_playback,
-      ));
+      app.dispatch(IoEvent::RestoreNativePlayback(generation, true));
     } else {
       warn!("recovery route: none - restore requested but the snapshot is gone");
       if after_rebuild {
@@ -2508,6 +2504,38 @@ mod tests {
       Ok(IoEvent::RestoreNativePlayback(g, true)) if g == snapshot_generation
     ));
     assert!(matches!(io_rx.try_recv(), Err(TryRecvError::Empty)));
+  }
+
+  #[test]
+  fn a_reselect_restore_carries_the_external_yield_so_a_deferred_selection_cannot_bypass_it() {
+    use crate::core::user_config::UserConfig;
+    use crate::infra::network::IoEvent;
+    use std::sync::mpsc::{channel, TryRecvError};
+    use std::time::SystemTime;
+
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.last_track_id = Some("spotify:track:old".to_string());
+    let snapshot_generation = app
+      .prepare_native_playback_recovery(42_000, true)
+      .expect("a retained snapshot");
+    let request = StreamingRecoveryRequest {
+      reselect_device: true,
+      restore_playback: true,
+      ..StreamingRecoveryRequest::default()
+    };
+
+    super::replay_recovery_intent(&mut app, &request, Some("spotatui"), false);
+
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::AutoSelectStreamingDevice(_, false, true))
+    ));
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::RestoreNativePlayback(g, true)) if g == snapshot_generation
+    ));
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
   }
 
   /// The bare branch must not outlive the replay window: an aged resume retires

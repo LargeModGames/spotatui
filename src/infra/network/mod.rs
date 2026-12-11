@@ -67,7 +67,7 @@ pub enum IoEvent {
   ReplayStartPlayback(crate::core::app::StartPlaybackRequest),
   /// Restore a generation-guarded native playback snapshot after rebuilding
   /// the librespot backend. This is a direct Spirc load and does not use the Web API.
-  /// The bool yields to external playback on arrival (reacquire only).
+  /// The bool yields to external playback on arrival (reselect/reacquire).
   #[cfg(feature = "streaming")]
   RestoreNativePlayback(u64, bool),
   /// Replay the published native Spotify queue slot after recovery. Routed by
