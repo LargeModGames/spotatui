@@ -85,7 +85,7 @@ The installers are not signed yet, so Windows and macOS warn on the first start.
 
 Homebrew, Nix, Void, `.deb` packages and building from source are in the [installation guide](docs/installation.md).
 
-- **Features per build:** the prebuilt terminal binaries include every source, the MCP server and the AI DJ. `cargo install` builds Spotify only unless you add [the features](docs/installation.md#which-build-has-which-features), and the Nix flake builds Spotify only.
+- **Features per build:** the prebuilt terminal binaries include every source, the MCP server and the AI DJ, and so does the Nix flake. `cargo install` builds Spotify only unless you add [the features](docs/installation.md#which-build-has-which-features).
 - **Updates:** the terminal app updates itself. If a package manager installed it, set `behavior.disable_auto_update: true`. See [Updating](docs/installation.md#updating).
 
 ## Quickstart

@@ -497,7 +497,7 @@ printf '%s\n' '{"id":"MV_3Dpw-BRY","title":"Nightcall","channel":"Kavinsky","dur
       let probe = fake_ytdlp(
         dir.path(),
         r#"printf '%s\n' "$$" > "$0.started"
-exec /bin/sleep 30"#,
+exec sleep 30"#,
       );
       let (executor, tx, pump) = tool_pump(&probe);
       let executor = Arc::new(executor);
@@ -554,7 +554,7 @@ exec /bin/sleep 30"#,
       let probe = fake_ytdlp(
         dir.path(),
         r#"printf '%s\n' "$$" > "$0.started"
-exec /bin/sleep 30"#,
+exec sleep 30"#,
       );
       let (executor, tx, pump) = tool_pump(&probe);
       let (responder, response) = tokio::sync::oneshot::channel();
