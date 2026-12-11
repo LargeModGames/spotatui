@@ -1,3 +1,9 @@
+import {
+  isValidElement,
+  type ComponentProps,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Action } from "./bindings/Action";
@@ -6,6 +12,56 @@ import type { PodcastPage as Podcast } from "./bindings/PodcastPage";
 import type { ShowPayload } from "./bindings/ShowPayload";
 import { EpisodeRow, PodcastPage, ShowHeader } from "./PodcastPage";
 import { byName } from "./testTree";
+
+const hooks = vi.hoisted(() => ({
+  active: false,
+  cursor: 0,
+  values: [] as unknown[],
+  layout: [] as (() => void)[],
+  effects: [] as (() => void)[],
+}));
+vi.mock("react", async (original) => {
+  const react = await original<typeof import("react")>();
+  return {
+    ...react,
+    useContext: (context: unknown) =>
+      hooks.active ? null : react.useContext(context as never),
+    useState: (initial: unknown) => {
+      if (!hooks.active) return react.useState(initial);
+      const index = hooks.cursor++;
+      if (!(index in hooks.values))
+        hooks.values[index] =
+          typeof initial === "function" ? initial() : initial;
+      return [
+        hooks.values[index],
+        (next: unknown) => {
+          hooks.values[index] =
+            typeof next === "function" ? next(hooks.values[index]) : next;
+        },
+      ];
+    },
+    useRef: (initial: unknown) => {
+      if (!hooks.active) return react.useRef(initial);
+      const index = hooks.cursor++;
+      if (!(index in hooks.values)) hooks.values[index] = { current: initial };
+      return hooks.values[index];
+    },
+    useMemo: (factory: () => unknown, deps: readonly unknown[]) =>
+      hooks.active ? factory() : react.useMemo(factory, deps),
+    useCallback: (
+      callback: (...args: never[]) => unknown,
+      deps: readonly unknown[],
+    ) => (hooks.active ? callback : react.useCallback(callback, deps)),
+    useEffect: (effect: () => void, deps: readonly unknown[]) => {
+      if (!hooks.active) react.useEffect(effect, deps);
+      else hooks.effects.push(effect);
+    },
+    useLayoutEffect: (effect: () => void, deps: readonly unknown[]) => {
+      if (!hooks.active) react.useLayoutEffect(effect, deps);
+      else hooks.layout.push(effect);
+    },
+  };
+});
 
 const episode = (
   id: string,
@@ -133,6 +189,133 @@ describe("PodcastPage", () => {
     expect(html).toContain("400 episodes");
     expect(html).toContain("Loading episodes…");
     expect(html).not.toContain("This show has no episodes yet.");
+  });
+});
+
+describe("PodcastPage keyboard navigation", () => {
+  type Observer = {
+    callback: (entries: { isIntersecting: boolean }[]) => void;
+  };
+  const observers: Observer[] = [];
+  class FakeIntersectionObserver {
+    constructor(
+      public callback: (entries: { isIntersecting: boolean }[]) => void,
+    ) {
+      observers.push(this);
+    }
+    observe() {}
+    disconnect() {}
+  }
+
+  const findList = (
+    node: ReactNode,
+  ): ReactElement<Record<string, unknown>> | undefined => {
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const found = findList(child);
+        if (found) return found;
+      }
+      return undefined;
+    }
+    if (!isValidElement<Record<string, unknown>>(node)) return undefined;
+    if (node.props.role === "listbox") return node;
+    return findList(node.props.children as ReactNode);
+  };
+
+  afterEach(() => {
+    hooks.active = false;
+    observers.length = 0;
+    vi.unstubAllGlobals();
+  });
+
+  const mount = (send: (action: Action) => void) => {
+    hooks.active = true;
+    hooks.values = [];
+    hooks.cursor = 0;
+    hooks.layout = [];
+    hooks.effects = [];
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    const view = {};
+    const selected = { scrollIntoView: vi.fn() };
+    const list = {
+      children: [{}],
+      querySelector: (selector: string) =>
+        selector === '[aria-selected="true"]' ? selected : null,
+    };
+    const component = PodcastPage as unknown as {
+      type: (props: ComponentProps<typeof PodcastPage>) => ReactNode;
+    };
+    const commit = (runEffects: boolean) => {
+      hooks.cursor = 0;
+      hooks.layout = [];
+      hooks.effects = [];
+      const tree = component.type({
+        view,
+        id: "s",
+        name: "Lex Fridman Podcast",
+        show: { page: podcast },
+        statusRev: null,
+        statusError: false,
+        playingUri: null,
+        active: true,
+        open: () => {},
+        send,
+      });
+      (findList(tree)!.props.ref as { current: unknown }).current = list;
+      for (const effect of hooks.layout) effect();
+      if (runEffects) for (const effect of hooks.effects) effect();
+      return tree;
+    };
+    const tree = commit(true);
+    return { tree, commit, selected, observer: observers[0] };
+  };
+
+  const press = (tree: ReactNode, key: string) => {
+    const preventDefault = vi.fn();
+    const onKeyDown = findList(tree)!.props.onKeyDown as (event: {
+      key: string;
+      preventDefault: () => void;
+    }) => void;
+    onKeyDown({ key, preventDefault });
+    expect(preventDefault).toHaveBeenCalled();
+  };
+
+  it("reveals the selected row on every key press, even at a list boundary", () => {
+    const { tree: first, commit, selected } = mount(() => {});
+    let tree = first;
+    selected.scrollIntoView.mockClear();
+    for (const key of ["End", "End", "Home", "Home", "ArrowUp", "ArrowDown"]) {
+      press(tree, key);
+      tree = commit(false);
+    }
+    expect(selected.scrollIntoView).toHaveBeenCalledTimes(6);
+  });
+
+  it("does not load more when End scrolls the near-end row into view", () => {
+    const sent: Action[] = [];
+    const { tree, observer } = mount((action) => sent.push(action));
+    press(tree, "End");
+    observer.callback([{ isIntersecting: true }]);
+    expect(sent).toEqual([]);
+    observer.callback([{ isIntersecting: true }]);
+    expect(sent).toEqual([{ LoadMore: "ShowEpisodes" }]);
+  });
+
+  it("keeps scroll-driven loading for ordinary movement", () => {
+    const sent: Action[] = [];
+    const { tree, observer } = mount((action) => sent.push(action));
+    press(tree, "ArrowDown");
+    observer.callback([{ isIntersecting: true }]);
+    expect(sent).toEqual([{ LoadMore: "ShowEpisodes" }]);
+  });
+
+  it("re-enables scroll loading when the near-end row leaves the viewport", () => {
+    const sent: Action[] = [];
+    const { tree, observer } = mount((action) => sent.push(action));
+    press(tree, "End");
+    observer.callback([{ isIntersecting: false }]);
+    observer.callback([{ isIntersecting: true }]);
+    expect(sent).toEqual([{ LoadMore: "ShowEpisodes" }]);
   });
 });
 

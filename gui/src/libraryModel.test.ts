@@ -229,12 +229,45 @@ describe("clampCursor", () => {
 
 describe("step", () => {
   it("moves on j, k and the arrows, and asks for a page at the end", () => {
-    expect(step("j", 0, 3, true)).toEqual({ next: 1, loadMore: false });
-    expect(step("ArrowDown", 2, 3, true)).toEqual({ next: 3, loadMore: true });
-    expect(step("j", 2, 3, false)).toEqual({ next: 3, loadMore: false });
-    expect(step("k", 0, 3, true)).toEqual({ next: -1, loadMore: false });
-    expect(step("ArrowUp", 2, 3, true)).toEqual({ next: 1, loadMore: false });
+    expect(step("j", 0, 3, true)).toEqual({
+      next: 1,
+      loadMore: false,
+      scrollLoad: true,
+    });
+    expect(step("ArrowDown", 2, 3, true)).toEqual({
+      next: 3,
+      loadMore: true,
+      scrollLoad: true,
+    });
+    expect(step("j", 2, 3, false)).toEqual({
+      next: 3,
+      loadMore: false,
+      scrollLoad: true,
+    });
+    expect(step("k", 0, 3, true)).toEqual({
+      next: -1,
+      loadMore: false,
+      scrollLoad: true,
+    });
+    expect(step("ArrowUp", 2, 3, true)).toEqual({
+      next: 1,
+      loadMore: false,
+      scrollLoad: true,
+    });
     expect(step("x", 1, 3, true)).toBeNull();
+  });
+  it("jumps to the first and the last loaded row on Home and End", () => {
+    expect(step("Home", 2, 5, true)).toEqual({
+      next: 0,
+      loadMore: false,
+      scrollLoad: false,
+    });
+    expect(step("End", 1, 5, true)).toEqual({
+      next: 4,
+      loadMore: false,
+      scrollLoad: false,
+    });
+    expect(clampCursor(step("End", 0, 0, false)!.next, 0)).toBe(-1);
   });
 });
 
