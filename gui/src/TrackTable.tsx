@@ -34,6 +34,8 @@ export const TrackTable = memo(function TrackTable({
   onPlay,
   open,
   rowContext,
+  reveal,
+  setReveal,
 }: {
   s?: GuiStrings;
   label: string;
@@ -49,6 +51,8 @@ export const TrackTable = memo(function TrackTable({
   open?: OpenView;
   /** What the list adds to a row's menu; `index` is the row's index in `tracks`. */
   rowContext?: (track: TrackInfo, index: number) => RowContext;
+  reveal?: number;
+  setReveal?: (n: number) => void;
 }) {
   const list = useRef<HTMLDivElement>(null);
   const actions = useContext(TrackActionsContext);
@@ -72,7 +76,7 @@ export const TrackTable = memo(function TrackTable({
     list.current
       ?.querySelector('[aria-selected="true"]')
       ?.scrollIntoView({ block: "nearest" });
-  }, [cursor, tracks.length, cursorTrack]);
+  }, [cursor, reveal ?? 0]);
 
   return (
     <div className={showAlbum ? "track-table" : "track-table no-album"}>
