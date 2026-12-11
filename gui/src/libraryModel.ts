@@ -95,6 +95,10 @@ export function step(
   hasMore: boolean,
 ): { next: number; loadMore: boolean } | null {
   switch (key) {
+    case "Home":
+      return { next: 0, loadMore: false };
+    case "End":
+      return { next: length - 1, loadMore: false };
     case "j":
     case "ArrowDown":
       return { next: cursor + 1, loadMore: cursor >= length - 1 && hasMore };
