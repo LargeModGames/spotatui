@@ -27,6 +27,24 @@ fn native_streaming_refusal(
     Unavailable::TimedOut => Some(strings.status.runtime.native_timed_out),
   }
 }
+
+fn native_start_failed_message(
+  strings: &crate::core::i18n::Strings,
+  reconnect_key: crate::core::input::Key,
+) -> String {
+  if reconnect_key == crate::core::input::Key::Unknown {
+    strings
+      .status
+      .runtime
+      .native_start_failed_unbound
+      .to_string()
+  } else {
+    strings
+      .status
+      .runtime
+      .native_start_failed(&reconnect_key.to_string())
+  }
+}
 impl StartupDeviceEvent {
   fn into_io_event(self) -> IoEvent {
     match self {
@@ -149,12 +167,10 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
         e
       );
       let mut app = ctx.app.lock().await;
-      let reconnect_key = app.user_config.keys.reconnect_native_streaming.to_string();
-      let message = app
-        .strings()
-        .status
-        .runtime
-        .native_start_failed(&reconnect_key);
+      let message = native_start_failed_message(
+        app.strings(),
+        app.user_config.keys.reconnect_native_streaming,
+      );
       app.set_status_message(message, 12);
       return;
     }
@@ -278,6 +294,17 @@ mod tests {
       native_streaming_refusal(Unavailable::TimedOut, &crate::core::i18n::EN)
         .is_some_and(|message| message.contains("timed out"))
     );
+  }
+
+  #[test]
+  fn a_disabled_reconnect_binding_is_named_in_the_start_failed_message() {
+    use crate::core::input::Key;
+
+    let bound = native_start_failed_message(&crate::core::i18n::EN, Key::F8);
+    assert!(bound.contains("Press F8"), "{bound}");
+    let unbound = native_start_failed_message(&crate::core::i18n::EN, Key::Unknown);
+    assert!(unbound.contains("Bind a reconnect key"), "{unbound}");
+    assert!(!unbound.contains("Unknown"), "{unbound}");
   }
 
   fn startup_pending_app() -> (App, u64) {

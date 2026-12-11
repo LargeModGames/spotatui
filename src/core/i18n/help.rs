@@ -7,6 +7,7 @@ use super::format_template;
 pub struct HelpStrings {
   pub arrow_key_template: &'static str,
   pub key_alternative_template: &'static str,
+  pub key_disabled: &'static str,
   pub next_page: &'static str,
   pub previous_page: &'static str,
   pub playlist_start: &'static str,
@@ -183,6 +184,7 @@ pub struct HelpStrings {
 pub const EN: HelpStrings = HelpStrings {
   arrow_key_template: "{key} Arrow Key",
   key_alternative_template: "{first} or {second}",
+  key_disabled: "disabled",
   next_page: "Scroll down to next result page",
   previous_page: "Scroll up to previous result page",
   playlist_start: "Jump to start of playlist",
@@ -360,6 +362,7 @@ pub const EN: HelpStrings = HelpStrings {
 pub const ZH_HANS: HelpStrings = HelpStrings {
   arrow_key_template: "{key} 方向键",
   key_alternative_template: "{first} 或 {second}",
+  key_disabled: "已停用",
   next_page: "向下翻到下一页",
   previous_page: "向上翻到上一页",
   playlist_start: "跳到播放列表开头",
@@ -531,6 +534,7 @@ pub const ZH_HANS: HelpStrings = HelpStrings {
 pub const ZH_HANT: HelpStrings = HelpStrings {
   arrow_key_template: "{key} 方向鍵",
   key_alternative_template: "{first} 或 {second}",
+  key_disabled: "已停用",
   next_page: "向下翻到下一頁",
   previous_page: "向上翻到上一頁",
   playlist_start: "跳到播放清單開頭",

@@ -677,7 +677,14 @@ pub fn help_rows(app: &App) -> Vec<Vec<String>> {
         )
       };
       let key = match entry.key {
-        HelpKey::Binding(read) => read(keys).to_string(),
+        HelpKey::Binding(read) => {
+          let key = read(keys);
+          if key == Key::Unknown {
+            app.strings().help.key_disabled.to_string()
+          } else {
+            key.to_string()
+          }
+        }
         HelpKey::Literal(text) => text.to_string(),
         HelpKey::Custom(build) => build(app),
       };
@@ -1361,6 +1368,25 @@ mod tests {
       .expect("the next-track row");
     assert_eq!(row[1], "N");
     assert_eq!(row[2], "General");
+  }
+
+  #[test]
+  fn a_disabled_reconnect_binding_shows_as_disabled_in_help() {
+    let bindings: crate::core::user_config::KeyBindingsString = serde_yaml::from_str(
+      "help: f8\naudio_analysis: f9\nlyrics_view: f10\nminiplayer_view: f11\n\
+       cover_art_view: f12\nadd_item_to_queue: f7\nshow_queue: f6\n\
+       remove_from_queue: f5\nopen_settings: f4\nsave_settings: f3\n\
+       listening_party: f2\nlike_track: f1\n",
+    )
+    .unwrap();
+    let mut app = App::default_connected();
+    app.user_config.load_keybindings(bindings).unwrap();
+
+    let row = help_rows(&app)
+      .into_iter()
+      .find(|row| row[0] == "Reconnect native streaming")
+      .expect("the reconnect row");
+    assert_eq!(row[1], "disabled");
   }
 
   #[test]
