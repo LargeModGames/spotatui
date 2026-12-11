@@ -1,0 +1,1 @@
+- **Kanagawa theme**: `preset: "Kanagawa"` under `theme:` in `config.yml` (or the Theme row in Settings) switches every colour to the Wave palette of [Kanagawa](https://github.com/rebelot/kanagawa.nvim), ink blues on a dark sumi background, next to the existing presets ([#3](https://github.com/LargeModGames/spotatui/issues/3)).

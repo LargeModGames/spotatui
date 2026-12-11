@@ -20,6 +20,7 @@ spotatui comes with several built-in theme presets. Access them via `Alt-,` (`Ct
 | Gruvbox Cove     | Gruvbox dark on bg0, green accent, aqua second, yellow only for warnings |
 | Catppuccin Mocha | Popular pastel dark theme                   |
 | Tokyo Night      | The [Tokyo Night](https://github.com/folke/tokyonight.nvim) palette |
+| Kanagawa         | The [Kanagawa](https://github.com/rebelot/kanagawa.nvim) Wave palette, ink blues inspired by Hokusai |
 
 ## Custom Themes
 
