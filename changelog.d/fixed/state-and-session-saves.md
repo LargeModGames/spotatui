@@ -1,1 +1,0 @@
-- Concurrent runtime state saves preserve updates to separate fields, and unrelated saves retain terminal pane layouts from newer releases. Playback session saves use separate temporary files and update symlink targets while keeping the links intact.
