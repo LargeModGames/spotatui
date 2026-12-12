@@ -98,7 +98,6 @@ export const PodcastPage = memo(function PodcastPage({
       : s.loading_episodes;
   const episodes = page?.episodes ?? NO_EPISODES;
   const cursor = clampCursor(want, episodes.length);
-  const [reveal, setReveal] = useState(0);
 
   const [pager] = useState(episodePager);
   useEffect(() => {
@@ -114,28 +113,17 @@ export const PodcastPage = memo(function PodcastPage({
   }, [active, page, pager, send]);
 
   const list = useRef<HTMLDivElement>(null);
-  const scrollLoad = useRef(true);
   useLayoutEffect(() => {
     list.current
       ?.querySelector('[aria-selected="true"]')
       ?.scrollIntoView({ block: "nearest" });
-  }, [cursor, reveal]);
-  useEffect(() => {
-    scrollLoad.current = true;
-  }, [id]);
+  }, [cursor]);
   useEffect(() => {
     const row = list.current?.children[Math.max(0, episodes.length - NEAR_END)];
     if (!row || !page?.has_more || typeof IntersectionObserver === "undefined")
       return;
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => !entry.isIntersecting)) {
-        scrollLoad.current = true;
-        return;
-      }
-      if (!entries.some((entry) => entry.isIntersecting)) return;
-      const allowed = scrollLoad.current;
-      scrollLoad.current = true;
-      if (allowed) loadMore();
+      if (entries.some((entry) => entry.isIntersecting)) loadMore();
     });
     observer.observe(row);
     return () => observer.disconnect();
@@ -168,8 +156,6 @@ export const PodcastPage = memo(function PodcastPage({
     if (!move) return;
     event.preventDefault();
     setWant(clampCursor(move.next, episodes.length));
-    setReveal((n) => n + 1);
-    scrollLoad.current = move.scrollLoad;
     if (move.loadMore) loadMore();
   };
 
