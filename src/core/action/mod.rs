@@ -146,6 +146,11 @@ pub enum Action {
   RefreshQueue,
   /// Fetch the Spotify Connect devices without a route change, whatever the browse source.
   RefreshDevices,
+  /// Rebuild the native Connect device: the way back after a start or a
+  /// recovery that gave up. Restarts Soloist when it is the engine; under
+  /// librespot it restores only spotatui's own playback, and never while
+  /// another device plays. A no-op without the `streaming` feature.
+  ReconnectNativeStreaming,
   /// Run a search against the Spotify catalog; the user country is resolved
   /// at apply time. Deliberately source-blind: existing producers (Lua
   /// `spotatui.search`) contracted the Web API search, so browsing scope

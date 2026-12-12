@@ -752,6 +752,13 @@ impl App {
             }
           }
         }
+        "keys.reconnect_native_streaming" => {
+          if let SettingValue::Key(v) = &setting.value {
+            if let Ok(key) = crate::core::user_config::parse_key_public(v.clone()) {
+              self.user_config.keys.reconnect_native_streaming = key;
+            }
+          }
+        }
         "keys.listening_party" => {
           if let SettingValue::Key(v) = &setting.value {
             if let Ok(key) = crate::core::user_config::parse_key_public(v.clone()) {

@@ -67,8 +67,9 @@ pub enum IoEvent {
   ReplayStartPlayback(crate::core::app::StartPlaybackRequest),
   /// Restore a generation-guarded native playback snapshot after rebuilding
   /// the librespot backend. This is a direct Spirc load and does not use the Web API.
+  /// The bool yields to external playback on arrival (reselect/reacquire).
   #[cfg(feature = "streaming")]
-  RestoreNativePlayback(u64),
+  RestoreNativePlayback(u64, bool),
   /// Replay the published native Spotify queue slot after recovery. Routed by
   /// the native queue before the Spotify network handler.
   #[cfg(feature = "streaming")]
@@ -572,7 +573,7 @@ impl Network {
     #[cfg(feature = "streaming")]
     if matches!(
       io_event,
-      IoEvent::RestoreNativePlayback(_) | IoEvent::ReplayPublishedSpotifyQueueSlot
+      IoEvent::RestoreNativePlayback(..) | IoEvent::ReplayPublishedSpotifyQueueSlot
     ) {
       return true;
     }
@@ -878,8 +879,10 @@ impl Network {
           .await;
       }
       #[cfg(feature = "streaming")]
-      IoEvent::RestoreNativePlayback(generation) => {
-        self.restore_native_playback(generation).await;
+      IoEvent::RestoreNativePlayback(generation, yield_to_external_playback) => {
+        self
+          .restore_native_playback(generation, yield_to_external_playback)
+          .await;
       }
       IoEvent::UpdateSearchLimits(large_search_limit, small_search_limit) => {
         self.large_search_limit = large_search_limit;
