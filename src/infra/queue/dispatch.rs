@@ -1133,18 +1133,17 @@ async fn resume_or_finish(app: &Arc<Mutex<App>>, end: QueueEnd) {
       if let Some(player) = queue_player {
         player.stop();
       }
-      // A station cannot resume paused, so it stays off.
-      if !playing {
-        {
-          let mut guard = app.lock().await;
+      if playing && station.uri.is_some() {
+        // Complete the handoff on this pump turn, before later starts can run.
+        crate::infra::radio::dispatch::resume_suspended_radio(app, *station).await;
+      } else {
+        let mut guard = app.lock().await;
+        guard.release_decoded_sink_claim();
+        // A station cannot resume paused, so it stays off.
+        if !playing {
           let message = guard.strings().status.infra.radio_not_resumed;
           guard.set_status_message(message, 8);
-        };
-      } else if let Some(uri) = station.uri.clone() {
-        let mut guard = app.lock().await;
-        // Seed the browse table so the radio start path resolves the station.
-        guard.track_table.tracks = vec![*station];
-        guard.dispatch(IoEvent::StartPlayback(Some(uri), None, None));
+        }
       }
     }
     #[cfg(feature = "streaming")]
@@ -2005,6 +2004,146 @@ mod tests {
     let guard = app.lock().await;
     assert!(!guard.queue_slot_desired_playing, "the slot stays paused");
     assert_eq!(guard.native_is_playing, None);
+  }
+
+  #[cfg(all(feature = "internet-radio", feature = "audio-decode-queue"))]
+  #[tokio::test]
+  async fn a_queue_drain_resumes_radio_before_the_next_explicit_play() {
+    use crate::core::queue::SuspendedContext;
+    use crate::infra::radio::config_station_to_track_info;
+
+    let (tx, rx) = channel();
+    let mut state = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    let mut station =
+      config_station_to_track_info("Suspended station", "https://station.invalid/live");
+    // Exercise the tune-in's validation without reaching the network or audio device.
+    station.uri = Some("invalid-radio-uri".into());
+    state.queue_suspended = Some(SuspendedContext::Radio {
+      station: Box::new(station.clone()),
+    });
+    let mut browsed = station.clone();
+    browsed.uri = Some("file:///music/browsed.flac".into());
+    browsed.name = "Browsed track".into();
+    state.set_source_track_table(
+      "file:///music/",
+      vec![browsed.clone()],
+      crate::core::app::TrackTableContext::LocalPlaylist,
+    );
+    state.claim_decoded_sink(Source::Local);
+    let app = Arc::new(Mutex::new(state));
+    let player = Arc::new(LocalPlayer::without_audio_device());
+    publish_pending_decoded(&app, &player, &browsed).await;
+    app.lock().await.dispatch(IoEvent::StartPlayback(
+      Some("file:///music/new.flac".into()),
+      None,
+      None,
+    ));
+
+    assert!(route_queue_event(&app, &IoEvent::AdvanceNativeQueue).await);
+
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::StartPlayback(Some(_), None, None))
+    ));
+    assert!(
+      rx.try_recv().is_err(),
+      "the drain queued a late radio start"
+    );
+    let guard = app.lock().await;
+    assert_eq!(
+      guard.status_message(),
+      Some(guard.strings().status.infra.radio_uri_invalid)
+    );
+    assert_eq!(guard.track_table.tracks, vec![browsed]);
+    assert!(!guard.decoded_sink_claimed());
+  }
+
+  #[cfg(all(feature = "internet-radio", feature = "audio-decode-queue"))]
+  #[tokio::test]
+  async fn draining_a_paused_queue_over_radio_releases_the_decoded_sink_claim() {
+    use crate::core::queue::SuspendedContext;
+    use crate::infra::radio::config_station_to_track_info;
+
+    let (tx, rx) = channel();
+    let app = Arc::new(Mutex::new(App::new(tx, UserConfig::new(), None)));
+    let station = config_station_to_track_info("Station", "https://station.invalid/live");
+    {
+      let mut guard = app.lock().await;
+      guard.queue_suspended = Some(SuspendedContext::Radio {
+        station: Box::new(station),
+      });
+      guard.queue_slot_desired_playing = false;
+      guard.claim_decoded_sink(Source::YouTube);
+    }
+
+    assert!(route_queue_event(&app, &IoEvent::AdvanceNativeQueue).await);
+
+    let guard = app.lock().await;
+    assert!(guard.queue_suspended.is_none());
+    assert!(guard.radio_playback.is_none());
+    assert!(
+      !guard.decoded_sink_claimed(),
+      "nothing was left to own the sink"
+    );
+    assert_eq!(
+      guard.status_message(),
+      Some(guard.strings().status.infra.radio_not_resumed)
+    );
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[cfg(all(feature = "internet-radio", feature = "audio-decode-queue"))]
+  #[tokio::test]
+  async fn draining_a_queue_over_a_station_without_a_uri_releases_the_sink() {
+    use crate::core::queue::SuspendedContext;
+    use crate::infra::radio::config_station_to_track_info;
+
+    let (tx, rx) = channel();
+    let mut state = App::new(tx, UserConfig::new(), None);
+    let mut station = config_station_to_track_info("Station", "https://station.invalid/live");
+    station.uri = None;
+    state.queue_suspended = Some(SuspendedContext::Radio {
+      station: Box::new(station),
+    });
+    state.claim_decoded_sink(Source::Local);
+    let app = Arc::new(Mutex::new(state));
+
+    assert!(route_queue_event(&app, &IoEvent::AdvanceNativeQueue).await);
+    let guard = app.lock().await;
+    assert!(guard.queue_suspended.is_none());
+    assert!(guard.radio_playback.is_none());
+    assert!(!guard.decoded_sink_claimed());
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[cfg(all(feature = "internet-radio", feature = "audio-decode-queue"))]
+  #[tokio::test]
+  async fn next_from_a_paused_queue_restarts_the_suspended_station() {
+    use crate::core::queue::SuspendedContext;
+    use crate::infra::radio::config_station_to_track_info;
+
+    let (tx, rx) = channel();
+    let mut state = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    let mut station = config_station_to_track_info("Station", "https://station.invalid/live");
+    station.uri = Some("invalid-radio-uri".into());
+    state.queue_suspended = Some(SuspendedContext::Radio {
+      station: Box::new(station.clone()),
+    });
+    state.queue_slot_desired_playing = false;
+    let app = Arc::new(Mutex::new(state));
+    let player = Arc::new(LocalPlayer::without_audio_device());
+    let mut queued = station.clone();
+    queued.uri = Some("file:///music/queued.flac".into());
+    publish_pending_decoded(&app, &player, &queued).await;
+
+    assert!(route_queue_event(&app, &IoEvent::NextTrack).await);
+
+    let guard = app.lock().await;
+    assert_eq!(
+      guard.status_message(),
+      Some(guard.strings().status.infra.radio_uri_invalid)
+    );
+    assert!(rx.try_recv().is_err());
   }
 
   /// When the queue drains over a suspended shuffle session, the resume forwards

@@ -311,6 +311,23 @@ impl LocalPlayer {
     }
   }
 
+  #[cfg(all(test, feature = "internet-radio"))]
+  pub(crate) fn without_audio_device() -> Self {
+    let (mixer, _) = rodio::mixer::mixer(
+      std::num::NonZeroU16::new(1).unwrap(),
+      std::num::NonZeroU32::new(44_100).unwrap(),
+    );
+    let (keepalive, _) = mpsc::channel();
+    Self::from_sink(Sink::new(Arc::new(Output {
+      mixer,
+      _keepalive: keepalive,
+      lost: Arc::new(AtomicBool::new(false)),
+      device_name: None,
+      #[cfg(all(feature = "local-files", feature = "internet-radio"))]
+      seek_probe: Mutex::new(None),
+    })))
+  }
+
   /// Start a stage: the generation it must still hold at each sink transition.
   /// A caller that reserves it ahead of [`stage_file_at`](Self::stage_file_at)
   /// supersedes every stage that started before.
@@ -734,14 +751,10 @@ impl LocalPlayer {
     self.player().get_pos()
   }
 
-  /// Whether the sink has no source playing — either nothing was ever played,
-  /// or the current track played to completion (used to advance to the next
-  /// track).
-  ///
-  /// Radio never polls this (an infinite stream has no end-of-track), so it is
-  /// dead code in a build with just `internet-radio`.
+  /// Whether the sink has no source loaded. A drained sink ends the current
+  /// track or radio stream once the source has finished staging it.
   #[cfg_attr(
-    not(any(feature = "local-files", feature = "subsonic", feature = "qobuz")),
+    not(any(feature = "audio-decode-queue", feature = "internet-radio")),
     allow(dead_code)
   )]
   pub fn is_finished(&self) -> bool {

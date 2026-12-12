@@ -395,6 +395,22 @@ async fn start_radio(app: &Arc<Mutex<App>>, uri: &str) {
   finish_radio(app, prepare_radio(station, false, None).await).await;
 }
 
+/// Resume the saved station in the queue drain's turn on the serial pump.
+pub(crate) async fn resume_suspended_radio(app: &Arc<Mutex<App>>, station: TrackInfo) {
+  {
+    let mut guard = app.lock().await;
+    if guard.apple_music_owns_playback()
+      || guard.queue_owns_playback()
+      || guard.radio_playback.is_some()
+    {
+      return;
+    }
+    // The queue is done. Radio only takes the sink once preparation succeeds.
+    guard.release_decoded_sink_claim();
+  }
+  finish_radio(app, prepare_radio(station, false, None).await).await;
+}
+
 /// End the radio session, releasing the output device. Stopping the sink drops
 /// the decoder, which drops the stream reader, which cancels the background
 /// download task (`cancel_on_drop`).

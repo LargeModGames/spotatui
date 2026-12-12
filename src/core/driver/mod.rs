@@ -184,11 +184,6 @@ pub struct Driver {
   /// the file so a stale session is never resurrected.
   last_session_save: Option<Instant>,
   session_was_present: bool,
-  /// Whether the active internet-radio stream has produced audio yet, so the
-  /// tick can tell "stream just started, sink not filled" apart from "stream
-  /// died / drained" — both of which report `is_finished()` (empty sink).
-  #[cfg(feature = "internet-radio")]
-  radio_stream_started: bool,
 }
 
 /// The startup route's data fetch, gated on what the route needs.
@@ -265,8 +260,6 @@ impl Driver {
       last_cover_art_key: None,
       last_session_save: None,
       session_was_present: false,
-      #[cfg(feature = "internet-radio")]
-      radio_stream_started: false,
     }
   }
 
@@ -720,27 +713,18 @@ impl Driver {
     #[cfg(feature = "audio-decode-queue")]
     app.reconcile_decoded_shuffle();
 
-    // Internet radio has no queue to auto-advance; instead the tick watches
-    // for a live stream that dies (server disconnect or the ring buffer
-    // draining to EOF), which leaves `is_finished()` (empty sink) true while
-    // the session was never paused. `is_finished()` is also true during the
-    // brief pre-playback window before the first bytes arrive, so only tear
-    // down once the stream has actually started producing audio.
+    // A radio session is published after its decoder is attached. An empty
+    // sink then means the stream ended, unless the pump is retuning it.
     #[cfg(feature = "internet-radio")]
-    match app.radio_playback.as_ref() {
-      // The pump is preparing a replacement player for the next station.
-      Some(_) if app.radio_retuning() => {}
-      Some(radio) => {
-        if !radio.player.is_finished() {
-          self.radio_stream_started = true;
-        } else if self.radio_stream_started {
-          app.radio_playback = None;
-          app.release_decoded_sink_claim();
-          self.radio_stream_started = false;
-          app.set_status_message(app.strings().status.app.radio_ended, 4);
-        }
-      }
-      None => self.radio_stream_started = false,
+    if !app.radio_retuning()
+      && app
+        .radio_playback
+        .as_ref()
+        .is_some_and(|radio| radio.player.is_finished())
+    {
+      app.radio_playback = None;
+      app.release_decoded_sink_claim();
+      app.set_status_message(app.strings().status.app.radio_ended, 4);
     }
 
     // A decoded non-Spotify source owns the sink while its `*_playback` is
@@ -997,6 +981,52 @@ mod tests {
   use crate::core::user_config::UserConfig;
   use std::sync::mpsc::{channel, Receiver};
   use std::time::SystemTime;
+
+  #[cfg(feature = "internet-radio")]
+  #[tokio::test]
+  async fn radio_that_drained_before_the_first_tick_leaves_no_playback_session() {
+    use crate::core::source::Source;
+    use crate::infra::audio::LocalPlayer;
+    use crate::infra::radio::{config_station_to_track_info, RadioPlaybackState};
+    use std::sync::{Arc, Mutex};
+
+    let mut driver = Driver::new(None, None);
+    let mut app = App::default();
+    app.user_config.behavior.keepawake_enabled = false;
+    app.claim_decoded_sink(Source::Radio);
+    // The router publishes a session only after appending its decoder. The
+    // empty sink here represents that decoder reaching EOF before the tick.
+    app.radio_playback = Some(RadioPlaybackState {
+      player: Arc::new(LocalPlayer::without_audio_device()),
+      station: config_station_to_track_info("Station", "https://station.invalid/live"),
+      now_playing: Arc::new(Mutex::new(None)),
+    });
+
+    let tick_env = || TickEnv {
+      now: Instant::now(),
+      #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
+      viz: None,
+      #[cfg(feature = "art-decode")]
+      cover_art_full_image_support: false,
+    };
+    app.set_radio_retuning(true);
+    driver.tick(&mut app, Duration::from_millis(100), tick_env());
+    assert!(app.radio_playback.is_some());
+    assert!(app.decoded_sink_claimed());
+
+    app.set_radio_retuning(false);
+    driver.tick(&mut app, Duration::from_millis(100), tick_env());
+
+    assert!(
+      app.radio_playback.is_none(),
+      "the drained station is still shown as current"
+    );
+    assert!(!app.decoded_sink_claimed());
+    assert_eq!(
+      app.status_message(),
+      Some(app.strings().status.app.radio_ended)
+    );
+  }
 
   fn app_on(route: RouteId, block: ActiveBlock, connected: bool) -> (App, Receiver<IoEvent>) {
     let (tx, rx) = channel();
