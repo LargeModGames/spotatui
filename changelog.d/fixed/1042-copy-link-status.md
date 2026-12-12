@@ -1,1 +1,0 @@
-- **Copying a song or album link says so**: `c` and `C` now show the copied link in the status bar, or "Clipboard not available" when spotatui has no clipboard, instead of doing nothing visible ([#1042](https://github.com/LargeModGames/spotatui/issues/1042)).

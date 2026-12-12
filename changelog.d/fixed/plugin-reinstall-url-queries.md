@@ -1,1 +1,0 @@
-- **Plugin reinstall hints hide URL queries and fragments.** If a saved repository URL contains a query or fragment, the hint shows `<repo-url>`.
