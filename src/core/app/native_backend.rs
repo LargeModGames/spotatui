@@ -524,8 +524,13 @@ impl App {
     }
   }
 
+  /// A wait already in flight credits its time up to `started_at` first, so a
+  /// recovery that takes over from startup does not drop startup's wait.
   #[cfg(feature = "streaming")]
   pub(crate) fn note_native_rebuild_started(&mut self, started_at: Instant) {
+    if let Some(previous) = self.native_rebuild_started_at {
+      self.exclude_recovery_time_from_parked_start(started_at.saturating_duration_since(previous));
+    }
     self.native_rebuild_started_at = Some(started_at);
   }
 

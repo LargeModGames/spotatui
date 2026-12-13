@@ -347,6 +347,25 @@ mod tests {
   }
 
   #[test]
+  fn a_recovery_that_takes_over_from_startup_keeps_the_startup_wait() {
+    let (mut app, generation) = startup_pending_app();
+    let started =
+      Instant::now() - player::player_build_timeout() - std::time::Duration::from_secs(20);
+    super::begin_startup_credit(&mut app, generation, started);
+    app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
+    app.pending_start_playback.as_mut().unwrap().pressed_at = started;
+
+    app.begin_native_recovery();
+    app.note_native_rebuild_started(Instant::now());
+    assert!(!super::finish_startup_pending(
+      &mut app, generation, started
+    ));
+    app.exclude_recovery_time_from_parked_start(std::time::Duration::ZERO);
+
+    assert!(!app.pending_start_is_expired());
+  }
+
+  #[test]
   fn startup_pending_window_yields_to_a_newer_recovery() {
     let (mut app, generation) = startup_pending_app();
     // A transport drop during init takes over the pending window.
