@@ -29,7 +29,8 @@ default once a second, and `write` reopens on the new default when it moved.
   `max_parked_start_age()` (2 min) measures from it whatever
   `exclude_recovery_time_from_parked_start` credits back; the retry chain has no
   limit of its own. The credit only discounts the soft `parked_start_window()`
-  (one player build). Never age `pressed_at` forward to make a credit fit.
+  (one player build after the cache is ready). Never age `pressed_at` forward
+  to make a credit fit.
   Every age check — parking, replay dispatch, delivery in the routers and the
   API fallback — goes through `retire_expired_replay` / `pending_start_is_expired`,
   which add a rebuild in flight's wait the same way parking does; `IoEvent::ReplayStartPlayback`
