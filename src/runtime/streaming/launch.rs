@@ -11,7 +11,7 @@ use crate::infra::network::requests::spotify_get_typed_for;
 use crate::infra::network::IoEvent;
 use crate::infra::player;
 use crate::infra::spotify::session::{self, Unavailable};
-use log::{info, warn};
+use log::info;
 use std::sync::{atomic::AtomicU64, Arc};
 use tokio::sync::Mutex;
 
@@ -139,20 +139,8 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
   }
 
   info!("initializing native streaming player");
-  let streaming_config = ctx.streaming_config;
-
-  // Internal Spirc timeout defaults to 30s (configurable via
-  // SPOTATUI_STREAMING_INIT_TIMEOUT_SECS). The outer timeout here is a safety net
-  // that catches hangs *outside* Spirc init (e.g. blocking I/O in credential
-  // retrieval). Set it above the internal timeout.
-  let outer_timeout = player::player_build_timeout();
-
-  let init_task =
-    tokio::spawn(async move { player::StreamingPlayer::new_cache_only(streaming_config).await });
-  let abort_handle = init_task.abort_handle();
-
-  let streaming_player = match tokio::time::timeout(outer_timeout, init_task).await {
-    Ok(Ok(Ok(p))) => {
+  let streaming_player = match player::StreamingPlayer::new_cache_only(ctx.streaming_config).await {
+    Ok(p) => {
       info!(
         "native streaming player initialized as '{}'",
         p.device_name()
@@ -161,7 +149,7 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
       // which respects the user's saved device preference (e.g., spotifyd)
       Arc::new(p)
     }
-    Ok(Ok(Err(e))) => {
+    Err(e) => {
       info!(
         "failed to initialize streaming: {} - falling back to web api",
         e
@@ -172,21 +160,6 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
         app.user_config.keys.reconnect_native_streaming,
       );
       app.set_status_message(message, 12);
-      return;
-    }
-    Ok(Err(e)) => {
-      info!(
-        "streaming initialization panicked: {} - falling back to web api",
-        e
-      );
-      return;
-    }
-    Err(_) => {
-      abort_handle.abort();
-      warn!(
-        "streaming initialization hung unexpectedly (outer timeout {}s) - falling back to web api",
-        outer_timeout.as_secs()
-      );
       return;
     }
   };

@@ -4,7 +4,7 @@ use super::*;
 const FRESH_NATIVE_ACTIVITY_WINDOW: Duration = Duration::from_secs(5);
 
 /// How long a press may wait on a rebuild before it expires, ignoring credited
-/// recovery time. Longer than a whole player build.
+/// recovery time. Longer than a player build after the cache is ready.
 #[cfg(feature = "streaming")]
 pub(crate) fn parked_start_window() -> Duration {
   crate::infra::player::player_build_timeout().saturating_add(Duration::from_secs(15))
@@ -15,7 +15,7 @@ pub(crate) fn parked_start_window() -> Duration {
 #[cfg(feature = "streaming")]
 const MAX_PARKED_START_AGE: Duration = Duration::from_secs(120);
 
-/// Never shorter than one player build, which a raised
+/// Never shorter than one player build after the cache, which a raised
 /// `SPOTATUI_STREAMING_INIT_TIMEOUT_SECS` can stretch past the fixed limit.
 #[cfg(feature = "streaming")]
 pub(crate) fn max_parked_start_age() -> Duration {
