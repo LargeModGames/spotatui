@@ -1,0 +1,1 @@
+- **Home and End jump to track list ends**: pressing Home moves the cursor to the first row and End to the last loaded row of any track list (playlists, Liked Songs, albums, artist songs, song radio, Recently played, podcast episodes, Search). The page no longer scrolls away from the cursor ([#1031](https://github.com/LargeModGames/spotatui/issues/1031)).
