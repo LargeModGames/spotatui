@@ -740,8 +740,8 @@ impl Default for StreamingConfig {
   }
 }
 
-/// A limited cache walks and prunes the directory. The worker owns the entry
-/// until it finishes, even if every player build stops waiting in the meantime.
+/// Callers with the same `prune_dir` share one walk and prune of it. The worker
+/// owns the entry until it finishes, even if every caller stops waiting.
 pub(super) async fn init_cache(
   prune_dir: Option<PathBuf>,
   init: impl FnOnce() -> Result<Cache> + Send + 'static,
@@ -828,6 +828,7 @@ impl StreamingPlayer {
   }
 
   /// A streaming player from the cached Spotify login; never opens a browser.
+  /// The cache wait has no limit; the setup after it has `player_build_timeout()`.
   pub async fn new_cache_only(
     config: StreamingConfig,
   ) -> std::result::Result<Self, StreamingBuildError> {

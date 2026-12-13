@@ -448,7 +448,7 @@ fn replay_recovery_over_live_player(
 trait RecoveryBackend: Send + Sync {
   type Player: Send + 'static;
 
-  /// One rebuild attempt.
+  /// One rebuild attempt. It must end on its own: the chain sets no timeout.
   fn build(&self, config: StreamingConfig) -> BuildAttempt<Self::Player>;
   /// The player the app publishes, under a held app lock.
   fn published_player(&self, app: &App) -> Option<Arc<Self::Player>>;
