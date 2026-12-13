@@ -93,8 +93,15 @@ export function paneKey(
   return null;
 }
 
-/** The history step a mouse side button asks for; null for every other button. */
-export function mouseNav(button: number): "back" | "forward" | null {
+/**
+ * The history step a mouse side button asks for; null for every other button, and while
+ * a view or a dialog covers the page.
+ */
+export function mouseNav(
+  button: number,
+  covered: boolean,
+): "back" | "forward" | null {
+  if (covered) return null;
   if (button === 3) return "back";
   if (button === 4) return "forward";
   return null;

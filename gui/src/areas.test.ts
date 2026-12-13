@@ -140,10 +140,15 @@ describe("modified", () => {
 
 describe("mouseNav", () => {
   it("the side buttons step back and forward and the other buttons do nothing", () => {
-    expect(mouseNav(3)).toBe("back");
-    expect(mouseNav(4)).toBe("forward");
-    expect(mouseNav(0)).toBeNull();
-    expect(mouseNav(1)).toBeNull();
-    expect(mouseNav(2)).toBeNull();
+    expect(mouseNav(3, false)).toBe("back");
+    expect(mouseNav(4, false)).toBe("forward");
+    expect(mouseNav(0, false)).toBeNull();
+    expect(mouseNav(1, false)).toBeNull();
+    expect(mouseNav(2, false)).toBeNull();
+  });
+
+  it("the side buttons do nothing while a view or a dialog covers the page", () => {
+    for (const button of [0, 1, 2, 3, 4])
+      expect(mouseNav(button, true)).toBeNull();
   });
 });
