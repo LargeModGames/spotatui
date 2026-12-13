@@ -5,7 +5,7 @@ use crate::infra::macos_media;
 use crate::infra::mpris;
 use crate::infra::network::IoEvent;
 use crate::infra::player::{
-  player_build_timeout, PlayerEvent, SessionDisconnectReason, StreamingBuildError, StreamingConfig,
+  PlayerEvent, SessionDisconnectReason, StreamingBuildError, StreamingConfig,
   StreamingConnectionState, StreamingPlayer,
 };
 use log::{info, warn};
@@ -274,23 +274,7 @@ where
     };
     info!("attempting native streaming recovery (attempt {attempt})");
 
-    let build_task = tokio::spawn(build(streaming_config));
-    let abort_handle = build_task.abort_handle();
-    let build_timeout = player_build_timeout();
-    let built = match tokio::time::timeout(build_timeout, build_task).await {
-      Ok(Ok(result)) => result,
-      Ok(Err(e)) => Err(StreamingBuildError::Setup(anyhow::anyhow!(
-        "rebuild task failed: {e}"
-      ))),
-      Err(_) => {
-        abort_handle.abort();
-        Err(StreamingBuildError::Timeout {
-          secs: build_timeout.as_secs(),
-        })
-      }
-    };
-
-    match built {
+    match build(streaming_config).await {
       Ok(player) => return RebuildOutcome::Built(player),
       Err(e) => {
         // Handle retry
@@ -464,7 +448,7 @@ fn replay_recovery_over_live_player(
 trait RecoveryBackend: Send + Sync {
   type Player: Send + 'static;
 
-  /// One rebuild attempt.
+  /// One rebuild attempt. It must end on its own: the chain sets no timeout.
   fn build(&self, config: StreamingConfig) -> BuildAttempt<Self::Player>;
   /// The player the app publishes, under a held app lock.
   fn published_player(&self, app: &App) -> Option<Arc<Self::Player>>;
@@ -2187,6 +2171,54 @@ mod tests {
         .await
         .is_err(),
       "the recovery handler returned instead of waiting for the next request"
+    );
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn recovery_joins_a_cache_walk_that_outlives_its_first_caller() {
+    use crate::core::user_config::UserConfig;
+    use crate::infra::player::{player_build_timeout, streaming::init_cache, StreamingPlayer};
+    use std::sync::mpsc::channel;
+    use std::time::SystemTime;
+
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio");
+    let (release, wait) = channel();
+    let mut startup = Box::pin(init_cache(Some(audio), move || {
+      wait.recv().unwrap();
+      Err(anyhow::anyhow!("first walk failed"))
+    }));
+    assert!(futures::poll!(&mut startup).is_pending());
+    drop(startup);
+
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    let generation = app.begin_native_recovery();
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+    let (mut ctx, requests) = recovery_context(Arc::clone(&app));
+    ctx.streaming_config.audio_cache = true;
+    ctx.streaming_config.audio_cache_limit = Some(1);
+    ctx.streaming_config.cache_path = Some(dir.path().to_path_buf());
+    let config = ctx.streaming_config.clone();
+    requests.send(restore_request(generation)).unwrap();
+    let mut recovery = Box::pin(handle_streaming_recovery(ctx, super::LibrespotBackend));
+    assert!(futures::poll!(&mut recovery).is_pending());
+    tokio::time::advance(player_build_timeout() + Duration::from_secs(1)).await;
+    assert!(futures::poll!(&mut recovery).is_pending());
+    release.send(()).unwrap();
+    run_recovery_handler_until_parked(recovery).await;
+    assert!(app
+      .lock()
+      .await
+      .status_message()
+      .unwrap()
+      .contains("first walk failed"));
+
+    // The failed walk must not poison a later attempt.
+    let retry = StreamingPlayer::new_cache_only(config).await.err().unwrap();
+    assert_eq!(
+      retry.to_string(),
+      "No cached Spotify login; log in to Spotify first"
     );
   }
 

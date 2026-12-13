@@ -11,8 +11,9 @@ use crate::infra::network::requests::spotify_get_typed_for;
 use crate::infra::network::IoEvent;
 use crate::infra::player;
 use crate::infra::spotify::session::{self, Unavailable};
-use log::{info, warn};
+use log::info;
 use std::sync::{atomic::AtomicU64, Arc};
+use std::time::Instant;
 use tokio::sync::Mutex;
 
 /// The status line for a session that cannot carry native streaming, if any.
@@ -89,35 +90,48 @@ pub(crate) struct DeferredStreamingContext {
 
 /// End startup's pending window only while it still owns it. Returns whether
 /// startup may still run its behavior and replay; a newer recovery or Soloist
-/// takes ownership without bumping the generation in Soloist's case.
-fn finish_startup_pending(app: &mut App, generation: u64) -> bool {
-  if !app.native_engine_still_selected() || app.native_recovery_generation() != generation {
+/// takes ownership without bumping the generation in Soloist's case. Like
+/// recovery, startup credits its wait since `started` to a parked start.
+fn finish_startup_pending(app: &mut App, generation: u64, started: Instant) -> bool {
+  if app.native_recovery_generation() != generation {
+    return false;
+  }
+  app.exclude_recovery_time_from_parked_start(started.elapsed());
+  if !app.native_engine_still_selected() {
     return false;
   }
   app.native_backend_pending = false;
   true
 }
 
+/// Count startup's wait as in-flight recovery time, unless a newer recovery runs.
+fn begin_startup_credit(app: &mut App, generation: u64, started: Instant) {
+  if app.native_recovery_generation() == generation {
+    app.note_native_rebuild_started(started);
+  }
+}
+
 /// Initialize native streaming in the background. The UI renders its
 /// first frame immediately; this task probes the account (reusing the auth
-/// `/me` when available), performs the librespot handshake with the same
-/// double-timeout as before, stores the player in
+/// `/me` when available), performs the librespot handshake, stores the player in
 /// `App`, spawns the player event handler, and finally makes the saved-device
 /// startup decision — dispatching its outcome through the normal IoEvent pump.
 // CLI mode never starts native streaming; only a frontend launch does.
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub(crate) fn deferred_streaming_startup(ctx: DeferredStreamingContext) {
+  let started = Instant::now();
   tokio::spawn(async move {
     let app = Arc::clone(&ctx.app);
     let startup_generation = ctx.startup_generation;
     let spotify_startup_behavior = ctx.spotify_startup_behavior;
     let initial_shuffle_enabled = ctx.initial_shuffle_enabled;
+    begin_startup_credit(&mut *app.lock().await, startup_generation, started);
     deferred_streaming_startup_inner(ctx).await;
     // Whatever happened above (backend up, unsupported account, failed or
     // timed-out init), startup's pending window is over — unless a newer
     // recovery claimed it while init was running.
     let mut app = app.lock().await;
-    if finish_startup_pending(&mut app, startup_generation) {
+    if finish_startup_pending(&mut app, startup_generation, started) {
       // The Spotify startup Play/Pause runs here, after the device decision.
       app.run_spotify_startup_behavior(spotify_startup_behavior, initial_shuffle_enabled);
       // A StartPlayback parked during init replays now — against the native
@@ -139,20 +153,8 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
   }
 
   info!("initializing native streaming player");
-  let streaming_config = ctx.streaming_config;
-
-  // Internal Spirc timeout defaults to 30s (configurable via
-  // SPOTATUI_STREAMING_INIT_TIMEOUT_SECS). The outer timeout here is a safety net
-  // that catches hangs *outside* Spirc init (e.g. blocking I/O in credential
-  // retrieval). Set it above the internal timeout.
-  let outer_timeout = player::player_build_timeout();
-
-  let init_task =
-    tokio::spawn(async move { player::StreamingPlayer::new_cache_only(streaming_config).await });
-  let abort_handle = init_task.abort_handle();
-
-  let streaming_player = match tokio::time::timeout(outer_timeout, init_task).await {
-    Ok(Ok(Ok(p))) => {
+  let streaming_player = match player::StreamingPlayer::new_cache_only(ctx.streaming_config).await {
+    Ok(p) => {
       info!(
         "native streaming player initialized as '{}'",
         p.device_name()
@@ -161,7 +163,7 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
       // which respects the user's saved device preference (e.g., spotifyd)
       Arc::new(p)
     }
-    Ok(Ok(Err(e))) => {
+    Err(e) => {
       info!(
         "failed to initialize streaming: {} - falling back to web api",
         e
@@ -172,21 +174,6 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
         app.user_config.keys.reconnect_native_streaming,
       );
       app.set_status_message(message, 12);
-      return;
-    }
-    Ok(Err(e)) => {
-      info!(
-        "streaming initialization panicked: {} - falling back to web api",
-        e
-      );
-      return;
-    }
-    Err(_) => {
-      abort_handle.abort();
-      warn!(
-        "streaming initialization hung unexpectedly (outer timeout {}s) - falling back to web api",
-        outer_timeout.as_secs()
-      );
       return;
     }
   };
@@ -307,6 +294,14 @@ mod tests {
     assert!(!unbound.contains("Unknown"), "{unbound}");
   }
 
+  /// A startup begun past the soft window but inside the hard limit. None when
+  /// a raised `SPOTATUI_STREAMING_INIT_TIMEOUT_SECS` leaves no such time.
+  fn long_startup_began() -> Option<Instant> {
+    use crate::core::app::{max_parked_start_age, parked_start_window};
+    let (soft, hard) = (parked_start_window(), max_parked_start_age());
+    (soft < hard).then(|| Instant::now() - soft - (hard - soft) / 2)
+  }
+
   fn startup_pending_app() -> (App, u64) {
     use crate::core::user_config::UserConfig;
     use std::sync::mpsc::channel;
@@ -322,8 +317,63 @@ mod tests {
   #[test]
   fn startup_pending_window_clears_while_it_still_owns_the_flag() {
     let (mut app, generation) = startup_pending_app();
-    assert!(super::finish_startup_pending(&mut app, generation));
+    assert!(super::finish_startup_pending(
+      &mut app,
+      generation,
+      Instant::now()
+    ));
     assert!(!app.native_backend_pending);
+  }
+
+  #[test]
+  fn a_start_parked_during_a_long_startup_still_replays() {
+    let (mut app, generation) = startup_pending_app();
+    let Some(started) = long_startup_began() else {
+      return;
+    };
+    app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
+    app.pending_start_playback.as_mut().unwrap().pressed_at = started;
+    assert!(app.pending_start_is_expired());
+
+    assert!(super::finish_startup_pending(&mut app, generation, started));
+    assert!(!app.pending_start_is_expired());
+  }
+
+  #[test]
+  fn a_bare_resume_during_a_long_startup_keeps_the_parked_target() {
+    let (mut app, generation) = startup_pending_app();
+    let Some(started) = long_startup_began() else {
+      return;
+    };
+    super::begin_startup_credit(&mut app, generation, started);
+    app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
+    app.pending_start_playback.as_mut().unwrap().pressed_at = started;
+
+    app.park_start_playback(None, None, None, None);
+
+    let pending = app.pending_start_playback.as_ref().unwrap();
+    assert_eq!(pending.context_uri.as_deref(), Some("spotify:playlist:p"));
+    assert!(!app.pending_start_is_expired());
+  }
+
+  #[test]
+  fn a_recovery_that_takes_over_from_startup_keeps_the_startup_wait() {
+    let (mut app, generation) = startup_pending_app();
+    let Some(started) = long_startup_began() else {
+      return;
+    };
+    super::begin_startup_credit(&mut app, generation, started);
+    app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
+    app.pending_start_playback.as_mut().unwrap().pressed_at = started;
+
+    app.begin_native_recovery();
+    app.note_native_rebuild_started(Instant::now());
+    assert!(!super::finish_startup_pending(
+      &mut app, generation, started
+    ));
+    app.exclude_recovery_time_from_parked_start(std::time::Duration::ZERO);
+
+    assert!(!app.pending_start_is_expired());
   }
 
   #[test]
@@ -334,14 +384,22 @@ mod tests {
     app.native_backend_pending = true;
     assert_ne!(newer, generation);
 
-    assert!(!super::finish_startup_pending(&mut app, generation));
+    assert!(!super::finish_startup_pending(
+      &mut app,
+      generation,
+      Instant::now()
+    ));
     assert!(
       app.native_backend_pending,
       "the newer recovery still owns the flag"
     );
 
     // Its own cleanup still ends the window.
-    assert!(super::finish_startup_pending(&mut app, newer));
+    assert!(super::finish_startup_pending(
+      &mut app,
+      newer,
+      Instant::now()
+    ));
     assert!(!app.native_backend_pending);
   }
 
@@ -367,7 +425,11 @@ mod tests {
     assert!(app.native_backend_pending);
     assert_eq!(app.native_recovery_generation(), generation);
 
-    assert!(!super::finish_startup_pending(&mut app, generation));
+    assert!(!super::finish_startup_pending(
+      &mut app,
+      generation,
+      Instant::now()
+    ));
     assert!(
       app.native_backend_pending,
       "Soloist owns the pending flag now"
