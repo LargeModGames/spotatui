@@ -22,6 +22,8 @@ import type { WindowMode } from "./bindings/WindowMode";
 import {
   MAC,
   modified,
+  modalOpen,
+  mouseNav,
   paneKey,
   shellKey,
   type PaneCommand,
@@ -746,6 +748,35 @@ export function Shell({
     panesShown,
     paneCommand,
   ]);
+
+  // The mouse side buttons walk the page history like the top bar's arrows. Both events
+  // are stopped, because browsers differ on which one runs their own Back; the step runs
+  // on mouseup, so one press moves one page. The page under the mini player, the Room,
+  // command mode and any dialog stays put, and every other button is left alone.
+  const dialog =
+    channels.announcement?.payload.active != null ||
+    channels.status?.payload.soloist_offer != null ||
+    channels.status?.payload.soloist_pairing != null ||
+    channels.status?.payload.recap_prompt != null;
+  useEffect(() => {
+    const onMouse = (event: MouseEvent) => {
+      const covered =
+        mini || room || overlay !== null || dialog || modalOpen(document);
+      const step = mouseNav(event.button, covered);
+      if (!step) return;
+      event.preventDefault();
+      if (event.type !== "mouseup") return;
+      const next = step === "back" ? goBack(history) : goForward(history);
+      // Like a disabled arrow, a step with nowhere to go does nothing.
+      if (next !== history) show(next, false);
+    };
+    window.addEventListener("mousedown", onMouse);
+    window.addEventListener("mouseup", onMouse);
+    return () => {
+      window.removeEventListener("mousedown", onMouse);
+      window.removeEventListener("mouseup", onMouse);
+    };
+  }, [history, show, mini, room, overlay, dialog]);
 
   // One modal at a time: the recap waits for the announcement channel, an announcement,
   // the Soloist dialogs and the command palette.
