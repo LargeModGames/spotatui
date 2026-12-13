@@ -1,5 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { modalOpen } from "./areas";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { PlaylistNameDialog } from "./PlaylistNameDialog";
 import { byName, hostElements } from "./testTree";
@@ -108,5 +110,43 @@ describe("ConfirmDialog", () => {
     (dialog?.props.onKeyDown as (event: unknown) => void)(key("Escape"));
     expect(onCancel).toHaveBeenCalledTimes(2);
     expect(onConfirm).toHaveBeenCalledOnce();
+  });
+});
+
+describe("modalOpen", () => {
+  // A page whose querySelector reads one attribute selector, [name="value"].
+  const page = (tree: ReactNode) => ({
+    querySelector: (selector: string) => {
+      const match = /^\[([\w-]+)="(.*)"\]$/.exec(selector);
+      if (!match) throw new Error(`unread selector ${selector}`);
+      const [, name, value] = match;
+      return (hostElements(tree).find(
+        (element) => element.props[name] === value,
+      ) ?? null) as unknown as Element | null;
+    },
+  });
+
+  it("counts the sidebar's playlist dialogs as an open modal", () => {
+    expect(modalOpen(page(nameDialog("").tree))).toBe(true);
+    expect(
+      modalOpen(
+        page(
+          <ConfirmDialog
+            title="Delete from Your Library?"
+            body="This will delete Road trip from Your Library."
+            confirm="Delete"
+            onConfirm={() => {}}
+            onCancel={() => {}}
+          />,
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it("is false without a modal, a non-modal popover included", () => {
+    expect(modalOpen(page(<main />))).toBe(false);
+    expect(modalOpen(page(<div role="dialog" aria-label="Devices" />))).toBe(
+      false,
+    );
   });
 });

@@ -94,6 +94,14 @@ export function paneKey(
 }
 
 /**
+ * Whether a modal dialog is open anywhere on the page, Shell's own or one portalled from
+ * the sidebar; every modal in the GUI sets `aria-modal="true"`.
+ */
+export function modalOpen(page: Pick<ParentNode, "querySelector">): boolean {
+  return page.querySelector('[aria-modal="true"]') !== null;
+}
+
+/**
  * The history step a mouse side button asks for; null for every other button, and while
  * a view or a dialog covers the page.
  */

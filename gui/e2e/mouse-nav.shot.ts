@@ -76,3 +76,31 @@ test("the mouse back and forward buttons leave the page under an open announceme
   await expect(statsPage).toBeVisible();
   await expect(gotIt).toBeFocused();
 });
+
+test("the mouse back and forward buttons leave the page under the sidebar's playlist dialog alone", async ({
+  page,
+}) => {
+  await page.routeWebSocket("**/ws", (ws) => {
+    for (const message of [hello, ...playing, ...library, ...stats])
+      ws.send(JSON.stringify(message));
+  });
+  await page.goto("/#code=shot");
+  await page.getByText("Set Fire to the Rain").first().waitFor();
+  await page.keyboard.press("5");
+  const statsPage = page.getByText("THIS WEEK,");
+  await statsPage.waitFor();
+  await page
+    .getByRole("navigation", { name: "Your Library" })
+    .getByRole("button", { name: "Create playlist" })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "Create playlist" });
+  await dialog.waitFor();
+  const name = dialog.getByRole("textbox");
+  await expect(name).toBeFocused();
+
+  // The dialog is the sidebar's, not Shell's, and it still keeps the page and the keyboard.
+  expect(await click(page, 3)).toEqual([false, false]);
+  expect(await click(page, 4)).toEqual([false, false]);
+  await expect(statsPage).toBeVisible();
+  await expect(name).toBeFocused();
+});
