@@ -1,0 +1,48 @@
+import { expect, test, type Page } from "@playwright/test";
+import { hello, library, playing, stats } from "./fixtures";
+
+/**
+ * Presses and releases one mouse button on the page, and returns whether the
+ * page stopped the mousedown and the mouseup. Playwright's mouse has no side
+ * buttons, so the events are dispatched by hand.
+ */
+const click = (page: Page, button: number): Promise<boolean[]> =>
+  page.evaluate(
+    (button) =>
+      ["mousedown", "mouseup"].map((type) => {
+        const event = new MouseEvent(type, {
+          button,
+          bubbles: true,
+          cancelable: true,
+        });
+        document.body.dispatchEvent(event);
+        return event.defaultPrevented;
+      }),
+    button,
+  );
+
+test("the mouse back and forward buttons walk the page history and stop the browser's own", async ({
+  page,
+}) => {
+  await page.routeWebSocket("**/ws", (ws) => {
+    for (const message of [hello, ...playing, ...library, ...stats])
+      ws.send(JSON.stringify(message));
+  });
+  await page.goto("/#code=shot");
+  await page.getByText("Set Fire to the Rain").first().waitFor();
+  await page.keyboard.press("5");
+  const statsPage = page.getByText("THIS WEEK,");
+  await statsPage.waitFor();
+  const forward = page.getByRole("button", { name: "Go forward", exact: true });
+  await expect(forward).toBeDisabled();
+
+  // Button 3 is Back: it leaves Stats, and the forward arrow comes alive.
+  expect(await click(page, 3)).toEqual([true, true]);
+  await expect(statsPage).toBeHidden();
+  await expect(forward).toBeEnabled();
+
+  // Button 4 is Forward: Stats comes back, and there is nothing left ahead.
+  expect(await click(page, 4)).toEqual([true, true]);
+  await expect(statsPage).toBeVisible();
+  await expect(forward).toBeDisabled();
+});

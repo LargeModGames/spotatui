@@ -93,6 +93,13 @@ export function paneKey(
   return null;
 }
 
+/** The history step a mouse side button asks for; null for every other button. */
+export function mouseNav(button: number): "back" | "forward" | null {
+  if (button === 3) return "back";
+  if (button === 4) return "forward";
+  return null;
+}
+
 /** What a key does on the whole page; null leaves it to the browser. Screen keys run first. */
 export function shellKey(press: ShellKey): ShellCommand | null {
   if (press.handled || press.composing) return null;
