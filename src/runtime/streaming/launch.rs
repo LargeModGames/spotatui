@@ -93,12 +93,22 @@ pub(crate) struct DeferredStreamingContext {
 /// takes ownership without bumping the generation in Soloist's case. Like
 /// recovery, startup credits its wait since `started` to a parked start.
 fn finish_startup_pending(app: &mut App, generation: u64, started: Instant) -> bool {
-  if !app.native_engine_still_selected() || app.native_recovery_generation() != generation {
+  if app.native_recovery_generation() != generation {
+    return false;
+  }
+  app.exclude_recovery_time_from_parked_start(started.elapsed());
+  if !app.native_engine_still_selected() {
     return false;
   }
   app.native_backend_pending = false;
-  app.exclude_recovery_time_from_parked_start(started.elapsed());
   true
+}
+
+/// Count startup's wait as in-flight recovery time, unless a newer recovery runs.
+fn begin_startup_credit(app: &mut App, generation: u64, started: Instant) {
+  if app.native_recovery_generation() == generation {
+    app.note_native_rebuild_started(started);
+  }
 }
 
 /// Initialize native streaming in the background. The UI renders its
@@ -115,6 +125,7 @@ pub(crate) fn deferred_streaming_startup(ctx: DeferredStreamingContext) {
     let startup_generation = ctx.startup_generation;
     let spotify_startup_behavior = ctx.spotify_startup_behavior;
     let initial_shuffle_enabled = ctx.initial_shuffle_enabled;
+    begin_startup_credit(&mut *app.lock().await, startup_generation, started);
     deferred_streaming_startup_inner(ctx).await;
     // Whatever happened above (backend up, unsupported account, failed or
     // timed-out init), startup's pending window is over — unless a newer
@@ -316,6 +327,22 @@ mod tests {
     assert!(app.pending_start_is_expired());
 
     assert!(super::finish_startup_pending(&mut app, generation, started));
+    assert!(!app.pending_start_is_expired());
+  }
+
+  #[test]
+  fn a_bare_resume_during_a_long_startup_keeps_the_parked_target() {
+    let (mut app, generation) = startup_pending_app();
+    let started =
+      Instant::now() - player::player_build_timeout() - std::time::Duration::from_secs(20);
+    super::begin_startup_credit(&mut app, generation, started);
+    app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
+    app.pending_start_playback.as_mut().unwrap().pressed_at = started;
+
+    app.park_start_playback(None, None, None, None);
+
+    let pending = app.pending_start_playback.as_ref().unwrap();
+    assert_eq!(pending.context_uri.as_deref(), Some("spotify:playlist:p"));
     assert!(!app.pending_start_is_expired());
   }
 
