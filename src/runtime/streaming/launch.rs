@@ -294,6 +294,14 @@ mod tests {
     assert!(!unbound.contains("Unknown"), "{unbound}");
   }
 
+  /// A startup begun past the soft window but inside the hard limit. None when
+  /// a raised `SPOTATUI_STREAMING_INIT_TIMEOUT_SECS` leaves no such time.
+  fn long_startup_began() -> Option<Instant> {
+    use crate::core::app::{max_parked_start_age, parked_start_window};
+    let (soft, hard) = (parked_start_window(), max_parked_start_age());
+    (soft < hard).then(|| Instant::now() - soft - (hard - soft) / 2)
+  }
+
   fn startup_pending_app() -> (App, u64) {
     use crate::core::user_config::UserConfig;
     use std::sync::mpsc::channel;
@@ -320,8 +328,9 @@ mod tests {
   #[test]
   fn a_start_parked_during_a_long_startup_still_replays() {
     let (mut app, generation) = startup_pending_app();
-    let started =
-      Instant::now() - player::player_build_timeout() - std::time::Duration::from_secs(20);
+    let Some(started) = long_startup_began() else {
+      return;
+    };
     app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
     app.pending_start_playback.as_mut().unwrap().pressed_at = started;
     assert!(app.pending_start_is_expired());
@@ -333,8 +342,9 @@ mod tests {
   #[test]
   fn a_bare_resume_during_a_long_startup_keeps_the_parked_target() {
     let (mut app, generation) = startup_pending_app();
-    let started =
-      Instant::now() - player::player_build_timeout() - std::time::Duration::from_secs(20);
+    let Some(started) = long_startup_began() else {
+      return;
+    };
     super::begin_startup_credit(&mut app, generation, started);
     app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
     app.pending_start_playback.as_mut().unwrap().pressed_at = started;
@@ -349,8 +359,9 @@ mod tests {
   #[test]
   fn a_recovery_that_takes_over_from_startup_keeps_the_startup_wait() {
     let (mut app, generation) = startup_pending_app();
-    let started =
-      Instant::now() - player::player_build_timeout() - std::time::Duration::from_secs(20);
+    let Some(started) = long_startup_began() else {
+      return;
+    };
     super::begin_startup_credit(&mut app, generation, started);
     app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
     app.pending_start_playback.as_mut().unwrap().pressed_at = started;
