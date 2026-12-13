@@ -741,7 +741,8 @@ impl Default for StreamingConfig {
 }
 
 /// Callers with the same `prune_dir` share one walk and prune of it. The worker
-/// owns the entry until it finishes, even if every caller stops waiting.
+/// owns the entry until it finishes, even if every caller stops waiting. A caller
+/// that joins does not run its own `init` and gets the first caller's result.
 pub(super) async fn init_cache(
   prune_dir: Option<PathBuf>,
   init: impl FnOnce() -> Result<Cache> + Send + 'static,

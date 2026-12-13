@@ -2175,7 +2175,7 @@ mod tests {
   }
 
   #[tokio::test(start_paused = true)]
-  async fn recovery_joins_a_cache_walk_after_startup_stops_waiting() {
+  async fn recovery_joins_a_cache_walk_that_outlives_its_first_caller() {
     use crate::core::user_config::UserConfig;
     use crate::infra::player::{player_build_timeout, streaming::init_cache, StreamingPlayer};
     use std::sync::mpsc::channel;
