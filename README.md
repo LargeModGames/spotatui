@@ -320,6 +320,7 @@ Everyone who helped, with code or without. To get on this list, see [Recognition
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/lawnninja"><img src="https://avatars.githubusercontent.com/u/83971726?v=4&size=100" width="100px" height="100px" alt="Radu Pavel"/><br /><sub><b>Radu Pavel</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=lawnninja" title="Code">💻</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/MooseLoveti"><img src="https://avatars.githubusercontent.com/u/174096809?v=4&size=100" width="100px" height="100px" alt="Takihana Shota"/><br /><sub><b>Takihana Shota</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=MooseLoveti" title="Code">💻</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/keanodiemeer"><img src="https://avatars.githubusercontent.com/u/278745050?v=4&size=100" width="100px" height="100px" alt="keanodiemeer"/><br /><sub><b>keanodiemeer</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=keanodiemeer" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://flaviomartil.com"><img src="https://avatars.githubusercontent.com/u/60192455?v=4&size=100" width="100px" height="100px" alt="Flávio Martil"/><br /><sub><b>Flávio Martil</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=flaviomartil" title="Code">💻</a></td>
     </tr>
   </tbody>
 </table>
