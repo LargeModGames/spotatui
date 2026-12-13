@@ -1,0 +1,1 @@
+- **Liked Songs queue on Soloist and global song search playback**: Playing a track from Liked Songs now uses the user's `spotify:user:<id>:collection` context so Soloist queues the remaining Liked Songs instead of falling back to autoplay, and selecting a Spotify track in global song search plays only that track.

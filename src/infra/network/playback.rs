@@ -1,3 +1,4 @@
+use super::ids::PlaybackContext;
 use super::requests::{is_not_found_error, is_transient_network_error};
 use super::{IoEvent, Network};
 use crate::core::app::PlaybackOwner;
@@ -12,10 +13,7 @@ use reqwest::Method;
 #[cfg(feature = "streaming")]
 use rspotify::model::device::DevicePayload;
 use rspotify::model::{
-  context::CurrentUserQueue,
-  enums::RepeatState,
-  idtypes::{PlayContextId, PlayableId},
-  PlayableItem,
+  context::CurrentUserQueue, enums::RepeatState, idtypes::PlayableId, PlayableItem,
 };
 use rspotify::prelude::*;
 use serde_json::{json, Value};
@@ -57,7 +55,7 @@ pub trait PlaybackNetwork {
   async fn get_current_playback(&mut self) -> anyhow::Result<()>;
   async fn start_playback(
     &mut self,
-    context_id: Option<PlayContextId<'static>>,
+    context_id: Option<PlaybackContext>,
     uris: Option<Vec<PlayableId<'static>>>,
     offset: Option<usize>,
     carried: Option<StartPlaybackCarry>,
@@ -137,7 +135,7 @@ fn api_playback_offset_json(
 }
 
 fn api_playback_body(
-  context_id: Option<&PlayContextId<'static>>,
+  context_id: Option<&PlaybackContext>,
   uris: Option<&[PlayableId<'static>]>,
   offset: Option<usize>,
 ) -> Option<Value> {
@@ -869,7 +867,7 @@ async fn should_activate_native_streaming_for_playback(network: &Network) -> boo
 #[cfg(feature = "streaming")]
 async fn requested_native_playback_origin(
   network: &Network,
-  context_id: &Option<PlayContextId<'static>>,
+  context_id: &Option<PlaybackContext>,
   uris: &Option<Vec<PlayableId<'static>>>,
 ) -> NativePlaybackOrigin {
   if context_id.is_some() {
@@ -900,7 +898,7 @@ async fn requested_native_playback_origin(
 #[cfg(feature = "streaming")]
 async fn resolve_native_playback_route(
   network: &Network,
-  context_id: &Option<PlayContextId<'static>>,
+  context_id: &Option<PlaybackContext>,
 ) -> NativePlaybackRoute {
   if context_id.is_none() {
     return NativePlaybackRoute::NativeLoad;
@@ -922,7 +920,7 @@ async fn resolve_native_playback_route(
 async fn start_native_context_via_api(
   network: &mut Network,
   device_id: String,
-  context: PlayContextId<'static>,
+  context: PlaybackContext,
   uris: Option<&[PlayableId<'static>]>,
   offset: Option<usize>,
   desired_shuffle_state: bool,
@@ -1028,7 +1026,7 @@ async fn start_native_context_via_api(
 
 #[cfg(feature = "streaming")]
 fn native_load_request(
-  context_id: Option<PlayContextId<'static>>,
+  context_id: Option<PlaybackContext>,
   uris: Option<Vec<PlayableId<'static>>>,
   offset: Option<usize>,
 ) -> Option<LoadRequest> {
@@ -1535,7 +1533,7 @@ impl PlaybackNetwork for Network {
 
   async fn start_playback(
     &mut self,
-    context_id: Option<PlayContextId<'static>>,
+    context_id: Option<PlaybackContext>,
     uris: Option<Vec<PlayableId<'static>>>,
     offset: Option<usize>,
     carried: Option<StartPlaybackCarry>,
@@ -1732,9 +1730,18 @@ impl PlaybackNetwork for Network {
       // album, or Liked Songs, the app owns the play order (a pre-shuffled
       // flat list loaded via `from_tracks`) instead of delegating shuffle to
       // Spirc/Spotify — see `native_shuffle`.
+      let shuffle_context = context_id
+        .as_ref()
+        .and_then(|context| context.as_context_id().cloned());
       if desired_shuffle_state
         && self
-          .try_start_native_shuffled_playback(&player, &context_id, &uris, offset, carried.as_ref())
+          .try_start_native_shuffled_playback(
+            &player,
+            &shuffle_context,
+            &uris,
+            offset,
+            carried.as_ref(),
+          )
           .await
       {
         return;
@@ -3014,11 +3021,18 @@ impl PlaybackNetwork for Network {
     match (context, track) {
       (Some(context), Some(track)) => {
         self
-          .start_playback(Some(context), Some(vec![track]), None, None)
+          .start_playback(
+            Some(PlaybackContext::Context(context)),
+            Some(vec![track]),
+            None,
+            None,
+          )
           .await;
       }
       (Some(context), None) => {
-        self.start_playback(Some(context), None, None, None).await;
+        self
+          .start_playback(Some(PlaybackContext::Context(context)), None, None, None)
+          .await;
       }
       (None, Some(track)) => {
         self
@@ -3416,7 +3430,7 @@ mod tests {
       let mut network = Network::new(Some(spotify), &app);
       network
         .start_playback(
-          crate::infra::network::ids::play_context_id(PLAYLIST),
+          crate::infra::network::ids::playback_context(PLAYLIST),
           None,
           Some(3),
           None,
@@ -3471,7 +3485,7 @@ mod tests {
       start_native_context_via_api(
         &mut network,
         "device-1".to_string(),
-        ids::play_context_id(PLAYLIST).unwrap(),
+        ids::playback_context(PLAYLIST).unwrap(),
         None,
         Some(3),
         false,
@@ -3526,7 +3540,7 @@ mod tests {
       start_native_context_via_api(
         &mut network,
         "device-1".to_string(),
-        ids::play_context_id(PLAYLIST).unwrap(),
+        ids::playback_context(PLAYLIST).unwrap(),
         None,
         Some(3),
         false,
@@ -4672,7 +4686,7 @@ mod tests {
 
     network
       .start_playback(
-        crate::infra::network::ids::play_context_id(PLAYLIST),
+        crate::infra::network::ids::playback_context(PLAYLIST),
         None,
         None,
         None,
@@ -4746,5 +4760,19 @@ mod tests {
       Some("Another source owns playback")
     );
     assert!(app.lock().await.saved_spotify_device_id().is_none());
+  }
+
+  #[test]
+  fn api_playback_body_supports_user_collection_context_with_track_offset() {
+    use rspotify::model::idtypes::TrackId;
+
+    let context = PlaybackContext::Collection("spotify:user:alice:collection".to_string());
+    let track = PlayableId::Track(TrackId::from_id("0000000000000000000001").unwrap());
+    let body = api_playback_body(Some(&context), Some(&[track]), Some(0)).unwrap();
+    assert_eq!(body["context_uri"], "spotify:user:alice:collection");
+    assert_eq!(
+      body["offset"]["uri"],
+      "spotify:track:0000000000000000000001"
+    );
   }
 }
