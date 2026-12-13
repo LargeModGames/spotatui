@@ -114,10 +114,12 @@ pub fn user_info(id: &str) -> UserInfo {
   }
 }
 
+#[cfg(feature = "tui")]
 pub fn set_test_user(app: &mut App, id: &str) {
   *app.user_mut() = Some(user_info(id));
 }
 
+#[cfg(feature = "tui")]
 pub fn recv_start_playback(
   rx: &std::sync::mpsc::Receiver<crate::infra::network::IoEvent>,
 ) -> (Option<String>, Option<Vec<String>>, Option<usize>) {

@@ -1730,18 +1730,9 @@ impl PlaybackNetwork for Network {
       // album, or Liked Songs, the app owns the play order (a pre-shuffled
       // flat list loaded via `from_tracks`) instead of delegating shuffle to
       // Spirc/Spotify — see `native_shuffle`.
-      let shuffle_context = context_id
-        .as_ref()
-        .and_then(|context| context.as_context_id().cloned());
       if desired_shuffle_state
         && self
-          .try_start_native_shuffled_playback(
-            &player,
-            &shuffle_context,
-            &uris,
-            offset,
-            carried.as_ref(),
-          )
+          .try_start_native_shuffled_playback(&player, &context_id, &uris, offset, carried.as_ref())
           .await
       {
         return;

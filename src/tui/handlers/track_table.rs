@@ -395,6 +395,9 @@ fn current_playlist_total_tracks(app: &App) -> Option<u32> {
 }
 
 fn saved_tracks_collection_context(app: &App) -> Option<String> {
+  if app.is_saved_track_filter_active() {
+    return None;
+  }
   app
     .user()
     .as_ref()
@@ -849,6 +852,36 @@ mod tests {
 
     let (context, uris, offset) = crate::core::test_helpers::recv_start_playback(&rx);
     assert_eq!(context.as_deref(), Some("spotify:user:alice:collection"));
+    assert_eq!(
+      uris,
+      Some(vec!["spotify:track:0000000000000000000002".to_string()])
+    );
+    assert_eq!(offset, Some(0));
+  }
+
+  #[test]
+  fn enter_on_filtered_saved_tracks_keeps_filtered_uris_even_when_user_known() {
+    let (mut app, rx) = app_with_saved_tracks();
+    crate::core::test_helpers::set_test_user(&mut app, "alice");
+    let page = saved_tracks_page(
+      0,
+      &["0000000000000000000001", "0000000000000000000002"],
+      false,
+    );
+    app.library_mut().saved_tracks.upsert_page_by_offset(page);
+    app.set_saved_tracks_to_table_continuous();
+    app.apply_saved_track_search_results(
+      "track 2".to_string(),
+      vec![TrackInfo::from(&full_track(
+        "0000000000000000000002",
+        "Track 2",
+      ))],
+    );
+
+    handler(Key::Enter, &mut app);
+
+    let (context, uris, offset) = crate::core::test_helpers::recv_start_playback(&rx);
+    assert_eq!(context, None);
     assert_eq!(
       uris,
       Some(vec!["spotify:track:0000000000000000000002".to_string()])

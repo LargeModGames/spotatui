@@ -127,14 +127,6 @@ impl PlaybackContext {
       Self::Collection(uri) => uri.clone(),
     }
   }
-
-  #[cfg(feature = "streaming")]
-  pub(crate) fn as_context_id(&self) -> Option<&PlayContextId<'static>> {
-    match self {
-      Self::Context(id) => Some(id),
-      Self::Collection(_) => None,
-    }
-  }
 }
 
 /// Parse a context URI into a [`PlayContextId`] (artist/album/playlist/show).
