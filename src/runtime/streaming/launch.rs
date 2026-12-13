@@ -13,6 +13,7 @@ use crate::infra::player;
 use crate::infra::spotify::session::{self, Unavailable};
 use log::info;
 use std::sync::{atomic::AtomicU64, Arc};
+use std::time::Instant;
 use tokio::sync::Mutex;
 
 /// The status line for a session that cannot carry native streaming, if any.
@@ -89,12 +90,14 @@ pub(crate) struct DeferredStreamingContext {
 
 /// End startup's pending window only while it still owns it. Returns whether
 /// startup may still run its behavior and replay; a newer recovery or Soloist
-/// takes ownership without bumping the generation in Soloist's case.
-fn finish_startup_pending(app: &mut App, generation: u64) -> bool {
+/// takes ownership without bumping the generation in Soloist's case. Like
+/// recovery, startup credits its wait since `started` to a parked start.
+fn finish_startup_pending(app: &mut App, generation: u64, started: Instant) -> bool {
   if !app.native_engine_still_selected() || app.native_recovery_generation() != generation {
     return false;
   }
   app.native_backend_pending = false;
+  app.exclude_recovery_time_from_parked_start(started.elapsed());
   true
 }
 
@@ -106,6 +109,7 @@ fn finish_startup_pending(app: &mut App, generation: u64) -> bool {
 // CLI mode never starts native streaming; only a frontend launch does.
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub(crate) fn deferred_streaming_startup(ctx: DeferredStreamingContext) {
+  let started = Instant::now();
   tokio::spawn(async move {
     let app = Arc::clone(&ctx.app);
     let startup_generation = ctx.startup_generation;
@@ -116,7 +120,7 @@ pub(crate) fn deferred_streaming_startup(ctx: DeferredStreamingContext) {
     // timed-out init), startup's pending window is over — unless a newer
     // recovery claimed it while init was running.
     let mut app = app.lock().await;
-    if finish_startup_pending(&mut app, startup_generation) {
+    if finish_startup_pending(&mut app, startup_generation, started) {
       // The Spotify startup Play/Pause runs here, after the device decision.
       app.run_spotify_startup_behavior(spotify_startup_behavior, initial_shuffle_enabled);
       // A StartPlayback parked during init replays now — against the native
@@ -294,8 +298,25 @@ mod tests {
   #[test]
   fn startup_pending_window_clears_while_it_still_owns_the_flag() {
     let (mut app, generation) = startup_pending_app();
-    assert!(super::finish_startup_pending(&mut app, generation));
+    assert!(super::finish_startup_pending(
+      &mut app,
+      generation,
+      Instant::now()
+    ));
     assert!(!app.native_backend_pending);
+  }
+
+  #[test]
+  fn a_start_parked_during_a_long_startup_still_replays() {
+    let (mut app, generation) = startup_pending_app();
+    let started =
+      Instant::now() - player::player_build_timeout() - std::time::Duration::from_secs(20);
+    app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
+    app.pending_start_playback.as_mut().unwrap().pressed_at = started;
+    assert!(app.pending_start_is_expired());
+
+    assert!(super::finish_startup_pending(&mut app, generation, started));
+    assert!(!app.pending_start_is_expired());
   }
 
   #[test]
@@ -306,14 +327,22 @@ mod tests {
     app.native_backend_pending = true;
     assert_ne!(newer, generation);
 
-    assert!(!super::finish_startup_pending(&mut app, generation));
+    assert!(!super::finish_startup_pending(
+      &mut app,
+      generation,
+      Instant::now()
+    ));
     assert!(
       app.native_backend_pending,
       "the newer recovery still owns the flag"
     );
 
     // Its own cleanup still ends the window.
-    assert!(super::finish_startup_pending(&mut app, newer));
+    assert!(super::finish_startup_pending(
+      &mut app,
+      newer,
+      Instant::now()
+    ));
     assert!(!app.native_backend_pending);
   }
 
@@ -339,7 +368,11 @@ mod tests {
     assert!(app.native_backend_pending);
     assert_eq!(app.native_recovery_generation(), generation);
 
-    assert!(!super::finish_startup_pending(&mut app, generation));
+    assert!(!super::finish_startup_pending(
+      &mut app,
+      generation,
+      Instant::now()
+    ));
     assert!(
       app.native_backend_pending,
       "Soloist owns the pending flag now"
