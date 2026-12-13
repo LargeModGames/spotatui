@@ -100,8 +100,7 @@ fn finish_startup_pending(app: &mut App, generation: u64) -> bool {
 
 /// Initialize native streaming in the background. The UI renders its
 /// first frame immediately; this task probes the account (reusing the auth
-/// `/me` when available), performs the librespot handshake with the same
-/// double-timeout as before, stores the player in
+/// `/me` when available), performs the librespot handshake, stores the player in
 /// `App`, spawns the player event handler, and finally makes the saved-device
 /// startup decision — dispatching its outcome through the normal IoEvent pump.
 // CLI mode never starts native streaming; only a frontend launch does.

@@ -837,7 +837,7 @@ impl StreamingPlayer {
   async fn build_with_cache<F>(
     mut config: StreamingConfig,
     build: impl FnOnce(StreamingConfig, Cache) -> F,
-  ) -> Result<Self, StreamingBuildError>
+  ) -> std::result::Result<Self, StreamingBuildError>
   where
     F: std::future::Future<Output = Result<Self, StreamingBuildError>> + Send + 'static,
   {
@@ -864,7 +864,6 @@ impl StreamingPlayer {
     })
     .await?;
 
-    // Both startup and recovery get the full setup and handshake budget.
     let limit = player_build_timeout();
     let mut task = tokio::spawn(build(config, cache));
     match timeout(limit, &mut task).await {
