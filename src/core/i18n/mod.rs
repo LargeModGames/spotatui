@@ -89,7 +89,10 @@ pub static ZH_HANT: Strings = Strings {
 };
 
 #[allow(clippy::needless_update)]
-pub static ID: Strings = Strings { ..EN };
+pub static ID: Strings = Strings {
+  recap: recap::ID,
+  ..EN
+};
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]

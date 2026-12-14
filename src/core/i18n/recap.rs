@@ -152,6 +152,44 @@ pub const ZH_HANT: RecapStrings = RecapStrings {
   ..EN
 };
 
+#[allow(clippy::needless_update)]
+pub const ID: RecapStrings = RecapStrings {
+  language: "id",
+  page_title: "rekap spotatui",
+  title: "Rekap Riwayat Mendengarkan",
+  cover_art: "Sampul Album",
+  first_track: "LAGU NO. 1",
+  qualified_plays: "Pemutaran Memenuhi Syarat",
+  listening_time: "Waktu Mendengarkan",
+  top_artist: "Artis Teratas",
+  top_album: "Album Teratas",
+  sources: "Sumber",
+  generated_by: "dibuat oleh ",
+  generated_by_product: "dibuat oleh spotatui",
+  download: "Unduh Kartu Berbagi",
+  analytics: "Analisis Terperinci",
+  top_tracks: "Lagu Teratas",
+  top_artists: "Artis Teratas",
+  top_albums: "Album Teratas",
+  recent_plays: "Pemutaran Terkini",
+  by_day: "Mendengarkan per Hari",
+  by_hour: "Mendengarkan per Jam",
+  footer: "Riwayat dibuat dari rekaman mendengarkan lokal spotatui dan dimulai saat fitur diaktifkan. Pemutaran singkat atau yang dilewati tetap disimpan, tetapi tidak disertakan dalam total rekap utama.",
+  generating: "Membuat…",
+  render_failed: "Gagal mengambarkan gambar. Coba lagi!",
+  empty_summary: "Belum ada riwayat mendengarkan lokal yang memenuhi syarat untuk waktu ini.",
+  summary: "Cuplikan HTML yang dapat dibagikan dari riwayat mendengarkan lokal Anda yang memenuhi syarat, dibuat langsung dari spotatui.",
+  no_tracks: "Belum ada lagu.",
+  no_artists: "Belum ada artis.",
+  no_albums: "Belum ada album.",
+  no_recent: "Belum ada pemutaran terbaru.",
+  no_data_yet: "Belum ada data.",
+  no_data: "Tidak ada data",
+  listened_at_template: "didengarkan pada {time}",
+  recent_date_format: "%d %b, %H:%M",
+  ..EN
+};
+
 impl RecapStrings {
   pub fn listened_at(&self, time: &str) -> String {
     super::format_template(self.listened_at_template, &[("time", time)])
