@@ -601,6 +601,8 @@ fn download_args<'a>(dest: &'a str, url: &'a str, embedded_fallback: bool) -> Ve
     METADATA_TEMPLATE,
     // A saved row or bare URI might have no live status. Let the extractor
     // check once it has the page and fail before starting an endless download.
+    // Multiple breaking filters are alternatives, so reset any from extra args.
+    "--no-break-match-filters",
     "--break-match-filters",
     "!is_live",
     "-f",
@@ -939,6 +941,20 @@ mod tests {
         .windows(2)
         .any(|pair| pair == ["--break-match-filters", "!is_live"]));
       assert_eq!(args[args.len() - 3..], ["-o", "dest.m4a", url]);
+    }
+  }
+
+  #[test]
+  fn downloads_reset_configured_breaking_filters_on_both_attempts() {
+    let url = "https://www.youtube.com/watch?v=5NV6Rdv1a3I";
+    for embedded in [false, true] {
+      let args = download_args("dest.m4a", url, embedded);
+      assert!(args.windows(3).any(|args| args
+        == [
+          "--no-break-match-filters",
+          "--break-match-filters",
+          "!is_live",
+        ]));
     }
   }
 
