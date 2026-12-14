@@ -226,7 +226,7 @@ pub const ID: OnboardingStrings = OnboardingStrings {
   welcome_source: "\nSelamat datang di spotatui! Pilih sumber musik Anda:\n",
   switch_sources: "Anda dapat menambah atau mengganti sumber dari menu `d`.",
   picker_keys: "↑/↓ pindah · spasi pilih · enter konfirmasi · esc lewati",
-  choose_template: "\nPilin (1-{max}): ",
+  choose_template: "\nPilih (1-{max}): ",
   invalid_choice_template: "Pilihan tidak valid. Harap masukkan angka antara 1 dan {max}.",
   note_spotify: "perlu login",
   note_youtube: "gratis, memerlukan biner yt-dlp",

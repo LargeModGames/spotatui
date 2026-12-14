@@ -176,7 +176,7 @@ pub const ID: RecapStrings = RecapStrings {
   by_hour: "Mendengarkan per Jam",
   footer: "Riwayat dibuat dari rekaman mendengarkan lokal spotatui dan dimulai saat fitur diaktifkan. Pemutaran singkat atau yang dilewati tetap disimpan, tetapi tidak disertakan dalam total rekap utama.",
   generating: "Membuat…",
-  render_failed: "Gagal mengambarkan gambar. Coba lagi!",
+  render_failed: "Gagal merender gambar. Coba lagi!",
   empty_summary: "Belum ada riwayat mendengarkan lokal yang memenuhi syarat untuk waktu ini.",
   summary: "Cuplikan HTML yang dapat dibagikan dari riwayat mendengarkan lokal Anda yang memenuhi syarat, dibuat langsung dari spotatui.",
   no_tracks: "Belum ada lagu.",

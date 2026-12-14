@@ -2248,7 +2248,7 @@ pub const ID: InfraStatusStrings = InfraStatusStrings {
   setup_current: "saat ini dikonfigurasi",
   setup_cli_default: "Gunakan setelan bawaan CLI",
   setup_no_model_flag: "tanpa flag model",
-  setup_builtin_default: "Gunakan bawaan bawaan sistem ({model})",
+  setup_builtin_default: "Gunakan bawaan sistem ({model})",
   setup_custom: "Kustom…",
   setup_type_provider_model: "ketik nama model, dengan format penyedia/model",
   setup_type_model: "ketik nama model",
