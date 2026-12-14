@@ -61,11 +61,13 @@ impl App {
     // and re-flash a "connect Spotify" status message every interval. Free
     // sources drive their own playback state, so skip the Spotify poll entirely.
     // A decoded source that owns the sink has paused Spotify: the poll would
-    // only spend rate limit and pump time on a context nothing renders.
-    if !self.spotify_connected || self.apple_music_owns_playback() || self.active_decoded_source() {
-      return;
-    }
-    if self.is_fetching_current_playback {
+    // only spend rate limit and pump time on a context nothing renders. A poll
+    // already in flight releases the latch itself.
+    if !self.spotify_connected
+      || self.apple_music_owns_playback()
+      || self.active_decoded_source()
+      || self.is_fetching_current_playback
+    {
       return;
     }
 
