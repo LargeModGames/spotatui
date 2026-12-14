@@ -1,9 +1,11 @@
 //! Settings copy shared by terminal and browser frontends. Values and config keys stay unchanged.
 
 mod en;
+mod id;
 mod zh_hans;
 mod zh_hant;
 pub use en::EN;
+pub use id::ID;
 pub use zh_hans::ZH_HANS;
 pub use zh_hant::ZH_HANT;
 
