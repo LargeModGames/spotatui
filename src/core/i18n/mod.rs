@@ -91,6 +91,7 @@ pub static ZH_HANT: Strings = Strings {
 #[allow(clippy::needless_update)]
 pub static ID: Strings = Strings {
   recap: recap::ID,
+  onboarding: onboarding::ID,
   ..EN
 };
 
