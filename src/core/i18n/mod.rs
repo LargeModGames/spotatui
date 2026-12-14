@@ -100,6 +100,7 @@ pub static ID: Strings = Strings {
     tools: tools::ID,
   },
   gui: gui::ID,
+  screens: screens::ID,
   ..EN
 };
 
