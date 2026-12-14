@@ -1,5 +1,28 @@
 ### Alternative sources (Local / Subsonic / Radio / YouTube / Qobuz)
 
+- All five decode through **one** shared rodio sink, `LocalPlayer`
+  (`src/infra/audio/player.rs`), where the decoded-source rodio types live. The
+  only other file that names them is the Windows-only native-streaming sink,
+  `src/infra/player/sink.rs` (see `src/infra/player/AGENTS.md`); nothing on the
+  decoded-source path touches rodio outside `audio/player.rs`.
+  Subsonic and YouTube download each track to a `NamedTempFile` first (YouTube by
+  shelling out to `yt-dlp`); Radio streams through a non-seekable ring buffer.
+- Set the `advancing` flag synchronously before dispatching a track change: the
+  sink is empty for the whole decode/download, and the tick would otherwise
+  re-fire auto-advance and skip several tracks.
+- Per-source playback state is one `Option` field on `App`
+  (`local_playback`, …), published only on success; position/pause are read live
+  from the player at render time.
+- `App.active_source` (`core/source.rs`) is **browse scope only** - it never
+  changes playback routing, so switching sources must not interrupt playback.
+- OS integrations (MPRIS, SMTC, macOS Now Playing, Discord RPC, window title) all
+  read one `PlaybackSnapshot` from `infra/media_metadata.rs`, which checks
+  decoded sources first so the paused Spotify track is not published.
+- YouTube is unofficial-fragile by design: when it breaks, the fix is a newer
+  `yt-dlp`, not a spotatui release. One in-repo mitigation: a failed download
+  retries once through the embedded player clients (`web_embedded,tv_embedded`),
+  which PO-token enforcement leaves tokenless for embeddable videos - most
+  label uploads. A non-embeddable gated video still fails.
 - All three platforms play decoded sources. macOS was gated off in
   `LocalPlayer` until rodio 0.22 / cpal 0.17 were measured on CoreAudio; the
   SIGSEGVs behind that gate (#9/#20) were librespot's own rodio-backend, which
