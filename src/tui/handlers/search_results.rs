@@ -294,24 +294,11 @@ fn handle_enter_event_on_selected_block(app: &mut App) {
         .view
         .search_selected_tracks_index
         .unwrap_or(paged.items.len());
-      if let Some(uri) = paged
-        .items
-        .get(selected)
-        .and_then(|track| track.uri.as_ref())
-        .filter(|uri| uri.starts_with("spotify:"))
-        .cloned()
-      {
-        app.apply(Action::PlayUris {
-          uris: vec![uri],
-          offset: Some(0),
-        });
-      } else {
-        let (uris, offset) = common_key_events::uri_playback_request(
-          paged.items.iter().map(|track| track.uri.clone()),
-          selected,
-        );
-        app.apply(Action::PlayUris { uris, offset });
-      }
+      let (uris, offset) = common_key_events::uri_playback_request(
+        paged.items.iter().map(|track| track.uri.clone()),
+        selected,
+      );
+      app.apply(Action::PlayUris { uris, offset });
     }
     SearchResultBlock::ArtistSearch => {
       if let Some((id, name)) = selected_search_artist_identity(app) {
@@ -752,35 +739,6 @@ mod tests {
       }
       _ => panic!("expected a StartPlayback of the station uris"),
     }
-  }
-
-  #[test]
-  fn enter_on_spotify_song_search_plays_only_selected_track() {
-    let (tx, rx) = channel();
-    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    app.set_search_results(crate::core::app::SearchResult {
-      tracks: Some(Paged {
-        items: vec![
-          station("spotify:track:0000000000000000000001", "First"),
-          station("spotify:track:0000000000000000000002", "Second"),
-        ],
-        total: 2,
-        ..Default::default()
-      }),
-      ..Default::default()
-    });
-    app.view.search_selected_block = SearchResultBlock::SongSearch;
-    app.view.search_selected_tracks_index = Some(1);
-
-    handler(Key::Enter, &mut app);
-
-    let (context, uris, offset) = crate::core::test_helpers::recv_start_playback(&rx);
-    assert_eq!(context, None);
-    assert_eq!(
-      uris,
-      Some(vec!["spotify:track:0000000000000000000002".to_string()])
-    );
-    assert_eq!(offset, Some(0));
   }
 
   #[test]
