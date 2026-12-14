@@ -102,6 +102,7 @@ pub static ID: Strings = Strings {
   gui: gui::ID,
   screens: screens::ID,
   settings: settings::ID,
+  sidebar: sidebar::ID,
   ..EN
 };
 
