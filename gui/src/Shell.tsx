@@ -995,6 +995,7 @@ export function Shell({
         sync={channels.playlist_sync?.payload ?? null}
         loggedOut={channels.liked?.payload.available === false}
         errorRev={statusError ? statusRev : null}
+        playingContext={item?.context_uri ?? null}
         view={view}
         open={open}
         send={send}

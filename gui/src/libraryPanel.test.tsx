@@ -18,6 +18,7 @@ import {
   ShowRows,
   SortSelect,
   PlaylistSortSelect,
+  playsFrom,
 } from "./LibraryPanel";
 import { EN, deviceKind } from "./i18n";
 import {
@@ -151,7 +152,11 @@ const payload: SourcePlaylists = {
   ],
 };
 
-const panel = (active: Source, playlists: SourcePlaylists = payload) =>
+const panel = (
+  active: Source,
+  playlists: SourcePlaylists = payload,
+  playingContext?: string | null,
+) =>
   renderToStaticMarkup(
     <LibraryPanel
       playlists={playlists}
@@ -161,6 +166,7 @@ const panel = (active: Source, playlists: SourcePlaylists = payload) =>
       view={{ page: "home" }}
       open={() => {}}
       send={() => {}}
+      playingContext={playingContext}
     />,
   );
 
@@ -173,6 +179,7 @@ const rows = (
     needle?: string;
     s?: typeof EN;
     loggedOut?: boolean;
+    playingContext?: string | null;
   } = {},
 ) => {
   const open = vi.fn();
@@ -193,6 +200,7 @@ const rows = (
       onMenu={onMenu}
       needle={options.needle}
       s={options.s}
+      playingContext={options.playingContext}
     />
   );
   return { tree, open, send, onToggle, onMenu };
@@ -774,6 +782,101 @@ describe("PlaylistRows", () => {
       "Lieblingssongs",
     ]);
     expect(titles(rows("Local", { needle: "liked", s }).tree)).toEqual([]);
+  });
+
+  it("marks the playlist that is playing", () => {
+    const { tree } = rows("Spotify", {
+      expanded: ["spotify:user:me:folder:moods"],
+      view: {
+        page: "playlist",
+        uri: "spotify:playlist:jam",
+        name: "Jam",
+        source: "Spotify",
+      },
+      playingContext: "spotify:playlist:mine",
+    });
+    const playingRow = titled(tree, "Road trip");
+    const openRow = titled(tree, "Jam");
+    const otherRow = titled(tree, "Their mix");
+
+    expect(playingRow.props.className).toBe("library-row now");
+    expect(playingRow.props["aria-current"]).toBeUndefined();
+    const playingHtml = renderToStaticMarkup(playingRow);
+    expect(playingHtml).toContain(
+      '<span class="sr-only">Playing: </span>Road trip',
+    );
+    expect(playingHtml).toContain(
+      '<span class="library-playing" aria-hidden="true"><svg',
+    );
+
+    expect(openRow.props["aria-current"]).toBe("page");
+    expect(openRow.props.className).toBe("library-row");
+    const openHtml = renderToStaticMarkup(openRow);
+    expect(openHtml).not.toContain("Playing: ");
+    expect(openHtml).not.toContain("library-playing");
+
+    expect(otherRow.props["aria-current"]).toBeUndefined();
+    expect(otherRow.props.className).toBe("library-row");
+    const otherHtml = renderToStaticMarkup(otherRow);
+    expect(otherHtml).not.toContain("Playing: ");
+    expect(otherHtml).not.toContain("library-playing");
+
+    const both = titled(
+      rows("Spotify", {
+        expanded: ["spotify:user:me:folder:moods"],
+        view: {
+          page: "playlist",
+          uri: "spotify:playlist:mine",
+          name: "Road trip",
+          source: "Spotify",
+        },
+        playingContext: "spotify:playlist:mine",
+      }).tree,
+      "Road trip",
+    );
+    expect(both.props["aria-current"]).toBe("page");
+    expect(both.props.className).toBe("library-row now");
+    expect(renderToStaticMarkup(both)).toContain(
+      '<span class="sr-only">Playing: </span>Road trip',
+    );
+
+    const panelHtml = panel("Spotify", payload, "spotify:playlist:jam");
+    expect(panelHtml).toContain('<span class="sr-only">Playing: </span>Jam');
+    expect(panelHtml).toContain(
+      '<span class="library-playing" aria-hidden="true"><svg',
+    );
+  });
+
+  it("marks no playlist when nothing from the library is playing", () => {
+    for (const playingContext of [
+      null,
+      undefined,
+      "spotify:web-api:other",
+      "spotify:album:other",
+    ]) {
+      const html = renderToStaticMarkup(
+        rows("Spotify", {
+          expanded: ["spotify:user:me:folder:moods"],
+          playingContext,
+        }).tree,
+      );
+      expect(html).not.toContain("Playing: ");
+      expect(html).not.toContain("library-playing");
+      expect(html).not.toContain("library-row now");
+    }
+  });
+});
+
+describe("playsFrom", () => {
+  it("marks the album that is playing", () => {
+    expect(playsFrom("spotify:album:1", "spotify:album:1")).toBe(true);
+    expect(playsFrom("spotify:album:1", "spotify:album:2")).toBe(false);
+    expect(playsFrom("spotify:album:1", null)).toBe(false);
+    expect(playsFrom("spotify:album:1", undefined)).toBe(false);
+    expect(playsFrom(null, null)).toBe(false);
+    expect(playsFrom(null, undefined)).toBe(false);
+    expect(playsFrom(null, "spotify:album:1")).toBe(false);
+    expect(playsFrom("", "")).toBe(false);
   });
 });
 

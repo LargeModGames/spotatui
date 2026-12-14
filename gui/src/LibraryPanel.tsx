@@ -72,6 +72,14 @@ type OpenMenu = (
   opener: HTMLElement,
 ) => void;
 
+/** True when a library row's URI matches the playing context. */
+export function playsFrom(
+  uri: string | null,
+  playingContext: string | null | undefined,
+): boolean {
+  return uri !== null && uri !== "" && uri === playingContext;
+}
+
 /** The left "Your Library" panel; memoized, so the shell's playback ticks skip it. */
 export const LibraryPanel = memo(function LibraryPanel({
   s = EN,
@@ -86,6 +94,7 @@ export const LibraryPanel = memo(function LibraryPanel({
   artistSort,
   loggedOut = false,
   errorRev = null,
+  playingContext = null,
 }: {
   s?: GuiStrings;
   playlists: SourcePlaylists | null;
@@ -105,6 +114,8 @@ export const LibraryPanel = memo(function LibraryPanel({
   loggedOut?: boolean;
   /** The revision of the live error status; null without one. */
   errorRev?: number | null;
+  /** The currently playing context URI, to mark the playing row. */
+  playingContext?: string | null;
 }) {
   const active = source?.active ?? null;
   const spotify = active === "Spotify";
@@ -345,6 +356,7 @@ export const LibraryPanel = memo(function LibraryPanel({
             expanded={expanded}
             onToggle={toggle}
             onMenu={openMenu}
+            playingContext={playingContext}
           />
         )}
         {filter === "Albums" &&
@@ -363,6 +375,7 @@ export const LibraryPanel = memo(function LibraryPanel({
                     : s.album
                 }
                 current={view.page === "album" && view.id === album.id}
+                playing={playsFrom(album.uri, playingContext)}
                 onClick={
                   album.id
                     ? () => open({ page: "album", id: album.id ?? "" })
@@ -624,6 +637,7 @@ export const PlaylistRows = memo(function PlaylistRows({
   expanded,
   onToggle,
   onMenu,
+  playingContext = null,
 }: {
   s?: GuiStrings;
   needle?: string;
@@ -638,6 +652,8 @@ export const PlaylistRows = memo(function PlaylistRows({
   expanded: ReadonlySet<string>;
   onToggle: (uri: string) => void;
   onMenu: OpenMenu;
+  /** The currently playing context URI, to mark the playing row. */
+  playingContext?: string | null;
 }) {
   const filtering = needle.trim() !== "";
   const tree =
@@ -717,6 +733,7 @@ export const PlaylistRows = memo(function PlaylistRows({
               : fmt(s.playlist_count, { count: songCount(row.count, s) })
         }
         current={view.page === "playlist" && view.uri === row.uri}
+        playing={playsFrom(row.uri, playingContext)}
         pinned={row.pinned}
         depth={depth}
         onClick={() => pick(row)}
@@ -851,6 +868,7 @@ function Row({
   playlistUri,
   subline,
   current,
+  playing = false,
   pinned = false,
   depth = 0,
   onClick,
@@ -862,6 +880,7 @@ function Row({
   playlistUri?: string;
   subline: ReactNode;
   current: boolean;
+  playing?: boolean;
   pinned?: boolean;
   depth?: number;
   /** Absent, the row cannot open anything. */
@@ -894,7 +913,7 @@ function Row({
   return (
     <button
       type="button"
-      className="library-row"
+      className={playing ? "library-row now" : "library-row"}
       data-playlist-uri={playlistUri}
       title={onMenu ? `${title}\n${s.row_menu_hint}` : title}
       aria-current={current ? "page" : undefined}
@@ -908,7 +927,10 @@ function Row({
     >
       {cover}
       <span className="library-row-text">
-        <span className="library-row-title">{title}</span>
+        <span className="library-row-title">
+          {playing && <span className="sr-only">{s.playing_prefix}</span>}
+          {title}
+        </span>
         <span className="library-row-sub">
           {pinned && (
             <>
@@ -920,6 +942,11 @@ function Row({
           {subline}
         </span>
       </span>
+      {playing && (
+        <span className="library-playing" aria-hidden="true">
+          <Glyph name="volume" size={16} />
+        </span>
+      )}
       {onMenu && (
         <span className="library-more" aria-hidden="true" onClick={onMore}>
           <Glyph name="more" size={16} />
