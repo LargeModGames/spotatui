@@ -142,18 +142,28 @@ pub(crate) fn deferred_streaming_startup(ctx: DeferredStreamingContext) {
 }
 
 async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
-  // The session refuses a non-Premium account, so it answers the plan check.
-  if let Err(reason) = session::current().await {
-    info!("native streaming not started: {}", reason.message());
-    let mut app = ctx.app.lock().await;
-    if let Some(message) = native_streaming_refusal(reason, app.strings()) {
-      app.set_status_message(message, 12);
+  // Walk the audio cache during login. Only the session can refuse the
+  // account, so a failed login need not wait for a long cache walk.
+  let prepared = match tokio::try_join!(session::current(), async {
+    Ok(player::StreamingPlayer::prepare_cache(ctx.streaming_config).await)
+  }) {
+    Ok((_, prepared)) => prepared,
+    Err(reason) => {
+      info!("native streaming not started: {}", reason.message());
+      let mut app = ctx.app.lock().await;
+      if let Some(message) = native_streaming_refusal(reason, app.strings()) {
+        app.set_status_message(message, 12);
+      }
+      return;
     }
-    return;
-  }
+  };
 
   info!("initializing native streaming player");
-  let streaming_player = match player::StreamingPlayer::new_cache_only(ctx.streaming_config).await {
+  let built = async {
+    let (config, cache) = prepared?;
+    player::StreamingPlayer::start_prepared(config, cache).await
+  };
+  let streaming_player = match built.await {
     Ok(p) => {
       info!(
         "native streaming player initialized as '{}'",
@@ -183,7 +193,8 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
   // Store streaming player reference in App for direct control (bypasses event channel)
   let published = {
     let mut app_mut = ctx.app.lock().await;
-    if app_mut.io_tx_clone().is_none() {
+    if app_mut.io_tx_clone().is_none() || !app_mut.native_rebuild_is_current(ctx.startup_generation)
+    {
       drop(app_mut);
       streaming_player.shutdown();
       return;
@@ -191,10 +202,6 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
     let published = app_mut.streaming_player.clone();
     if published.is_none() {
       app_mut.streaming_player = Some(Arc::clone(&streaming_player));
-      // Startup playlist loading may have fallen back to a flat list while the
-      // deferred player was unavailable. Refresh once so rootlist folders are
-      // reconciled now that librespot is ready.
-      app_mut.dispatch(IoEvent::GetPlaylists);
     }
     published
   };
@@ -231,29 +238,35 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
   let device_name = streaming_player.device_name().to_string();
   let device_id = streaming_player.device_id();
   let saved_device_id = ctx.app.lock().await.saved_spotify_device_id();
-  let mut devices_snapshot = None;
-  if let Ok(devices) =
-    spotify_get_typed_for::<rspotify::model::device::DevicePayload>("me/player/devices", &[]).await
+  // Only an external saved target needs a live availability check. If
+  // Connect is already up, still prime the picker from its local snapshot.
+  let needs_devices = ctx.device_startup_behavior == StartupBehavior::Play
+    && saved_device_id.as_deref().is_some_and(|id| id != device_id);
+  let devices = if needs_devices || session::current_observer().is_some() {
+    spotify_get_typed_for::<rspotify::model::device::DevicePayload>("me/player/devices", &[])
+      .await
+      .ok()
+  } else {
+    None
+  };
+  let mut app_mut = ctx.app.lock().await;
+  if !app_mut.native_player_is_current(&streaming_player, ctx.startup_generation)
+    || app_mut.saved_spotify_device_id() != saved_device_id
   {
-    let devices_vec = devices.devices;
-    let mut app_mut = ctx.app.lock().await;
-    app_mut.set_devices(rspotify::model::device::DevicePayload {
-      devices: devices_vec.clone(),
-    });
-    devices_snapshot = Some(devices_vec);
+    return;
   }
-
-  let strings = ctx.app.lock().await.strings();
   let startup_decision = startup_device_decision(
     ctx.device_startup_behavior,
     saved_device_id,
-    devices_snapshot.as_deref(),
+    devices.as_ref().map(|payload| payload.devices.as_slice()),
     &device_name,
     &device_id,
-    strings,
+    app_mut.strings(),
   );
 
-  let mut app_mut = ctx.app.lock().await;
+  if let Some(devices) = devices {
+    app_mut.set_devices(devices);
+  }
   if let Some(message) = startup_decision.status_message {
     app_mut.set_status_message(message, 5);
   }

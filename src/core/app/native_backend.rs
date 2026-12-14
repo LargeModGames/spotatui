@@ -144,6 +144,26 @@ impl App {
     self.native_recovery_generation
   }
 
+  /// Whether rebuild `generation` is still wanted under the librespot engine.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn native_rebuild_is_current(&self, generation: u64) -> bool {
+    self.native_recovery_generation == generation && self.native_engine_still_selected()
+  }
+
+  /// Whether `player` is the published backend of the current rebuild `generation`.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn native_player_is_current(
+    &self,
+    player: &Arc<crate::infra::player::StreamingPlayer>,
+    generation: u64,
+  ) -> bool {
+    self.native_rebuild_is_current(generation)
+      && self
+        .streaming_player
+        .as_ref()
+        .is_some_and(|published| Arc::ptr_eq(published, player))
+  }
+
   /// Start a new rebuild identity and return it.
   #[cfg(feature = "streaming")]
   pub(crate) fn begin_native_recovery(&mut self) -> u64 {
