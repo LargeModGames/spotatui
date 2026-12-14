@@ -7,6 +7,7 @@ import {
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Action } from "./bindings/Action";
+import type { AlbumInfo } from "./bindings/AlbumInfo";
 import type { PlaylistInfo } from "./bindings/PlaylistInfo";
 import type { Source } from "./bindings/Source";
 import type { SourcePlaylists } from "./bindings/SourcePlaylists";
@@ -222,6 +223,73 @@ const titles = (tree: ReactNode) =>
     .filter((element) => element.type === "button")
     .map(rowName);
 
+const elements = (node: ReactNode): ReactElement<Record<string, unknown>>[] => {
+  if (Array.isArray(node)) return node.flatMap(elements);
+  if (!isValidElement<Record<string, unknown>>(node)) return [];
+  return [node, ...elements(node.props.children as ReactNode)];
+};
+
+const album = (
+  id: string | null,
+  uri: string | null,
+  name: string,
+): AlbumInfo => ({
+  id,
+  uri,
+  name,
+  artists: [{ id: "art1", name: "Daft Punk" }],
+  album_type: "album",
+  release_date: "2001-03-12",
+  total_tracks: 14,
+  image_url: null,
+  tracks: [],
+});
+
+const albumsPanel = (options: {
+  saved_albums: AlbumInfo[];
+  playingContext?: string | null;
+  view?: View;
+  s?: typeof EN;
+}) => {
+  hooks.active = true;
+  hooks.values = [];
+  const send = vi.fn<(action: Action) => void>();
+  const component = LibraryPanel as unknown as {
+    type: (props: ComponentProps<typeof LibraryPanel>) => ReactNode;
+  };
+  const render = () => {
+    hooks.cursor = 0;
+    hooks.layout = [];
+    return component.type({
+      s: options.s,
+      playlists: { ...payload, saved_albums: options.saved_albums },
+      artists: [],
+      source: { active: "Spotify", compiled: ["Spotify"] },
+      sync: null,
+      view: options.view ?? { page: "home" },
+      open: vi.fn(),
+      send,
+      playingContext: options.playingContext,
+    });
+  };
+  try {
+    const initial = render();
+    const albumsButton = elements(initial).find(
+      (node) =>
+        node.type === "button" &&
+        node.props.children === (options.s ?? EN).albums,
+    );
+    if (!albumsButton) throw new Error("no Albums filter button");
+    (albumsButton.props.onClick as () => void)();
+    return { tree: render(), send };
+  } finally {
+    hooks.active = false;
+    hooks.values = [];
+    hooks.cursor = 0;
+    hooks.layout = [];
+  }
+};
+
 const rightClick = (tree: ReactNode, title: string) => {
   const handler = titled(tree, title).props.onContextMenu as
     ((event: unknown) => void) | undefined;
@@ -310,13 +378,6 @@ describe("LibraryPanel focus after a library push", () => {
     isConnected: boolean;
     focus: ReturnType<typeof vi.fn<() => void>>;
     getBoundingClientRect: () => { left: number; bottom: number };
-  };
-  const elements = (
-    node: ReactNode,
-  ): ReactElement<Record<string, unknown>>[] => {
-    if (Array.isArray(node)) return node.flatMap(elements);
-    if (!isValidElement<Record<string, unknown>>(node)) return [];
-    return [node, ...elements(node.props.children as ReactNode)];
   };
 
   const mountPinned = (uri: string, expanded = false) => {
@@ -867,7 +928,7 @@ describe("PlaylistRows", () => {
   });
 });
 
-describe("playsFrom", () => {
+describe("LibraryPanel albums", () => {
   it("marks the album that is playing", () => {
     expect(playsFrom("spotify:album:1", "spotify:album:1")).toBe(true);
     expect(playsFrom("spotify:album:1", "spotify:album:2")).toBe(false);
@@ -877,6 +938,63 @@ describe("playsFrom", () => {
     expect(playsFrom(null, undefined)).toBe(false);
     expect(playsFrom(null, "spotify:album:1")).toBe(false);
     expect(playsFrom("", "")).toBe(false);
+
+    const savedAlbums = [
+      album("alb1", "spotify:album:1", "Discovery"),
+      album("alb2", "spotify:album:2", "Homework"),
+      album("alb3", null, "Unlinked album"),
+    ];
+    const s = { ...EN, playing_prefix: "正在播放：" };
+
+    const { tree, send } = albumsPanel({
+      saved_albums: savedAlbums,
+      playingContext: "spotify:album:1",
+      view: { page: "album", id: "alb2" },
+      s,
+    });
+    expect(send).toHaveBeenCalledWith({ OpenLibrary: "Albums" });
+    const albumsTab = elements(tree).find(
+      (node) => node.type === "button" && node.props.children === s.albums,
+    );
+    expect(albumsTab?.props["aria-pressed"]).toBe(true);
+
+    const playingRow = titled(tree, "Discovery");
+    expect(playingRow.props.className).toBe("library-row now");
+    expect(playingRow.props["aria-current"]).toBeUndefined();
+    const playingHtml = renderToStaticMarkup(playingRow);
+    expect(playingHtml).toContain(
+      '<span class="sr-only">正在播放：</span>Discovery',
+    );
+    expect(playingHtml).toContain(
+      '<span class="library-playing" aria-hidden="true"><svg',
+    );
+
+    const openRow = titled(tree, "Homework");
+    expect(openRow.props["aria-current"]).toBe("page");
+    expect(openRow.props.className).toBe("library-row");
+    const openHtml = renderToStaticMarkup(openRow);
+    expect(openHtml).not.toContain("正在播放：");
+    expect(openHtml).not.toContain("library-playing");
+
+    const nullUriRow = titled(tree, "Unlinked album");
+    expect(nullUriRow.props["aria-current"]).toBeUndefined();
+    expect(nullUriRow.props.className).toBe("library-row");
+    const nullUriHtml = renderToStaticMarkup(nullUriRow);
+    expect(nullUriHtml).not.toContain("正在播放：");
+    expect(nullUriHtml).not.toContain("library-playing");
+
+    const { tree: noneTree } = albumsPanel({
+      saved_albums: savedAlbums,
+      playingContext: null,
+      s,
+    });
+    for (const name of ["Discovery", "Homework", "Unlinked album"]) {
+      const row = titled(noneTree, name);
+      expect(row.props.className).toBe("library-row");
+      const html = renderToStaticMarkup(row);
+      expect(html).not.toContain("正在播放：");
+      expect(html).not.toContain("library-playing");
+    }
   });
 });
 
