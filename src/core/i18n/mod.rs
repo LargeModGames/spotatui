@@ -92,6 +92,7 @@ pub static ZH_HANT: Strings = Strings {
 pub static ID: Strings = Strings {
   recap: recap::ID,
   onboarding: onboarding::ID,
+  popups: popups::ID,
   ..EN
 };
 
