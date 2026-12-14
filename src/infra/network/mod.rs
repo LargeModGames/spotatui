@@ -162,6 +162,9 @@ pub enum IoEvent {
   /// dispatched by the runner tick under a decoded source feature.
   #[cfg_attr(not(feature = "audio-decode-queue"), allow(dead_code))]
   ReplayCurrentTrack,
+  /// End-of-track advance for a Subsonic or Qobuz context, not a manual skip.
+  #[cfg(any(feature = "subsonic", feature = "qobuz"))]
+  AdvanceRemoteContext,
   /// Pump-only envelope for an automatic transport from a decoded player.
   /// The pump checks the player identity before routing the nested event.
   #[cfg(feature = "audio-decode-queue")]
@@ -572,6 +575,10 @@ impl Network {
     if matches!(io_event, IoEvent::DecodedFollowup(..)) {
       return true;
     }
+    #[cfg(any(feature = "subsonic", feature = "qobuz"))]
+    if matches!(io_event, IoEvent::AdvanceRemoteContext) {
+      return true;
+    }
     #[cfg(feature = "art-decode")]
     if matches!(io_event, IoEvent::FetchCoverArt(_)) {
       return true;
@@ -722,6 +729,10 @@ impl Network {
     }
     #[cfg(feature = "audio-decode-queue")]
     if matches!(io_event, IoEvent::DecodedFollowup(..)) {
+      return true;
+    }
+    #[cfg(any(feature = "subsonic", feature = "qobuz"))]
+    if matches!(io_event, IoEvent::AdvanceRemoteContext) {
       return true;
     }
     matches!(
@@ -1072,6 +1083,8 @@ impl Network {
       IoEvent::ReplayPublishedSpotifyQueueSlot => {}
       // Consumed by a per-source router when a decoded source owns playback; only
       // lands here otherwise (e.g. Spotify is playing). No Spotify work to do.
+      #[cfg(any(feature = "subsonic", feature = "qobuz"))]
+      IoEvent::AdvanceRemoteContext => {}
       IoEvent::ReplayCurrentTrack => {}
       #[cfg(feature = "audio-decode-queue")]
       IoEvent::DecodedFollowup(..) => {}

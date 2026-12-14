@@ -1288,11 +1288,13 @@ async fn resume_subsonic(
     let mut guard = app.lock().await;
     match guard.subsonic_playback.as_mut() {
       Some(s) if index == s.index => {
+        s.auto_next_pending = false;
         s.advancing = true;
         Some((Arc::clone(&s.player), s.tempfile.path().to_path_buf()))
       }
       Some(s) => {
         s.index = index;
+        s.auto_next_pending = false;
         s.advancing = true;
         s.resume_at = Some(resume);
         None
@@ -1349,6 +1351,7 @@ async fn resume_qobuz(
     let mut guard = app.lock().await;
     match guard.qobuz_playback.as_mut() {
       Some(s) if index == s.index && s.finished_file().is_some() => {
+        s.auto_next_pending = false;
         s.advancing = true;
         s.finished_file()
           .map(|path| (Arc::clone(&s.player), path.to_path_buf()))

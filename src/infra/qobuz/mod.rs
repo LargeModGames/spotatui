@@ -49,6 +49,8 @@ pub struct QobuzPlaybackState {
   /// Set until the track starts to play so the tick never reads the empty
   /// sink as end-of-track.
   pub advancing: bool,
+  /// The tick reserved a Next event that has not started a track change yet.
+  pub(crate) auto_next_pending: bool,
   /// The current track's file, filled while it plays; `None` until playback
   /// starts.
   pub tempfile: Option<tempfile::NamedTempFile>,
