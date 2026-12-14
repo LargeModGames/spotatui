@@ -7,7 +7,7 @@
   Spotify melalui klien sendiri, ditambah file lokal, Subsonic/Navidrome, radio internet, YouTube dan Qobuz, dan Apple Music di macOS.
 </p>
 <p align="center">
-  <a href="https://spotatui.com/download"><strong>Download</strong></a> · <a href="#instalasi">Install</a> · <a href="docs/README.md">Docs</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="https://spotatui.com/discord">Discord</a>
+  <a href="https://spotatui.com/download"><strong>Unduh</strong></a> · <a href="#instalasi">Pasang</a> · <a href="docs/README.md">Dokumentasi</a> · <a href="CONTRIBUTING.md">Berkontribusi</a> · <a href="https://spotatui.com/discord">Discord</a>
 </p>
 <p align="center">
   <sub><a href="README.md">English</a> | <a href="README.zh-Hans.md">简体中文</a> | <a href="README.zh-Hant.md">繁體中文</a> | <a href="README.fr.md">Français</a> | <a href="README.de.md">Deutsch</a> | <b>Bahasa Indonesia</b></sub>
@@ -30,17 +30,17 @@
 
 ## Tentang spotatui
 
-spotatui adalah pemutar musik dengan dua *frontend*: aplikasi desktop dan aplikasi terminal. Dua-duanya membagikan satu login, satu konfigurasi, dan satu <listening history>.
+spotatui adalah pemutar musik dengan dua *frontend*: aplikasi desktop dan aplikasi terminal. Keduanya membagikan satu login, satu konfigurasi, dan satu riwayat mendengarkan.
 
-- Lirik yang tersinkronisasi dan visuasi audio waktu nyata.
-- Antrean musik yang dapat mencapur lagu dari berbagai sumber.
-- [Sinkronisasi playlist](docs/playlist-sync.md): menduplikat playlist ke Spotify, Qobuz, Subsonic, atau YouTube
-- [Plugin lua](PLUGINS.md) untuk perintahan, tombol pintasan, jendela sembulan, dan tema.
+- Lirik yang tersinkronisasi dan visualisasi audio waktu nyata.
+- Antrean musik yang dapat mencampur lagu dari berbagai sumber.
+- [Sinkronisasi playlist](docs/playlist-sync.md): membuat mirror playlist ke Spotify, Qobuz, Subsonic, atau YouTube.
+- [Plugin Lua](PLUGINS.md) untuk perintah, tombol pintasan, jendela sembulan, dan tema.
 - [AI DJ](docs/ai-dj.md) di aplikasi, atau agen koding Anda sebagai DJ melalui MCP.
 - Riwayat mendengarkan lokal dengan statistik dan rekap yang dapat dibagikan.
-- [CLI](docs/cli.md) untuk pemainan, pencarian, dan playlist.
+- [CLI](docs/cli.md) untuk pemutaran, pencarian, dan playlist.
 
-**Spotify membutukan akum premium.** spotatui melakukan login menggunakan klien bawaannya sendiri, sehingga Anda tidak memerlukan aplikasi developer maupun client ID.
+**Spotify memerlukan akun Premium.** spotatui melakukan login menggunakan klien bawaannya sendiri, sehingga Anda tidak memerlukan aplikasi developer maupun client ID.
 
 spotatui memulai sebagai sebuah fork dari [spotify-tui](https://github.com/Rigellute/spotify-tui) dan telah mengembangkan pemutar, sumber, dan aplikasi desktop sendiri.
 
@@ -50,29 +50,29 @@ Spotify bersifat opsional: file lokal, radio internet, dan YouTube dapat digunak
 
 **Aplikasi desktop**
 
-| System | Download |
+| Sistem | Unduhan |
 |---|---|
 | Windows 10/11 | [Installer](https://spotatui.com/download/windows) |
 | macOS | [Apple Silicon](https://spotatui.com/download/macos) · [Intel](https://spotatui.com/download/macos-intel) |
 | Linux | [.deb](https://spotatui.com/download/linux-deb) · [.rpm](https://spotatui.com/download/linux-rpm) · [AppImage](https://spotatui.com/download/linux-appimage) |
 
-Installer tersebut delum ditandatangani, sehingga Windows dan macOS akan menampilkan peringatan saat pertama kali dijalankan. Bagian [aplikasi desktop](docs/installation.md#desktop-app) menjelaskan cara membukanya serta mencantumkan file arm64 untuk Linux.
+Installer tersebut belum ditandatangani, sehingga Windows dan macOS akan menampilkan peringatan saat pertama kali dijalankan. Bagian [aplikasi desktop](docs/installation.md#desktop-app) menjelaskan cara membukanya serta mencantumkan file arm64 untuk Linux.
 
 **Aplikasi terminal**
 
-| System | Command |
+| Sistem | Perintah |
 |---|---|
 | macOS, Linux, WSL | `curl -fsSL https://spotatui.com/install.sh \| bash` |
-| Windows | `irm https://spotatui.com/install.ps1 \| iex` or `winget install spotatui` |
+| Windows | `irm https://spotatui.com/install.ps1 \| iex` atau `winget install spotatui` |
 | Arch Linux | `yay -S spotatui-bin` |
 | Dengan Rust | `cargo install --locked spotatui` |
 
 Panduan untuk Homebrew, Nix, Void, paket .deb, serta kompilasi dari kode sumber dapat dilihat di [panduan instalasi](docs/installation.md).
 
-- **Fitur per *build*:** Biner terminal bawaan (*prebuilt*) mencakup semua sumber (*sources*), server MCP, dan DJ AI. Perintah `cargo install` hanya menyertakan Spotify kecuali Anda menambahkan [fitur-fitur tertentu](docs/installation.md#which-build-has-which-features), dan *flake* Nix juga hanya menyertakan Spotify.
+- **Fitur per *build*:** Biner terminal bawaan (*prebuilt*) mencakup semua sumber (*sources*), server MCP, dan DJ AI — demikian pula *flake* Nix. Perintah `cargo install` hanya menyertakan Spotify kecuali Anda menambahkan [fitur-fitur tertentu](docs/installation.md#which-build-has-which-features).
 - **Pembaruan:** Aplikasi terminal dapat memperbarui dirinya sendiri secara otomatis. Jika diinstal melalui pengelola paket (*package manager*), atur `behavior.disable_auto_update: true`. Lihat [Pembaruan](docs/installation.md#updating).
 
-## Quickstart
+## Panduan Cepat
 Jalankan `spotatui`. Saat pertama kali dibuka, aplikasi akan menanyakan sumber mana yang ingin Anda gunakan. Pilih Spotify untuk masuk: `spotatui` akan menampilkan kode dan membuka halaman penautan Spotify untuk Anda konfirmasi.
 
 Setelah itu:
@@ -95,13 +95,27 @@ Setelah itu:
 | **Qobuz** | Akun Qobuz berbayar |
 | **Apple Music** | macOS dan aplikasi Music |
 
-File lokal, Subsonic, Internet Radio, YouTube, dan Qobuz dimainkan melalui spotatui's mesin audio bawaan spotatui. Apple Music dimainkan melalui aplikasi Music, dan spotatui berfungsi sebagai pengendali jarak jauhnya. Cara menyetel setiap sumber dapat ditemukan di [Konfigurasi](docs/configuration.md).
+File lokal, Subsonic, Internet Radio, YouTube, dan Qobuz dimainkan melalui mesin audio bawaan spotatui. Apple Music dimainkan melalui aplikasi Music, dan spotatui berfungsi sebagai pengendali jarak jauhnya. Cara menyetel setiap sumber dapat ditemukan di [Konfigurasi](docs/configuration.md).
 
-Spotify dapat diputar di dalam aplikasi spotatui, maupun di perangkat apa saja melalui Spotatui Connect.
+Spotify dapat diputar di dalam aplikasi spotatui, di perangkat Spotify Connect mana pun, atau pada speaker Cast dan Connect di jaringan Anda. Lihat [Di mana Spotify diputar](docs/native-streaming.md#where-spotify-plays). Untuk audio lossless, atau akun yang tidak dapat diputar oleh streaming native, spotatui dapat menjalankan pemutar milik Spotify sendiri: lihat [Soloist](docs/soloist.md).
+
+## Pelajari Lebih Lanjut
+
+| Anda ingin | Baca |
+|---|---|
+| Memasang dengan cara lain, atau membangun dari kode sumber | [Instalasi](docs/installation.md) |
+| Mengubah pengaturan, tombol pintasan, atau tema | [Konfigurasi](docs/configuration.md), [Tombol Pintasan](docs/keybindings.md), [Tema](docs/themes.md) |
+| Mengendalikan spotatui dari shell | [CLI](docs/cli.md) |
+| Menulis atau memasang plugin Lua | [PLUGINS.md](PLUGINS.md), [API Scripting](docs/scripting.md) |
+| Meminta AI memilihkan musik | [AI DJ](docs/ai-dj.md), [Pengaturan MCP](docs/mcp-setup.md) |
+| Melaporkan bug | [Issue baru](https://github.com/LargeModGames/spotatui/issues/new/choose), dengan [log](docs/configuration.md#logging) `spotatui --debug` |
+| Semua lainnya | [Semua dokumentasi](docs/README.md) |
 
 ## Kontribusi
 
 spotatui dibangun oleh tim kecil dan komunitas kontributor yang terus berkembang, dan Anda tidak perlu menulis kode apapun untuk membantu mengembangkan spotatui. Mulai dengan [CONTRIBUTING.md](CONTRIBUTING.md), atau pilih salah satu tugas berlabel [*good first issue*](https://github.com/LargeModGames/spotatui/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22).
+
+Pemutaran native dan Spotify Connect berjalan pada fork librespot kami, [spotatui-librespot](https://github.com/LargeModGames/spotatui-librespot). Fork tersebut merupakan bagian dari proyek: PR yang digabungkan di sana dihitung sebagai kontribusi spotatui. Lihat [Berkontribusi pada fork librespot](CONTRIBUTING.md#contributing-to-the-librespot-fork).
 
 ## Riwayat Lagu
 
