@@ -99,6 +99,7 @@ pub static ID: Strings = Strings {
     runtime: status_runtime::ID,
     tools: tools::ID,
   },
+  gui: gui::ID,
   ..EN
 };
 
