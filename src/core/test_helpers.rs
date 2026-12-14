@@ -114,6 +114,18 @@ pub fn user_info(id: &str) -> UserInfo {
   }
 }
 
+#[cfg(feature = "tui")]
+pub fn recv_start_playback(
+  rx: &std::sync::mpsc::Receiver<crate::infra::network::IoEvent>,
+) -> (Option<String>, Option<Vec<String>>, Option<usize>) {
+  match rx.try_recv() {
+    Ok(crate::infra::network::IoEvent::StartPlayback(context, uris, offset)) => {
+      (context, uris, offset)
+    }
+    _ => panic!("expected StartPlayback"),
+  }
+}
+
 /// Domain [`PlaylistInfo`] mirroring [`simplified_playlist`] (owner display name
 /// equals the owner id, matching `PlaylistInfo::from_simplified` on that fixture).
 pub fn playlist_info(id: &str, name: &str, owner_id: &str, collaborative: bool) -> PlaylistInfo {
