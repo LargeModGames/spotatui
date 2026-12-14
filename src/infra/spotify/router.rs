@@ -160,6 +160,12 @@ pub async fn route(
     ));
   };
   let session = session::current().await.map_err(unavailable_error)?;
+  // `me` falls back to the access-point login without the API token.
+  if let Err(error) = session.prepare_api().await {
+    if route != Route::Me {
+      return Err(upstream_error(error));
+    }
+  }
   log::debug!("Spotify internal route: {method} {path}");
   Box::pin(run(&session, route, query, body)).await
 }
