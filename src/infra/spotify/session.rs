@@ -65,6 +65,11 @@ impl SpotifySession {
       .cloned()
   }
 
+  #[cfg(test)]
+  pub(super) fn install_test_observer(&self, observer: Arc<Observer>) {
+    assert!(self.observer.set(observer).is_ok());
+  }
+
   pub fn username(&self) -> String {
     self.session.username()
   }
@@ -127,6 +132,17 @@ enum Connected {
 fn slot() -> &'static Mutex<Slot> {
   static SLOT: OnceLock<Mutex<Slot>> = OnceLock::new();
   SLOT.get_or_init(|| Mutex::new(Slot::default()))
+}
+
+/// Never start or wait for a login from a UI tick. A replacement session has
+/// its own observer, so pushes from the previous one stop here.
+pub(crate) fn current_observer() -> Option<Arc<Observer>> {
+  #[cfg(test)]
+  if let Some(session) = super::paging_tests::session() {
+    return session.observer.get().cloned();
+  }
+  let slot = slot().try_lock().ok()?;
+  slot.current.as_ref()?.observer.get().cloned()
 }
 
 /// The live session, connected from the cached login when there is none yet.

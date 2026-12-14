@@ -65,6 +65,9 @@ impl App {
     if !self.spotify_connected || self.apple_music_owns_playback() || self.active_decoded_source() {
       return;
     }
+    if self.is_fetching_current_playback {
+      return;
+    }
 
     // Another device sends no track-change events: poll once more at its track end.
     let interval_ms = self.user_config.behavior.playback_poll_seconds as u128 * 1000;
@@ -80,8 +83,16 @@ impl App {
       .as_millis();
 
     let command_due = self.command_poll_at.is_some_and(|at| Instant::now() >= at);
-
-    if !self.is_fetching_current_playback && (elapsed >= poll_interval_ms || command_due) {
+    let due = elapsed >= poll_interval_ms || command_due;
+    // Read a pushed handoff on the next tick, without advancing a pending
+    // seek or spending the fallback poll after a command.
+    #[cfg(feature = "spotify-session")]
+    let due = due
+      || (self.seek_ms.is_none()
+        && !self.queue_owns_playback()
+        && crate::infra::spotify::session::current_observer()
+          .is_some_and(|observer| observer.take_playback_change()));
+    if due {
       self.is_fetching_current_playback = true;
       if command_due {
         self.command_poll_at = None;

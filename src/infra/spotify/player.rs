@@ -24,8 +24,10 @@ use protobuf::{EnumOrUnknown, Message as _, MessageField};
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch;
 
 const CONNECTION_ID_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a network device takes to join the cluster after its login.
@@ -33,10 +35,18 @@ const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
 const QUEUE_LENGTH: usize = 20;
 
 pub struct Observer {
-  cluster: Mutex<Cluster>,
+  cluster: watch::Sender<Arc<Cluster>>,
+  playback_changed: AtomicBool,
 }
 
 impl Observer {
+  fn new(cluster: Cluster) -> Self {
+    Self {
+      cluster: watch::Sender::new(Arc::new(cluster)),
+      playback_changed: AtomicBool::new(false),
+    }
+  }
+
   pub async fn start(session: &Session) -> anyhow::Result<Arc<Self>> {
     lan::start();
     let mut connection_ids =
@@ -61,9 +71,7 @@ impl Observer {
       .map_err(|_| anyhow!("no dealer connection id"))?
       .ok_or_else(|| anyhow!("dealer closed"))??;
     session.set_connection_id(&connection_id);
-    let observer = Arc::new(Self {
-      cluster: Mutex::new(register(session).await?),
-    });
+    let observer = Arc::new(Self::new(register(session).await?));
 
     let weak = Arc::downgrade(&observer);
     let session = session.clone();
@@ -94,31 +102,65 @@ impl Observer {
           break;
         };
         if let Some(cluster) = cluster {
-          *observer.cluster.lock().unwrap_or_else(|e| e.into_inner()) = cluster;
+          observer.update(cluster);
         }
       }
     });
     Ok(observer)
   }
 
-  fn cluster(&self) -> Cluster {
-    self
-      .cluster
-      .lock()
-      .unwrap_or_else(|e| e.into_inner())
-      .clone()
+  fn cluster(&self) -> Arc<Cluster> {
+    Arc::clone(&self.cluster.borrow())
+  }
+
+  fn update(&self, next: Cluster) {
+    self.cluster.send_modify(|current| {
+      // Ignore position ticks and partial handoffs that do not yet have a
+      // device to display. The regular poll still handles an idle cluster.
+      if next.device.contains_key(&next.active_device_id)
+        && (current.active_device_id != next.active_device_id
+          || !current.device.contains_key(&next.active_device_id)
+          || current.player_state.track.uri != next.player_state.track.uri
+          || current.player_state.is_playing != next.player_state.is_playing
+          || current.player_state.is_paused != next.player_state.is_paused)
+      {
+        self.playback_changed.store(true, Ordering::Release);
+      }
+      *current = Arc::new(next);
+    });
+  }
+
+  pub(crate) fn take_playback_change(&self) -> bool {
+    self.playback_changed.swap(false, Ordering::AcqRel)
+  }
+
+  /// Subscribe before checking, so a device joining during login is also seen.
+  pub(crate) async fn wait_for_device(&self, id: &str, limit: Duration) -> bool {
+    let mut updates = self.cluster.subscribe();
+    let joined = updates.wait_for(|snapshot| snapshot.device.contains_key(id));
+    let result = tokio::time::timeout(limit, joined).await;
+    matches!(result, Ok(Ok(_)))
   }
 
   /// A device that just got a transfer or a targeted command is active, before
   /// the dealer pushes the cluster that says so.
   fn assume_active(&self, device_id: &str, playing: Option<bool>) {
-    let mut cluster = self.cluster.lock().unwrap_or_else(|e| e.into_inner());
-    cluster.active_device_id = device_id.to_string();
-    if let Some(playing) = playing {
-      let state = cluster.player_state.mut_or_insert_default();
-      state.is_playing = true;
-      state.is_paused = !playing;
-    }
+    self.cluster.send_if_modified(|snapshot| {
+      if snapshot.active_device_id == device_id && playing.is_none() {
+        return false;
+      }
+      let cluster = Arc::make_mut(snapshot);
+      if cluster.active_device_id != device_id && cluster.device.contains_key(device_id) {
+        self.playback_changed.store(true, Ordering::Release);
+      }
+      device_id.clone_into(&mut cluster.active_device_id);
+      if let Some(playing) = playing {
+        let state = cluster.player_state.mut_or_insert_default();
+        state.is_playing = true;
+        state.is_paused = !playing;
+      }
+      true
+    });
   }
 }
 
@@ -280,7 +322,9 @@ fn context_json(cluster: &Cluster) -> Option<Value> {
 
 /// `GET me/player`: no body when no device is active, as the Web API answers 204.
 pub async fn playback_state(session: &SpotifySession) -> anyhow::Result<Value> {
-  let cluster = observer(session).await?.cluster();
+  let observer = observer(session).await?;
+  observer.take_playback_change();
+  let cluster = observer.cluster();
   let Some(device) = cluster.device.get(&cluster.active_device_id) else {
     return Ok(Value::Null);
   };
@@ -409,16 +453,11 @@ async fn wake_lan_device(
     LanDevice::Speaker(speaker) => zeroconf::log_in(session, &speaker.url).await,
   };
   login.map_err(|error| lan_login_error(device.name(), error))?;
-  let id = device.id();
-  let deadline = Instant::now() + JOIN_TIMEOUT;
-  while !observer.cluster().device.contains_key(&id) {
-    if Instant::now() >= deadline {
-      return Err(localized_api_error(
-        StatusCode::GATEWAY_TIMEOUT,
-        LocalizedMessage::new(|s| s.status.infra.speaker_not_joined(device.name())),
-      ));
-    }
-    tokio::time::sleep(Duration::from_millis(250)).await;
+  if !observer.wait_for_device(&device.id(), JOIN_TIMEOUT).await {
+    return Err(localized_api_error(
+      StatusCode::GATEWAY_TIMEOUT,
+      LocalizedMessage::new(|s| s.status.infra.speaker_not_joined(device.name())),
+    ));
   }
   Ok(())
 }
@@ -978,6 +1017,130 @@ mod tests {
     }
   }
 
+  #[tokio::test(start_paused = true)]
+  async fn a_speaker_join_wakes_the_transfer_at_once_and_a_missing_one_times_out() {
+    let observer = Observer::new(Cluster::new());
+    let joined = observer.wait_for_device("target", JOIN_TIMEOUT);
+    tokio::pin!(joined);
+    assert!(futures::poll!(&mut joined).is_pending());
+    let mut cluster = Cluster::new();
+    cluster
+      .device
+      .insert("other".into(), device("Room", DeviceType::SPEAKER, false));
+    observer.update(cluster.clone());
+    assert!(futures::poll!(&mut joined).is_pending());
+    cluster
+      .device
+      .insert("target".into(), device("Room", DeviceType::SPEAKER, false));
+    observer.update(cluster);
+    assert!(matches!(
+      futures::poll!(&mut joined),
+      std::task::Poll::Ready(true)
+    ));
+    assert!(observer.wait_for_device("target", Duration::ZERO).await);
+    assert!(!observer.take_playback_change());
+    let started = tokio::time::Instant::now();
+    assert!(!observer.wait_for_device("missing", JOIN_TIMEOUT).await);
+    assert_eq!(started.elapsed(), JOIN_TIMEOUT);
+  }
+
+  #[tokio::test]
+  async fn a_pushed_handoff_reaches_the_next_free_tick_and_keeps_the_command_poll() {
+    use crate::infra::network::IoEvent;
+    use crate::infra::spotify::paging_tests::{app_with_network, session, with_filtered_pages};
+
+    with_filtered_pages(async {
+      let observer = Arc::new(Observer::new(Cluster::new()));
+      session()
+        .unwrap()
+        .install_test_observer(Arc::clone(&observer));
+      let (app, mut network, rx) = app_with_network();
+      let mut cluster = Cluster::new();
+      cluster.device.insert(
+        "phone".into(),
+        device("Phone", DeviceType::SMARTPHONE, false),
+      );
+      cluster.active_device_id = "phone".into();
+      let state = cluster.player_state.mut_or_insert_default();
+      state.track.mut_or_insert_default().uri = "spotify:track:0000000000000000000004".into();
+      observer.update(cluster);
+
+      let tick = |app: &mut crate::core::app::App| {
+        app.update_on_tick(Duration::from_millis(100));
+        rx.try_iter()
+          .filter(|e| matches!(e, IoEvent::GetCurrentPlayback))
+          .count()
+      };
+      let deadline = {
+        let mut app = app.lock().await;
+        app.spotify_connected = true;
+        app.instant_since_last_current_playback_poll = std::time::Instant::now();
+        app.poll_playback_soon();
+        let deadline = app.command_poll_at();
+        app.is_fetching_current_playback = true;
+        assert_eq!(tick(&mut app), 0);
+        app.is_fetching_current_playback = false;
+        assert_eq!(tick(&mut app), 1);
+        assert_eq!(tick(&mut app), 0);
+        deadline
+      };
+      network
+        .handle_network_event(IoEvent::GetCurrentPlayback)
+        .await;
+      let mut app = app.lock().await;
+      assert_eq!(app.last_track_id.as_deref(), Some("0000000000000000000004"));
+      assert_eq!(app.command_poll_at(), deadline);
+      assert_eq!(tick(&mut app), 0);
+    })
+    .await;
+  }
+
+  #[test]
+  fn handoffs_and_playback_changes_coalesce_but_position_ticks_do_not_wake_the_ui() {
+    let observer = Observer::new(Cluster::new());
+    let mut cluster = Cluster::new();
+    cluster.active_device_id = "phone".into();
+    observer.update(cluster.clone());
+    assert!(
+      !observer.take_playback_change(),
+      "the device is still missing"
+    );
+    cluster.device.insert(
+      "phone".into(),
+      device("Phone", DeviceType::SMARTPHONE, false),
+    );
+    observer.update(cluster.clone());
+    cluster.player_state.mut_or_insert_default().is_playing = true;
+    observer.update(cluster.clone());
+    assert!(observer.take_playback_change());
+    assert!(!observer.take_playback_change());
+    cluster
+      .player_state
+      .mut_or_insert_default()
+      .position_as_of_timestamp = 1000;
+    observer.update(cluster.clone());
+    assert!(!observer.take_playback_change());
+    cluster.player_state.mut_or_insert_default().is_paused = true;
+    observer.update(cluster.clone());
+    assert!(observer.take_playback_change());
+    cluster
+      .player_state
+      .mut_or_insert_default()
+      .track
+      .mut_or_insert_default()
+      .uri = "spotify:track:new".into();
+    observer.update(cluster.clone());
+    assert!(observer.take_playback_change());
+    cluster.active_device_id = "speaker".into();
+    cluster
+      .device
+      .insert("speaker".into(), device("Room", DeviceType::SPEAKER, false));
+    observer.update(cluster);
+    assert!(observer.take_playback_change());
+    observer.assume_active("phone", Some(true));
+    assert!(observer.take_playback_change());
+  }
+
   #[test]
   fn device_types_map_to_the_web_api_names() {
     assert_eq!(device_type(DeviceType::SMARTPHONE), "Smartphone");
@@ -1167,9 +1330,7 @@ mod tests {
 
   #[test]
   fn an_assumed_device_is_active_before_the_dealer_says_so() {
-    let observer = Observer {
-      cluster: Mutex::new(Cluster::new()),
-    };
+    let observer = Observer::new(Cluster::new());
     observer.assume_active("phone", Some(false));
     let cluster = observer.cluster();
     assert_eq!(cluster.active_device_id, "phone");
