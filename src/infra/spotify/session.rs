@@ -31,14 +31,20 @@ pub struct SpotifySession {
 }
 
 impl SpotifySession {
-  #[cfg(test)]
-  pub(super) fn disconnected_for_test() -> Self {
+  fn new(session: Session) -> Self {
     Self {
-      session: Session::new(SessionConfig::default(), None),
-      api_ready: OnceCell::new_with(Some(())),
+      session,
+      api_ready: OnceCell::new(),
       observer: OnceCell::new(),
       rootlist: Mutex::new(None),
     }
+  }
+
+  #[cfg(test)]
+  pub(super) fn disconnected_for_test() -> Self {
+    let session = Self::new(Session::new(SessionConfig::default(), None));
+    session.api_ready.set(()).unwrap();
+    session
   }
 
   pub fn session(&self) -> &Session {
@@ -257,18 +263,15 @@ async fn connect(credentials: Option<Credentials>) -> Result<Connected> {
     ..Default::default()
   };
   let session = Session::new(config, Some(cache));
-  // The client token needs only the device configuration. Let librespot
-  // cache it while connecting to the access point. A slow token endpoint
-  // must never delay login or change its result.
-  {
-    let connect = tokio::time::timeout(CONNECT_TIMEOUT, session.connect(credentials, true));
-    tokio::pin!(connect);
-    tokio::select! {
-      result = &mut connect => result,
-      _ = session.spclient().client_token() => connect.await,
-    }
+  // The client token needs only the device configuration. Librespot caches
+  // it for the first request, and login never waits for it.
+  let token_session = session.clone();
+  tokio::spawn(async move {
+    let _ = token_session.spclient().client_token().await;
+  });
+  tokio::time::timeout(CONNECT_TIMEOUT, session.connect(credentials, true))
+    .await
     .map_err(|_| anyhow::Error::new(ConnectTimedOut))??;
-  }
 
   let account_type = wait_for_account_type(&session).await;
   if !account_is_premium(account_type.as_deref()) {
@@ -280,12 +283,7 @@ async fn connect(credentials: Option<Credentials>) -> Result<Connected> {
     return Ok(Connected::NotPremium);
   }
   info!("Spotify session connected ({})", session.country());
-  Ok(Connected::Session(SpotifySession {
-    session,
-    api_ready: OnceCell::new(),
-    observer: OnceCell::new(),
-    rootlist: Mutex::new(None),
-  }))
+  Ok(Connected::Session(SpotifySession::new(session)))
 }
 
 async fn wait_for_account_type(session: &Session) -> Option<String> {
