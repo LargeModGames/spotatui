@@ -807,15 +807,14 @@ async fn transfer_playback_backend(network: &Network, device_id: &str) -> Playba
   let is_native_transfer = if let Some(ref player) = player {
     let native_name = player.device_name().to_lowercase();
     let app = network.app.lock().await;
-    let matches_cached_device = app.devices().is_some_and(|payload| {
-      payload
-        .devices
-        .iter()
-        .any(|d| d.id.as_deref() == Some(device_id) && d.name.to_lowercase() == native_name)
-    });
     device_id == player.device_id()
       || app.native_device_id.as_deref() == Some(device_id)
-      || matches_cached_device
+      || app.devices().is_some_and(|payload| {
+        payload
+          .devices
+          .iter()
+          .any(|d| d.id.as_deref() == Some(device_id) && d.name.to_lowercase() == native_name)
+      })
   } else {
     false
   };
