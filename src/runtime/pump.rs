@@ -253,7 +253,7 @@ pub(super) async fn start_tokio(
     // Slow Spotify work that needs no order against transport events: a crawl
     // or a catalogue lookup must not hold a Qobuz skip or a seek behind it. A
     // rate-limit window holds it back here, so one flusher keeps the order.
-    if Network::runs_on_spotify_lane(&io_event) {
+    if io_event.runs_on_spotify_lane() {
       if let Some(io_event) = network.hold_back_if_rate_limited(io_event).await {
         let _ = lane_tx.send((io_event, network.spotify_lane_network()));
       }

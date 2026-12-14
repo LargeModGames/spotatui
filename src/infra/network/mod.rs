@@ -705,10 +705,6 @@ impl Network {
     )
   }
 
-  pub fn runs_on_spotify_lane(io_event: &IoEvent) -> bool {
-    io_event.runs_on_spotify_lane()
-  }
-
   /// Events that drive whoever owns the sink. One held back by a rate-limit
   /// window is dropped at the flush when the owner changed meanwhile: replayed,
   /// it would reach the player that owned the sink when it was queued. A new
@@ -773,7 +769,7 @@ impl Network {
     // no Spotify login, point the user at the in-app login instead of failing
     // loudly.
     let bypass_auth = Self::event_bypasses_spotify_auth(&io_event);
-    let on_spotify_lane = Self::runs_on_spotify_lane(&io_event);
+    let on_spotify_lane = io_event.runs_on_spotify_lane();
     let source_load_epoch = Self::source_track_table_load_epoch(&io_event);
     let uses_spinner = !on_spotify_lane && source_load_epoch.is_none();
     // Only the `GetCurrentPlayback` handler releases the tick's poll latch, so
@@ -2157,7 +2153,7 @@ mod tests {
   #[test]
   fn the_audio_analysis_fetch_starts_on_the_pump_behind_the_auth_gate() {
     let event = IoEvent::GetAudioAnalysis(String::new());
-    assert!(!Network::runs_on_spotify_lane(&event));
+    assert!(!event.runs_on_spotify_lane());
     assert!(!Network::runs_on_service_lane(&event));
     assert!(!Network::event_bypasses_spotify_auth(&event));
     assert!(!Network::event_is_transport(&event));
@@ -2235,7 +2231,7 @@ mod tests {
       !Network::runs_on_service_lane(&event),
       "the service lane has no Spotify client, so the resolver could not run there"
     );
-    assert!(Network::runs_on_spotify_lane(&event));
+    assert!(event.runs_on_spotify_lane());
     let app = Arc::new(Mutex::new(App::default()));
     let search = crate::infra::dj::tools::DjToolCall::SearchTracks {
       query: "night".into(),
@@ -2253,7 +2249,7 @@ mod tests {
   #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
   #[test]
   fn the_spotify_lane_carries_the_crawl_and_no_transport() {
-    assert!(Network::runs_on_spotify_lane(&IoEvent::DjIndexLibrary));
+    assert!(IoEvent::DjIndexLibrary.runs_on_spotify_lane());
     assert!(!Network::runs_on_service_lane(&IoEvent::DjIndexLibrary));
     assert!(!Network::event_is_transport(&IoEvent::DjIndexLibrary));
     for event in [
@@ -2262,7 +2258,7 @@ mod tests {
       IoEvent::CompleteSpotifyLogin,
       IoEvent::UpdateSearchLimits(1, 1),
     ] {
-      assert!(!Network::runs_on_spotify_lane(&event));
+      assert!(!event.runs_on_spotify_lane());
     }
   }
 
@@ -2277,7 +2273,7 @@ mod tests {
       IoEvent::FinishNativeQueue,
     ] {
       assert!(!Network::runs_on_service_lane(&event));
-      assert!(!Network::runs_on_spotify_lane(&event));
+      assert!(!event.runs_on_spotify_lane());
       assert!(!Network::event_bypasses_spotify_auth(&event));
       assert!(!Network::event_is_transport(&event));
     }
@@ -2573,7 +2569,7 @@ mod tests {
     ] {
       assert!(!Network::event_bypasses_spotify_auth(&event));
       assert!(!Network::runs_on_service_lane(&event));
-      assert!(Network::runs_on_spotify_lane(&event));
+      assert!(event.runs_on_spotify_lane());
       assert!(!Network::event_is_transport(&event));
       app.dispatch(event);
       assert!(!app.is_loading);
