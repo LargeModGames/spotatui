@@ -93,6 +93,12 @@ pub static ID: Strings = Strings {
   recap: recap::ID,
   onboarding: onboarding::ID,
   popups: popups::ID,
+  status: StatusStrings {
+    app: status_app::ID,
+    infra: status_infra::ID,
+    runtime: status_runtime::ID,
+    tools: tools::ID,
+  },
   ..EN
 };
 
