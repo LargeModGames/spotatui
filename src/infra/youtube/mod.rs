@@ -449,19 +449,22 @@ fn ytdlp_exit_detail(stderr: &str, stdout: &str) -> (String, bool) {
   let last_line = diagnostics.next();
   // aria2c normally logs to stdout, alongside yt-dlp's JSON metadata.
   let aria2c_stdout = if downloader == "aria2c" { stdout } else { "" };
+  let mut aria2c_lines = aria2c_stdout
+    .rsplit('\r')
+    .flat_map(|chunk| chunk.lines().rev())
+    .map(str::trim)
+    .filter(|line| !line.starts_with('{'));
   // aria2c logs to one stream per call, so searching each newest-first finds the last response.
   let response = last_line
     .into_iter()
     .chain(diagnostics)
-    .chain(
-      aria2c_stdout
-        .rsplit('\r')
-        .flat_map(|chunk| chunk.lines().rev())
-        .map(str::trim)
-        .filter(|line| !line.starts_with('{')),
-    )
+    .chain(aria2c_lines.clone())
     .find_map(|line| external_http_status(downloader, line).map(|status| (line, status)));
-  let detail = match response.map(|(line, _)| line).or(last_line) {
+  let diagnostic = response.map(|(line, _)| line).or(last_line).or_else(|| {
+    // Only fall back to aria2c error records, not transfer summaries or progress.
+    aria2c_lines.find(|line| line.contains("[ERROR]"))
+  });
+  let detail = match diagnostic {
     Some(diagnostic) => format!("{diagnostic} | {summary}"),
     None => summary,
   };
@@ -1299,6 +1302,19 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
 "#;
+
+    #[test]
+    fn aria2c_non_http_errors_keep_the_latest_stdout_diagnostic() {
+      let error = "12/10 16:00:00 [ERROR] CUID#7 - Name resolution failed";
+      let summary = "ERROR: aria2c exited with code 19";
+      let stdout = format!(
+        "12/10 15:59:59 [ERROR] earlier error\r{error}\n[#123456 0B/0B CN:1 DL:0B]\r\nDownload Results:\n{{\"title\":\"[ERROR] a song\"}}\n"
+      );
+      assert_eq!(
+        ytdlp_exit_detail(summary, &stdout),
+        (format!("{error} | {summary}"), false)
+      );
+    }
 
     #[tokio::test]
     async fn aria2c_download_uses_stdout_for_its_latest_http_status() {
