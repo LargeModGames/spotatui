@@ -311,6 +311,7 @@ pub const ZH_HANT: SettingsStrings = SettingsStrings {
   option_en: "English",
   option_zh_hans: "简体中文",
   option_zh_hant: "繁體中文",
+  option_id: "Bahasa Indonesia",
   option_continue: "繼續",
   option_play: "播放",
   option_pause: "暫停",

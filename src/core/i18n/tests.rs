@@ -82,7 +82,12 @@ fn placeholders(text: &str) -> std::collections::BTreeSet<&str> {
 fn every_language_has_nonempty_messages_and_the_same_named_placeholders() {
   let english = entries(&EN);
   assert!(!english.is_empty());
-  for (language, table) in [("en", &EN), ("zh-Hans", &ZH_HANS), ("zh-Hant", &ZH_HANT)] {
+  for (language, table) in [
+    ("en", &EN),
+    ("id", &ID),
+    ("zh-Hans", &ZH_HANS),
+    ("zh-Hant", &ZH_HANT),
+  ] {
     let translated = entries(table);
     assert_eq!(
       english.keys().collect::<Vec<_>>(),

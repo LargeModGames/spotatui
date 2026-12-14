@@ -335,6 +335,7 @@ pub struct SettingsStrings {
   pub option_soloist_lossless: &'static str,
   pub option_auto_color: &'static str,
   pub option_en: &'static str,
+  pub option_id: &'static str,
   pub option_zh_hans: &'static str,
   pub option_zh_hant: &'static str,
   pub option_continue: &'static str,
@@ -890,6 +891,7 @@ impl SettingsStrings {
       ("behavior.soloist_audio_quality", "Very high") => self.option_soloist_very_high,
       ("behavior.soloist_audio_quality", "Lossless") => self.option_soloist_lossless,
       ("behavior.language", "en") => self.option_en,
+      ("behavior.language", "id") => self.option_id,
       ("behavior.language", "zh-Hans") => self.option_zh_hans,
       ("behavior.language", "zh-Hant") => self.option_zh_hant,
       ("behavior.startup_behavior", "Continue") => self.option_continue,
@@ -1120,7 +1122,7 @@ mod tests {
   #[test]
   fn settings_choice_labels_preserve_raw_tokens_and_unknown_values() {
     let options = crate::core::i18n::Language::OPTIONS;
-    assert_eq!(options, &["auto", "en", "zh-Hans", "zh-Hant"]);
+    assert_eq!(options, &["auto", "en", "zh-Hans", "zh-Hant", "id"]);
     assert_eq!(
       EN.option_label("behavior.language", "auto"),
       "Auto (system)"

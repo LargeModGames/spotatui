@@ -88,6 +88,9 @@ pub static ZH_HANT: Strings = Strings {
   ..EN
 };
 
+#[allow(clippy::needless_update)]
+pub static ID: Strings = Strings { ..EN };
+
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct StatusStrings {
@@ -102,6 +105,7 @@ impl Language {
     match self {
       Self::ZhHans => &ZH_HANS,
       Self::ZhHant => &ZH_HANT,
+      Self::Id => &ID,
       Self::Auto | Self::En => &EN,
     }
   }

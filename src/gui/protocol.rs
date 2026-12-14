@@ -3754,7 +3754,7 @@ mod tests {
     assert_eq!(language["value"]["value"], "zh-Hant");
     assert_eq!(
       language["value"]["options"],
-      serde_json::json!(["auto", "en", "zh-Hans", "zh-Hant"])
+      serde_json::json!(["auto", "en", "zh-Hans", "zh-Hant", "id"])
     );
     assert_eq!(language["value"]["labels"][0], "自動（跟隨系統）");
   }
