@@ -26,6 +26,7 @@ const PRODUCT_INFO_WAIT: Duration = Duration::from_secs(3);
 pub struct SpotifySession {
   session: Session,
   observer: tokio::sync::OnceCell<Arc<Observer>>,
+  pub(super) rootlist: Mutex<Option<Arc<super::playlists::Rootlist>>>,
 }
 
 impl SpotifySession {
@@ -34,6 +35,7 @@ impl SpotifySession {
     Self {
       session: Session::new(SessionConfig::default(), None),
       observer: tokio::sync::OnceCell::new(),
+      rootlist: Mutex::new(None),
     }
   }
 
@@ -247,6 +249,7 @@ async fn connect(credentials: Option<Credentials>) -> Result<Connected> {
   Ok(Connected::Session(SpotifySession {
     session,
     observer: tokio::sync::OnceCell::new(),
+    rootlist: Mutex::new(None),
   }))
 }
 
