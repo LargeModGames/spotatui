@@ -420,6 +420,16 @@ mod tests {
     let pump = tokio::spawn(async move {
       start_tokio(pump_rx, &mut network, RadioRestore::new()).await;
     });
+    async fn respond(mut stream: tokio::net::TcpStream, body: &str) {
+      let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+      );
+      stream.write_all(response.as_bytes()).await.unwrap();
+    }
+    let no_playlists = r#"{"href":"","items":[],"limit":50,"offset":0,"total":0}"#;
+    let profile_body = r#"{"id":"listener","type":"user","uri":"spotify:user:listener",
+      "href":"","external_urls":{},"images":[],"followers":{"total":0}}"#;
 
     tokio::time::timeout(Duration::from_secs(3), async {
       // Both requests must start before either server response is released.
@@ -435,16 +445,12 @@ mod tests {
           sidebar = Some(stream);
         }
       }
-
-      async fn respond(mut stream: tokio::net::TcpStream, body: &str) {
-        use tokio::io::AsyncWriteExt;
-        let response = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
-        stream.write_all(response.as_bytes()).await.unwrap();
-      }
-      respond(sidebar.unwrap(), r#"{"href":"","items":[],"limit":50,"offset":0,"total":0}"#).await;
+      respond(sidebar.unwrap(), no_playlists).await;
       let (mut profile, _) = listener.accept().await.unwrap();
-      assert!(read_http_request(&mut profile).await.starts_with("GET /me "));
-      respond(profile, r#"{"id":"listener","type":"user","uri":"spotify:user:listener","href":"","external_urls":{},"images":[],"followers":{"total":0}}"#).await;
+      assert!(read_http_request(&mut profile)
+        .await
+        .starts_with("GET /me "));
+      respond(profile, profile_body).await;
       loop {
         let app = app.lock().await;
         assert!(app.api_error().is_empty(), "{}", app.api_error());
@@ -455,11 +461,17 @@ mod tests {
         drop(app);
         tokio::task::yield_now().await;
       }
-      playback.unwrap().write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await.unwrap();
+      playback
+        .unwrap()
+        .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+        .await
+        .unwrap();
       drop(pump_tx);
       pump.await.unwrap();
       assert!(!app.lock().await.is_loading);
-    }).await.expect("the sidebar and Connect must load independently");
+    })
+    .await
+    .expect("the sidebar and Connect must load independently");
   }
 
   #[cfg(all(
