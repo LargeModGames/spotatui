@@ -904,9 +904,11 @@ impl Driver {
     // free source with no Spotify session, so the network layer doesn't reject
     // three events with "connect Spotify" status flashes on every launch.
     if app.spotify_connected {
-      app.dispatch(IoEvent::GetCurrentPlayback);
+      // Hand the sidebar to the Spotify worker before the pump waits for
+      // Connect registration and the playing track's metadata.
       app.dispatch(IoEvent::GetPlaylists);
       app.dispatch(IoEvent::GetUser);
+      app.dispatch(IoEvent::GetCurrentPlayback);
     }
     // startup_route seeds the nav stack directly (App::new), bypassing the
     // handlers that normally fetch a screen's data on navigation — kick

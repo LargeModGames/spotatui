@@ -84,6 +84,10 @@ impl App {
     }
   }
 
+  pub(crate) fn browse_page_is_pending(&self, generation: u64) -> bool {
+    self.browse_page_generation == generation && self.browse_page_loading.is_some()
+  }
+
   /// End the fetch of one open; false for an open that a later one replaced, whose answer is dropped.
   pub(crate) fn end_browse_page_fetch(
     &mut self,

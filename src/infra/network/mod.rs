@@ -502,6 +502,27 @@ fn owner_still_owns(queued: PlaybackOwner, now: PlaybackOwner) -> bool {
 }
 
 impl IoEvent {
+  /// Events that run on the Spotify lane in `start_tokio`: slow Spotify work
+  /// (a library crawl, a catalogue lookup, the sidebar and browse reads) that
+  /// needs the real client but no order against transport events, so it runs
+  /// in its own order beside the pump. Never a transport event, never an event
+  /// that writes `Network` state the pump reads (a login, the search limits).
+  /// The pump's spinner is not theirs, so `App::dispatch` leaves it alone.
+  pub(crate) fn runs_on_spotify_lane(&self) -> bool {
+    #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+    if matches!(self, Self::DjIndexLibrary | Self::DjToolCall(_)) {
+      return true;
+    }
+    matches!(
+      self,
+      Self::GetPlaylists
+        | Self::GetUser
+        | Self::GetMadeForYou
+        | Self::GetBrowseCategories
+        | Self::GetBrowsePage(..)
+    )
+  }
+
   /// A request that decides what plays next. Dispatching one discards a
   /// startup radio restore that has not taken the sink yet.
   #[cfg(feature = "internet-radio")]
@@ -684,18 +705,8 @@ impl Network {
     )
   }
 
-  /// Events that run on the Spotify lane in `start_tokio`: slow Spotify work
-  /// (a library crawl, a catalogue lookup) that needs the real client but no
-  /// order against transport events, so it runs in its own order beside the
-  /// pump. Never a transport event, never an event that writes `Network` state
-  /// the pump reads (a login, the search limits).
   pub fn runs_on_spotify_lane(io_event: &IoEvent) -> bool {
-    #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
-    if matches!(io_event, IoEvent::DjIndexLibrary | IoEvent::DjToolCall(_)) {
-      return true;
-    }
-    let _ = io_event;
-    false
+    io_event.runs_on_spotify_lane()
   }
 
   /// Events that drive whoever owns the sink. One held back by a rate-limit
@@ -780,8 +791,10 @@ impl Network {
           let message = app.strings().status.infra.spotify_not_connected.to_string();
           app.set_status_message(message, 6);
         }
-        app.is_loading = false;
-        app.is_volume_change_in_flight = false;
+        if uses_spinner {
+          app.is_loading = false;
+          app.is_volume_change_in_flight = false;
+        }
         if is_playback_poll {
           app.is_fetching_current_playback = false;
         }
@@ -2548,15 +2561,22 @@ mod tests {
   }
 
   #[test]
-  fn the_browse_fetches_stay_on_the_pump_behind_the_auth_gate() {
+  fn browsing_uses_the_authenticated_spotify_worker_without_blocking_transport() {
+    let (app, _rx) = app_with_a_session_and_channel();
+    let mut app = app.try_lock().unwrap();
     for event in [
+      IoEvent::GetPlaylists,
+      IoEvent::GetUser,
+      IoEvent::GetMadeForYou,
       IoEvent::GetBrowseCategories,
       IoEvent::GetBrowsePage(String::new(), 0),
     ] {
       assert!(!Network::event_bypasses_spotify_auth(&event));
       assert!(!Network::runs_on_service_lane(&event));
-      assert!(!Network::runs_on_spotify_lane(&event));
+      assert!(Network::runs_on_spotify_lane(&event));
       assert!(!Network::event_is_transport(&event));
+      app.dispatch(event);
+      assert!(!app.is_loading);
     }
   }
 
@@ -2701,7 +2721,10 @@ mod tests {
     let (app, io_rx) = app_with_a_session_and_channel();
     let mut network = Network::new(Some(SpotifyLogin::new()), &app);
     network.rate_gate = requests::RateLimitGate::default();
-    let _spotify = requests::fake::use_scripted_spotify(|_, _| Err(anyhow!("no page")));
+    let _spotify = requests::fake::use_scripted_spotify(|_, path| {
+      assert_eq!(path, "browse/pages/later", "skip the superseded page");
+      Err(anyhow!("no page"))
+    });
     {
       let mut app = app.lock().await;
       app.open_browse_page(BROWSE_PAGE.to_string());
