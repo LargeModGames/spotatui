@@ -129,6 +129,10 @@ impl SpotifySeekRequest {
     &self.target.item
   }
 
+  pub(crate) fn expected_playback_id(&self) -> Option<&str> {
+    self.target.playback_id.as_deref()
+  }
+
   #[cfg(feature = "soloist")]
   pub(super) fn soloist_item_generation(&self) -> Option<soloist::ItemGeneration> {
     self.target.soloist_item_generation
@@ -138,6 +142,7 @@ impl SpotifySeekRequest {
 pub(super) struct SpotifySeekTarget {
   device: SpotifyDevice,
   item: SpotifySeekItem,
+  pub(super) playback_id: Option<String>,
   #[cfg(feature = "soloist")]
   soloist_item_generation: Option<soloist::ItemGeneration>,
 }
@@ -418,6 +423,10 @@ impl App {
       return;
     }
     #[cfg(feature = "streaming")]
+    if matches!(event, IoEvent::PausePlayback) && self.cancel_parked_spotify_resume() {
+      return;
+    }
+    #[cfg(feature = "streaming")]
     if self.native_parked_here() {
       let bare_resume = matches!(event, IoEvent::StartPlayback(None, None, None));
       if !bare_resume || self.native_backend_pending {
@@ -522,12 +531,45 @@ impl App {
     }
   }
 
+  #[cfg(feature = "streaming")]
+  pub(super) fn cancel_parked_spotify_resume(&mut self) -> bool {
+    if !self.parked_spotify_resume_pending() {
+      return false;
+    }
+    self.parked_resume_generation = None;
+    self.pause_native_playback();
+    true
+  }
+
+  #[cfg(feature = "streaming")]
+  fn parked_spotify_resume_pending(&self) -> bool {
+    self.parked_resume_generation.is_some()
+      && self.parked_resume_generation == self.native_playback_restore_generation()
+      && matches!(
+        self.playback_owner(),
+        PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify
+      )
+      && (self.native_parked_here()
+        || self.current_playback_context.is_none()
+        || self.playback_owner() == PlaybackOwner::NativeSpotify)
+  }
+
   pub(crate) fn spotify_control_state(&self, control: SpotifyControl) -> Option<bool> {
+    #[cfg(feature = "streaming")]
+    if control == SpotifyControl::Playing && self.parked_spotify_resume_pending() {
+      return Some(true);
+    }
     if let Some(request) = self
       .pending_spotify_control(control)
       .filter(|request| self.spotify_control_is_current(request))
     {
       return Some(request.enabled);
+    }
+    if control == SpotifyControl::Playing
+      && self.confirmed_idle_spotify_resume
+      && self.spotify_idle_resume_target()
+    {
+      return Some(true);
     }
     let context = self.spotify_control_context()?;
     Some(match control {
@@ -542,13 +584,15 @@ impl App {
       .is_some_and(|pending| Arc::ptr_eq(pending, request))
       && match request.device_id() {
         Some(id) => self.spotify_control_context().and_then(spotify_device_id) == Some(id),
-        None => {
-          self.current_playback_context.is_none()
-            && self.playback_owner() == PlaybackOwner::Spotify
-            && !self.native_parked_here()
-            && !self.soloist_is_target()
-        }
+        None => self.spotify_idle_resume_target(),
       }
+  }
+
+  fn spotify_idle_resume_target(&self) -> bool {
+    self.current_playback_context.is_none()
+      && self.playback_owner() == PlaybackOwner::Spotify
+      && !self.native_parked_here()
+      && !self.soloist_is_target()
   }
 
   /// Claim the queued retry at the start of its turn on the serial pump.
@@ -559,24 +603,39 @@ impl App {
     self.spotify_control_is_current(request) && !started.swap(true, Ordering::Relaxed)
   }
 
-  /// Keep the latest confirmed shuffle on the same device, even when a newer
-  /// toggle is pending. Play and pause still need the current request.
-  pub(crate) fn apply_spotify_control_result(&mut self, request: &Arc<SpotifyControlRequest>) {
-    match request.control {
-      SpotifyControl::Playing if !self.spotify_control_is_current(request) => return,
-      SpotifyControl::Shuffle => {
-        if request.sequence <= self.confirmed_spotify_shuffle_sequence
-          || !request.device_id().is_some_and(|id| {
-            self.spotify_control_context().and_then(spotify_device_id) == Some(id)
-          })
-        {
-          return;
-        }
-        self.confirmed_spotify_shuffle_sequence = request.sequence;
-      }
-      SpotifyControl::Playing => {}
+  /// The serial pump can only have one started idle retry. A superseding
+  /// gesture removes it before the remote Play response arrives.
+  pub(crate) fn confirm_idle_spotify_resume(&mut self) {
+    let Some(request) = &self.pending_spotify_playing else {
+      return;
+    };
+    let SpotifyControlTarget::IdleResume { started } = &request.target else {
+      return;
+    };
+    if started.load(Ordering::Relaxed) && self.spotify_control_is_current(request) {
+      self.confirmed_idle_spotify_resume = true;
     }
+  }
 
+  /// Keep the latest confirmation on the same device underneath any newer intent.
+  pub(crate) fn apply_spotify_control_result(&mut self, request: &Arc<SpotifyControlRequest>) {
+    let Some(id) = request.device_id() else {
+      return;
+    };
+    if self.spotify_control_context().and_then(spotify_device_id) != Some(id) {
+      return;
+    }
+    let confirmed = match request.control {
+      SpotifyControl::Playing => &mut self.confirmed_spotify_playing_sequence,
+      SpotifyControl::Shuffle => &mut self.confirmed_spotify_shuffle_sequence,
+    };
+    if request.sequence <= *confirmed {
+      return;
+    }
+    *confirmed = request.sequence;
+
+    #[cfg(feature = "streaming")]
+    let is_current = self.spotify_control_is_current(request);
     let seek_holds_progress = self.api_seek_holds_progress();
     let duration_ms = self.playing_duration_ms();
     let Some(context) = self.current_playback_context.as_mut() else {
@@ -603,10 +662,11 @@ impl App {
           self.song_progress_ms = position_ms;
           context.progress = Some(chrono::TimeDelta::milliseconds(position_ms as i64));
           self.polled_progress_at = Some(now);
+          self.track_end_progress_at = Some(now);
         }
         context.is_playing = request.enabled;
         #[cfg(feature = "streaming")]
-        if !request.enabled {
+        if !request.enabled && is_current {
           self.pending_start_playback = None;
           self.native_load_watchdog = None;
           if let Some(player) = &self.streaming_player {
@@ -647,6 +707,7 @@ impl App {
     Some(SpotifySeekTarget {
       device: SpotifyDevice::from_context(context),
       item,
+      playback_id: self.spotify_playback_id.clone(),
       #[cfg(feature = "soloist")]
       soloist_item_generation: if self.soloist_is_target() {
         self.active_soloist_item_generation()
@@ -668,6 +729,10 @@ impl App {
       return false;
     }
     target.device.matches(context)
+      && target
+        .playback_id
+        .as_ref()
+        .is_none_or(|id| self.spotify_playback_id.as_ref() == Some(id))
       && match (&target.item, context.item.as_ref()) {
         (SpotifySeekItem::Track(id), Some(PlayableItem::Track(track))) => {
           track.id.as_ref() == Some(id)
@@ -687,6 +752,7 @@ impl App {
     context: CurrentPlaybackContext,
     received_at: Instant,
   ) {
+    self.confirmed_idle_spotify_resume = false;
     for pending in [
       &mut self.pending_spotify_playing,
       &mut self.pending_spotify_shuffle,
@@ -699,6 +765,7 @@ impl App {
     }
     self.current_playback_context = Some(context);
     self.polled_progress_at = Some(received_at);
+    self.track_end_progress_at = Some(received_at);
     self.discard_stale_api_seek();
   }
 
@@ -737,8 +804,8 @@ impl App {
     })
   }
 
-  /// Time left in the playing cached track, unless its track-end poll already ran.
-  pub(crate) fn ms_left_for_track_end_poll(&self) -> Option<u128> {
+  /// Position anchor and time left at that anchor, unless its end poll already ran.
+  pub(super) fn track_end_poll_sample(&self) -> Option<(Instant, u128)> {
     let context = self.current_playback_context.as_ref()?;
     if !context.is_playing || self.track_end_polled_for == Some(context.timestamp) {
       return None;
@@ -749,7 +816,8 @@ impl App {
       _ => return None,
     };
     let progress_ms = context.progress?.num_milliseconds();
-    u128::try_from(duration_ms.saturating_sub(progress_ms)).ok()
+    let left_ms = u128::try_from(duration_ms.saturating_sub(progress_ms)).ok()?;
+    Some((self.track_end_progress_at?, left_ms))
   }
 
   /// The id of the item the cached playback names. The cached context deliberately, not
@@ -789,6 +857,7 @@ impl App {
       }
     }
 
+    self.confirmed_idle_spotify_resume = false;
     let pending_resume = self
       .pending_spotify_playing
       .as_ref()
@@ -798,6 +867,8 @@ impl App {
     self.current_playback_context = None;
     self.spotify_context_name = None;
     self.polled_progress_at = None;
+    self.track_end_progress_at = None;
+    self.spotify_playback_id = None;
     self.pending_spotify_playing = None;
     self.pending_spotify_shuffle = None;
     self.discard_stale_api_seek();
@@ -808,6 +879,15 @@ impl App {
         self.pending_spotify_playing = Some(request);
       } else if self.native_parked_here() {
         self.dispatch_spotify_fallback(IoEvent::StartPlayback(None, None, None));
+        #[cfg(feature = "streaming")]
+        if self.native_backend_pending
+          && self
+            .pending_start_playback
+            .as_ref()
+            .is_none_or(|start| start.same_target(None, None, None))
+        {
+          self.parked_resume_generation = self.native_playback_restore_generation();
+        }
       } else {
         self.queue_spotify_control(
           SpotifyControl::Playing,
@@ -1043,6 +1123,7 @@ impl App {
       let now = Instant::now();
       self.instant_since_last_current_playback_poll = now;
       self.polled_progress_at = Some(now);
+      self.track_end_progress_at = Some(now);
     }
   }
 
@@ -1673,6 +1754,43 @@ mod tests {
   }
 
   #[test]
+  fn a_failed_pause_reveals_the_play_confirmed_while_pause_was_pending() {
+    use crate::core::action::Action;
+
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    let mut phone = make_external_context();
+    phone.is_playing = false;
+    app.set_polled_playback(phone, Instant::now());
+    app.apply(Action::Play);
+    let Ok(IoEvent::SpotifyControl(play)) = rx.try_recv() else {
+      panic!("expected play");
+    };
+    app.apply(Action::Pause);
+    let Ok(IoEvent::SpotifyControl(pause)) = rx.try_recv() else {
+      panic!("expected pause");
+    };
+
+    app.apply_spotify_control_result(&play);
+    app.finish_spotify_control(&play);
+    assert!(app.command_poll_at().is_some());
+    assert!(app.spotify_control_is_current(&pause));
+    assert_eq!(
+      app.spotify_control_state(SpotifyControl::Playing),
+      Some(false)
+    );
+
+    app.finish_spotify_control(&pause);
+    assert_eq!(
+      app.spotify_control_state(SpotifyControl::Playing),
+      Some(true)
+    );
+    app.apply(Action::Pause);
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(request))
+      if request.control == SpotifyControl::Playing && !request.enabled));
+  }
+
+  #[test]
   fn an_older_shuffle_success_cannot_overwrite_a_newer_confirmed_preference() {
     use crate::core::action::Action;
 
@@ -1761,6 +1879,46 @@ mod tests {
       Ok(IoEvent::StartPlayback(None, None, None))
     ));
     assert!(recovery_rx.try_recv().is_err());
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn pause_disarms_an_idle_resume_converted_to_a_parked_restore() {
+    use crate::core::action::Action;
+
+    for installed in [false, true] {
+      let (mut app, rx, mut recovery_rx) = parked_native_app();
+      let mut phone = make_external_context();
+      phone.is_playing = false;
+      app.set_polled_playback(phone, Instant::now());
+      app.apply(Action::Play);
+      assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(_))));
+      app.clear_idle_spotify_playback();
+      assert!(recovery_rx
+        .try_recv()
+        .is_ok_and(|request| request.reacquire));
+      let generation = app.native_playback_restore_generation();
+      assert!(
+        app
+          .native_playback_recovery
+          .as_ref()
+          .unwrap()
+          .desired_playing
+      );
+      if installed {
+        assert!(app.accept_rebuilt_native_backend());
+      }
+      app.apply(Action::Pause);
+      assert!(
+        !app
+          .native_playback_recovery
+          .as_ref()
+          .unwrap()
+          .desired_playing
+      );
+      assert_ne!(app.native_playback_restore_generation(), generation);
+      assert!(rx.try_recv().is_err());
+    }
   }
 
   #[cfg(feature = "streaming")]
@@ -2280,7 +2438,7 @@ mod soloist_tests {
       if let Some(applied_at) = applied_at {
         app.finish_spotify_seek(&request, Some(applied_at));
       }
-      app.apply_playback_poll(polled.clone(), stale_request_at, now);
+      app.apply_playback_poll(polled.clone(), stale_request_at, now, None);
       let context = app.current_playback_context.as_ref().unwrap();
       assert!(context.is_playing);
       assert!(context.shuffle_state);
@@ -2382,7 +2540,7 @@ mod soloist_tests {
       .current_playback_context
       .clone()
       .expect("Soloist context");
-    app.apply_playback_poll(polled, now, now);
+    app.apply_playback_poll(polled, now, now, None);
     assert_eq!(app.song_progress_ms, 60_000, "a poll undid the seek");
     assert_eq!(app.instant_since_last_current_playback_poll, anchor);
 

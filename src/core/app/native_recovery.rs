@@ -373,6 +373,13 @@ impl App {
   }
 
   #[cfg(feature = "streaming")]
+  pub(crate) fn commit_parked_spotify_resume(&mut self, generation: u64) {
+    if self.parked_resume_generation == Some(generation) {
+      self.parked_resume_generation = None;
+    }
+  }
+
+  #[cfg(feature = "streaming")]
   pub(crate) fn native_playback_restore_generation(&self) -> Option<u64> {
     self
       .native_playback_recovery

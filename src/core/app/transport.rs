@@ -205,6 +205,11 @@ impl App {
       return;
     }
 
+    #[cfg(feature = "streaming")]
+    if self.cancel_parked_spotify_resume() {
+      return;
+    }
+
     // A pulled-back playback plays before Spotify confirms this device (#693).
     #[cfg(feature = "streaming")]
     if self.native_handed_off() && self.native_is_playing == Some(true) {

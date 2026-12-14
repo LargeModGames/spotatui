@@ -654,31 +654,26 @@ pub(super) async fn apply_spotify_seek(network: &mut Network, request: &Arc<Spot
       return;
     }
   }
-  let Some(device_id) = request.device_id() else {
-    // Some Connect reports omit the ID. Use Spotify's ordinary active-device
-    // transport after checking that the gesture still matches the cached item.
-    let applied = match request.command {
-      SpotifySeekCommand::Position(position_ms) => network.seek(position_ms).await,
-      SpotifySeekCommand::NextTrack => network.next_track().await,
-    };
-    let applied_at = applied.then(Instant::now);
-    network
-      .app
-      .lock()
-      .await
-      .finish_spotify_seek(request, applied_at);
-    return;
-  };
-  let mut query = active_device_query(device_id);
-  match request.expected_item() {
-    SpotifySeekItem::Track(id) => query.push(("expected_item_uri", id.uri())),
-    SpotifySeekItem::Episode(id) => query.push(("expected_item_uri", id.uri())),
-    SpotifySeekItem::Unidentified(timestamp) => {
-      query.push((
-        "expected_item_timestamp",
-        timestamp.timestamp_millis().to_string(),
-      ));
+  // An ID-less gesture can target only the active device. Retrying on the
+  // saved device could activate a different player.
+  let mut query = if let Some(device_id) = request.device_id() {
+    let mut query = active_device_query(device_id);
+    match request.expected_item() {
+      SpotifySeekItem::Track(id) => query.push(("expected_item_uri", id.uri())),
+      SpotifySeekItem::Episode(id) => query.push(("expected_item_uri", id.uri())),
+      SpotifySeekItem::Unidentified(timestamp) => {
+        query.push((
+          "expected_item_timestamp",
+          timestamp.timestamp_millis().to_string(),
+        ));
+      }
     }
+    query
+  } else {
+    Vec::new()
+  };
+  if let Some(playback_id) = request.expected_playback_id() {
+    query.push(("expected_playback_id", playback_id.to_owned()));
   }
   let (method, path) = match request.command {
     SpotifySeekCommand::Position(position_ms) => {
@@ -1351,6 +1346,13 @@ impl PlaybackNetwork for Network {
       .await;
     let received_at = Instant::now();
     let context_name = response.as_ref().ok().and_then(player_context_name);
+    let playback_id = response
+      .as_ref()
+      .ok()
+      .and_then(|value| value.get("_spotatui_playback_id"))
+      .and_then(Value::as_str)
+      .filter(|id| !id.is_empty())
+      .map(str::to_owned);
     let context = response.and_then(|mut value| {
       super::requests::normalize_spotify_payload(&mut value);
       Ok(
@@ -1516,7 +1518,7 @@ impl PlaybackNetwork for Network {
         if !stale_api_item_for_native {
           // Cover art (Spotify album/episode image) is fetched by the shared
           // track-change detector in `core/driver/`, from the snapshot's image URL.
-          app.apply_playback_poll(c, requested_at, received_at);
+          app.apply_playback_poll(c, requested_at, received_at, playback_id);
           app.set_spotify_context_name(context_name);
         }
 
@@ -2118,6 +2120,9 @@ impl PlaybackNetwork for Network {
 
     match result {
       Ok(_) => {
+        if context_id.is_none() && uris.is_none() && offset.is_none() {
+          self.app.lock().await.confirm_idle_spotify_resume();
+        }
         let shuffle_applied = match self
           .spotify_api_request_json(
             Method::PUT,
@@ -2384,13 +2389,20 @@ impl PlaybackNetwork for Network {
       snapshot.restore_position_ms(),
       snapshot.desired_playing
     );
+    let mut app = self.app.lock().await;
+    if app.native_playback_restore_generation() != Some(generation)
+      || !app.native_context_should_drive()
+      || app.pending_start_playback.is_some()
+    {
+      return;
+    }
+    app.commit_parked_spotify_resume(generation);
     player.activate();
     if let Err(e) = player.load(request) {
       warn!(
         "failed to issue native playback restore generation {}: {}",
         generation, e
       );
-      let mut app = self.app.lock().await;
       if app.native_playback_restore_generation() == Some(generation) {
         app.native_restore_pending = None;
         app.native_load_watchdog = None;
@@ -2401,7 +2413,6 @@ impl PlaybackNetwork for Network {
       return;
     }
 
-    let mut app = self.app.lock().await;
     if app.native_playback_restore_generation() == Some(generation) {
       app.is_streaming_active = true;
       app.native_is_playing = Some(snapshot.desired_playing);

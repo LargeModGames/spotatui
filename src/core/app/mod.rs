@@ -198,6 +198,9 @@ pub struct App {
   pub instant_since_last_current_playback_poll: Instant,
   /// Receipt time of the Spotify position the next tick has yet to consume.
   polled_progress_at: Option<Instant>,
+  // Unlike the playbar sample, the track-end anchor survives ticks.
+  track_end_progress_at: Option<Instant>,
+  spotify_playback_id: Option<String>,
   /// `timestamp` of the playback state the track-end poll already ran for.
   track_end_polled_for: Option<chrono::DateTime<chrono::Utc>>,
   /// When the poll after a Web API command is due.
@@ -206,6 +209,8 @@ pub struct App {
   pending_spotify_shuffle: Option<Arc<SpotifyControlRequest>>,
   spotify_control_sequence: u64,
   confirmed_spotify_shuffle_sequence: u64,
+  confirmed_spotify_playing_sequence: u64,
+  confirmed_idle_spotify_resume: bool,
   navigation_stack: Vec<Route>,
   pub spectrum_data: Option<crate::infra::audio::SpectrumData>,
   pub audio_capture_active: bool,
@@ -696,6 +701,8 @@ pub struct App {
   /// rebuilds it.
   #[cfg(feature = "streaming")]
   native_parked: bool,
+  #[cfg(feature = "streaming")]
+  parked_resume_generation: Option<u64>,
   /// Armed when a native load is issued; a Playing/TrackChanged event disarms
   /// it. If it fires, the session is a zombie (passes `is_connected` but
   /// silently drops Spirc commands) and recovery is forced.
@@ -797,11 +804,16 @@ impl App {
         action,
         IoEvent::NextTrack | IoEvent::PreviousTrack | IoEvent::ForcePreviousTrack
       );
+    let replaces_idle_resume = starts_or_transfers_playback
+      || matches!(action, IoEvent::PausePlayback | IoEvent::StartPlayback(..));
     if !self.try_dispatch(action) {
       return;
     }
     if invalidates_seek {
       self.api_seek = None;
+    }
+    if replaces_idle_resume {
+      self.confirmed_idle_spotify_resume = false;
     }
     if starts_or_transfers_playback {
       self.pending_spotify_playing = None;

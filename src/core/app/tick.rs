@@ -68,25 +68,26 @@ impl App {
 
     // Another device sends no track-change events: poll once more at its track end.
     let interval_ms = self.user_config.behavior.playback_poll_seconds as u128 * 1000;
-    let poll_interval_ms = if self.is_streaming_active {
-      interval_ms
-    } else {
-      playback_poll_after_ms(interval_ms, self.ms_left_for_track_end_poll())
-    };
-
-    let elapsed = self
+    let regular_due = self
       .instant_since_last_current_playback_poll
       .elapsed()
-      .as_millis();
-
+      .as_millis()
+      >= interval_ms;
+    let track_end_due = !self.is_streaming_active
+      && self
+        .track_end_poll_sample()
+        .is_some_and(|(sampled_at, left_ms)| {
+          let delay_ms = playback_poll_after_ms(interval_ms, Some(left_ms));
+          delay_ms < interval_ms && sampled_at.elapsed().as_millis() >= delay_ms
+        });
     let command_due = self.command_poll_at.is_some_and(|at| Instant::now() >= at);
 
-    if !self.is_fetching_current_playback && (elapsed >= poll_interval_ms || command_due) {
+    if !self.is_fetching_current_playback && (regular_due || track_end_due || command_due) {
       self.is_fetching_current_playback = true;
       if command_due {
         self.command_poll_at = None;
       }
-      if poll_interval_ms < interval_ms && elapsed >= poll_interval_ms {
+      if track_end_due {
         self.spend_track_end_poll();
       }
       // Trigger the seek if the user has set a new position
@@ -385,6 +386,32 @@ mod tests {
     assert!(rx.try_recv().is_err(), "the track has not ended yet");
 
     app.instant_since_last_current_playback_poll = Instant::now() - Duration::from_millis(3_100);
+    app.track_end_progress_at = Some(app.instant_since_last_current_playback_poll);
+    app.poll_current_playback();
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
+  }
+
+  #[test]
+  fn a_bound_resume_reanchors_the_track_end_poll() {
+    let (mut app, rx) = app_playing_elsewhere(178_000, Duration::from_millis(3_500));
+    let mut paused = elsewhere_context(178_000);
+    paused.is_playing = false;
+    app.set_polled_playback(paused, app.instant_since_last_current_playback_poll);
+    app.toggle_playback();
+    let Ok(IoEvent::SpotifyControl(play)) = rx.try_recv() else {
+      panic!("expected bound Play");
+    };
+    app.apply_spotify_control_result(&play);
+    app.finish_spotify_control(&play);
+    app.command_poll_at = None; // Exercise the track-end deadline alone.
+    app.user_config.behavior.keepawake_enabled = false;
+    app.update_on_tick(Duration::ZERO);
+    assert!(app.polled_progress_at.is_none());
+    app.poll_current_playback();
+    assert!(rx.try_recv().is_err(), "the track has not ended yet");
+
+    app.instant_since_last_current_playback_poll = Instant::now();
+    *app.track_end_progress_at.as_mut().unwrap() -= Duration::from_millis(3_100);
     app.poll_current_playback();
     assert!(matches!(rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
   }
@@ -398,6 +425,7 @@ mod tests {
     // Spotify answered 204: the stale context stays, only the poll time moves.
     app.is_fetching_current_playback = false;
     app.instant_since_last_current_playback_poll = Instant::now() - Duration::from_millis(1_600);
+    app.track_end_progress_at = Some(app.instant_since_last_current_playback_poll);
     app.poll_current_playback();
     assert!(rx.try_recv().is_err(), "back to the regular interval");
   }
@@ -421,7 +449,7 @@ mod tests {
     let mut paused = elsewhere_context(100_000);
     paused.is_playing = false;
     let sampled_at = Instant::now() - Duration::from_secs(1);
-    app.apply_playback_poll(paused, sampled_at, sampled_at);
+    app.apply_playback_poll(paused, sampled_at, sampled_at, None);
 
     app.update_on_tick(Duration::from_millis(250));
     assert_eq!(app.song_progress_ms, 20_000);
@@ -476,7 +504,7 @@ mod tests {
     let mut polled = elsewhere_context(0);
     polled.progress = None;
     let received_at = Instant::now();
-    app.apply_playback_poll(polled, received_at, received_at);
+    app.apply_playback_poll(polled, received_at, received_at, None);
     app.toggle_playback();
     let Ok(IoEvent::SpotifyControl(pause)) = rx.try_recv() else {
       panic!("expected the bound Pause");
@@ -519,6 +547,7 @@ mod tests {
     next.timestamp += chrono::TimeDelta::seconds(180);
     app.current_playback_context = Some(next);
     app.instant_since_last_current_playback_poll = Instant::now() - Duration::from_millis(1_600);
+    app.track_end_progress_at = Some(app.instant_since_last_current_playback_poll);
     app.poll_current_playback();
     assert!(matches!(rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
   }
@@ -599,6 +628,7 @@ mod tests {
     assert!(rx.try_recv().is_err(), "the episode has not ended yet");
 
     app.instant_since_last_current_playback_poll = Instant::now() - Duration::from_millis(3_100);
+    app.track_end_progress_at = Some(app.instant_since_last_current_playback_poll);
     app.poll_current_playback();
     assert!(matches!(rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
   }
@@ -629,6 +659,7 @@ mod tests {
     near_end.progress = Some(chrono::TimeDelta::milliseconds(178_000));
     app.current_playback_context = Some(near_end);
     app.instant_since_last_current_playback_poll = Instant::now() - Duration::from_millis(3_100);
+    app.track_end_progress_at = Some(app.instant_since_last_current_playback_poll);
     app.poll_current_playback();
     assert!(matches!(rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
   }
@@ -651,6 +682,7 @@ mod tests {
     near_end.progress = Some(chrono::TimeDelta::milliseconds(178_000));
     app.current_playback_context = Some(near_end);
     app.instant_since_last_current_playback_poll = Instant::now() - Duration::from_millis(3_100);
+    app.track_end_progress_at = Some(app.instant_since_last_current_playback_poll);
     app.poll_current_playback();
     assert!(matches!(rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
   }
@@ -729,7 +761,7 @@ mod tests {
     polled.progress = None;
     let received_at = Instant::now() - Duration::from_millis(400);
     app.instant_since_last_current_playback_poll = received_at;
-    app.apply_playback_poll(polled, received_at, received_at);
+    app.apply_playback_poll(polled, received_at, received_at, None);
     app.update_on_tick(Duration::from_millis(500));
 
     assert_eq!(app.song_progress_ms, 60_500);

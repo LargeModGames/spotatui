@@ -78,14 +78,14 @@ pub enum IoEvent {
   UpdateSearchLimits(u32, u32),
   Seek(u32),
   /// A native seek that belongs to one occurrence of a Spotify queue slot.
-  #[cfg(feature = "streaming")]
+  #[cfg_attr(not(feature = "streaming"), allow(dead_code))]
   SpotifyQueueSeek {
     generation: u64,
     request_id: u64,
     position_ms: u32,
   },
   /// A seek that belongs to one occurrence of a decoded queue slot.
-  #[cfg(feature = "audio-decode-queue")]
+  #[cfg_attr(not(feature = "audio-decode-queue"), allow(dead_code))]
   DecodedQueueSeek {
     fetch_id: u64,
     position_ms: u32,
@@ -582,10 +582,7 @@ impl Network {
       return true;
     }
     #[cfg(feature = "audio-decode-queue")]
-    if matches!(
-      io_event,
-      IoEvent::DecodedFollowup(..) | IoEvent::DecodedQueueSeek { .. }
-    ) {
+    if matches!(io_event, IoEvent::DecodedFollowup(..)) {
       return true;
     }
     #[cfg(feature = "art-decode")]
@@ -602,9 +599,7 @@ impl Network {
     #[cfg(feature = "streaming")]
     if matches!(
       io_event,
-      IoEvent::RestoreNativePlayback(_)
-        | IoEvent::ReplayPublishedSpotifyQueueSlot
-        | IoEvent::SpotifyQueueSeek { .. }
+      IoEvent::RestoreNativePlayback(_) | IoEvent::ReplayPublishedSpotifyQueueSlot
     ) {
       return true;
     }
@@ -625,6 +620,8 @@ impl Network {
     matches!(
       io_event,
       IoEvent::BeginSpotifyLogin
+        | IoEvent::SpotifyQueueSeek { .. }
+        | IoEvent::DecodedQueueSeek { .. }
         | IoEvent::CompleteSpotifyLogin
         | IoEvent::CancelSpotifyLogin(_)
         | IoEvent::FetchGlobalSongCount
@@ -739,24 +736,19 @@ impl Network {
     if matches!(io_event, IoEvent::ReplayStartPlayback(..)) {
       return true;
     }
-    #[cfg(feature = "streaming")]
-    if matches!(io_event, IoEvent::SpotifyQueueSeek { .. }) {
-      return true;
-    }
     #[cfg(feature = "local-files")]
     if matches!(io_event, IoEvent::CommitDecodedRestore(_)) {
       return true;
     }
     #[cfg(feature = "audio-decode-queue")]
-    if matches!(
-      io_event,
-      IoEvent::DecodedFollowup(..) | IoEvent::DecodedQueueSeek { .. }
-    ) {
+    if matches!(io_event, IoEvent::DecodedFollowup(..)) {
       return true;
     }
     matches!(
       io_event,
       IoEvent::StartPlayback(..)
+        | IoEvent::SpotifyQueueSeek { .. }
+        | IoEvent::DecodedQueueSeek { .. }
         | IoEvent::PausePlayback
         | IoEvent::NextTrack
         | IoEvent::PreviousTrack
@@ -1124,9 +1116,8 @@ impl Network {
       #[cfg(feature = "local-files")]
       IoEvent::CommitDecodedRestore(_) => {}
       #[cfg(feature = "streaming")]
-      IoEvent::ReplayPublishedSpotifyQueueSlot | IoEvent::SpotifyQueueSeek { .. } => {}
-      #[cfg(feature = "audio-decode-queue")]
-      IoEvent::DecodedQueueSeek { .. } => {}
+      IoEvent::ReplayPublishedSpotifyQueueSlot => {}
+      IoEvent::SpotifyQueueSeek { .. } | IoEvent::DecodedQueueSeek { .. } => {}
       // Consumed by a per-source router when a decoded source owns playback; only
       // lands here otherwise (e.g. Spotify is playing). No Spotify work to do.
       IoEvent::ReplayCurrentTrack => {}
@@ -2317,6 +2308,26 @@ mod tests {
   }
 
   #[test]
+  fn queue_seeks_stay_serial_and_bypass_spotify_auth_in_every_build() {
+    for event in [
+      IoEvent::SpotifyQueueSeek {
+        generation: 1,
+        request_id: 2,
+        position_ms: 300,
+      },
+      IoEvent::DecodedQueueSeek {
+        fetch_id: 1,
+        position_ms: 300,
+      },
+    ] {
+      assert!(!Network::runs_on_service_lane(&event));
+      assert!(!Network::runs_on_spotify_lane(&event));
+      assert!(Network::event_bypasses_spotify_auth(&event));
+      assert!(Network::event_is_transport(&event));
+    }
+  }
+
+  #[test]
   fn apple_music_volume_stays_serial_and_cannot_replay_to_another_owner() {
     let event = IoEvent::AppleMusicVolume {
       generation: 4,
@@ -2732,7 +2743,7 @@ mod tests {
     let mut app = app.lock().await;
     assert!(app.command_poll_at().is_some());
     let now = std::time::Instant::now();
-    app.apply_playback_poll(context, now, now);
+    app.apply_playback_poll(context, now, now, None);
     app.update_on_tick(Duration::from_millis(250));
     assert_eq!(app.song_progress_ms, 5_000);
   }
@@ -2771,6 +2782,49 @@ mod tests {
       network.handle_network_event(event).await;
       assert_eq!(calls.get(), 1, "each ID-less restart must send one seek");
       assert!(app.lock().await.command_poll_at().is_some());
+    }
+  }
+
+  #[tokio::test]
+  async fn an_idless_seek_or_skip_never_activates_the_saved_device() {
+    use crate::core::test_helpers::playing_with_art;
+    use reqwest::{Method, StatusCode};
+    use std::{cell::Cell, rc::Rc};
+
+    for (position_ms, method, path) in [
+      (30_000, Method::PUT, "me/player/seek"),
+      (180_000, Method::POST, "me/player/next"),
+    ] {
+      let (app, rx) = app_with_a_session_and_channel();
+      {
+        let mut app = app.lock().await;
+        let mut context = playing_with_art("0000000000000000000001", "");
+        context.device.id = None;
+        app.set_polled_playback(context, std::time::Instant::now());
+        app.runtime_state.spotify_device_id = Some("saved".into());
+        app.seek_to(position_ms);
+      }
+      let IoEvent::SpotifySeek(request) = rx.try_recv().unwrap() else {
+        panic!("expected a typed seek");
+      };
+      let calls = Rc::new(Cell::new(0));
+      let seen = Rc::clone(&calls);
+      let _fake =
+        requests::fake::use_scripted_spotify(move |actual_method, actual_path, query, _| {
+          seen.set(seen.get() + 1);
+          assert_eq!(actual_method, &method);
+          assert_eq!(actual_path, path);
+          assert!(!query.iter().any(|(key, _)| *key == "device_id"));
+          Err(player_api_error(StatusCode::NOT_FOUND, "NO_ACTIVE_DEVICE"))
+        });
+      let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+      network
+        .handle_network_event(IoEvent::SpotifySeek(Arc::clone(&request)))
+        .await;
+      assert_eq!(calls.get(), 1);
+      let app = app.lock().await;
+      assert!(!app.spotify_seek_request_is_current(&request));
+      assert!(app.command_poll_at().is_some());
     }
   }
 
@@ -3028,11 +3082,13 @@ mod tests {
     network.handle_network_event(retry).await;
     assert!(steps.borrow().is_empty());
 
-    app.lock().await.toggle_playback();
-    assert!(matches!(
-      rx.try_recv(),
-      Ok(IoEvent::StartPlayback(None, None, None))
-    ));
+    let mut app = app.lock().await;
+    app.toggle_playback();
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::PausePlayback)));
+    assert_eq!(
+      app.spotify_control_state(crate::core::app::SpotifyControl::Playing),
+      None
+    );
   }
 
   #[tokio::test]

@@ -299,6 +299,7 @@ pub async fn playback_state(session: &SpotifySession) -> anyhow::Result<Value> {
     "shuffle_state": state.options.shuffling_context,
     "context": context,
     "timestamp": state.timestamp,
+    "_spotatui_playback_id": state.playback_id,
     "progress_ms": progress_ms(&cluster, chrono::Utc::now().timestamp_millis()),
     "is_playing": state.is_playing && !state.is_paused,
     "item": item,
@@ -492,6 +493,14 @@ fn no_active_device() -> anyhow::Error {
 /// The device a command goes to: `device_id` from the query, else the active one.
 fn target(cluster: &Cluster, query: &[(&str, String)]) -> anyhow::Result<String> {
   let device = query_value(query, "device_id");
+  if query_value(query, "expected_playback_id")
+    .is_some_and(|id| cluster.active_device_id.is_empty() || id != cluster.player_state.playback_id)
+  {
+    return Err(api_error(
+      StatusCode::CONFLICT,
+      crate::infra::network::playback::PLAYBACK_TARGET_CHANGED,
+    ));
+  }
   if requires_active_device(query) {
     let state = &cluster.player_state;
     let item_matches = query_value(query, "expected_item_uri")
@@ -1150,6 +1159,26 @@ mod tests {
     let state = cluster.player_state.mut_or_insert_default();
     state.track.mut_or_insert_default().uri = "spotify:track:old".into();
     assert_eq!(target(&cluster, &query).unwrap(), "phone");
+  }
+
+  #[test]
+  fn a_skip_distinguishes_adjacent_plays_of_the_same_uri() {
+    let mut cluster = Cluster::new();
+    cluster.active_device_id = "phone".into();
+    let query = [
+      ("device_id", "phone".to_owned()),
+      ("require_active_device", "true".to_owned()),
+      ("expected_item_uri", "spotify:track:same".to_owned()),
+      ("expected_playback_id", "first".to_owned()),
+    ];
+    let state = cluster.player_state.mut_or_insert_default();
+    state.track.mut_or_insert_default().uri = "spotify:track:same".into();
+    state.playback_id = "first".into();
+    assert_eq!(target(&cluster, &query).unwrap(), "phone");
+    cluster.player_state.mut_or_insert_default().timestamp += 1000;
+    assert_eq!(target(&cluster, &query).unwrap(), "phone");
+    cluster.player_state.mut_or_insert_default().playback_id = "second".into();
+    assert!(target(&cluster, &query).is_err());
   }
 
   #[test]

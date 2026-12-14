@@ -120,12 +120,16 @@ impl Default for App {
       user: None,
       instant_since_last_current_playback_poll: Instant::now(),
       polled_progress_at: None,
+      track_end_progress_at: None,
+      spotify_playback_id: None,
       track_end_polled_for: None,
       command_poll_at: None,
       pending_spotify_playing: None,
       pending_spotify_shuffle: None,
       spotify_control_sequence: 0,
       confirmed_spotify_shuffle_sequence: 0,
+      confirmed_spotify_playing_sequence: 0,
+      confirmed_idle_spotify_resume: false,
       clipboard: Clipboard::new().ok(),
       is_loading: false,
       io_tx: None,
@@ -257,6 +261,8 @@ impl Default for App {
       native_rebuild_started_at: None,
       #[cfg(feature = "streaming")]
       native_parked: false,
+      #[cfg(feature = "streaming")]
+      parked_resume_generation: None,
       #[cfg(feature = "streaming")]
       native_load_watchdog: None,
       #[cfg(feature = "streaming")]
