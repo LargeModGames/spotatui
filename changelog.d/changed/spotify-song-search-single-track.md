@@ -1,0 +1,1 @@
+- **Global Spotify song search playback**: Selecting a Spotify track from global song search now plays only the selected track instead of queuing the entire page of search results.
