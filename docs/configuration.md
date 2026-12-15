@@ -220,6 +220,8 @@ The `youtube` cargo feature is required. It is included in the release binaries.
 
 Builds with the `youtube-video` cargo feature (included in the release binaries) can render the playing YouTube track's video inside the main pane. Press `Y` to open the video view (or start the highlighted YouTube row and open it), `f` to toggle fullscreen, and `Esc` to leave fullscreen and close the view while audio continues.
 
+A YouTube search shows two lists, Songs and Videos. A song is an audio track, and its video is only a still cover. A row in Videos plays the video with its own audio, so the picture and the sound stay in sync.
+
 Video decoding requires `ffmpeg`. spotatui checks `--ffmpeg-location` inside `SPOTATUI_YTDLP_ARGS` first, then `ffmpeg` on `PATH`. Terminals with Sixel or Kitty graphics (with `cover-art` built in) show real pixels; other terminals fall back to colored half-blocks.
 
 ## Internet Radio
