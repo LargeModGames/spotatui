@@ -22,7 +22,6 @@ const HOLD_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const WAIT_SLICE: Duration = Duration::from_millis(10);
 const STDERR_TAIL_LINES: usize = 4;
 
-/// Parameters for launching one ffmpeg decoder worker.
 pub struct DecoderConfig {
   pub file: Arc<TempPath>,
   pub width: u32,
@@ -52,7 +51,6 @@ impl ActiveChild {
   }
 }
 
-/// Owning handle for a background ffmpeg decoder worker thread.
 pub struct VideoDecoder {
   stop: Arc<AtomicBool>,
   active: Arc<Mutex<Option<ActiveChild>>>,
@@ -221,7 +219,6 @@ pub(crate) fn resolve_ffmpeg_binary_with(ytdlp_args_env: Option<&OsStr>) -> Path
   resolve_ffmpeg_location(path, trailing_sep || path.is_dir())
 }
 
-/// Resolve a `--ffmpeg-location` value (file or directory) to an executable path.
 pub(crate) fn resolve_ffmpeg_location(path: &Path, is_dir: bool) -> PathBuf {
   if is_dir {
     let exe = if cfg!(windows) {
@@ -283,14 +280,12 @@ pub(crate) fn ffmpeg_args(
   ]
 }
 
-/// Outcome of reading one frame from a decoded video stream.
 enum ReadFrame {
   Frame,
   Eof,
   Error(String),
 }
 
-/// Outcome of terminating and reaping a decoded video stream.
 enum StreamExit {
   Clean,
   Failed(String),
@@ -302,7 +297,6 @@ trait FrameStream {
   fn finish(self, kill: bool) -> StreamExit;
 }
 
-/// Factory that spawns one stream starting at `start_ms`.
 trait StreamFactory {
   type Stream: FrameStream;
   fn spawn(&mut self, start_ms: u64) -> Result<Self::Stream, VideoFailure>;
@@ -433,7 +427,7 @@ impl FrameStream for FfmpegStream {
         active.terminate();
       }
       let status = active.child.wait().ok();
-      // Drop `active` (and its Windows Job) only after `wait()` completes.
+      // Dropping the Job kills the process tree, so a clean exit must finish first.
       drop(active);
       status
     } else {
@@ -501,7 +495,6 @@ fn run_worker_loop<F: StreamFactory>(
   let mut buf = vec![0u8; frame_bytes];
 
   'outer: while !stop.load(Ordering::Acquire) {
-    // Wait until a playback transition hold clears before starting ffmpeg.
     if clock.snapshot().hold {
       thread::sleep(HOLD_POLL_INTERVAL);
       continue;
@@ -528,8 +521,7 @@ fn run_worker_loop<F: StreamFactory>(
         return;
       }
 
-      // Pause/hold gate: publish the first frame on spawn even when paused so a
-      // paused seek or open still shows a picture, then sleep until playing resumes.
+      // The first frame publishes during a pause, so a paused seek or open shows a picture.
       let mut sample = clock.snapshot();
       while (sample.hold || (!sample.playing && published_any_this_spawn))
         && !stop.load(Ordering::Acquire)
@@ -594,7 +586,6 @@ fn run_worker_loop<F: StreamFactory>(
         }
       }
 
-      // Sync the freshly read frame against the current clock.
       loop {
         if stop.load(Ordering::Acquire) {
           let _ = stream.finish(true);
@@ -611,7 +602,6 @@ fn run_worker_loop<F: StreamFactory>(
           continue 'outer;
         }
         if !s.playing && !published_any_this_spawn {
-          // Show the frame at the paused position immediately.
           break;
         }
         if !s.playing {
@@ -620,7 +610,6 @@ fn run_worker_loop<F: StreamFactory>(
         }
         match frame_action(now_ms, frame_ms, period_ms) {
           FrameAction::Drop => {
-            // Skip publishing late frames and read ahead immediately.
             break;
           }
           FrameAction::Wait(dur) => {
@@ -856,7 +845,6 @@ mod tests {
       run_worker_loop(&mut factory, 2, 2, 25, &c, &s, &st, &sp);
     });
 
-    // Wait for initial spawn and frame publish.
     let deadline = Instant::now() + Duration::from_secs(2);
     while slot.latest().is_none() && Instant::now() < deadline {
       thread::sleep(Duration::from_millis(5));
@@ -870,7 +858,6 @@ mod tests {
     }
     assert!(reaped.load(Ordering::SeqCst), "the stream reached its end");
 
-    // The audio plays on for seconds after the last video frame.
     clock.update(ClockSample {
       pos_ms: 10_000,
       at: Instant::now(),
@@ -880,7 +867,6 @@ mod tests {
     thread::sleep(Duration::from_millis(150));
     assert_eq!(spawns.lock().unwrap().len(), 1);
 
-    // Repeat-one goes back to the start.
     clock.update(ClockSample {
       pos_ms: 0,
       at: Instant::now(),
@@ -957,7 +943,6 @@ mod tests {
       run_worker_loop(&mut factory, 2, 2, 25, &c, &s, &st, &sp);
     });
 
-    // While paused, exactly one frame publishes so a paused view still shows a picture.
     let deadline = Instant::now() + Duration::from_secs(2);
     while slot.latest().is_none() && Instant::now() < deadline {
       thread::sleep(Duration::from_millis(5));
@@ -967,7 +952,6 @@ mod tests {
     assert_eq!(slot.latest().unwrap().seq, first_seq);
     assert_eq!(spawns.lock().unwrap().len(), 1);
 
-    // Hold keeps frames frozen until released.
     clock.update(ClockSample {
       pos_ms: 0,
       at: Instant::now(),

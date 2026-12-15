@@ -143,7 +143,7 @@ pub fn has_active_image() -> bool {
   })
 }
 
-/// Decide whether [`flush`] must emit a new terminal image for `(seq, stamp, rect)`.
+/// A frame that was covered is written again, even when it is the same frame.
 pub(crate) fn should_write(
   last_written: Option<WrittenKey>,
   seq: u64,
@@ -228,7 +228,6 @@ pub(crate) fn resample_rgba_nearest(
   }
 }
 
-/// Render the YouTube video view inside the main content pane.
 pub fn draw_video(f: &mut Frame<'_>, app: &App, area: Rect) {
   let active = app.get_current_route().active_block == crate::core::app::ActiveBlock::Video;
   let border_color = if active {
@@ -528,7 +527,6 @@ mod tests {
     assert!(first.contains("\x1bPq"), "{first:?}");
     assert!(!first.contains("\x1b[?2026"), "DEC 2026 belongs in runner");
 
-    // Same paused frame at the same rect emits nothing.
     render_frame_with(
       &mut buf,
       area,
@@ -538,7 +536,6 @@ mod tests {
     );
     assert!(flushed(&buf).is_empty());
 
-    // Resizing while paused redraws the same frame at the new rect.
     let bigger = Rect::new(1, 1, 16, 8);
     let mut buf2 = Buffer::empty(Rect::new(0, 0, 20, 12));
     render_frame_with(
@@ -566,7 +563,6 @@ mod tests {
     );
     assert!(String::from_utf8_lossy(&flushed(&buf)).contains("\x1b_Ga=T"));
 
-    // An overlay overwrites one covered cell: Kitty placement is deleted.
     render_frame_with(
       &mut buf,
       area,
@@ -581,7 +577,6 @@ mod tests {
     let del = String::from_utf8_lossy(&flushed(&buf)).into_owned();
     assert_eq!(del, format!("\x1b_Ga=d,d=I,i={KITTY_ID},q=2\x1b\\"));
 
-    // Once uncovered, the same paused frame redraws immediately because `was_hidden` was set.
     let mut clean = Buffer::empty(area);
     render_frame_with(
       &mut clean,
