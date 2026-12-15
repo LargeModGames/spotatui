@@ -26,15 +26,17 @@ const PRODUCT_INFO_WAIT: Duration = Duration::from_secs(3);
 pub struct SpotifySession {
   session: Session,
   api_ready: OnceCell<()>,
+  client_token: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
   observer: OnceCell<Arc<Observer>>,
   pub(super) rootlist: Mutex<Option<Arc<super::playlists::Rootlist>>>,
 }
 
 impl SpotifySession {
-  fn new(session: Session) -> Self {
+  fn new(session: Session, client_token: Option<tokio::task::JoinHandle<()>>) -> Self {
     Self {
       session,
       api_ready: OnceCell::new(),
+      client_token: std::sync::Mutex::new(client_token),
       observer: OnceCell::new(),
       rootlist: Mutex::new(None),
     }
@@ -42,7 +44,7 @@ impl SpotifySession {
 
   #[cfg(test)]
   pub(super) fn disconnected_for_test() -> Self {
-    let session = Self::new(Session::new(SessionConfig::default(), None));
+    let session = Self::new(Session::new(SessionConfig::default(), None), None);
     session.api_ready.set(()).unwrap();
     session
   }
@@ -52,12 +54,23 @@ impl SpotifySession {
   }
 
   /// Connect and the sidebar start together. Librespot caches a completed
-  /// login5 request but does not share one that is still in flight. Leave
-  /// token storage and subsequent refreshes to librespot.
+  /// login5 or client-token request but does not share one that is still in
+  /// flight, so the first login5 waits for the token request of the connect.
+  /// Leave token storage and subsequent refreshes to librespot.
   pub(super) async fn prepare_api(&self) -> Result<(), librespot_core::Error> {
     self
       .api_ready
-      .get_or_try_init(|| async { self.session.login5().auth_token().await.map(drop) })
+      .get_or_try_init(|| async {
+        let warmup = self
+          .client_token
+          .lock()
+          .ok()
+          .and_then(|mut slot| slot.take());
+        if let Some(warmup) = warmup {
+          let _ = warmup.await;
+        }
+        self.session.login5().auth_token().await.map(drop)
+      })
       .await
       .copied()
   }
@@ -266,7 +279,7 @@ async fn connect(credentials: Option<Credentials>) -> Result<Connected> {
   // The client token needs only the device configuration. Librespot caches
   // it for the first request, and login never waits for it.
   let token_session = session.clone();
-  tokio::spawn(async move {
+  let client_token = tokio::spawn(async move {
     let _ = token_session.spclient().client_token().await;
   });
   tokio::time::timeout(CONNECT_TIMEOUT, session.connect(credentials, true))
@@ -283,7 +296,10 @@ async fn connect(credentials: Option<Credentials>) -> Result<Connected> {
     return Ok(Connected::NotPremium);
   }
   info!("Spotify session connected ({})", session.country());
-  Ok(Connected::Session(SpotifySession::new(session)))
+  Ok(Connected::Session(SpotifySession::new(
+    session,
+    Some(client_token),
+  )))
 }
 
 async fn wait_for_account_type(session: &Session) -> Option<String> {
