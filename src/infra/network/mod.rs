@@ -2344,7 +2344,7 @@ mod tests {
       },
     ] {
       assert!(!Network::runs_on_service_lane(&event));
-      assert!(!Network::runs_on_spotify_lane(&event));
+      assert!(!event.runs_on_spotify_lane());
       assert!(Network::event_bypasses_spotify_auth(&event));
       assert!(Network::event_is_transport(&event));
     }
