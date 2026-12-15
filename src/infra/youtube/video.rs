@@ -24,7 +24,7 @@ use crate::core::video::{
 const VIDEO_FORMAT_SELECTOR: &str =
   "bv[fps<=30][vcodec^=avc1][protocol=https]/bv[fps<=30][vcodec^=vp9][protocol=https]/bv[protocol=https]/bv";
 
-const VIDEO_METADATA_TEMPLATE: &str = "%(.{format_id,vcodec,width,height,fps,duration,is_live})j";
+const VIDEO_METADATA_TEMPLATE: &str = "%(.{vcodec,width,height,fps,is_live})j";
 
 const CLEANUP_RETRY_ATTEMPTS: usize = 25;
 const CLEANUP_RETRY_DELAY: Duration = Duration::from_millis(20);
@@ -48,19 +48,12 @@ impl std::error::Error for VideoDownloadError {}
 
 #[derive(Deserialize)]
 struct RawVideoMeta {
-  format_id: Option<String>,
   vcodec: Option<String>,
   width: Option<u32>,
   height: Option<u32>,
   fps: Option<f64>,
-  duration: Option<f64>,
   #[serde(default)]
   is_live: Option<bool>,
-}
-
-enum AttemptOutcome {
-  Ready(Option<VideoMeta>),
-  NoVideo,
 }
 
 #[derive(Debug)]
@@ -113,12 +106,10 @@ pub(crate) fn parse_video_metadata(stdout: &str) -> Option<VideoMeta> {
     .filter_map(|line| serde_json::from_str::<RawVideoMeta>(line.trim()).ok())
     .next()
     .map(|raw| VideoMeta {
-      format_id: raw.format_id,
       vcodec: raw.vcodec,
       width: raw.width,
       height: raw.height,
       fps: raw.fps,
-      duration: raw.duration,
       is_live: raw.is_live.unwrap_or(false),
     })
 }
@@ -202,7 +193,7 @@ where
       let stdout = fut.await?;
       let meta = parse_video_metadata(&stdout);
       if has_no_video(&meta) {
-        return Ok(AttemptOutcome::NoVideo);
+        return Ok(DownloadResult::NoVideo);
       }
       let has_file = match tokio::fs::metadata(dest_str).await {
         Ok(metadata) => metadata.is_file() && metadata.len() > 0,
@@ -212,7 +203,7 @@ where
       if !has_file {
         return Err(VideoDownloadError::NoVideoFile.into());
       }
-      Ok(AttemptOutcome::Ready(meta))
+      Ok(DownloadResult::Ready(meta))
     }
   });
 
@@ -225,8 +216,7 @@ where
 
   match result {
     Err(_) => DownloadResult::Failed(VideoFailure::DownloadTimeout(total_secs)),
-    Ok(Ok(AttemptOutcome::NoVideo)) => DownloadResult::NoVideo,
-    Ok(Ok(AttemptOutcome::Ready(meta))) => DownloadResult::Ready(meta),
+    Ok(Ok(outcome)) => outcome,
     Ok(Err(err)) => {
       if let Some(VideoDownloadError::TimedOut(secs)) = err.downcast_ref::<VideoDownloadError>() {
         DownloadResult::Failed(VideoFailure::DownloadTimeout(*secs))
@@ -359,7 +349,6 @@ mod tests {
   fn parse_video_metadata_reads_normal_live_no_video_and_skips_noise() {
     let stdout = "WARNING: noise\n{\"format_id\":\"134\",\"vcodec\":\"avc1.4d401e\",\"width\":640,\"height\":360,\"fps\":25.0,\"duration\":213.0,\"is_live\":false}\n";
     let meta = parse_video_metadata(stdout).expect("valid json");
-    assert_eq!(meta.format_id.as_deref(), Some("134"));
     assert_eq!(meta.vcodec.as_deref(), Some("avc1.4d401e"));
     assert_eq!(meta.width, Some(640));
     assert_eq!(meta.height, Some(360));

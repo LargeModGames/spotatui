@@ -45,14 +45,11 @@ pub struct VideoNeed {
 
 /// Metadata printed by yt-dlp for the downloaded video-only format.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // Read by the decoder worker when sizing ffmpeg output.
 pub struct VideoMeta {
-  pub format_id: Option<String>,
   pub vcodec: Option<String>,
   pub width: Option<u32>,
   pub height: Option<u32>,
   pub fps: Option<f64>,
-  pub duration: Option<f64>,
   pub is_live: bool,
 }
 
@@ -122,16 +119,6 @@ impl FrameSlot {
       .lock()
       .unwrap_or_else(std::sync::PoisonError::into_inner)
       .clone()
-  }
-
-  /// Clear any retained frame.
-  #[allow(dead_code)]
-  pub fn clear(&self) {
-    let mut guard = self
-      .0
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *guard = None;
   }
 }
 
@@ -703,7 +690,5 @@ mod tests {
     slot.publish(f1);
     slot.publish(Arc::clone(&f2));
     assert_eq!(slot.latest(), Some(f2));
-    slot.clear();
-    assert!(slot.latest().is_none());
   }
 }
