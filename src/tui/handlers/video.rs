@@ -3,7 +3,6 @@
 use super::{common_key_events, queue_menu};
 use crate::core::action::Action;
 use crate::core::app::{ActiveBlock, App, RouteId};
-use crate::core::plugin_api::TrackInfo;
 use crate::infra::youtube::video_id_from_uri;
 use crate::tui::event::Key;
 
@@ -42,25 +41,15 @@ pub fn handle_escape(app: &mut App) {
 fn maybe_start_highlighted_youtube_row(app: &mut App) {
   let playing = app.currently_playing_youtube_uri();
   let starts_video = |uri: &str| video_id_from_uri(uri).is_ok() && playing.as_deref() != Some(uri);
-  let block = app.get_current_route().active_block;
-  match block {
-    ActiveBlock::TrackTable | ActiveBlock::SearchResultBlock => {
-      let (rows, selected): (&[TrackInfo], usize) = if block == ActiveBlock::TrackTable {
-        (&app.track_table.tracks, app.view.track_table_index)
-      } else {
-        let Some(found) = super::search_results::selected_playable_rows(app) else {
-          return;
-        };
-        found
-      };
-      let highlighted = rows.get(selected).and_then(|t| t.uri.as_deref());
-      if !highlighted.is_some_and(starts_video) {
-        return;
-      }
-      let (uris, offset) =
-        common_key_events::uri_playback_request(rows.iter().map(|t| t.uri.clone()), selected);
-      app.apply(Action::PlayUris { uris, offset });
-    }
+  let (rows, selected) = match app.get_current_route().active_block {
+    ActiveBlock::TrackTable => (
+      app.track_table.tracks.as_slice(),
+      app.view.track_table_index,
+    ),
+    ActiveBlock::SearchResultBlock => match super::search_results::selected_playable_rows(app) {
+      Some(found) => found,
+      None => return,
+    },
     ActiveBlock::Queue => {
       let highlighted = app
         .view
@@ -70,9 +59,17 @@ fn maybe_start_highlighted_youtube_row(app: &mut App) {
       if highlighted.as_deref().is_some_and(starts_video) {
         queue_menu::play_selected(app);
       }
+      return;
     }
-    _ => {}
+    _ => return,
+  };
+  let highlighted = rows.get(selected).and_then(|t| t.uri.as_deref());
+  if !highlighted.is_some_and(starts_video) {
+    return;
   }
+  let (uris, offset) =
+    common_key_events::uri_playback_request(rows.iter().map(|t| t.uri.clone()), selected);
+  app.apply(Action::PlayUris { uris, offset });
 }
 
 #[cfg(test)]
@@ -80,6 +77,7 @@ mod tests {
   use super::*;
   use crate::core::app::{SearchResult, SearchResultBlock, TrackTableContext};
   use crate::core::pagination::Paged;
+  use crate::core::plugin_api::TrackInfo;
   use crate::core::user_config::UserConfig;
   use crate::tui::handlers::handle_app;
   use std::sync::mpsc::channel;
