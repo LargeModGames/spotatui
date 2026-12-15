@@ -51,11 +51,7 @@ impl App {
       .and_then(|w| w.worker_status.take_failure().map(|f| (w.uri.clone(), f)));
     if let Some((failed_uri, failure)) = worker_failure {
       self.stop_video_worker();
-      let msg = failure.format(&self.strings().status.infra);
-      self.video.loaded = None;
-      self.video.latched_uri = Some(failed_uri);
-      self.video.status = VideoStatus::Failed(msg.clone());
-      self.set_error_status_message(msg, 8);
+      self.latch_video_failure(failed_uri, &failure);
     }
 
     let slot = VideoSlotState {
@@ -190,13 +186,7 @@ impl App {
         self.video.latched_uri = Some(uri);
         self.video.status = VideoStatus::NoVideo;
       }
-      VideoFetchOutcome::Failed(failure) => {
-        let msg = failure.format(&self.strings().status.infra);
-        self.video.loaded = None;
-        self.video.latched_uri = Some(uri);
-        self.video.status = VideoStatus::Failed(msg.clone());
-        self.set_error_status_message(msg, 8);
-      }
+      VideoFetchOutcome::Failed(failure) => self.latch_video_failure(uri, &failure),
     }
   }
 
@@ -235,6 +225,15 @@ impl App {
     if let Some(worker) = self.video.worker.take() {
       worker.decoder.stop();
     }
+  }
+
+  /// Hold `uri` as failed, so the tick does not fetch it again, and report the failure.
+  fn latch_video_failure(&mut self, uri: String, failure: &crate::core::video::VideoFailure) {
+    let msg = failure.format(&self.strings().status.infra);
+    self.video.loaded = None;
+    self.video.latched_uri = Some(uri);
+    self.video.status = crate::core::video::VideoStatus::Failed(msg.clone());
+    self.set_error_status_message(msg, 8);
   }
 
   fn clear_video(&mut self) {
