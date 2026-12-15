@@ -1,6 +1,6 @@
 //! Pure scheduling types and planning helpers for YouTube video playback.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use tempfile::TempPath;
@@ -146,29 +146,49 @@ impl ClockSample {
 }
 
 /// Shared audio playback clock read by the decoder worker without locking `App`.
-pub struct VideoClock(Mutex<ClockSample>);
+pub struct VideoClock {
+  sample: Mutex<ClockSample>,
+  updated: Condvar,
+}
 
 impl VideoClock {
   /// Create a clock initialized from `sample`.
   pub fn new(sample: ClockSample) -> Self {
-    Self(Mutex::new(sample))
+    Self {
+      sample: Mutex::new(sample),
+      updated: Condvar::new(),
+    }
   }
 
-  /// Store the latest tick sample.
+  /// Store the latest tick sample and wake the waiters.
   pub fn update(&self, sample: ClockSample) {
     let mut guard = self
-      .0
+      .sample
       .lock()
       .unwrap_or_else(std::sync::PoisonError::into_inner);
     *guard = sample;
+    self.updated.notify_all();
   }
 
   /// Snapshot the latest clock sample.
   pub fn snapshot(&self) -> ClockSample {
     *self
-      .0
+      .sample
       .lock()
       .unwrap_or_else(std::sync::PoisonError::into_inner)
+  }
+
+  /// Wait up to `timeout` for the next update, then snapshot the clock.
+  pub fn wait_snapshot(&self, timeout: Duration) -> ClockSample {
+    let guard = self
+      .sample
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (guard, _) = self
+      .updated
+      .wait_timeout(guard, timeout)
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard
   }
 
   /// Extrapolated audio position in milliseconds at `now`.

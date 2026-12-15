@@ -18,7 +18,8 @@ use crate::core::video::{
 };
 use crate::infra::youtube::{parse_extra_args, YTDLP_ARGS_ENV};
 
-const HOLD_POLL_INTERVAL: Duration = Duration::from_millis(5);
+/// The longest wait for a clock update while paused, held or at the end of the file.
+const IDLE_WAIT: Duration = Duration::from_millis(100);
 const WAIT_SLICE: Duration = Duration::from_millis(10);
 const STDERR_TAIL_LINES: usize = 4;
 
@@ -489,15 +490,18 @@ fn run_worker_loop<F: StreamFactory>(
 
   let mut seq: u64 = 0;
   let mut stamp: u64 = 0;
-  let mut buf = vec![0u8; frame_bytes];
+  // Frame buffers shared with the UI; one that no reader holds any more is read into again.
+  let mut buffers: Vec<Arc<[u8]>> = Vec::new();
 
   'outer: while !stop.load(Ordering::Acquire) {
     if clock.snapshot().hold {
-      thread::sleep(HOLD_POLL_INTERVAL);
+      clock.wait_snapshot(IDLE_WAIT);
       continue;
     }
 
     let start_ms = clock.estimate_ms(Instant::now());
+    let frame_ms_at =
+      |index: u64| start_ms.saturating_add(index.saturating_mul(1_000) / u64::from(fps));
     stamp = stamp.wrapping_add(1);
     let mut stream = match factory.spawn(start_ms) {
       Ok(stream) => stream,
@@ -523,27 +527,34 @@ fn run_worker_loop<F: StreamFactory>(
       while (sample.hold || (!sample.playing && published_any_this_spawn))
         && !stop.load(Ordering::Acquire)
       {
-        let current_t = start_ms.saturating_add(frame_index.saturating_mul(1_000) / u64::from(fps));
+        let current_t = frame_ms_at(frame_index);
         if !sample.hold && needs_restart(sample.estimate_ms(Instant::now()), current_t, period_ms) {
           let _ = stream.finish(true);
           continue 'outer;
         }
-        thread::sleep(HOLD_POLL_INTERVAL);
-        sample = clock.snapshot();
+        sample = clock.wait_snapshot(IDLE_WAIT);
       }
       if stop.load(Ordering::Acquire) {
         let _ = stream.finish(true);
         return;
       }
 
-      let frame_ms = start_ms.saturating_add(frame_index.saturating_mul(1_000) / u64::from(fps));
+      let frame_ms = frame_ms_at(frame_index);
       let clock_ms = sample.estimate_ms(Instant::now());
       if needs_restart(clock_ms, frame_ms, period_ms) {
         let _ = stream.finish(true);
         continue 'outer;
       }
 
-      match stream.read_frame(&mut buf) {
+      let free = match buffers.iter_mut().position(|b| Arc::get_mut(b).is_some()) {
+        Some(index) => index,
+        None => {
+          buffers.push(vec![0u8; frame_bytes].into());
+          buffers.len() - 1
+        }
+      };
+      let buf = Arc::get_mut(&mut buffers[free]).expect("no reader holds a free buffer");
+      match stream.read_frame(buf) {
         ReadFrame::Frame => {
           frame_index = frame_index.saturating_add(1);
         }
@@ -556,11 +567,10 @@ fn run_worker_loop<F: StreamFactory>(
             StreamExit::Clean => {
               // After the end of the file only a jump back has frames to show.
               while !stop.load(Ordering::Acquire) {
-                let s = clock.snapshot();
+                let s = clock.wait_snapshot(IDLE_WAIT);
                 if !s.hold && clock_went_back(s.estimate_ms(Instant::now()), frame_ms, period_ms) {
                   continue 'outer;
                 }
-                thread::sleep(WAIT_SLICE);
               }
               return;
             }
@@ -583,14 +593,14 @@ fn run_worker_loop<F: StreamFactory>(
         }
       }
 
-      loop {
+      let publish = loop {
         if stop.load(Ordering::Acquire) {
           let _ = stream.finish(true);
           return;
         }
         let s = clock.snapshot();
         if s.hold {
-          thread::sleep(HOLD_POLL_INTERVAL);
+          clock.wait_snapshot(IDLE_WAIT);
           continue;
         }
         let now_ms = s.estimate_ms(Instant::now());
@@ -599,29 +609,19 @@ fn run_worker_loop<F: StreamFactory>(
           continue 'outer;
         }
         if !s.playing && !published_any_this_spawn {
-          break;
+          break true;
         }
         if !s.playing {
-          thread::sleep(HOLD_POLL_INTERVAL);
+          clock.wait_snapshot(IDLE_WAIT);
           continue;
         }
         match frame_action(now_ms, frame_ms, period_ms) {
-          FrameAction::Drop => {
-            break;
-          }
-          FrameAction::Wait(dur) => {
-            thread::sleep(dur.min(WAIT_SLICE));
-          }
-          FrameAction::Publish => break,
+          FrameAction::Drop => break false,
+          FrameAction::Wait(dur) => thread::sleep(dur.min(WAIT_SLICE)),
+          FrameAction::Publish => break true,
         }
-      }
-
-      let s = clock.snapshot();
-      let now_ms = s.estimate_ms(Instant::now());
-      let should_publish = !s.hold
-        && ((!s.playing && !published_any_this_spawn)
-          || !matches!(frame_action(now_ms, frame_ms, period_ms), FrameAction::Drop));
-      if should_publish {
+      };
+      if publish {
         seq = seq.wrapping_add(1);
         published_any_this_spawn = true;
         slot.publish(Arc::new(VideoFrame {
@@ -629,7 +629,7 @@ fn run_worker_loop<F: StreamFactory>(
           stamp,
           width,
           height,
-          rgba: Arc::from(buf.as_slice()),
+          rgba: Arc::clone(&buffers[free]),
         }));
       }
     }
