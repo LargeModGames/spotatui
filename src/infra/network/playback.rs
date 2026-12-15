@@ -225,6 +225,11 @@ pub(super) struct NativeIdleRecoveryState {
 }
 
 #[cfg(feature = "streaming")]
+fn native_player_instance(player: &Arc<crate::infra::player::StreamingPlayer>) -> usize {
+  Arc::as_ptr(player) as usize
+}
+
+#[cfg(feature = "streaming")]
 impl NativeIdleRecoveryState {
   fn observe_player_instance(&mut self, player_instance: Option<usize>) {
     if self.player_instance != player_instance {
@@ -258,7 +263,9 @@ impl NativeIdleRecoveryState {
     }
   }
 
-  fn settle_current_episode(&mut self, now: Instant) {
+  fn settle_current_episode(&mut self, instance: usize, now: Instant) {
+    // Activation can precede the first poll that sees this player.
+    self.player_instance = Some(instance);
     self.phase = NativeIdleRecoveryPhase::Idle {
       attempts: MAX_NATIVE_IDLE_RECOVERY_ATTEMPTS,
       last_attempt: now,
@@ -1148,22 +1155,17 @@ impl PlaybackNetwork for Network {
       streaming_player
         .as_ref()
         .filter(|player| player.is_available())
-        .map(|player| Arc::as_ptr(player) as usize),
+        .map(native_player_instance),
     );
     #[cfg(feature = "streaming")]
     // Check if native streaming is active by examining the pre-fetched player
     // (avoids redundant lock call from is_native_streaming_active)
-    let local_state: Option<(Option<u8>, bool, rspotify::model::RepeatState, Option<bool>)> =
+    let local_state: Option<(Option<u8>, bool, rspotify::model::RepeatState)> =
       if streaming_player.as_ref().is_some_and(|p| p.is_available()) {
         let app = self.app.lock().await;
         if let Some(ref ctx) = app.current_playback_context {
           let volume = streaming_player.as_ref().map(|p| p.get_volume());
-          Some((
-            volume,
-            ctx.shuffle_state,
-            ctx.repeat_state,
-            app.native_is_playing,
-          ))
+          Some((volume, ctx.shuffle_state, ctx.repeat_state))
         } else {
           None
         }
@@ -1293,16 +1295,16 @@ impl PlaybackNetwork for Network {
         // Preserve local streaming states (API returns stale server-side state)
         #[cfg(feature = "streaming")]
         if is_native_device {
-          if let Some((volume, shuffle, repeat, native_is_playing)) = local_state {
+          if let Some((volume, shuffle, repeat)) = local_state {
             if let Some(vol) = volume {
               c.device.volume_percent = Some(vol.into());
             }
             c.shuffle_state = shuffle;
             c.repeat_state = repeat;
-            // Preserve play/pause state from native player events when available.
-            if let Some(is_playing) = native_is_playing {
-              c.is_playing = is_playing;
-            }
+          }
+          // A Playing or Paused event may have arrived while this poll was in flight.
+          if let Some(is_playing) = app.native_is_playing {
+            c.is_playing = is_playing;
           }
         }
 
@@ -1619,7 +1621,7 @@ impl PlaybackNetwork for Network {
           // No idle reclaim later; the poll marks the device active once the transfer lands.
           self
             .native_idle_recovery
-            .settle_current_episode(Instant::now());
+            .settle_current_episode(native_player_instance(&player), Instant::now());
           let mut app = self.app.lock().await;
           app.mark_native_handoff_resume_sent();
           app.native_device_id = Some(player.device_id());
@@ -1722,7 +1724,7 @@ impl PlaybackNetwork for Network {
       player.activate();
       self
         .native_idle_recovery
-        .settle_current_episode(activation_time);
+        .settle_current_episode(native_player_instance(&player), activation_time);
       {
         let mut app = self.app.lock().await;
         // Playing here ends the handoff; a later Space must not transfer again.
@@ -2018,7 +2020,7 @@ impl PlaybackNetwork for Network {
               player.activate();
               self
                 .native_idle_recovery
-                .settle_current_episode(activation_time);
+                .settle_current_episode(native_player_instance(&player), activation_time);
               {
                 let mut app = self.app.lock().await;
                 let saved_device_matches_native = saved_device_matches_native_player(
@@ -2744,7 +2746,7 @@ impl PlaybackNetwork for Network {
       player.activate();
       self
         .native_idle_recovery
-        .settle_current_episode(activation_time);
+        .settle_current_episode(native_player_instance(&player), activation_time);
       let mut app = self.app.lock().await;
       let saved_device_matches_native = saved_device_matches_native_player(
         app.saved_spotify_device_id().as_deref(),
@@ -2873,7 +2875,7 @@ impl PlaybackNetwork for Network {
       }
       self
         .native_idle_recovery
-        .settle_current_episode(activation_time);
+        .settle_current_episode(native_player_instance(&player), activation_time);
 
       let (generation, devices_revision) = {
         let mut app = self.app.lock().await;
@@ -4253,11 +4255,24 @@ mod tests {
     let mut recovery = NativeIdleRecoveryState::default();
     recovery.observe_player_instance(Some(1));
     let started_at = Instant::now();
-    recovery.settle_current_episode(started_at);
+    recovery.settle_current_episode(1, started_at);
 
     recovery.observe_player_instance(Some(2));
 
     assert!(recovery.should_attempt_idle_recovery(started_at + Duration::from_millis(1)));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn the_first_poll_after_native_activation_does_not_transfer_a_second_time() {
+    let mut recovery = NativeIdleRecoveryState::default();
+    let now = Instant::now();
+    recovery.settle_current_episode(1, now);
+    recovery.observe_player_instance(Some(1));
+    assert_eq!(
+      idle_poll_action(false, &mut recovery, now),
+      IdlePollAction::Register
+    );
   }
 
   #[cfg(feature = "streaming")]
@@ -4267,7 +4282,7 @@ mod tests {
     recovery.observe_player_instance(Some(1));
     let started_at = Instant::now();
 
-    recovery.settle_current_episode(started_at);
+    recovery.settle_current_episode(1, started_at);
 
     assert!(
       !recovery.should_attempt_idle_recovery(started_at + NATIVE_IDLE_RECOVERY_RETRY_INTERVAL)

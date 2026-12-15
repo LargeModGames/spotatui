@@ -1050,29 +1050,26 @@ async fn handle_player_events(
         }
 
         {
-          let mut app_lock = app.lock().await;
-          app_lock.native_is_playing = Some(true);
-          app_lock.confirm_native_shuffle_start(app::base62_id_of(&track_uri));
-          app_lock.clear_native_unavailable_halt();
-          app_lock.observe_native_position(position_ms, true);
+          let mut app = app.lock().await;
+          app.native_is_playing = Some(true);
+          app.confirm_native_shuffle_start(app::base62_id_of(&track_uri));
+          app.clear_native_unavailable_halt();
+          app.observe_native_position(position_ms, true);
           // A real Playing event proves the session is alive: disarm the load
           // watchdog and drop any request parked for its potential recovery.
           let restore_confirmed =
-            app_lock.observe_native_playback_state(track_uri.clone(), position_ms, true);
-          if app_lock.native_restore_pending.is_none() {
-            app_lock.native_load_watchdog = None;
+            app.observe_native_playback_state(track_uri.clone(), position_ms, true);
+          if app.native_restore_pending.is_none() {
+            app.native_load_watchdog = None;
           }
-          app_lock.pending_start_playback = None;
-          app_lock.native_backend_pending = false;
+          app.pending_start_playback = None;
+          app.native_backend_pending = false;
           if restore_confirmed {
             {
-              let strings = app_lock.strings();
-              app_lock.set_status_message(strings.status.infra.native_restored, 5)
+              let strings = app.strings();
+              app.set_status_message(strings.status.infra.native_restored, 5)
             };
           }
-        }
-
-        if let Ok(mut app) = app.try_lock() {
           app.song_progress_ms = position_ms as u128;
 
           if let Some(ref mut ctx) = app.current_playback_context {
@@ -1124,24 +1121,20 @@ async fn handle_player_events(
         }
 
         {
-          let mut app_lock = app.lock().await;
-          app_lock.native_is_playing = Some(false);
-          app_lock.confirm_native_shuffle_start(app::base62_id_of(&track_uri));
-          app_lock.observe_native_position(position_ms, false);
-          let restore_confirmed =
-            app_lock.observe_native_playback_state(track_uri, position_ms, false);
-          if app_lock.native_restore_pending.is_none() {
-            app_lock.native_load_watchdog = None;
+          let mut app = app.lock().await;
+          app.native_is_playing = Some(false);
+          app.confirm_native_shuffle_start(app::base62_id_of(&track_uri));
+          app.observe_native_position(position_ms, false);
+          let restore_confirmed = app.observe_native_playback_state(track_uri, position_ms, false);
+          if app.native_restore_pending.is_none() {
+            app.native_load_watchdog = None;
           }
           if restore_confirmed {
             {
-              let strings = app_lock.strings();
-              app_lock.set_status_message(strings.status.infra.native_restored_paused, 5)
+              let strings = app.strings();
+              app.set_status_message(strings.status.infra.native_restored_paused, 5)
             };
           }
-        }
-
-        if let Ok(mut app) = app.try_lock() {
           app.song_progress_ms = position_ms as u128;
 
           if let Some(ref mut ctx) = app.current_playback_context {
