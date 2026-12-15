@@ -92,7 +92,7 @@ icy-metadata = { version = "0.6", optional = true, default-features = false }
 encoding_rs = { version = "0.8", optional = true }
 
 # Local-files media source dependencies
-lofty = { version = "0.25", optional = true }
+lofty = { version = "0.26", optional = true }
 # Local-files audio output. Defaults pull in cpal `playback` plus the common
 # codecs (flac/mp3/mp4-aac/vorbis/wav) via symphonia. Drives the default device
 # on all three platforms; the macOS gate in `LocalPlayer` is gone since rodio
