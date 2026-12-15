@@ -55,3 +55,13 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# This iPhone test build includes the unpublished startup fixes.
+[patch.crates-io]
+spotatui-librespot-audio = { git = "https://github.com/LargeModGames/spotatui-librespot.git", rev = "6cc88e062467e4784caff27321712392d2d87022" }
+spotatui-librespot-connect = { git = "https://github.com/LargeModGames/spotatui-librespot.git", rev = "6cc88e062467e4784caff27321712392d2d87022" }
+spotatui-librespot-core = { git = "https://github.com/LargeModGames/spotatui-librespot.git", rev = "6cc88e062467e4784caff27321712392d2d87022" }
+spotatui-librespot-metadata = { git = "https://github.com/LargeModGames/spotatui-librespot.git", rev = "6cc88e062467e4784caff27321712392d2d87022" }
+spotatui-librespot-oauth = { git = "https://github.com/LargeModGames/spotatui-librespot.git", rev = "6cc88e062467e4784caff27321712392d2d87022" }
+spotatui-librespot-playback = { git = "https://github.com/LargeModGames/spotatui-librespot.git", rev = "6cc88e062467e4784caff27321712392d2d87022" }
+spotatui-librespot-protocol = { git = "https://github.com/LargeModGames/spotatui-librespot.git", rev = "6cc88e062467e4784caff27321712392d2d87022" }
