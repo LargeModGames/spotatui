@@ -123,17 +123,15 @@ pub(crate) fn deferred_streaming_startup(ctx: DeferredStreamingContext) {
   tokio::spawn(async move {
     let app = Arc::clone(&ctx.app);
     let startup_generation = ctx.startup_generation;
-    let spotify_startup_behavior = ctx.spotify_startup_behavior;
     let initial_shuffle_enabled = ctx.initial_shuffle_enabled;
     begin_startup_credit(&mut *app.lock().await, startup_generation, started);
-    deferred_streaming_startup_inner(ctx).await;
+    let remaining_behavior = deferred_streaming_startup_inner(ctx).await;
     // Whatever happened above (backend up, unsupported account, failed or
     // timed-out init), startup's pending window is over — unless a newer
     // recovery claimed it while init was running.
     let mut app = app.lock().await;
     if finish_startup_pending(&mut app, startup_generation, started) {
-      // The Spotify startup Play/Pause runs here, after the device decision.
-      app.run_spotify_startup_behavior(spotify_startup_behavior, initial_shuffle_enabled);
+      app.run_spotify_startup_behavior(remaining_behavior, initial_shuffle_enabled);
       // A StartPlayback parked during init replays now — against the native
       // backend when it exists, else through the normal Connect path.
       app.replay_pending_start_playback();
@@ -161,7 +159,23 @@ fn refresh_idle_playback(app: &mut App, behavior: Option<StartupBehavior>, devic
   }
 }
 
-async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
+fn resume_on_transfer(app: &App, event: &StartupDeviceEvent, native_id: &str) -> bool {
+  let local = match event {
+    StartupDeviceEvent::AutoSelectStreaming { .. } => true,
+    StartupDeviceEvent::Transfer { device_id, .. } => device_id == native_id,
+  };
+  local
+    && app.native_context_should_drive()
+    && app.pending_start_playback.is_none()
+    && !app.is_streaming_active
+    && !app.native_handed_off()
+}
+
+/// Return the startup behavior that still needs to run after device selection.
+async fn deferred_streaming_startup_inner(
+  ctx: DeferredStreamingContext,
+) -> Option<StartupBehavior> {
+  let behavior = ctx.spotify_startup_behavior;
   // Warm the playback session while the separate browse session checks Premium.
   // A refusal cancels preparation before Spirc can register a device.
   let prepare = async {
@@ -178,7 +192,7 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
       if let Some(message) = native_streaming_refusal(reason, app.strings()) {
         app.set_status_message(message, 12);
       }
-      return;
+      return behavior;
     }
   };
 
@@ -205,7 +219,7 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
         app.user_config.keys.reconnect_native_streaming,
       );
       app.set_status_message(message, 12);
-      return;
+      return behavior;
     }
   };
 
@@ -219,7 +233,7 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
     {
       drop(app_mut);
       streaming_player.shutdown();
-      return;
+      return behavior;
     }
     app_mut.streaming_player = Some(Arc::clone(&streaming_player));
   }
@@ -260,7 +274,7 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
   if !app_mut.native_player_is_current(&streaming_player, ctx.startup_generation)
     || app_mut.saved_spotify_device_id() != saved_device_id
   {
-    return;
+    return behavior;
   }
   let startup_decision = startup_device_decision(
     ctx.device_startup_behavior,
@@ -278,15 +292,47 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
     app_mut.set_status_message(message, 5);
   }
   if let Some(event) = startup_decision.event {
+    // A separate resume request races the transfer and can fail before the track loads.
+    let resume_here =
+      behavior == Some(StartupBehavior::Play) && resume_on_transfer(&app_mut, &event, &device_id);
+    if resume_here {
+      streaming_player.play_after_transfer();
+    }
     app_mut.dispatch(event.into_io_event());
+    if resume_here {
+      app_mut.dispatch(IoEvent::Shuffle(ctx.initial_shuffle_enabled));
+      return None;
+    }
   } else {
-    refresh_idle_playback(&mut app_mut, ctx.spotify_startup_behavior, &device_id);
+    refresh_idle_playback(&mut app_mut, behavior, &device_id);
   }
+  behavior
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn only_a_local_startup_transfer_can_resume_the_previous_track() {
+    let mut app = App::default();
+    let auto = StartupDeviceEvent::AutoSelectStreaming {
+      device_name: "spotatui".into(),
+      persist_device_id: true,
+    };
+    let saved = StartupDeviceEvent::Transfer {
+      device_id: "native".into(),
+      persist_device_id: true,
+    };
+    assert!(resume_on_transfer(&app, &auto, "native"));
+    assert!(resume_on_transfer(&app, &saved, "native"));
+    assert!(!resume_on_transfer(&app, &saved, "other"));
+    app.mark_native_handed_off();
+    assert!(!resume_on_transfer(&app, &auto, "native"));
+    app.clear_native_handoff();
+    app.park_start_playback(Some("spotify:playlist:p".into()), None, None, None);
+    assert!(!resume_on_transfer(&app, &saved, "native"));
+  }
 
   #[test]
   fn a_ready_player_rechecks_idle_playback_without_issuing_a_transfer() {

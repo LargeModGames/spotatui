@@ -1396,10 +1396,15 @@ impl StreamingPlayer {
     self.route_command(DeferredPlayerCommand::Transfer(request))
   }
 
+  /// Arm before sending the transfer so even an immediate paused load is caught.
+  pub(crate) fn play_after_transfer(&self) {
+    self.play_after_transfer_slot().arm(Instant::now());
+  }
+
   /// Pull the last playback over and play it once loaded; a pause cancels it.
   /// False when the transfer could not be sent.
   pub fn transfer_and_play(&self) -> bool {
-    self.play_after_transfer_slot().arm(Instant::now());
+    self.play_after_transfer();
     if let Err(error) = self.transfer(None) {
       warn!("native transfer after handoff failed: {error}");
       self.cancel_play_after_transfer();
