@@ -64,11 +64,15 @@ function Row({ compact }: { compact?: boolean }) {
           <SecondLine artists={item.artists.join(', ')} />
         </View>
       </Pressable>
-      <Pressable style={styles.button} onPress={() => send('TogglePlayback')} accessibilityLabel={item.is_playing ? 'Pause' : 'Play'}>
+      <Pressable
+        style={styles.button}
+        onPress={() => send('TogglePlayback')}
+        accessibilityRole="button"
+        accessibilityLabel={item.is_playing ? 'Pause' : 'Play'}>
         <Glyph name={item.is_playing ? 'pause' : 'play'} size={30} />
       </Pressable>
       {!compact && (
-        <Pressable style={styles.button} onPress={() => send('NextTrack')} accessibilityLabel="Next">
+        <Pressable style={styles.button} onPress={() => send('NextTrack')} accessibilityRole="button" accessibilityLabel="Next">
           <Glyph name="next" size={28} />
         </Pressable>
       )}
