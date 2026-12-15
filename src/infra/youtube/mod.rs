@@ -445,12 +445,7 @@ impl YouTubeSource {
         discard_partial_download(dest).await?;
         let stdout = self.run(&args, DOWNLOAD_TIMEOUT).await?;
         // yt-dlp can exit successfully without writing the requested audio.
-        let has_audio = match tokio::fs::metadata(dest).await {
-          Ok(metadata) => metadata.is_file() && metadata.len() > 0,
-          Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-          Err(error) => return Err(error.into()),
-        };
-        if !has_audio {
+        if !is_nonempty_file(dest).await? {
           return Err(YtdlpError::NoAudioFile.into());
         }
         Ok(stdout)
@@ -461,15 +456,9 @@ impl YouTubeSource {
   }
 
   async fn run(&self, args: &[&str], timeout: Duration) -> Result<String> {
-    let extra_args = if let Some(value) = &self.extra_args {
-      let json = value.to_str().ok_or(YtdlpError::InvalidArgs)?;
-      let args: Vec<String> = serde_json::from_str(json).map_err(|_| YtdlpError::InvalidArgs)?;
-      if args.iter().any(|arg| arg == "--" || arg.contains('\0')) {
-        return Err(YtdlpError::InvalidArgs.into());
-      }
-      args
-    } else {
-      Vec::new()
+    let extra_args = match &self.extra_args {
+      Some(value) => parse_extra_args(value)?,
+      None => Vec::new(),
     };
     self.run_command(args, &extra_args, timeout).await
   }
@@ -662,6 +651,25 @@ async fn discard_partial_download(dest: &str) -> Result<()> {
     Ok(_) => Ok(()),
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
     Err(error) => Err(error.into()),
+  }
+}
+
+/// Parse the JSON argument list of `SPOTATUI_YTDLP_ARGS`.
+pub(crate) fn parse_extra_args(value: &std::ffi::OsStr) -> Result<Vec<String>> {
+  let json = value.to_str().ok_or(YtdlpError::InvalidArgs)?;
+  let args: Vec<String> = serde_json::from_str(json).map_err(|_| YtdlpError::InvalidArgs)?;
+  if args.iter().any(|arg| arg == "--" || arg.contains('\0')) {
+    return Err(YtdlpError::InvalidArgs.into());
+  }
+  Ok(args)
+}
+
+/// True when `path` is a file with content; a missing file is `false`.
+async fn is_nonempty_file(path: &str) -> std::io::Result<bool> {
+  match tokio::fs::metadata(path).await {
+    Ok(metadata) => Ok(metadata.is_file() && metadata.len() > 0),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+    Err(error) => Err(error),
   }
 }
 

@@ -16,7 +16,7 @@ use crate::core::video::{
   clock_went_back, frame_action, needs_restart, FrameAction, FrameSlot, VideoClock, VideoFailure,
   VideoFrame, VideoWorkerStatus,
 };
-use crate::infra::youtube::YTDLP_ARGS_ENV;
+use crate::infra::youtube::{parse_extra_args, YTDLP_ARGS_ENV};
 
 const HOLD_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const WAIT_SLICE: Duration = Duration::from_millis(10);
@@ -191,10 +191,7 @@ fn spawn_first_found<T>(
 
 /// The ffmpeg executable that `--ffmpeg-location` in the env value names, else `ffmpeg`.
 pub(crate) fn resolve_ffmpeg_binary_with(ytdlp_args_env: Option<&OsStr>) -> PathBuf {
-  let Some(raw) = ytdlp_args_env.and_then(OsStr::to_str) else {
-    return PathBuf::from("ffmpeg");
-  };
-  let Ok(args) = serde_json::from_str::<Vec<String>>(raw) else {
+  let Some(args) = ytdlp_args_env.and_then(|raw| parse_extra_args(raw).ok()) else {
     return PathBuf::from("ffmpeg");
   };
   let mut location: Option<&str> = None;

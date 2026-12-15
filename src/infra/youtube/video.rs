@@ -13,8 +13,8 @@ use tokio::sync::{watch, Mutex};
 use tokio::time::Instant;
 
 use super::{
-  discard_partial_download, run_with_embedded_fallback, video_id_from_uri, YouTubeSource,
-  EMBEDDED_PLAYER_CLIENTS,
+  discard_partial_download, is_nonempty_file, run_with_embedded_fallback, video_id_from_uri,
+  YouTubeSource, EMBEDDED_PLAYER_CLIENTS,
 };
 use crate::core::app::App;
 use crate::core::video::{
@@ -195,12 +195,7 @@ where
       if has_no_video(&meta) {
         return Ok(DownloadResult::NoVideo);
       }
-      let has_file = match tokio::fs::metadata(dest_str).await {
-        Ok(metadata) => metadata.is_file() && metadata.len() > 0,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(err) => return Err(err.into()),
-      };
-      if !has_file {
+      if !is_nonempty_file(dest_str).await? {
         return Err(VideoDownloadError::NoVideoFile.into());
       }
       Ok(DownloadResult::Ready(meta))
