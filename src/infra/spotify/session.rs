@@ -12,7 +12,7 @@ use librespot_core::{
 use log::{info, warn};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 
 /// Generous: each lookup behind a dead first nameserver waits the resolver's
 /// 5 s timeout, and the connect makes several of them. Stays below the 40 s
@@ -22,23 +22,52 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(35);
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(30);
 /// The account type arrives in a packet right after the login.
 const PRODUCT_INFO_WAIT: Duration = Duration::from_secs(3);
+/// A client token normally arrives in well under a second.
+const TOKEN_WARMUP_WAIT: Duration = Duration::from_secs(10);
 
 pub struct SpotifySession {
   session: Session,
-  observer: tokio::sync::OnceCell<Arc<Observer>>,
+  api_ready: OnceCell<()>,
+  client_token: Mutex<Option<tokio::task::JoinHandle<()>>>,
+  observer: OnceCell<Arc<Observer>>,
+  pub(super) rootlist: Mutex<Option<Arc<super::playlists::Rootlist>>>,
 }
 
 impl SpotifySession {
+  fn new(session: Session, client_token: Option<tokio::task::JoinHandle<()>>) -> Self {
+    Self {
+      session,
+      api_ready: OnceCell::new(),
+      client_token: Mutex::new(client_token),
+      observer: OnceCell::new(),
+      rootlist: Mutex::new(None),
+    }
+  }
+
   #[cfg(test)]
   pub(super) fn disconnected_for_test() -> Self {
-    Self {
-      session: Session::new(SessionConfig::default(), None),
-      observer: tokio::sync::OnceCell::new(),
-    }
+    let session = Self::new(Session::new(SessionConfig::default(), None), None);
+    session.api_ready.set(()).unwrap();
+    session
   }
 
   pub fn session(&self) -> &Session {
     &self.session
+  }
+
+  /// Connect and the sidebar start together. Librespot caches a completed
+  /// login5 or client-token request but does not share one that is still in
+  /// flight, so the first login5 waits for the token request of the connect.
+  /// Leave token storage and subsequent refreshes to librespot.
+  pub(super) async fn prepare_api(&self) -> Result<(), librespot_core::Error> {
+    self
+      .api_ready
+      .get_or_try_init(|| async {
+        wait_for_warmup(&self.client_token).await;
+        self.session.login5().auth_token().await.map(drop)
+      })
+      .await
+      .copied()
   }
 
   /// The connect-state observer, registered on first use.
@@ -48,6 +77,11 @@ impl SpotifySession {
       .get_or_try_init(|| Observer::start(&self.session))
       .await
       .cloned()
+  }
+
+  #[cfg(test)]
+  pub(super) fn install_test_observer(&self, observer: Arc<Observer>) {
+    assert!(self.observer.set(observer).is_ok());
   }
 
   pub fn username(&self) -> String {
@@ -104,7 +138,7 @@ impl std::fmt::Display for ConnectTimedOut {
 impl std::error::Error for ConnectTimedOut {}
 
 enum Connected {
-  Session(SpotifySession),
+  Session(Arc<SpotifySession>),
   NoLogin,
   NotPremium,
 }
@@ -112,6 +146,17 @@ enum Connected {
 fn slot() -> &'static Mutex<Slot> {
   static SLOT: OnceLock<Mutex<Slot>> = OnceLock::new();
   SLOT.get_or_init(|| Mutex::new(Slot::default()))
+}
+
+/// Never start or wait for a login from a UI tick. A replacement session has
+/// its own observer, so pushes from the previous one stop here.
+pub(crate) fn current_observer() -> Option<Arc<Observer>> {
+  #[cfg(test)]
+  if let Some(session) = super::paging_tests::session() {
+    return session.observer.get().cloned();
+  }
+  let slot = slot().try_lock().ok()?;
+  slot.current.as_ref()?.observer.get().cloned()
 }
 
 /// The live session, connected from the cached login when there is none yet.
@@ -172,7 +217,6 @@ fn install(
 ) -> Result<Arc<SpotifySession>, Unavailable> {
   match connected {
     Ok(Connected::Session(session)) => {
-      let session = Arc::new(session);
       slot.current = Some(session.clone());
       slot.last_failure = None;
       Ok(session)
@@ -207,6 +251,16 @@ fn allowed() -> bool {
   true
 }
 
+/// Keeps the handle until the task ends or the wait times out, so a cancelled
+/// waiter leaves it to the next one and a stalled request holds no login.
+async fn wait_for_warmup(slot: &Mutex<Option<tokio::task::JoinHandle<()>>>) {
+  let mut slot = slot.lock().await;
+  if let Some(warmup) = slot.as_mut() {
+    let _ = tokio::time::timeout(TOKEN_WARMUP_WAIT, warmup).await;
+    *slot = None;
+  }
+}
+
 fn may_connect(last_failure: Option<Instant>, now: Instant) -> bool {
   last_failure.is_none_or(|at| now.duration_since(at) >= RETRY_AFTER_FAILURE)
 }
@@ -226,15 +280,17 @@ async fn connect(credentials: Option<Credentials>) -> Result<Connected> {
     ..Default::default()
   };
   let session = Session::new(config, Some(cache));
+  // The client token needs only the device configuration. Librespot caches
+  // it for the first request, and login never waits for it.
+  let token_session = session.clone();
+  let client_token = tokio::spawn(async move {
+    let _ = token_session.spclient().client_token().await;
+  });
   tokio::time::timeout(CONNECT_TIMEOUT, session.connect(credentials, true))
     .await
     .map_err(|_| anyhow::Error::new(ConnectTimedOut))??;
 
-  let started = Instant::now();
-  while session.get_user_attribute("type").is_none() && started.elapsed() < PRODUCT_INFO_WAIT {
-    tokio::time::sleep(Duration::from_millis(50)).await;
-  }
-  let account_type = session.get_user_attribute("type");
+  let account_type = wait_for_account_type(&session).await;
   if !account_is_premium(account_type.as_deref()) {
     warn!(
       "Spotify session refused: the account is not Premium ({})",
@@ -244,10 +300,23 @@ async fn connect(credentials: Option<Credentials>) -> Result<Connected> {
     return Ok(Connected::NotPremium);
   }
   info!("Spotify session connected ({})", session.country());
-  Ok(Connected::Session(SpotifySession {
+  Ok(Connected::Session(Arc::new(SpotifySession::new(
     session,
-    observer: tokio::sync::OnceCell::new(),
-  }))
+    Some(client_token),
+  ))))
+}
+
+async fn wait_for_account_type(session: &Session) -> Option<String> {
+  // The newly spawned packet reader often has the answer on its first turn.
+  // Back off to the normal interval when the packet takes longer.
+  let started = tokio::time::Instant::now();
+  tokio::task::yield_now().await;
+  let mut interval = Duration::from_millis(5);
+  while session.get_user_attribute("type").is_none() && started.elapsed() < PRODUCT_INFO_WAIT {
+    tokio::time::sleep(interval).await;
+    interval = (interval * 2).min(Duration::from_millis(50));
+  }
+  session.get_user_attribute("type")
 }
 
 fn account_is_premium(account_type: Option<&str>) -> bool {
@@ -258,6 +327,42 @@ fn account_is_premium(account_type: Option<&str>) -> bool {
 mod tests {
   use super::*;
   use anyhow::anyhow;
+
+  #[tokio::test]
+  async fn a_cancelled_login_leaves_the_token_warmup_to_the_next_one() {
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    let slot = Mutex::new(Some(tokio::spawn(async move {
+      let _ = finished.await;
+    })));
+    let first = tokio::time::timeout(Duration::from_millis(10), wait_for_warmup(&slot)).await;
+    assert!(first.is_err());
+    assert!(slot.lock().await.is_some());
+    finish.send(()).unwrap();
+    wait_for_warmup(&slot).await;
+    assert!(slot.lock().await.is_none());
+    wait_for_warmup(&slot).await;
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_stalled_token_warmup_holds_the_login_for_a_bounded_time() {
+    let slot = Mutex::new(Some(tokio::spawn(std::future::pending::<()>())));
+    let started = tokio::time::Instant::now();
+    wait_for_warmup(&slot).await;
+    assert_eq!(started.elapsed(), TOKEN_WARMUP_WAIT);
+    assert!(slot.lock().await.is_none());
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn an_early_product_packet_does_not_cost_a_full_poll_interval() {
+    let session = SpotifySession::disconnected_for_test();
+    let started = tokio::time::Instant::now();
+    let (kind, _) = tokio::join!(wait_for_account_type(session.session()), async {
+      tokio::time::sleep(Duration::from_millis(1)).await;
+      session.session().set_user_attribute("type", "premium");
+    });
+    assert_eq!(kind.as_deref(), Some("premium"));
+    assert!(started.elapsed() < Duration::from_millis(50));
+  }
 
   #[test]
   fn a_recent_failure_blocks_a_new_connect() {

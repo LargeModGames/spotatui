@@ -229,6 +229,11 @@ impl UserNetwork for Network {
   }
 
   async fn get_browse_page(&mut self, uri: String, generation: u64) {
+    // Rapid navigation can replace a page while it waits on the worker.
+    // Skip the request entirely, and still check again when it lands.
+    if !self.app.lock().await.browse_page_is_current(generation) {
+      return;
+    }
     let id = uri.strip_prefix("spotify:page:").unwrap_or(&uri);
     let result = self
       .spotify_get_typed::<BrowsePage>(&format!("browse/pages/{id}"), &[])

@@ -16,9 +16,8 @@ use protobuf::{Message, MessageField};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
 
 const ROOTLIST_TTL: Duration = Duration::from_secs(30);
 const ROOTLIST_LENGTH: usize = 100_000;
@@ -33,36 +32,49 @@ fn now_ms() -> i64 {
   Utc::now().timestamp_millis()
 }
 
-fn rootlist_cache() -> &'static Mutex<Option<(SelectedListContent, Instant)>> {
-  static CACHE: OnceLock<Mutex<Option<(SelectedListContent, Instant)>>> = OnceLock::new();
-  CACHE.get_or_init(|| Mutex::new(None))
+/// One snapshot for every page and the sidebar's folder tree.
+pub(crate) struct Rootlist {
+  pub(crate) content: SelectedListContent,
+  fetched: Instant,
 }
 
-async fn rootlist(session: &SpotifySession, fresh: bool) -> anyhow::Result<SelectedListContent> {
-  let mut cache = rootlist_cache().lock().await;
-  if let Some((content, fetched)) = cache.as_ref() {
-    if !fresh && fetched.elapsed() < ROOTLIST_TTL {
-      return Ok(content.clone());
+impl SpotifySession {
+  /// The snapshot the playlist pages used, fetched again only after it expired or was cleared.
+  #[cfg(feature = "streaming")]
+  pub(crate) async fn rootlist_snapshot(&self) -> Option<Arc<Rootlist>> {
+    rootlist(self, false).await.ok()
+  }
+}
+
+async fn rootlist(session: &SpotifySession, fresh: bool) -> anyhow::Result<Arc<Rootlist>> {
+  let mut cache = session.rootlist.lock().await;
+  if let Some(list) = cache.as_ref() {
+    if !fresh && list.fetched.elapsed() < ROOTLIST_TTL {
+      return Ok(Arc::clone(list));
     }
   }
   let spclient = session.session().spclient();
   let bytes = retry_read(|| spclient.get_rootlist(0, Some(ROOTLIST_LENGTH)))
     .await
     .map_err(upstream_error)?;
-  let content = SelectedListContent::parse_from_bytes(&bytes)?;
-  *cache = Some((content.clone(), Instant::now()));
-  Ok(content)
+  let list = Arc::new(Rootlist {
+    content: SelectedListContent::parse_from_bytes(&bytes)?,
+    fetched: Instant::now(),
+  });
+  *cache = Some(Arc::clone(&list));
+  Ok(list)
 }
 
-async fn forget_rootlist() {
-  *rootlist_cache().lock().await = None;
+async fn forget_rootlist(session: &SpotifySession) {
+  *session.rootlist.lock().await = None;
 }
 
 /// Playlist uris in the user's list, in sidebar order, without folder markers.
 pub async fn listed_uris(session: &SpotifySession) -> anyhow::Result<Vec<String>> {
-  let content = rootlist(session, false).await?;
+  let list = rootlist(session, false).await?;
   Ok(
-    content
+    list
+      .content
       .contents
       .items
       .iter()
@@ -146,34 +158,35 @@ pub async fn user_playlists(
   session: &SpotifySession,
   query: &[(&str, String)],
 ) -> anyhow::Result<Value> {
-  let content = rootlist(session, false).await?;
-  let playlists: Vec<Value> = content
-    .contents
-    .items
-    .iter()
-    .enumerate()
-    .filter(|(index, item)| {
-      let viewable = content
-        .contents
-        .meta_items
-        .get(*index)
-        .is_none_or(|meta| meta.status_code() < 400);
-      item.uri().starts_with("spotify:playlist:") && viewable
+  let list = rootlist(session, false).await?;
+  let contents = &list.content.contents;
+  // Metadata is indexed by the original slot, folder markers and hidden entries included.
+  let visible: Vec<usize> = (0..contents.items.len())
+    .filter(|&index| {
+      contents.items[index].uri().starts_with("spotify:playlist:")
+        && contents
+          .meta_items
+          .get(index)
+          .is_none_or(|meta| meta.status_code() < 400)
     })
-    .map(
-      |(index, item)| match content.contents.meta_items.get(index) {
-        Some(meta) => meta_playlist(item.uri(), meta),
-        None => simplified_playlist(item.uri(), &ListAttributes::new(), 0, "", &[]),
-      },
-    )
     .collect();
   let paging = Paging::from_query(query, 20);
-  let items = paging.window(&playlists).to_vec();
+  let items = paging
+    .window(&visible)
+    .iter()
+    .map(|&index| {
+      let uri = contents.items[index].uri();
+      match contents.meta_items.get(index) {
+        Some(meta) => meta_playlist(uri, meta),
+        None => simplified_playlist(uri, &ListAttributes::new(), 0, "", &[]),
+      }
+    })
+    .collect();
   Ok(json::page(
     items,
     paging.offset,
     paging.limit,
-    playlists.len(),
+    visible.len(),
   ))
 }
 
@@ -552,7 +565,7 @@ async fn add_to_rootlist(
   let current = rootlist(session, true).await?;
   let changes = list_changes(
     session,
-    current.revision(),
+    current.content.revision(),
     vec![add_op(vec![item(uri, true, public)], Some(0))],
   );
   session
@@ -561,7 +574,7 @@ async fn add_to_rootlist(
     .post_rootlist_changes(&changes)
     .await
     .map_err(upstream_error)?;
-  forget_rootlist().await;
+  forget_rootlist(session).await;
   Ok(())
 }
 
@@ -574,6 +587,7 @@ pub async fn list(session: &SpotifySession, uri: &str) -> anyhow::Result<()> {
 pub async fn unlist(session: &SpotifySession, uri: &str) -> anyhow::Result<()> {
   let current = rootlist(session, true).await?;
   let Some(index) = current
+    .content
     .contents
     .items
     .iter()
@@ -583,7 +597,7 @@ pub async fn unlist(session: &SpotifySession, uri: &str) -> anyhow::Result<()> {
   };
   let changes = list_changes(
     session,
-    current.revision(),
+    current.content.revision(),
     vec![remove_op(index as i32, uri)],
   );
   session
@@ -592,13 +606,63 @@ pub async fn unlist(session: &SpotifySession, uri: &str) -> anyhow::Result<()> {
     .post_rootlist_changes(&changes)
     .await
     .map_err(upstream_error)?;
-  forget_rootlist().await;
+  forget_rootlist(session).await;
   Ok(())
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  async fn sidebar_pages_share_the_folder_snapshot_and_keep_original_metadata_slots() {
+    let session = SpotifySession::disconnected_for_test();
+    let mut list = SelectedListContent::new();
+    let contents = list.contents.mut_or_insert_default();
+    for (uri, status) in [
+      ("spotify:start-group:folder", 200),
+      ("spotify:playlist:first", 200),
+      ("spotify:playlist:hidden", 403),
+      ("spotify:end-group:folder", 200),
+      ("spotify:playlist:second", 200),
+    ] {
+      contents.items.push(item(uri, false, None));
+      let mut meta = MetaItem::new();
+      meta.set_status_code(status);
+      meta
+        .attributes
+        .mut_or_insert_default()
+        .set_name(uri.to_string());
+      contents.meta_items.push(meta);
+    }
+    // Spotify can omit the last playlist's metadata.
+    contents
+      .items
+      .push(item("spotify:playlist:last", false, None));
+    let snapshot = Arc::new(Rootlist {
+      content: list,
+      fetched: Instant::now(),
+    });
+    *session.rootlist.lock().await = Some(Arc::clone(&snapshot));
+
+    let first = user_playlists(&session, &[("limit", "1".into())])
+      .await
+      .unwrap();
+    assert_eq!(first["total"], 3);
+    assert_eq!(first["items"][0]["name"], "spotify:playlist:first");
+    assert_eq!(first["next"], "internal://page?offset=1");
+    let rest = user_playlists(&session, &[("offset", "1".into())])
+      .await
+      .unwrap();
+    assert_eq!(rest["items"][0]["name"], "spotify:playlist:second");
+    assert_eq!(rest["items"][1]["id"], "last");
+    assert!(rest["next"].is_null());
+    assert!(Arc::ptr_eq(
+      &snapshot,
+      &rootlist(&session, false).await.unwrap()
+    ));
+    assert_eq!(listed_uris(&session).await.unwrap().len(), 4);
+  }
 
   #[test]
   fn removals_run_from_the_last_position() {

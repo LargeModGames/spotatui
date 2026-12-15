@@ -253,7 +253,7 @@ pub(super) async fn start_tokio(
     // Slow Spotify work that needs no order against transport events: a crawl
     // or a catalogue lookup must not hold a Qobuz skip or a seek behind it. A
     // rate-limit window holds it back here, so one flusher keeps the order.
-    if Network::runs_on_spotify_lane(&io_event) {
+    if io_event.runs_on_spotify_lane() {
       if let Some(io_event) = network.hold_back_if_rate_limited(io_event).await {
         let _ = lane_tx.send((io_event, network.spotify_lane_network()));
       }
@@ -391,6 +391,88 @@ pub(super) async fn start_tokio(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  async fn the_sidebar_loads_while_connect_is_still_starting() {
+    use crate::core::{app::App, driver::Driver, user_config::UserConfig};
+    use crate::infra::network::metadata::tests::{fake_spotify_login, read_http_request};
+    use std::{sync::Arc, time::Duration};
+    use tokio::{io::AsyncWriteExt, sync::Mutex};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (spotify, _fake) =
+      fake_spotify_login(format!("http://{}/", listener.local_addr().unwrap()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(std::time::SystemTime::now()));
+    Driver::new(None, None).dispatch_startup(&mut app);
+    // Send only the startup Spotify reads, in the order the frontend issued them.
+    let (pump_tx, pump_rx) = std::sync::mpsc::channel();
+    for event in rx.try_iter().filter(|e| {
+      matches!(
+        e,
+        IoEvent::GetCurrentPlayback | IoEvent::GetPlaylists | IoEvent::GetUser
+      )
+    }) {
+      pump_tx.send(event).unwrap();
+    }
+    let app = Arc::new(Mutex::new(app));
+    let mut network = Network::new(Some(spotify), &app);
+    let pump = tokio::spawn(async move {
+      start_tokio(pump_rx, &mut network, RadioRestore::new()).await;
+    });
+    async fn respond(mut stream: tokio::net::TcpStream, body: &str) {
+      let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+      );
+      stream.write_all(response.as_bytes()).await.unwrap();
+    }
+    let no_playlists = r#"{"href":"","items":[],"limit":50,"offset":0,"total":0}"#;
+    let profile_body = r#"{"id":"listener","type":"user","uri":"spotify:user:listener",
+      "href":"","external_urls":{},"images":[],"followers":{"total":0}}"#;
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+      // Both requests must start before either server response is released.
+      // Reordering them on the same worker would hang here.
+      let (mut playback, mut sidebar) = (None, None);
+      for _ in 0..2 {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let request = read_http_request(&mut stream).await;
+        if request.starts_with("GET /me/player?") {
+          playback = Some(stream);
+        } else {
+          assert!(request.starts_with("GET /me/playlists?"));
+          sidebar = Some(stream);
+        }
+      }
+      respond(sidebar.unwrap(), no_playlists).await;
+      let (mut profile, _) = listener.accept().await.unwrap();
+      assert!(read_http_request(&mut profile)
+        .await
+        .starts_with("GET /me "));
+      respond(profile, profile_body).await;
+      loop {
+        let app = app.lock().await;
+        assert!(app.api_error().is_empty(), "{}", app.api_error());
+        if app.playlists().is_some() && app.user().is_some() {
+          assert!(app.is_loading, "Connect still owns the spinner");
+          break;
+        }
+        drop(app);
+        tokio::task::yield_now().await;
+      }
+      playback
+        .unwrap()
+        .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+        .await
+        .unwrap();
+      drop(pump_tx);
+      pump.await.unwrap();
+      assert!(!app.lock().await.is_loading);
+    })
+    .await
+    .expect("the sidebar and Connect must load independently");
+  }
 
   #[cfg(all(
     unix,
