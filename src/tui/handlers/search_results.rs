@@ -286,6 +286,16 @@ fn playable_cursor(app: &App, videos: bool) -> Option<usize> {
   }
 }
 
+/// Play the song or video list from its cursor.
+fn play_search_rows(app: &mut App, videos: bool) {
+  let rows = search_track_rows(app, videos);
+  // No selection: an out-of-range index yields `offset: None`.
+  let selected = playable_cursor(app, videos).unwrap_or(rows.len());
+  let (uris, offset) =
+    common_key_events::uri_playback_request(rows.iter().map(|track| track.uri.clone()), selected);
+  app.apply(Action::PlayUris { uris, offset });
+}
+
 /// The list of the selected song or video block, and its cursor.
 pub(super) fn selected_playable_rows(app: &App) -> Option<(&[TrackInfo], usize)> {
   let videos = match app.view.search_selected_block {
@@ -327,19 +337,9 @@ fn handle_enter_event_on_selected_block(app: &mut App) {
       }
     }
     SearchResultBlock::SongSearch => {
-      let Some(paged) = app.search_results().tracks.as_ref() else {
-        return;
-      };
-      // No selection: an out-of-range index yields `offset: None`.
-      let selected = app
-        .view
-        .search_selected_tracks_index
-        .unwrap_or(paged.items.len());
-      let (uris, offset) = common_key_events::uri_playback_request(
-        paged.items.iter().map(|track| track.uri.clone()),
-        selected,
-      );
-      app.apply(Action::PlayUris { uris, offset });
+      if app.search_results().tracks.is_some() {
+        play_search_rows(app, false);
+      }
     }
     SearchResultBlock::ArtistSearch => {
       if let Some((id, name)) = selected_search_artist_identity(app) {
@@ -575,14 +575,7 @@ fn handle_youtube_key(key: Key, app: &mut App) {
       move_cursor(app, |_, cursor| cursor.unwrap_or(0));
       app.view.search_selected_block = playable_block(videos);
     }
-    Key::Enter => {
-      let rows = search_track_rows(app, videos);
-      let (uris, offset) = common_key_events::uri_playback_request(
-        rows.iter().map(|track| track.uri.clone()),
-        cursor.unwrap_or(rows.len()),
-      );
-      app.apply(Action::PlayUris { uris, offset });
-    }
+    Key::Enter => play_search_rows(app, videos),
     Key::Char('w') => open_add_track_dialog(app),
     Key::Char('r') => handle_recommended_tracks(app),
     _ if key == app.user_config.keys.add_item_to_queue => handle_add_item_to_queue(app),
