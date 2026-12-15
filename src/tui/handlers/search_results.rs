@@ -336,11 +336,7 @@ fn handle_enter_event_on_selected_block(app: &mut App) {
         }));
       }
     }
-    SearchResultBlock::SongSearch => {
-      if app.search_results().tracks.is_some() {
-        play_search_rows(app, false);
-      }
-    }
+    SearchResultBlock::SongSearch => play_search_rows(app, false),
     SearchResultBlock::ArtistSearch => {
       if let Some((id, name)) = selected_search_artist_identity(app) {
         app.apply(Action::Open(OpenTarget::Artist { id, name }));

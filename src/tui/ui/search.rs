@@ -742,7 +742,6 @@ mod tests {
   fn search_album_types_translate_without_changing_album_titles() {
     use crate::core::i18n::Language;
     use crate::core::plugin_api::AlbumInfo;
-    use unicode_width::UnicodeWidthStr;
     let mut app = App::default();
     app.set_search_results(crate::core::app::SearchResult {
       albums: Some(crate::core::pagination::Paged {
