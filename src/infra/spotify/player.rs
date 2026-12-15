@@ -323,7 +323,6 @@ fn context_json(cluster: &Cluster) -> Option<Value> {
 /// `GET me/player`: no body when no device is active, as the Web API answers 204.
 pub async fn playback_state(session: &SpotifySession) -> anyhow::Result<Value> {
   let observer = observer(session).await?;
-  observer.take_playback_change();
   let cluster = observer.cluster();
   let Some(device) = cluster.device.get(&cluster.active_device_id) else {
     return Ok(Value::Null);
@@ -1064,6 +1063,7 @@ mod tests {
       let state = cluster.player_state.mut_or_insert_default();
       state.track.mut_or_insert_default().uri = "spotify:track:0000000000000000000004".into();
       observer.update(cluster);
+      playback_state(&session().unwrap()).await.unwrap();
 
       let tick = |app: &mut crate::core::app::App| {
         app.update_on_tick(Duration::from_millis(100));

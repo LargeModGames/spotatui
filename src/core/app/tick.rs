@@ -87,13 +87,16 @@ impl App {
     let command_due = self.command_poll_at.is_some_and(|at| Instant::now() >= at);
     let due = elapsed >= poll_interval_ms || command_due;
     // Read a pushed handoff on the next tick, without advancing a pending
-    // seek or spending the fallback poll after a command.
+    // seek or spending the fallback poll after a command. Only this poll
+    // clears the push: another `me/player` reader does not update `App`.
     #[cfg(feature = "spotify-session")]
-    let due = due
-      || (self.seek_ms.is_none()
-        && !self.queue_owns_playback()
-        && crate::infra::spotify::session::current_observer()
-          .is_some_and(|observer| observer.take_playback_change()));
+    let due = if self.seek_ms.is_none() && !self.queue_owns_playback() {
+      let pushed = crate::infra::spotify::session::current_observer()
+        .is_some_and(|observer| observer.take_playback_change());
+      due || pushed
+    } else {
+      due
+    };
     if due {
       self.is_fetching_current_playback = true;
       if command_due {
