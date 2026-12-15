@@ -77,16 +77,7 @@ impl App {
         None
       }
       VideoPlan::ClearToNoVideo => {
-        self.stop_video_worker();
-        if self.video.in_flight.is_some()
-          || self.video.loaded.is_some()
-          || self.video.latched_uri.is_some()
-        {
-          self.video.generation = self.video.generation.wrapping_add(1);
-          self.video.in_flight = None;
-          self.video.loaded = None;
-          self.video.latched_uri = None;
-        }
+        self.clear_video();
         self.video.status = if inputs.need.is_some() {
           VideoStatus::NoVideo
         } else {
@@ -95,16 +86,7 @@ impl App {
         None
       }
       VideoPlan::ClearToIdle => {
-        self.stop_video_worker();
-        if self.video.in_flight.is_some()
-          || self.video.loaded.is_some()
-          || self.video.latched_uri.is_some()
-        {
-          self.video.generation = self.video.generation.wrapping_add(1);
-          self.video.in_flight = None;
-          self.video.loaded = None;
-          self.video.latched_uri = None;
-        }
+        self.clear_video();
         self.video.status = VideoStatus::Idle;
         None
       }
@@ -134,29 +116,21 @@ impl App {
       playing: inputs.is_playing,
       hold: inputs.hold,
     };
-    if let (Some(need), true) = (inputs.need, self.video.loaded.is_some()) {
-      let loaded_uri = self.video.loaded.as_ref().unwrap().uri.as_str();
-      let worker_matches = self.video.worker.as_ref().is_some_and(|w| {
-        w.uri == loaded_uri && w.class == need.class && w.kitty_files == need.kitty_files
+    if let (Some(need), Some(loaded)) = (inputs.need, self.video.loaded.as_ref()) {
+      let matching_worker = self.video.worker.as_ref().filter(|w| {
+        w.uri == loaded.uri && w.class == need.class && w.kitty_files == need.kitty_files
       });
-      if worker_matches {
-        if let Some(worker) = self.video.worker.as_ref() {
-          worker.clock.update(sample);
-        }
+      if let Some(worker) = matching_worker {
+        worker.clock.update(sample);
         self.video.status = VideoStatus::Playing;
       } else {
-        self.stop_video_worker();
-        let loaded = self.video.loaded.as_ref().unwrap();
-        let (width, height) = decode_box(
-          loaded.meta.as_ref().and_then(|m| m.width),
-          loaded.meta.as_ref().and_then(|m| m.height),
-          need.class,
-        );
-        let fps = target_fps(
-          loaded.meta.as_ref().and_then(|m| m.fps),
-          need.class,
-          need.kitty_files,
-        );
+        if let Some(worker) = self.video.worker.take() {
+          worker.decoder.stop();
+        }
+        let meta = loaded.meta.as_ref();
+        let (src_w, src_h) = (meta.and_then(|m| m.width), meta.and_then(|m| m.height));
+        let (width, height) = decode_box(src_w, src_h, need.class);
+        let fps = target_fps(meta.and_then(|m| m.fps), need.class, need.kitty_files);
         let clock = std::sync::Arc::new(VideoClock::new(sample));
         let frame_slot = std::sync::Arc::new(FrameSlot::default());
         let worker_status = std::sync::Arc::new(VideoWorkerStatus::default());
@@ -165,11 +139,7 @@ impl App {
           width,
           height,
           fps,
-          keep_aspect: loaded
-            .meta
-            .as_ref()
-            .and_then(|m| crate::core::video::known_size(m.width, m.height))
-            .is_none(),
+          keep_aspect: crate::core::video::known_size(src_w, src_h).is_none(),
           clock: std::sync::Arc::clone(&clock),
           slot: std::sync::Arc::clone(&frame_slot),
           status: std::sync::Arc::clone(&worker_status),
@@ -269,6 +239,19 @@ impl App {
   fn stop_video_worker(&mut self) {
     if let Some(worker) = self.video.worker.take() {
       worker.decoder.stop();
+    }
+  }
+
+  fn clear_video(&mut self) {
+    self.stop_video_worker();
+    if self.video.in_flight.is_some()
+      || self.video.loaded.is_some()
+      || self.video.latched_uri.is_some()
+    {
+      self.video.generation = self.video.generation.wrapping_add(1);
+      self.video.in_flight = None;
+      self.video.loaded = None;
+      self.video.latched_uri = None;
     }
   }
 }
