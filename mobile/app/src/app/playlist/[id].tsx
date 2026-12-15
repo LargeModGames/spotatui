@@ -53,7 +53,8 @@ export default function PlaylistScreen() {
   const hasMore = liked ? !!likedSongs?.has_more : table?.uri === uri && table.has_more;
   const total = liked ? likedSongs?.total : info?.track_count;
   const name = liked ? 'Liked Songs' : (info?.name ?? params.name ?? 'Playlist');
-  const image = info?.image_url ?? (params.image || null);
+  // A playlist with no cover of its own shows the cover of its first song, as Spotify does.
+  const image = info?.image_url ?? (params.image || null) ?? tracks.find((track) => track.image_url)?.image_url ?? null;
   const mine = !!uri && !!library?.editable.includes(uri) && !info?.collaborative;
   const playsHere = liked ? !!item?.context_uri?.includes(':collection') : !!uri && item?.context_uri === uri;
   const list = uri ? { source: 'Spotify' as const, uri } : null;
@@ -89,7 +90,7 @@ export default function PlaylistScreen() {
   return (
     <Collection
       image={liked ? null : image}
-      art={<LikedArt />}
+      art={liked ? <LikedArt /> : undefined}
       title={name}
       byline={!liked && (mine || info?.owner) ? <Text style={styles.owner}>{mine ? 'Your playlist' : info?.owner}</Text> : null}
       meta={(hasMore || tracks.length === 0 ? (total ? songCount(total) : 'Loading…') : lengthLine(tracks)).toUpperCase()}
