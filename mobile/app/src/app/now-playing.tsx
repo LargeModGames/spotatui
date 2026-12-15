@@ -12,16 +12,47 @@ import { Glass } from '@/components/Glass';
 import { Icon } from '@/components/Icon';
 import { useLiveLine } from '@/components/LiveLine';
 import { useChannel, useSend } from '@/core-context';
+import { openMenu } from '@/menu';
 import { isSpotify, usePlayback } from '@/playback';
 import { colors, fonts, TOUCH, type } from '@/theme';
 
 /** The share of the screen height that the sharp cover takes. */
 const HERO = 0.57;
 
+/** Closes the player and opens a page, as Spotify does. */
+function leaveTo(href: Parameters<typeof router.push>[0]) {
+  router.back();
+  router.push(href);
+}
+
 /** The player: the cover is the screen, and one glass panel holds the song and its controls. */
 export default function NowPlayingScreen() {
   const send = useSend();
   const { playback, item } = usePlayback();
+  const queue = useChannel('queue');
+  // The playback item has no ids; the queue's current song has them.
+  const current = queue?.spotify.currently_playing?.track ?? queue?.now;
+  const now = isSpotify(item?.uri) && current?.uri === item?.uri ? current : null;  const artists = (now?.artist_refs ?? []).flatMap(({ id, name }) => (id ? [{ id, name }] : []));
+  const openAlbum = now?.album_id
+    ? () => leaveTo({ pathname: '/album/[id]', params: { id: now.album_id!, name: now.album, image: now.image_url ?? '' } })
+    : undefined;
+  const openArtist =
+    artists.length === 0
+      ? undefined
+      : artists.length === 1
+        ? () => leaveTo({ pathname: '/artist/[id]', params: artists[0] })
+        : () =>
+            openMenu({
+              title: 'Artists',
+              groups: [
+                artists.map((artist) => ({
+                  id: artist.id,
+                  label: artist.name,
+                  icon: 'artist' as const,
+                  onPress: () => leaveTo({ pathname: '/artist/[id]', params: artist }),
+                })),
+              ],
+            });
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const uri = item?.uri ?? null;
@@ -49,10 +80,10 @@ export default function NowPlayingScreen() {
           <>
             <View style={styles.titleRow}>
               <View style={styles.words}>
-                <Text style={styles.title} numberOfLines={1}>
+                <Text style={styles.title} numberOfLines={1} onPress={openAlbum} suppressHighlighting>
                   {item.title}
                 </Text>
-                <Text style={styles.artist} numberOfLines={1}>
+                <Text style={styles.artist} numberOfLines={1} onPress={openArtist} suppressHighlighting>
                   {item.artists.join(', ')}
                 </Text>
               </View>
