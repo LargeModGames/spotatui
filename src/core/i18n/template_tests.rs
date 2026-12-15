@@ -1301,7 +1301,6 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
         .youtube_decode_failed("SENTINEL_ERROR_中"),
       ["SENTINEL_ERROR_中"]
     );
-    #[cfg(feature = "youtube-video")]
     check!(
       "status_infra.youtube_video_load_failed",
       strings
@@ -1310,7 +1309,6 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
         .youtube_video_load_failed("SENTINEL_DETAIL_中"),
       ["SENTINEL_DETAIL_中"]
     );
-    #[cfg(feature = "youtube-video")]
     check!(
       "status_infra.youtube_video_decoder_stopped",
       strings
@@ -1319,7 +1317,6 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
         .youtube_video_decoder_stopped("SENTINEL_DETAIL_中"),
       ["SENTINEL_DETAIL_中"]
     );
-    #[cfg(feature = "youtube-video")]
     check!(
       "status_infra.youtube_video_timeout",
       strings.status.infra.youtube_video_timeout(9103),

@@ -2084,7 +2084,11 @@
         "youtube_replay_failed": "Cannot replay YouTube track",
         "youtube_search_failed": "YouTube search failed: {error}",
         "youtube_task_failed": "YouTube playback task failed: {error}",
-        "youtube_uri_invalid": "Invalid YouTube URI"
+        "youtube_uri_invalid": "Invalid YouTube URI",
+        "youtube_video_decoder_stopped": "Video decoder stopped: {detail}",
+        "youtube_video_ffmpeg_missing": "Video needs ffmpeg: install it or put it on PATH (yt-dlp's --ffmpeg-location in SPOTATUI_YTDLP_ARGS also works)",
+        "youtube_video_load_failed": "Cannot load the YouTube video: {detail}",
+        "youtube_video_timeout": "Video download timed out after {seconds}s"
       },
       "runtime": {
         "apple_music_needs_macos": "Apple Music playback needs macOS",
@@ -4264,7 +4268,11 @@
         "youtube_replay_failed": "无法重新播放 YouTube 曲目",
         "youtube_search_failed": "YouTube 搜索失败：{error}",
         "youtube_task_failed": "YouTube 播放任务失败：{error}",
-        "youtube_uri_invalid": "YouTube URI 无效"
+        "youtube_uri_invalid": "YouTube URI 无效",
+        "youtube_video_decoder_stopped": "视频解码器已停止：{detail}",
+        "youtube_video_ffmpeg_missing": "视频播放需要 ffmpeg：请安装并将其加入 PATH（也可在 SPOTATUI_YTDLP_ARGS 中设置 --ffmpeg-location）",
+        "youtube_video_load_failed": "无法加载 YouTube 视频：{detail}",
+        "youtube_video_timeout": "视频下载在 {seconds} 秒后超时"
       },
       "runtime": {
         "apple_music_needs_macos": "Apple Music 播放需要 macOS",
@@ -6444,7 +6452,11 @@
         "youtube_replay_failed": "無法重新播放 YouTube 曲目",
         "youtube_search_failed": "YouTube 搜尋失敗：{error}",
         "youtube_task_failed": "YouTube 播放工作失敗：{error}",
-        "youtube_uri_invalid": "YouTube URI 無效"
+        "youtube_uri_invalid": "YouTube URI 無效",
+        "youtube_video_decoder_stopped": "影片解碼器已停止：{detail}",
+        "youtube_video_ffmpeg_missing": "影片播放需要 ffmpeg：請安裝並加入 PATH（也可在 SPOTATUI_YTDLP_ARGS 中設定 --ffmpeg-location）",
+        "youtube_video_load_failed": "無法載入 YouTube 影片：{detail}",
+        "youtube_video_timeout": "影片下載在 {seconds} 秒後逾時"
       },
       "runtime": {
         "apple_music_needs_macos": "Apple Music 播放需要 macOS",
