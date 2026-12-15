@@ -165,6 +165,10 @@ impl App {
           width,
           height,
           fps,
+          keep_aspect: loaded
+            .meta
+            .as_ref()
+            .is_none_or(|m| m.width.is_none() || m.height.is_none()),
           clock: std::sync::Arc::clone(&clock),
           slot: std::sync::Arc::clone(&frame_slot),
           status: std::sync::Arc::clone(&worker_status),
@@ -406,6 +410,7 @@ mod tests {
           width: 2,
           height: 2,
           fps: 25,
+          keep_aspect: false,
           clock: std::sync::Arc::new(crate::core::video::VideoClock::new(
             crate::core::video::ClockSample {
               pos_ms: 0,

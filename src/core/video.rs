@@ -341,10 +341,15 @@ pub fn target_fps(src_fps: Option<f64>, class: VideoClass, kitty_files: bool) ->
   }
 }
 
-/// True when the audio clock jumped outside the `[-500 ms, +1500 ms]` window around `frame_ms`.
-pub fn needs_restart(clock_ms: u64, frame_ms: u64) -> bool {
-  let delta = i128::from(clock_ms) - i128::from(frame_ms);
-  !(RESTART_BACK_MS..=RESTART_AHEAD_MS).contains(&delta)
+/// True when the clock is more than 500 ms plus one frame period before `frame_ms`.
+pub fn clock_went_back(clock_ms: u64, frame_ms: u64, period_ms: u64) -> bool {
+  i128::from(clock_ms) - i128::from(frame_ms) < RESTART_BACK_MS - i128::from(period_ms)
+}
+
+/// True when the clock left the window around `frame_ms`: 500 ms back or 1500 ms ahead, each plus one frame period.
+pub fn needs_restart(clock_ms: u64, frame_ms: u64, period_ms: u64) -> bool {
+  clock_went_back(clock_ms, frame_ms, period_ms)
+    || i128::from(clock_ms) - i128::from(frame_ms) > RESTART_AHEAD_MS + i128::from(period_ms)
 }
 
 /// Decide whether to drop, wait for, or publish a frame stamped at `frame_ms`.
@@ -599,14 +604,29 @@ mod tests {
 
   #[test]
   fn needs_restart_handles_near_zero_and_seeks_in_both_directions() {
-    assert!(!needs_restart(0, 0));
-    assert!(!needs_restart(0, 500));
-    assert!(needs_restart(0, 501));
-    assert!(!needs_restart(1_500, 0));
-    assert!(needs_restart(1_501, 0));
-    assert!(needs_restart(2_000, 5_000));
-    assert!(needs_restart(8_000, 6_000));
-    assert!(!needs_restart(5_000, 5_000));
+    assert!(!needs_restart(0, 0, 40));
+    assert!(!needs_restart(0, 540, 40));
+    assert!(needs_restart(0, 541, 40));
+    assert!(!needs_restart(1_540, 0, 40));
+    assert!(needs_restart(1_541, 0, 40));
+    assert!(needs_restart(2_000, 5_000, 40));
+    assert!(needs_restart(8_000, 6_000, 40));
+    assert!(!needs_restart(5_000, 5_000, 40));
+  }
+
+  #[test]
+  fn the_next_frame_of_a_one_fps_stream_does_not_restart_the_decoder() {
+    assert!(!needs_restart(0, 1_000, 1_000));
+    assert!(!needs_restart(80, 1_000, 1_000));
+    assert!(!needs_restart(999, 0, 1_000));
+    assert!(needs_restart(0, 1_501, 1_000));
+  }
+
+  #[test]
+  fn only_a_jump_back_counts_as_the_clock_going_back() {
+    assert!(clock_went_back(0, 5_000, 40));
+    assert!(!clock_went_back(4_600, 5_000, 40));
+    assert!(!clock_went_back(60_000, 5_000, 40));
   }
 
   #[test]

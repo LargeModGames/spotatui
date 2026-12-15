@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
-use std::io::{BufRead, BufReader, ErrorKind, Read};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use tempfile::TempPath;
 
 use crate::core::video::{
-  frame_action, needs_restart, FrameAction, FrameSlot, VideoClock, VideoFailure, VideoFrame,
-  VideoWorkerStatus,
+  clock_went_back, frame_action, needs_restart, FrameAction, FrameSlot, VideoClock, VideoFailure,
+  VideoFrame, VideoWorkerStatus,
 };
 use crate::infra::youtube::YTDLP_ARGS_ENV;
 
@@ -28,6 +28,8 @@ pub struct DecoderConfig {
   pub width: u32,
   pub height: u32,
   pub fps: u32,
+  /// The source size is unknown, so ffmpeg keeps the aspect inside the frame with black bars.
+  pub keep_aspect: bool,
   pub clock: Arc<VideoClock>,
   pub slot: Arc<FrameSlot>,
   pub status: Arc<VideoWorkerStatus>,
@@ -61,11 +63,10 @@ pub struct VideoDecoder {
 impl VideoDecoder {
   /// Spawn a background worker that decodes `config.file` to RGBA frames in `config.slot`.
   pub fn spawn(config: DecoderConfig) -> Self {
-    let binary = resolve_ffmpeg_binary();
-    Self::spawn_with_binary(binary, config)
+    Self::spawn_with_binaries(None, config)
   }
 
-  fn spawn_with_binary(binary: PathBuf, config: DecoderConfig) -> Self {
+  fn spawn_with_binaries(binaries: Option<Vec<PathBuf>>, config: DecoderConfig) -> Self {
     let stop = Arc::new(AtomicBool::new(false));
     let active: Arc<Mutex<Option<ActiveChild>>> = Arc::new(Mutex::new(None));
     let (done_tx, done_rx) = mpsc::channel();
@@ -77,11 +78,12 @@ impl VideoDecoder {
       .name("spotatui-video-decode".to_string())
       .spawn(move || {
         let mut factory = FfmpegFactory {
-          binary,
+          binaries,
           file: Arc::clone(&config.file),
           width: config.width,
           height: config.height,
           fps: config.fps,
+          keep_aspect: config.keep_aspect,
           active: Arc::clone(&worker_active),
           stop: Arc::clone(&worker_stop),
         };
@@ -158,13 +160,38 @@ fn kill_active(active: &Mutex<Option<ActiveChild>>) {
   }
 }
 
-/// Resolve the ffmpeg executable from `SPOTATUI_YTDLP_ARGS`'s `--ffmpeg-location`, else PATH.
-pub fn resolve_ffmpeg_binary() -> PathBuf {
-  let env_val = std::env::var_os(YTDLP_ARGS_ENV);
-  resolve_ffmpeg_binary_with(env_val.as_deref())
+/// The ffmpeg executables to try in order: the `--ffmpeg-location` of `SPOTATUI_YTDLP_ARGS`, then PATH.
+fn ffmpeg_candidates() -> Vec<PathBuf> {
+  ffmpeg_candidates_with(std::env::var_os(YTDLP_ARGS_ENV).as_deref())
 }
 
-/// Pure env-value parser for [`resolve_ffmpeg_binary`].
+pub(crate) fn ffmpeg_candidates_with(ytdlp_args_env: Option<&OsStr>) -> Vec<PathBuf> {
+  let on_path = PathBuf::from("ffmpeg");
+  let configured = resolve_ffmpeg_binary_with(ytdlp_args_env);
+  if configured == on_path {
+    vec![on_path]
+  } else {
+    vec![configured, on_path]
+  }
+}
+
+/// Runs `spawn` for each binary until one exists, and returns its index with the result.
+fn spawn_first_found<T>(
+  binaries: &[PathBuf],
+  mut spawn: impl FnMut(&Path) -> io::Result<T>,
+) -> io::Result<(usize, T)> {
+  let mut missing = io::Error::from(ErrorKind::NotFound);
+  for (index, binary) in binaries.iter().enumerate() {
+    match spawn(binary) {
+      Ok(value) => return Ok((index, value)),
+      Err(err) if err.kind() == ErrorKind::NotFound => missing = err,
+      Err(err) => return Err(err),
+    }
+  }
+  Err(missing)
+}
+
+/// The ffmpeg executable that `--ffmpeg-location` in the env value names, else `ffmpeg`.
 pub(crate) fn resolve_ffmpeg_binary_with(ytdlp_args_env: Option<&OsStr>) -> PathBuf {
   let Some(raw) = ytdlp_args_env.and_then(OsStr::to_str) else {
     return PathBuf::from("ffmpeg");
@@ -215,11 +242,19 @@ pub(crate) fn ffmpeg_args(
   fps: u32,
   width: u32,
   height: u32,
+  keep_aspect: bool,
 ) -> Vec<OsString> {
   let secs = start_ms / 1_000;
   let millis = start_ms % 1_000;
   let ss = format!("{secs}.{millis:03}");
-  let vf = format!("fps={fps},scale={width}:{height}:flags=bilinear");
+  let vf = if keep_aspect {
+    format!(
+      "fps={fps},scale={width}:{height}:flags=bilinear:force_original_aspect_ratio=decrease,\
+       pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"
+    )
+  } else {
+    format!("fps={fps},scale={width}:{height}:flags=bilinear")
+  };
   vec![
     OsString::from("-nostdin"),
     OsString::from("-hide_banner"),
@@ -274,11 +309,13 @@ trait StreamFactory {
 }
 
 struct FfmpegFactory {
-  binary: PathBuf,
+  /// `None` until the worker thread resolves them, because the lookup reads the disk.
+  binaries: Option<Vec<PathBuf>>,
   file: Arc<TempPath>,
   width: u32,
   height: u32,
   fps: u32,
+  keep_aspect: bool,
   active: Arc<Mutex<Option<ActiveChild>>>,
   stop: Arc<AtomicBool>,
 }
@@ -293,42 +330,49 @@ impl StreamFactory for FfmpegFactory {
   type Stream = FfmpegStream;
 
   fn spawn(&mut self, start_ms: u64) -> Result<Self::Stream, VideoFailure> {
-    let mut cmd = Command::new(&self.binary);
-    cmd
-      .args(ffmpeg_args(
-        self.file.as_ref(),
-        start_ms,
-        self.fps,
-        self.width,
-        self.height,
-      ))
-      .stdin(Stdio::null())
-      .stdout(Stdio::piped())
-      .stderr(Stdio::piped());
+    let args = ffmpeg_args(
+      self.file.as_ref(),
+      start_ms,
+      self.fps,
+      self.width,
+      self.height,
+      self.keep_aspect,
+    );
+    let binaries = self.binaries.get_or_insert_with(ffmpeg_candidates);
+    let (found, mut child) = spawn_first_found(binaries, |binary| {
+      let mut cmd = Command::new(binary);
+      cmd
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
-    #[cfg(windows)]
-    {
-      use std::os::windows::process::CommandExt;
-      cmd.creation_flags(crate::infra::youtube::CREATE_NO_WINDOW);
-    }
+      #[cfg(windows)]
+      {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::infra::youtube::CREATE_NO_WINDOW);
+      }
 
-    #[cfg(target_os = "linux")]
-    // SAFETY: prctl is async-signal-safe; sends SIGTERM when the spawning thread exits.
-    unsafe {
-      use std::os::unix::process::CommandExt;
-      cmd.pre_exec(|| {
-        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-        Ok(())
-      });
-    }
+      #[cfg(target_os = "linux")]
+      // SAFETY: prctl is async-signal-safe; sends SIGTERM when the spawning thread exits.
+      unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+          libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+          Ok(())
+        });
+      }
 
-    let mut child = cmd.spawn().map_err(|err| {
+      cmd.spawn()
+    })
+    .map_err(|err| {
       if err.kind() == ErrorKind::NotFound {
         VideoFailure::FfmpegMissing
       } else {
         VideoFailure::DecoderStopped(err.to_string())
       }
     })?;
+    binaries.drain(..found);
 
     let stdout = child.stdout.take();
     let stderr_join = child.stderr.take().map(spawn_stderr_drain);
@@ -491,7 +535,7 @@ fn run_worker_loop<F: StreamFactory>(
         && !stop.load(Ordering::Acquire)
       {
         let current_t = start_ms.saturating_add(frame_index.saturating_mul(1_000) / u64::from(fps));
-        if !sample.hold && needs_restart(sample.estimate_ms(Instant::now()), current_t) {
+        if !sample.hold && needs_restart(sample.estimate_ms(Instant::now()), current_t, period_ms) {
           let _ = stream.finish(true);
           continue 'outer;
         }
@@ -505,7 +549,7 @@ fn run_worker_loop<F: StreamFactory>(
 
       let frame_ms = start_ms.saturating_add(frame_index.saturating_mul(1_000) / u64::from(fps));
       let clock_ms = sample.estimate_ms(Instant::now());
-      if needs_restart(clock_ms, frame_ms) {
+      if needs_restart(clock_ms, frame_ms, period_ms) {
         let _ = stream.finish(true);
         continue 'outer;
       }
@@ -521,10 +565,10 @@ fn run_worker_loop<F: StreamFactory>(
           }
           match exit {
             StreamExit::Clean => {
-              // Stay alive at EOF so repeat-one or seeking backward restarts ffmpeg.
+              // After the end of the file only a jump back has frames to show.
               while !stop.load(Ordering::Acquire) {
                 let s = clock.snapshot();
-                if !s.hold && needs_restart(s.estimate_ms(Instant::now()), frame_ms) {
+                if !s.hold && clock_went_back(s.estimate_ms(Instant::now()), frame_ms, period_ms) {
                   continue 'outer;
                 }
                 thread::sleep(WAIT_SLICE);
@@ -562,7 +606,7 @@ fn run_worker_loop<F: StreamFactory>(
           continue;
         }
         let now_ms = s.estimate_ms(Instant::now());
-        if needs_restart(now_ms, frame_ms) {
+        if needs_restart(now_ms, frame_ms, period_ms) {
           let _ = stream.finish(true);
           continue 'outer;
         }
@@ -613,7 +657,7 @@ mod tests {
 
   #[test]
   fn ffmpeg_args_match_expected_pipeline_and_format_start_time() {
-    let args = ffmpeg_args(Path::new("/tmp/video.mp4"), 12_345, 25, 426, 240);
+    let args = ffmpeg_args(Path::new("/tmp/video.mp4"), 12_345, 25, 426, 240, false);
     let strings: Vec<String> = args
       .iter()
       .map(|a| a.to_string_lossy().into_owned())
@@ -627,6 +671,52 @@ mod tests {
     assert!(strings.windows(2).any(|w| w == ["-pix_fmt", "rgba"]));
     assert!(strings.windows(2).any(|w| w == ["-f", "rawvideo"]));
     assert_eq!(strings.last().map(String::as_str), Some("pipe:1"));
+  }
+
+  #[test]
+  fn an_unknown_source_size_keeps_the_aspect_inside_a_frame_of_the_same_size() {
+    let args = ffmpeg_args(Path::new("v.mp4"), 0, 25, 426, 240, true);
+    let vf = args[args.iter().position(|a| a == "-vf").unwrap() + 1]
+      .to_string_lossy()
+      .into_owned();
+    assert_eq!(
+      vf,
+      "fps=25,scale=426:240:flags=bilinear:force_original_aspect_ratio=decrease,\
+       pad=426:240:(ow-iw)/2:(oh-ih)/2:black"
+    );
+  }
+
+  #[test]
+  fn a_configured_ffmpeg_is_tried_before_the_one_on_path() {
+    let json = serde_json::to_string(&["--ffmpeg-location=/opt/custom-ffmpeg"]).unwrap();
+    assert_eq!(
+      ffmpeg_candidates_with(Some(OsStr::new(&json))),
+      [PathBuf::from("/opt/custom-ffmpeg"), PathBuf::from("ffmpeg")]
+    );
+    assert_eq!(ffmpeg_candidates_with(None), [PathBuf::from("ffmpeg")]);
+  }
+
+  #[test]
+  fn a_missing_configured_ffmpeg_falls_back_to_the_next_binary() {
+    let binaries = [PathBuf::from("missing"), PathBuf::from("ffmpeg")];
+    let found = spawn_first_found(&binaries, |binary| {
+      if binary == Path::new("missing") {
+        Err(io::Error::from(ErrorKind::NotFound))
+      } else {
+        Ok(binary.to_path_buf())
+      }
+    });
+    assert_eq!(found.unwrap(), (1, PathBuf::from("ffmpeg")));
+
+    let none = spawn_first_found(&binaries, |_| -> io::Result<()> {
+      Err(io::Error::from(ErrorKind::NotFound))
+    });
+    assert_eq!(none.unwrap_err().kind(), ErrorKind::NotFound);
+
+    let denied = spawn_first_found(&binaries, |_| -> io::Result<()> {
+      Err(io::Error::from(ErrorKind::PermissionDenied))
+    });
+    assert_eq!(denied.unwrap_err().kind(), ErrorKind::PermissionDenied);
   }
 
   #[test]
@@ -737,10 +827,10 @@ mod tests {
   }
 
   #[test]
-  fn worker_restarts_on_seek_and_repeat_after_clean_eof() {
+  fn after_a_clean_eof_only_a_jump_back_starts_ffmpeg_again() {
     let start = Instant::now();
     let clock = Arc::new(VideoClock::new(ClockSample {
-      pos_ms: 0,
+      pos_ms: 5_000,
       at: start,
       playing: true,
       hold: false,
@@ -774,9 +864,25 @@ mod tests {
     let first = slot.latest().expect("initial frame published");
     assert_eq!(first.stamp, 1);
 
-    // After the 2-frame stream finishes cleanly, seeking forward triggers a respawn.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !reaped.load(Ordering::SeqCst) && Instant::now() < deadline {
+      thread::sleep(Duration::from_millis(5));
+    }
+    assert!(reaped.load(Ordering::SeqCst), "the stream reached its end");
+
+    // The audio plays on for seconds after the last video frame.
     clock.update(ClockSample {
-      pos_ms: 5_000,
+      pos_ms: 10_000,
+      at: Instant::now(),
+      playing: true,
+      hold: false,
+    });
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(spawns.lock().unwrap().len(), 1);
+
+    // Repeat-one goes back to the start.
+    clock.update(ClockSample {
+      pos_ms: 0,
       at: Instant::now(),
       playing: true,
       hold: false,
@@ -785,28 +891,15 @@ mod tests {
     while slot.latest().is_none_or(|f| f.stamp < 2) && Instant::now() < deadline {
       thread::sleep(Duration::from_millis(5));
     }
-    let second = slot.latest().expect("post-seek frame published");
-    assert_eq!(second.stamp, 2);
-
-    // Repeat-one back to 0 triggers a third respawn.
-    clock.update(ClockSample {
-      pos_ms: 0,
-      at: Instant::now(),
-      playing: true,
-      hold: false,
-    });
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while slot.latest().is_none_or(|f| f.stamp < 3) && Instant::now() < deadline {
-      thread::sleep(Duration::from_millis(5));
-    }
-    let third = slot.latest().expect("post-repeat frame published");
-    assert_eq!(third.stamp, 3);
+    assert_eq!(slot.latest().expect("frame after the repeat").stamp, 2);
 
     stop.store(true, Ordering::Release);
     handle.join().unwrap();
     assert!(status.take_failure().is_none());
     assert!(reaped.load(Ordering::SeqCst));
-    assert!(spawns.lock().unwrap().len() >= 3);
+    let spawns = spawns.lock().unwrap();
+    assert_eq!(spawns.len(), 2);
+    assert!(spawns[0] >= 5_000 && spawns[1] < 500, "{spawns:?}");
   }
 
   #[test]
@@ -890,18 +983,60 @@ mod tests {
   }
 
   #[test]
+  fn a_one_fps_stream_does_not_restart_while_paused_or_playing() {
+    for playing in [false, true] {
+      let clock = Arc::new(VideoClock::new(ClockSample {
+        pos_ms: 0,
+        at: Instant::now(),
+        playing,
+        hold: false,
+      }));
+      let slot = Arc::new(FrameSlot::default());
+      let status = Arc::new(VideoWorkerStatus::default());
+      let stop = Arc::new(AtomicBool::new(false));
+      let spawns = Arc::new(Mutex::new(Vec::new()));
+      let mut factory = ScriptedFactory {
+        spawns: Arc::clone(&spawns),
+        frames_per_spawn: 10,
+        exit_error: None,
+        reaped: Arc::new(AtomicBool::new(false)),
+      };
+      let (c, s, st, sp) = (
+        Arc::clone(&clock),
+        Arc::clone(&slot),
+        Arc::clone(&status),
+        Arc::clone(&stop),
+      );
+      let handle = thread::spawn(move || {
+        run_worker_loop(&mut factory, 2, 2, 1, &c, &s, &st, &sp);
+      });
+      let deadline = Instant::now() + Duration::from_secs(2);
+      while slot.latest().is_none() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+      }
+      thread::sleep(Duration::from_millis(150));
+      stop.store(true, Ordering::Release);
+      handle.join().unwrap();
+      assert_eq!(spawns.lock().unwrap().len(), 1, "playing: {playing}");
+    }
+  }
+
+  #[test]
   fn spawn_with_missing_binary_records_ffmpeg_missing_and_joins_cleanly() {
     let tmp = tempfile::NamedTempFile::with_suffix(".mp4").unwrap();
     let path = tmp.path().to_path_buf();
     let file = Arc::new(tmp.into_temp_path());
     let status = Arc::new(VideoWorkerStatus::default());
-    let mut decoder = VideoDecoder::spawn_with_binary(
-      PathBuf::from("spotatui-nonexistent-ffmpeg-binary-xyz"),
+    let mut decoder = VideoDecoder::spawn_with_binaries(
+      Some(vec![PathBuf::from(
+        "spotatui-nonexistent-ffmpeg-binary-xyz",
+      )]),
       DecoderConfig {
         file: Arc::clone(&file),
         width: 2,
         height: 2,
         fps: 25,
+        keep_aspect: false,
         clock: Arc::new(VideoClock::new(ClockSample {
           pos_ms: 0,
           at: Instant::now(),
