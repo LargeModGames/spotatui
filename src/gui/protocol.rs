@@ -472,6 +472,10 @@ pub(crate) struct RecentlyPlayedPayload {
   tracks: Vec<TrackInfo>,
   /// The playlist, album or artist of the newest listen; `null` for a song that played on its own.
   last_context: Option<String>,
+  /// The album of the newest listen, whatever its context and the user's sort of `tracks`.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  newest_album: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1283,6 +1287,7 @@ fn channel_message(
       payload: RecentlyPlayedPayload {
         tracks: recently_played_snapshot(app),
         last_context: app.last_played_context().map(str::to_string),
+        newest_album: app.last_played_album().map(str::to_string),
       },
     },
     DisplayDomain::LikedMarks => ServerMessage::LikedMarks {
@@ -3837,11 +3842,13 @@ mod tests {
       ..Default::default()
     });
     app.set_last_played_context(Some("spotify:playlist:p".to_string()));
+    app.set_last_played_album(Some("spotify:album:a".to_string()));
     app.bump_display(DisplayDomain::RecentlyPlayed);
 
     let recent = &pushed(&diff(&before, &app, Language::En), "recently_played")["payload"];
     assert_eq!(recent["tracks"][0]["name"], "Track 0");
     assert_eq!(recent["last_context"], "spotify:playlist:p");
+    assert_eq!(recent["newest_album"], "spotify:album:a");
   }
 
   #[test]

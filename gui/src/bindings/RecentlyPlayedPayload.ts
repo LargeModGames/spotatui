@@ -5,4 +5,8 @@ export type RecentlyPlayedPayload = { tracks: Array<TrackInfo>,
 /**
  * The playlist, album or artist of the newest listen; `null` for a song that played on its own.
  */
-last_context: string | null, };
+last_context: string | null, 
+/**
+ * The album of the newest listen, whatever its context and the user's sort of `tracks`.
+ */
+newest_album?: string, };

@@ -334,6 +334,9 @@ pub struct App {
   /// The context (playlist, album, artist) of the newest listen, for a Home page.
   #[cfg_attr(not(feature = "gui"), allow(dead_code))]
   last_played_context: Option<String>,
+  /// The album of the newest listen, kept before the user's sort reorders the list.
+  #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+  last_played_album: Option<String>,
   pub recommendations_seed: String,
   /// The seed track id of the recommendation rows in the track table.
   radio_seed_id: Option<String>,
