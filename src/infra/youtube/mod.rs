@@ -42,6 +42,8 @@ pub mod dispatch;
 mod music;
 pub mod playlists;
 mod types;
+#[cfg(feature = "youtube-video")]
+pub(crate) mod video;
 
 use music::{MusicSearch, MusicTrack};
 use types::YtVideo;

@@ -460,6 +460,8 @@ pub async fn start_ui(
             viz: viz_bars.map(crate::core::driver::VizNeed::Bars),
             #[cfg(feature = "art-decode")]
             cover_art_full_image_support: cover_art_full_image_support(),
+            #[cfg(feature = "youtube-video")]
+            video: None,
           },
         );
         #[cfg(feature = "milkdrop")]

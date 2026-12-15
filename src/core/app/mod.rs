@@ -144,6 +144,8 @@ mod soloist;
 mod status;
 mod tick;
 mod transport;
+#[cfg(feature = "youtube-video")]
+mod video;
 mod view;
 #[cfg(feature = "gui")]
 mod visualizer_look;
@@ -672,6 +674,8 @@ pub struct App {
   /// The number of the newest YouTube search the user submitted.
   #[cfg(feature = "youtube")]
   youtube_search_generation: u64,
+  #[cfg(feature = "youtube-video")]
+  video: video::VideoState,
   /// The decoded source that claimed the audio sink: set when its start path
   /// pauses librespot, kept when the session dies with nothing to replace it
   /// (a failed start, a lost output device), cleared when an explicit Spotify
