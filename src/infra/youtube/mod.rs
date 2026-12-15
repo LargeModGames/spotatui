@@ -431,14 +431,23 @@ impl YouTubeSource {
       .ok_or_else(|| anyhow!("Non-UTF-8 tempfile path"))?;
     let url = format!("https://www.youtube.com/watch?v={video_id}");
 
+    let extra_args = self.configured_args()?;
+    if has_configured_break_match_filters(&extra_args) {
+      log::warn!(
+        "youtube: ignoring --break-match-filters from {YTDLP_ARGS_ENV} on both download attempts to exclude live streams; use --match-filters for additional restrictions"
+      );
+    }
     let stdout = run_with_embedded_fallback(|embedded| {
+      let extra_args = &extra_args;
       let args = download_args(dest, &url, embedded);
       async move {
         // `--no-part` writes into `dest` directly, so a failed attempt can
         // leave a fragment there. Start every attempt from an empty file, so
         // only the attempt that succeeds can supply the audio.
         discard_partial_download(dest).await?;
-        let stdout = self.run(&args, DOWNLOAD_TIMEOUT).await?;
+        let stdout = self
+          .run_command(&args, extra_args, DOWNLOAD_TIMEOUT)
+          .await?;
         // yt-dlp can exit successfully without writing the requested audio.
         let has_audio = match tokio::fs::metadata(dest).await {
           Ok(metadata) => metadata.is_file() && metadata.len() > 0,
@@ -456,17 +465,22 @@ impl YouTubeSource {
   }
 
   async fn run(&self, args: &[&str], timeout: Duration) -> Result<String> {
-    let extra_args = if let Some(value) = &self.extra_args {
+    self
+      .run_command(args, &self.configured_args()?, timeout)
+      .await
+  }
+
+  fn configured_args(&self) -> Result<Vec<String>> {
+    if let Some(value) = &self.extra_args {
       let json = value.to_str().ok_or(YtdlpError::InvalidArgs)?;
       let args: Vec<String> = serde_json::from_str(json).map_err(|_| YtdlpError::InvalidArgs)?;
       if args.iter().any(|arg| arg == "--" || arg.contains('\0')) {
         return Err(YtdlpError::InvalidArgs.into());
       }
-      args
+      Ok(args)
     } else {
-      Vec::new()
-    };
-    self.run_command(args, &extra_args, timeout).await
+      Ok(Vec::new())
+    }
   }
 
   /// Run `yt-dlp` with `args`, returning stdout. Fails with the tail of
@@ -586,6 +600,12 @@ async fn discard_partial_download(dest: &str) -> Result<()> {
     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
     Err(error) => Err(error.into()),
   }
+}
+
+fn has_configured_break_match_filters(args: &[String]) -> bool {
+  args
+    .iter()
+    .any(|arg| arg == "--break-match-filters" || arg.starts_with("--break-match-filters="))
 }
 
 /// Arguments for one download attempt; the retry differs from the first try
@@ -942,6 +962,20 @@ mod tests {
         .any(|pair| pair == ["--break-match-filters", "!is_live"]));
       assert_eq!(args[args.len() - 3..], ["-o", "dest.m4a", url]);
     }
+  }
+
+  #[test]
+  fn detects_configured_breaking_filters_in_both_option_forms() {
+    for option in [
+      "--break-match-filters",
+      "--break-match-filters=duration < 60",
+    ] {
+      assert!(has_configured_break_match_filters(&[option.into()]));
+    }
+    assert!(!has_configured_break_match_filters(&[
+      "--match-filters".into(),
+      "duration < 60".into(),
+    ]));
   }
 
   #[test]
