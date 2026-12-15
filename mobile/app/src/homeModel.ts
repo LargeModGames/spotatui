@@ -1,5 +1,6 @@
 import type { DiscoverPayload } from '@gui/bindings/DiscoverPayload';
 import type { DiscoverPlaylist } from '@gui/bindings/DiscoverPlaylist';
+import type { PlaylistInfo } from '@gui/bindings/PlaylistInfo';
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
 
 /** One row of cards, as Spotify's Home shows it. */
@@ -20,6 +21,38 @@ export function recentAlbums(recent: TrackInfo[]): TrackInfo[] {
     seen.add(track.album_id);
     return true;
   });
+}
+
+/** Home's large card. */
+export interface Feature {
+  uri: string;
+  name: string;
+  image: string | null;
+  byline: string;
+  /** The song an album card opens its page from; `null` for a playlist. */
+  track: TrackInfo | null;
+}
+
+/** The playlist of the newest listen when Home knows it, as Spotify shows it; else the newest album. */
+export function featureOf(
+  lastContext: string | null,
+  albums: TrackInfo[],
+  playlists: PlaylistInfo[],
+  forYou: DiscoverPlaylist[],
+): Feature | null {
+  const own = playlists.find((playlist) => playlist.uri === lastContext);
+  if (own) return { uri: own.uri, name: own.name, image: own.image_url, byline: `Playlist · ${own.owner}`, track: null };
+  const made = forYou.find((playlist) => playlist.uri === lastContext);
+  if (made) return { uri: made.uri, name: made.name, image: made.image_url, byline: 'Playlist · Spotify', track: null };
+  const track = albums[0];
+  if (!track?.album_id) return null;
+  return {
+    uri: `spotify:album:${track.album_id}`,
+    name: track.album,
+    image: track.image_url,
+    byline: `Album · ${track.artists.join(', ')}`,
+    track,
+  };
 }
 
 /** Every Made For You playlist once, in page order: a playlist can sit on two shelves. */

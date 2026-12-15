@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { useEffect, useRef } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
@@ -16,9 +16,9 @@ import { MiniPlayer, TAB_SCREEN_SPACE } from '@/components/MiniPlayer';
 import { Card, Shelf } from '@/components/Shelf';
 import { StatusScrim } from '@/components/StatusScrim';
 import { useChannel, useCoreSelect, useSend } from '@/core-context';
-import { greeting, madeForYou, recentAlbums, SHELF_MAX } from '@/homeModel';
+import { type Feature, featureOf, greeting, madeForYou, recentAlbums, SHELF_MAX } from '@/homeModel';
 import { usePlayback } from '@/playback';
-import { colors, fonts, TOUCH, type } from '@/theme';
+import { colors, fonts, gridTileWidth, TOUCH, type } from '@/theme';
 
 /** Liked Songs plus five playlists fill the 2x3 grid. */
 const GRID_PLAYLISTS = 5;
@@ -50,15 +50,23 @@ export default function HomeScreen() {
     send({ OpenLibrary: 'Discover' });
   }, [connected, discover, send]);
   const playlists = (library?.spotify ?? []).slice(0, GRID_PLAYLISTS);
-  const recent = recentAlbums(recentlyPlayed ?? []).slice(0, SHELF_MAX);
-  const forYou = madeForYou(discover).slice(0, SHELF_MAX);
-  // The newest album is the large card, so the shelf starts after it.
-  const feature = recent[0];
+  const albums = recentAlbums(recentlyPlayed?.tracks ?? []);
+  const made = madeForYou(discover);
+  const forYou = made.slice(0, SHELF_MAX);
+  const feature = featureOf(recentlyPlayed?.last_context ?? null, albums, library?.spotify ?? [], made);
+  // The shelf leaves out the album that the large card shows.
+  const recent = (feature?.track ? albums.slice(1) : albums).slice(0, SHELF_MAX);
+  const featureHere = !!feature && item?.context_uri === feature.uri;
+  const featurePlaying = featureHere && !!item?.is_playing;
   const openAlbum = (track: TrackInfo) =>
     router.push({ pathname: '/album/[id]', params: { id: track.album_id!, name: track.album, image: track.image_url ?? '' } });
+  const openFeature = (shown: Feature) =>
+    shown.track
+      ? openAlbum(shown.track)
+      : router.push({ pathname: '/playlist/[id]', params: { id: shown.uri, name: shown.name, image: shown.image ?? '' } });
   return (
     <View style={styles.screen}>
-      <Backdrop uri={item?.image_url ?? feature?.image_url} dark />
+      <Backdrop uri={item?.image_url ?? feature?.image} dark />
       {/* iOS adds the space of its bars. Native tabs do that only for a scroll view that is the first child, and the backdrop is first here. */}
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
@@ -70,22 +78,22 @@ export default function HomeScreen() {
           </Pressable>
         </View>
         {feature && (
-          <Pressable style={styles.feature} onPress={() => openAlbum(feature)} accessibilityRole="button" accessibilityLabel={`Open ${feature.album}`}>
-            <Image source={{ uri: feature.image_url ?? undefined }} style={StyleSheet.absoluteFill} contentFit="cover" transition={200} />
+          <Pressable style={styles.feature} onPress={() => openFeature(feature)} accessibilityRole="button" accessibilityLabel={`Open ${feature.name}`}>
+            <Image source={{ uri: feature.image ?? undefined }} style={StyleSheet.absoluteFill} contentFit="cover" transition={200} />
             <View style={styles.strip}>
               <View style={styles.words}>
                 <Text style={styles.featureName} numberOfLines={1}>
-                  {feature.album}
+                  {feature.name}
                 </Text>
                 <Text style={styles.featureBy} numberOfLines={1}>
-                  Album · {feature.artists.join(', ')}
+                  {feature.byline}
                 </Text>
               </View>
               <Pressable
                 style={styles.icon}
-                onPress={() => send({ PlayContext: { uri: `spotify:album:${feature.album_id}`, offset: null } })}
-                accessibilityLabel={`Play ${feature.album}`}>
-                <Glyph name="play" size={30} />
+                onPress={() => send(featureHere ? 'TogglePlayback' : { PlayContext: { uri: feature.uri, offset: null } })}
+                accessibilityLabel={`${featurePlaying ? 'Pause' : 'Play'} ${feature.name}`}>
+                <Glyph name={featurePlaying ? 'pause' : 'play'} size={30} />
               </Pressable>
             </View>
           </Pressable>
@@ -109,9 +117,9 @@ export default function HomeScreen() {
             </Tile>
           ))}
         </View>
-        {recent.length > 1 && (
+        {recent.length > 0 && (
           <Shelf title="Recently played">
-            {recent.slice(1).map((track) => (
+            {recent.map((track) => (
               <Card key={track.album_id} image={track.image_url} title={track.album} subtitle={track.artists.join(', ')} onPress={() => openAlbum(track)} />
             ))}
           </Shelf>
@@ -143,10 +151,11 @@ export default function HomeScreen() {
 }
 
 function Tile({ title, playing, onPress, children }: { title: string; playing: boolean; onPress: () => void; children: React.ReactNode }) {
+  const { width } = useWindowDimensions();
   return (
-    <Pressable style={styles.tile} onPress={onPress} accessibilityRole="button" accessibilityLabel={title}>
+    <Pressable style={[styles.tile, { width: gridTileWidth(width) }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={title}>
       {children}
-      <Text style={[styles.tileTitle, playing && styles.on]} numberOfLines={2}>
+      <Text style={[styles.tileTitle, playing && styles.on]} numberOfLines={2} android_hyphenationFrequency="normal">
         {title}
       </Text>
       {playing && <Icon name="playing" size={14} color={colors.accent} />}
@@ -185,7 +194,6 @@ const styles = StyleSheet.create({
   featureBy: { fontFamily: fonts.medium, fontSize: 12.5, color: 'rgba(255,255,255,0.78)' },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 16, paddingHorizontal: 20 },
   tile: {
-    width: '48.8%',
     height: 56,
     flexDirection: 'row',
     alignItems: 'center',

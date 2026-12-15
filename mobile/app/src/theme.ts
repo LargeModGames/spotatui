@@ -55,3 +55,11 @@ export const type = StyleSheet.create({
 
 /** The smallest touch target. */
 export const TOUCH = 44;
+
+/**
+ * One tile of a two-column grid with 20 dp edges and an 8 dp gap. A percent width
+ * plus the gap is wider than the row on a 360 dp phone, so the grid shows one column.
+ */
+export function gridTileWidth(screenWidth: number) {
+  return Math.floor((screenWidth - 2 * 20 - 8) / 2);
+}
