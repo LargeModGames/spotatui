@@ -149,7 +149,8 @@ pub enum IoEvent {
   /// Advance after a decoded track ends, provided the same slot is current.
   #[cfg(feature = "audio-decode-queue")]
   AdvanceDecodedQueueTrack(u64),
-  /// Skip the decoded slot with this ID and play its successor, even if paused.
+  /// Skip a decoded queue slot or a successor reached by an earlier manual
+  /// skip from the same slot. Play the successor even if paused.
   #[cfg(feature = "audio-decode-queue")]
   SkipDecodedQueueTrack(u64),
   /// Give up the native queue slot without playing anything else: run the same

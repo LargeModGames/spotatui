@@ -442,8 +442,8 @@ impl App {
     if self.queue_owns_playback() {
       self.song_progress_ms = 0;
       #[cfg(feature = "audio-decode-queue")]
-      if let Some(fetch_id) = self.queue_now_decoded_fetch_id() {
-        self.dispatch(IoEvent::SkipDecodedQueueTrack(fetch_id));
+      if let Some(origin) = self.queue_skip_origin() {
+        self.dispatch(IoEvent::SkipDecodedQueueTrack(origin));
         return;
       }
       self.dispatch(IoEvent::AdvanceNativeQueue);
