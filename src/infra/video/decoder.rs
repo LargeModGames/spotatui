@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use tempfile::TempPath;
 
 use crate::core::video::{
-  clock_went_back, frame_action, needs_restart, FrameAction, FrameSlot, VideoClock, VideoFailure,
-  VideoFrame, VideoWorkerStatus,
+  clock_went_back, frame_action, needs_restart, paused_seek, FrameAction, FrameSlot, VideoClock,
+  VideoFailure, VideoFrame, VideoWorkerStatus,
 };
 use crate::infra::youtube::{parse_extra_args, YTDLP_ARGS_ENV};
 
@@ -519,7 +519,11 @@ fn run_worker_loop<F: StreamFactory>(
         && !stop.load(Ordering::Acquire)
       {
         let current_t = frame_ms_at(frame_index);
-        if !sample.hold && needs_restart(sample.estimate_ms(Instant::now()), current_t, period_ms) {
+        let clock_ms = sample.estimate_ms(Instant::now());
+        if !sample.hold
+          && (needs_restart(clock_ms, current_t, period_ms)
+            || paused_seek(clock_ms, current_t, period_ms))
+        {
           let _ = stream.finish(true);
           continue 'outer;
         }
@@ -595,7 +599,9 @@ fn run_worker_loop<F: StreamFactory>(
           continue;
         }
         let now_ms = s.estimate_ms(Instant::now());
-        if needs_restart(now_ms, frame_ms, period_ms) {
+        let seeked =
+          !s.playing && published_any_this_spawn && paused_seek(now_ms, frame_ms, period_ms);
+        if seeked || needs_restart(now_ms, frame_ms, period_ms) {
           let _ = stream.finish(true);
           continue 'outer;
         }
@@ -952,6 +958,50 @@ mod tests {
     stop.store(true, Ordering::Release);
     handle.join().unwrap();
     assert!(reaped.load(Ordering::SeqCst));
+  }
+
+  #[test]
+  fn a_paused_seek_inside_the_drift_window_shows_the_new_position() {
+    let paused_at = |pos_ms| ClockSample {
+      pos_ms,
+      at: Instant::now(),
+      playing: false,
+      hold: false,
+    };
+    let clock = Arc::new(VideoClock::new(paused_at(10_000)));
+    let slot = Arc::new(FrameSlot::default());
+    let status = Arc::new(VideoWorkerStatus::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    let spawns = Arc::new(Mutex::new(Vec::new()));
+    let mut factory = ScriptedFactory {
+      spawns: Arc::clone(&spawns),
+      frames_per_spawn: 10,
+      exit_error: None,
+      reaped: Arc::new(AtomicBool::new(false)),
+    };
+
+    let c = Arc::clone(&clock);
+    let s = Arc::clone(&slot);
+    let st = Arc::clone(&status);
+    let sp = Arc::clone(&stop);
+    let handle = thread::spawn(move || {
+      run_worker_loop(&mut factory, 2, 2, 25, &c, &s, &st, &sp);
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while slot.latest().is_none() && Instant::now() < deadline {
+      thread::sleep(Duration::from_millis(5));
+    }
+    let first_seq = slot.latest().unwrap().seq;
+    clock.update(paused_at(11_000));
+    while slot.latest().unwrap().seq == first_seq && Instant::now() < deadline {
+      thread::sleep(Duration::from_millis(5));
+    }
+
+    stop.store(true, Ordering::Release);
+    handle.join().unwrap();
+    assert_eq!(*spawns.lock().unwrap(), vec![10_000, 11_000]);
+    assert!(slot.latest().unwrap().seq > first_seq);
   }
 
   #[test]

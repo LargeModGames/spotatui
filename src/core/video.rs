@@ -373,6 +373,11 @@ pub fn needs_restart(clock_ms: u64, frame_ms: u64, period_ms: u64) -> bool {
     || i128::from(clock_ms) - i128::from(frame_ms) > RESTART_AHEAD_MS + i128::from(period_ms)
 }
 
+/// True when a paused clock is more than two frame periods from `frame_ms`: a seek during the pause.
+pub fn paused_seek(clock_ms: u64, frame_ms: u64, period_ms: u64) -> bool {
+  clock_ms.abs_diff(frame_ms) > period_ms.saturating_mul(2)
+}
+
 /// Decide whether to drop, wait for, or publish a frame stamped at `frame_ms`.
 pub fn frame_action(clock_ms: u64, frame_ms: u64, period_ms: u64) -> FrameAction {
   let period = i128::from(period_ms.max(1));
@@ -641,6 +646,15 @@ mod tests {
     assert!(needs_restart(2_000, 5_000, 40));
     assert!(needs_restart(8_000, 6_000, 40));
     assert!(!needs_restart(5_000, 5_000, 40));
+  }
+
+  #[test]
+  fn a_paused_seek_is_more_than_two_frames_from_the_next_frame() {
+    assert!(!paused_seek(10_000, 10_040, 40));
+    assert!(!paused_seek(10_000, 10_080, 40));
+    assert!(paused_seek(11_000, 10_040, 40));
+    assert!(paused_seek(9_000, 10_040, 40));
+    assert!(!needs_restart(11_000, 10_040, 40));
   }
 
   #[test]
