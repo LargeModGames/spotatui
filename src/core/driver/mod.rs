@@ -449,24 +449,26 @@ impl Driver {
       app.sync_audio_analysis(track);
       #[cfg(feature = "youtube-video")]
       {
-        let playing = match snapshot.as_ref() {
-          None => crate::core::video::PlayingMedia::Nothing,
-          Some(snap) => match snap.item_uri.as_deref() {
-            Some(uri) if crate::infra::youtube::video_id_from_uri(uri).is_ok() => {
-              crate::core::video::PlayingMedia::YouTube(uri)
-            }
-            _ => crate::core::video::PlayingMedia::NonYouTube,
-          },
+        use crate::core::video::PlayingMedia;
+        let (playing, progress_ms, is_playing, duration_ms) = match snapshot.as_ref() {
+          None => (PlayingMedia::Nothing, 0, false, 0),
+          Some(snap) => (
+            match snap.item_uri.as_deref() {
+              Some(uri) if crate::infra::youtube::video_id_from_uri(uri).is_ok() => {
+                PlayingMedia::YouTube(uri)
+              }
+              _ => PlayingMedia::NonYouTube,
+            },
+            u64::try_from(snap.progress_ms).unwrap_or(u64::MAX),
+            snap.is_playing,
+            u64::from(snap.metadata.duration_ms),
+          ),
         };
         let inputs = crate::core::video::VideoInputs {
           playing,
-          progress_ms: snapshot
-            .as_ref()
-            .map_or(0, |s| u64::try_from(s.progress_ms).unwrap_or(u64::MAX)),
-          is_playing: snapshot.as_ref().is_some_and(|s| s.is_playing),
-          duration_ms: snapshot
-            .as_ref()
-            .map_or(0, |s| u64::from(s.metadata.duration_ms)),
+          progress_ms,
+          is_playing,
+          duration_ms,
           hold: app.decoded_change_pending(),
           now: env.now,
           need: env.video,
