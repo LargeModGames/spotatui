@@ -38,6 +38,10 @@ The same Expo app builds for iOS on a Mac. The core builds for
 and `spotatui_free`), and the Swift half of `modules/spotatui-core` calls it.
 There is no simulator build: the core library has one slice, arm64 devices.
 
+`ios.rs` also gives the playing song, its cover and its position to the lock
+screen and Control Center (`MPNowPlayingInfoCenter`), and sends their buttons
+and the headphone controls to the core (`MPRemoteCommandCenter`).
+
 The `Mobile iOS` workflow (`.github/workflows/mobile-ios.yml`) builds the app
 on macOS without a signature and uploads `spotatui-unsigned.ipa`. Sign and
 install that file with your own Apple account, for example with
