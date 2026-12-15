@@ -193,6 +193,10 @@ objc2-app-kit = { version = "0.3", optional = true, default-features = false, fe
 objc2 = { version = "0.6", optional = true }
 block2 = { version = "0.6", optional = true }
 
+[target.'cfg(unix)'.dependencies]
+# Ends the process group of a yt-dlp child on cancel and timeout.
+libc = "0.2"
+
 [features]
 default = ["telemetry", "streaming", "audio-viz-cpal", "macos-media", "discord-rpc", "mpris", "self-update", "windows-media", "scripting", "tui"]
 telemetry = []

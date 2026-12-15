@@ -475,6 +475,8 @@ impl YouTubeSource {
     let mut command = Command::new(&self.ytdlp);
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command
       .arg("--ignore-config")
       .args(extra_args)
@@ -499,6 +501,10 @@ impl YouTubeSource {
     // cancel/timeout tears down the full process tree, not only the launcher PID.
     #[cfg(windows)]
     let _job = job::Job::contain(&child);
+    // On Unix the child leads its own process group, so the same applies to an
+    // ffmpeg that yt-dlp starts.
+    #[cfg(unix)]
+    let _group = ProcessGroup::of(&child);
 
     // Read both pipes concurrently with wait(); reading stdout after wait()
     // would deadlock once the pipe buffer fills on large outputs.
@@ -546,6 +552,30 @@ impl YouTubeSource {
       return Err(error);
     }
     Ok(stdout)
+  }
+}
+
+/// The process group that a yt-dlp child leads; drop kills every process in it.
+#[cfg(unix)]
+struct ProcessGroup(libc::pid_t);
+
+#[cfg(unix)]
+impl ProcessGroup {
+  fn of(child: &tokio::process::Child) -> Option<Self> {
+    child
+      .id()
+      .and_then(|id| libc::pid_t::try_from(id).ok())
+      .map(Self)
+  }
+}
+
+#[cfg(unix)]
+impl Drop for ProcessGroup {
+  fn drop(&mut self) {
+    // SAFETY: `kill` only sends a signal. A negative pid names the group the child leads.
+    unsafe {
+      libc::kill(-self.0, libc::SIGKILL);
+    }
   }
 }
 
@@ -1176,6 +1206,27 @@ printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
       let message = error_detail(&status_infra::EN, &error);
       assert!(message.starts_with("yt-dlp timed out after"), "{message}");
       assert!(!message.contains(YTDLP_ARGS_ENV), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_timeout_ends_the_processes_that_yt_dlp_started() {
+      let (dir, source) = fake_ytdlp("sleep 60 &\necho $! > \"$0.child\"\nwait");
+      source
+        .run(&[], Duration::from_millis(500))
+        .await
+        .unwrap_err();
+      let pid: libc::pid_t = std::fs::read_to_string(dir.path().join("yt-dlp.child"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+      // SAFETY: signal 0 only checks that the process exists.
+      let alive = || unsafe { libc::kill(pid, 0) } == 0;
+      let deadline = std::time::Instant::now() + Duration::from_secs(5);
+      while alive() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+      }
+      assert!(!alive(), "the child of yt-dlp still runs");
     }
 
     #[tokio::test]
