@@ -1,5 +1,5 @@
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -23,27 +23,14 @@ export default function BrowseScreen() {
   const { item } = usePlayback();
   const browse = useChannel('browse');
   const page = browse?.page?.uri === uri ? browse.page : null;
-  const loading = browse?.page_loading === uri;
-  const [failed, setFailed] = useState(false);
-  const ask = useCallback(() => {
-    setFailed(false);
-    send({ OpenBrowsePage: { uri } });
-  }, [uri, send]);
+  const failed = browse?.page_failed === uri;
+  const ask = useCallback(() => send({ OpenBrowsePage: { uri } }), [uri, send]);
   // The core keeps one page, so a screen under a newer page asks again when it shows.
   useFocusEffect(
     useCallback(() => {
       if (!page) ask();
     }, [page, ask]),
   );
-  // A fetch that ends without this page failed, or a newer page replaced it.
-  const wasLoading = useRef(false);
-  useEffect(() => {
-    if (loading) wasLoading.current = true;
-    else if (wasLoading.current) {
-      wasLoading.current = false;
-      setFailed(!page);
-    }
-  }, [loading, page]);
   const color = page?.color ?? (params.color || null);
   return (
     <View style={styles.screen}>
