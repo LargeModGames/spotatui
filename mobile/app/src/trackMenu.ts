@@ -1,0 +1,58 @@
+import { router } from 'expo-router';
+import { Share } from 'react-native';
+
+import type { Action } from '@gui/bindings/Action';
+import type { PlaylistInfo } from '@gui/bindings/PlaylistInfo';
+import type { TrackInfo } from '@gui/bindings/TrackInfo';
+import { trackMenu, type MenuEntry, type RowContext } from '@gui/trackMenuModel';
+
+import type { IconName } from '@/components/Icon';
+import { openMenu, type MenuRow } from '@/menu';
+
+const ICONS: Record<string, IconName> = {
+  'add-playlist': 'add',
+  remove: 'remove',
+  save: 'heart',
+  queue: 'queueAdd',
+  artists: 'artist',
+  album: 'album',
+};
+
+/** Opens the menu of a track row: the same entries as the desktop app, without the pages the phone does not have. */
+export function openTrackMenu(
+  track: TrackInfo,
+  liked: boolean,
+  playlists: PlaylistInfo[],
+  send: (action: Action) => void,
+  context: RowContext = {},
+) {
+  const row = (entry: MenuEntry): MenuRow[] => {
+    const base = { id: entry.id, label: entry.label, icon: ICONS[entry.id] };
+    switch (entry.kind) {
+      case 'action':
+        return [{ ...base, onPress: () => send(entry.action) }];
+      case 'copy':
+        return [{ ...base, onPress: () => void Share.share({ message: entry.text }) }];
+      case 'submenu':
+        return [{ ...base, entries: entry.entries.flatMap(row) }];
+      case 'open':
+        if (entry.view.page === 'album') {
+          const id = entry.view.id;
+          return [{ ...base, onPress: () => router.push({ pathname: '/album/[id]', params: { id } }) }];
+        }
+        if (entry.view.page === 'artist') {
+          const { id, name } = entry.view;
+          return [{ ...base, icon: 'artist', onPress: () => router.push({ pathname: '/artist/[id]', params: { id, name } }) }];
+        }
+        return [];
+    }
+  };
+  openMenu({
+    title: track.name,
+    subtitle: track.artists.join(', '),
+    image: track.image_url,
+    groups: trackMenu(track, liked, playlists, context)
+      .map((group) => group.flatMap(row))
+      .filter((group) => group.length > 0),
+  });
+}

@@ -5,6 +5,7 @@ use super::metadata::get_many;
 use super::router::{api_error, query_value, retry_read, upstream_error, Paging};
 use super::session::SpotifySession;
 use chrono::{DateTime, Utc};
+use futures::StreamExt;
 use librespot_core::SpotifyId;
 use librespot_metadata::{Episode, Track};
 use librespot_protocol::playlist4_external::{
@@ -118,6 +119,57 @@ fn user_ref(username: &str) -> Value {
   })
 }
 
+/// How long the profile lookups of one fetch take together; an owner without an answer keeps the username.
+const PROFILE_WAIT: Duration = Duration::from_secs(3);
+
+/// Puts each owner's profile name in place of the username, which is all that
+/// playlist/v2 gives. A new account's username is a random id.
+async fn name_owners(session: &SpotifySession, playlists: &mut [Value]) {
+  let mut missing: Vec<String> = playlists
+    .iter()
+    .filter_map(|playlist| playlist["owner"]["id"].as_str())
+    .filter(|username| !username.is_empty())
+    .map(str::to_string)
+    .collect();
+  missing.sort_unstable();
+  missing.dedup();
+  {
+    let known = session.owner_names.lock().await;
+    missing.retain(|username| !known.contains_key(username));
+  }
+  let spclient = session.session().spclient();
+  let found: Vec<_> = futures::stream::iter(missing)
+    .map(|username| async move {
+      let bytes = spclient
+        .get_user_profile(&username, Some(0), Some(0))
+        .await
+        .ok()?;
+      Some((username, profile_name(&bytes)?))
+    })
+    .buffer_unordered(6)
+    .take_until(tokio::time::sleep(PROFILE_WAIT))
+    .collect()
+    .await;
+  let mut known = session.owner_names.lock().await;
+  known.extend(found.into_iter().flatten());
+  for playlist in playlists {
+    if let Some(name) = playlist["owner"]["id"]
+      .as_str()
+      .and_then(|id| known.get(id))
+    {
+      playlist["owner"]["display_name"] = json!(name);
+    }
+  }
+}
+
+fn profile_name(bytes: &[u8]) -> Option<String> {
+  let profile: Value = serde_json::from_slice(bytes).ok()?;
+  profile["name"]
+    .as_str()
+    .filter(|name| !name.is_empty())
+    .map(str::to_string)
+}
+
 fn simplified_playlist(
   uri: &str,
   attributes: &ListAttributes,
@@ -171,7 +223,7 @@ pub async fn user_playlists(
     })
     .collect();
   let paging = Paging::from_query(query, 20);
-  let items = paging
+  let mut items: Vec<Value> = paging
     .window(&visible)
     .iter()
     .map(|&index| {
@@ -182,6 +234,7 @@ pub async fn user_playlists(
       }
     })
     .collect();
+  name_owners(session, &mut items).await;
   Ok(json::page(
     items,
     paging.offset,
@@ -217,6 +270,7 @@ pub async fn playlist(session: &SpotifySession, id: &str) -> anyhow::Result<Valu
     content.revision(),
   );
   value["tracks"] = json!({ "href": "", "total": content.length().max(0) });
+  name_owners(session, std::slice::from_mut(&mut value)).await;
   Ok(value)
 }
 
@@ -764,6 +818,42 @@ mod tests {
     let user: rspotify::model::PublicUser = serde_json::from_value(user_ref("jay")).unwrap();
     assert_eq!(rspotify::prelude::Id::id(&user.id), "jay");
     assert_eq!(user.display_name.as_deref(), Some("jay"));
+  }
+
+  #[test]
+  fn a_profile_gives_its_name_and_an_empty_name_gives_none() {
+    let name = |text: &str| profile_name(text.as_bytes());
+    assert_eq!(
+      name(r#"{"uri":"spotify:user:31x","name":"Ada"}"#).as_deref(),
+      Some("Ada")
+    );
+    assert_eq!(name(r#"{"name":""}"#), None);
+    assert_eq!(name(r#"{"uri":"spotify:user:31x"}"#), None);
+    assert_eq!(name("not json"), None);
+  }
+
+  #[tokio::test]
+  async fn a_known_owner_gets_the_profile_name_and_an_unknown_keeps_the_username() {
+    let session = SpotifySession::disconnected_for_test();
+    session
+      .owner_names
+      .lock()
+      .await
+      .insert("31randomusername".into(), "Ada".into());
+    let mut playlists = vec![
+      simplified_playlist(
+        "spotify:playlist:a",
+        &ListAttributes::new(),
+        1,
+        "31randomusername",
+        &[],
+      ),
+      simplified_playlist("spotify:playlist:b", &ListAttributes::new(), 1, "", &[]),
+    ];
+    name_owners(&session, &mut playlists).await;
+    assert_eq!(playlists[0]["owner"]["display_name"], "Ada");
+    assert_eq!(playlists[0]["owner"]["id"], "31randomusername");
+    assert_eq!(playlists[1]["owner"]["display_name"], "");
   }
 
   #[test]

@@ -109,6 +109,7 @@ export default function ArtistScreen() {
                   const action = playRequest(top, index);
                   if (action) send(action);
                 }}
+                onQueue={() => send({ QueueTrack: track })}
               />
             ))}
             {top.length > POPULAR && (

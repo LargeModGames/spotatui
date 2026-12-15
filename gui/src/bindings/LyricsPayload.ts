@@ -9,4 +9,8 @@ status: string,
 /**
  * False when the line times are estimated from plain lyrics.
  */
-synced: boolean, lines: Array<LyricLine>, };
+synced: boolean, lines: Array<LyricLine>, 
+/**
+ * The title and the joined artists of the track that asked for these lyrics, so a client can drop the lines of the last track.
+ */
+track?: [string, string], };

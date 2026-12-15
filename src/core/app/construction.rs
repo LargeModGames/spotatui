@@ -22,6 +22,7 @@ impl Default for App {
       browse_categories_loading: false,
       browse_page: None,
       browse_page_loading: None,
+      browse_page_failed: None,
       browse_page_generation: 0,
       browse_view: BrowseView::default(),
       search_liked_view: Vec::new(),
@@ -58,6 +59,8 @@ impl Default for App {
       runtime_state: RuntimeState::default(),
       state_path: None,
       recently_played: None,
+      last_played_context: None,
+      last_played_album: None,
       selected_album_simplified: None,
       selected_album_full: None,
       library: Library {

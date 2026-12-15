@@ -1,0 +1,1 @@
+- **Playlists show the owner's profile name**: the owner of a playlist showed as a Spotify username, which for a newer account is a random id. Playlists now show the name from the owner's profile.

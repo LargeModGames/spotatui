@@ -68,7 +68,7 @@ fn spotify_lyrics_id(item_uri: Option<&str>) -> Option<String> {
   (id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| id.to_string())
 }
 
-/// Fetch a track's lyrics, or publish "not found" at once when the user turned lyrics off.
+/// Drop the last track's lyrics and fetch this track's, or publish "not found" at once when the user turned lyrics off.
 fn request_track_lyrics(
   app: &mut App,
   title: String,
@@ -78,6 +78,7 @@ fn request_track_lyrics(
 ) {
   app.desired_lyrics_identity = Some((title.clone(), artists.join(", ")));
   if app.user_config.behavior.enable_lyrics {
+    app.set_lyrics(crate::core::app::LyricsStatus::Loading, None, false);
     app.dispatch(IoEvent::GetLyrics(
       title,
       artists,
@@ -1102,6 +1103,21 @@ mod tests {
     request_track_lyrics(&mut app, "One".into(), vec!["Two".into()], 180.0, None);
 
     assert!(matches!(rx.try_recv(), Ok(IoEvent::GetLyrics(..))));
+  }
+
+  #[test]
+  fn a_track_change_drops_the_last_tracks_lyrics_before_the_fetch() {
+    let (mut app, _rx) = app_on(RouteId::Home, ActiveBlock::Home, false);
+    app.set_lyrics(
+      crate::core::app::LyricsStatus::Found,
+      Some(vec![(0, "the last song".to_string())]),
+      true,
+    );
+
+    request_track_lyrics(&mut app, "One".into(), vec!["Two".into()], 180.0, None);
+
+    assert_eq!(app.lyrics_status(), crate::core::app::LyricsStatus::Loading);
+    assert!(app.lyrics().is_none());
   }
 
   #[test]

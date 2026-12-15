@@ -74,6 +74,8 @@ pub struct MediaState {
 pub enum MediaCommand {
   Play,
   Pause,
+  /// The play/pause button of headphones: the core knows if it plays.
+  Toggle,
   Next,
   Previous,
   SeekTo(u64),
@@ -613,6 +615,7 @@ fn media_action(command: MediaCommand) -> Action {
   match command {
     MediaCommand::Play => Action::Play,
     MediaCommand::Pause => Action::Pause,
+    MediaCommand::Toggle => Action::TogglePlayback,
     MediaCommand::Next => Action::NextTrack,
     MediaCommand::Previous => Action::PreviousTrack,
     MediaCommand::SeekTo(ms) => Action::SeekTo(u32::try_from(ms).unwrap_or(u32::MAX)),
@@ -769,6 +772,10 @@ mod tests {
   fn media_buttons_become_the_page_actions() {
     assert!(matches!(media_action(MediaCommand::Play), Action::Play));
     assert!(matches!(media_action(MediaCommand::Pause), Action::Pause));
+    assert!(matches!(
+      media_action(MediaCommand::Toggle),
+      Action::TogglePlayback
+    ));
     assert!(matches!(
       media_action(MediaCommand::Next),
       Action::NextTrack

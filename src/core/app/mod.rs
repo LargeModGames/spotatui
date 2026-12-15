@@ -333,6 +333,12 @@ pub struct App {
   /// The Recently Played page. Its cursor is `view.recently_played_index`.
   pub recently_played:
     Option<crate::core::pagination::CursorPaged<crate::core::plugin_api::TrackInfo>>,
+  /// The context (playlist, album, artist) of the newest listen, for a Home page.
+  #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+  last_played_context: Option<String>,
+  /// The album of the newest listen, kept before the user's sort reorders the list.
+  #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+  last_played_album: Option<String>,
   pub recommendations_seed: String,
   /// The seed track id of the recommendation rows in the track table.
   radio_seed_id: Option<String>,
@@ -491,6 +497,8 @@ pub struct App {
   browse_page: Option<BrowsePage>,
   /// The uri of the browse page a fetch runs for.
   browse_page_loading: Option<String>,
+  /// The uri of the browse page whose last fetch failed; a new open clears it.
+  browse_page_failed: Option<String>,
   /// Counts the browse page opens; a fetch answers for the count it carries.
   browse_page_generation: u64,
   browse_view: BrowseView,

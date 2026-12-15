@@ -1,14 +1,15 @@
 import { router } from 'expo-router';
 import { useState, type ReactElement } from 'react';
 import { FlatList, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { ListTarget } from '@gui/bindings/ListTarget';
 import { songCount } from '@gui/libraryModel';
 
+import { Backdrop } from '@/components/Backdrop';
+import { BottomShade } from '@/components/BottomShade';
 import { Chip } from '@/components/Controls';
-import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
-import { StatusScrim } from '@/components/StatusScrim';
+import { MiniPlayer, TAB_SCREEN_SPACE } from '@/components/MiniPlayer';
 import { TrackRow } from '@/components/TrackRow';
 import { useChannel, useSend } from '@/core-context';
 import { usePlayback } from '@/playback';
@@ -20,6 +21,7 @@ type Filter = (typeof FILTERS)[number];
 export default function LibraryScreen() {
   const send = useSend();
   const { item } = usePlayback();
+  const insets = useSafeAreaInsets();
   const [filter, setFilter] = useState<Filter>('Playlists');
   const library = useChannel('library');
   const liked = useChannel('liked');
@@ -35,6 +37,7 @@ export default function LibraryScreen() {
     case 'Playlists':
       rows.push(
         <TrackRow
+          inset={20}
           key="liked"
           image={null}
           fallback="heart"
@@ -45,6 +48,7 @@ export default function LibraryScreen() {
         />,
         ...(library?.spotify ?? []).map((playlist) => (
           <TrackRow
+            inset={20}
             key={playlist.uri}
             image={playlist.image_url}
             title={playlist.name}
@@ -59,6 +63,7 @@ export default function LibraryScreen() {
       rows.push(
         ...(library?.saved_albums ?? []).map((album, index) => (
           <TrackRow
+            inset={20}
             key={`${index}-${album.uri}`}
             image={album.image_url}
             title={album.name}
@@ -74,6 +79,7 @@ export default function LibraryScreen() {
       rows.push(
         ...(library?.followed_artists ?? []).map((artist, index) => (
           <TrackRow
+            inset={20}
             key={`${index}-${artist.uri}`}
             image={artist.image_url}
             title={artist.name}
@@ -88,7 +94,7 @@ export default function LibraryScreen() {
     case 'Podcasts':
       rows.push(
         ...(library?.saved_shows ?? []).map((show, index) => (
-          <TrackRow key={`${index}-${show.uri}`} image={show.image_url} title={show.name} subtitle={`Podcast · ${show.publisher}`} onPress={() => play(show.uri)} />
+          <TrackRow inset={20} key={`${index}-${show.uri}`} image={show.image_url} title={show.name} subtitle={`Podcast · ${show.publisher}`} onPress={() => play(show.uri)} />
         )),
       );
       if (library?.saved_shows_has_more) more = 'SavedShows';
@@ -96,23 +102,26 @@ export default function LibraryScreen() {
   }
   return (
     <View style={styles.screen}>
-      <SafeAreaView edges={['top']} style={styles.top}>
-        <Text style={styles.title}>Your Library</Text>
+      <Backdrop uri={item?.image_url} dark />
+      <View style={[styles.top, { paddingTop: insets.top + 6 }]}>
+        <Text style={[type.title, styles.title]}>Your Library</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
           {FILTERS.map((each) => (
             <Chip key={each} label={each} on={filter === each} onPress={() => pick(each)} />
           ))}
         </ScrollView>
-      </SafeAreaView>
+      </View>
       <FlatList
         data={rows}
         renderItem={({ item: row }) => row}
         keyExtractor={(row) => String(row.key)}
-        contentContainerStyle={{ paddingTop: 8, paddingBottom: MINI_PLAYER_SPACE }}
+        // iOS adds the space of its bars; see the Home screen.
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{ paddingTop: 6, paddingBottom: TAB_SCREEN_SPACE + 24 }}
         onEndReached={() => more && send({ LoadMore: more })}
         ListEmptyComponent={<Text style={[type.small, styles.empty]}>Nothing here yet.</Text>}
       />
-      <StatusScrim />
+      <BottomShade />
       <MiniPlayer />
     </View>
   );
@@ -120,8 +129,8 @@ export default function LibraryScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  top: { gap: 12, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 4 },
-  title: { ...type.title, fontSize: 24 },
-  chips: { gap: 8 },
-  empty: { paddingHorizontal: 16, paddingTop: 16 },
+  top: { gap: 14, paddingBottom: 8 },
+  title: { paddingHorizontal: 20 },
+  chips: { gap: 8, paddingHorizontal: 20 },
+  empty: { paddingHorizontal: 20, paddingTop: 16 },
 });
