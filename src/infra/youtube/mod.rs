@@ -1210,23 +1210,20 @@ printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
 
     #[tokio::test]
     async fn a_timeout_ends_the_processes_that_yt_dlp_started() {
-      let (dir, source) = fake_ytdlp("sleep 60 &\necho $! > \"$0.child\"\nwait");
+      // The child counts into a file; a reaped or zombie child both stop counting.
+      let (dir, source) =
+        fake_ytdlp("(i=0; while :; do i=$((i+1)); echo $i > \"$0.beat\"; sleep 0.1; done) &\nwait");
       source
         .run(&[], Duration::from_millis(500))
         .await
         .unwrap_err();
-      let pid: libc::pid_t = std::fs::read_to_string(dir.path().join("yt-dlp.child"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-      // SAFETY: signal 0 only checks that the process exists.
-      let alive = || unsafe { libc::kill(pid, 0) } == 0;
-      let deadline = std::time::Instant::now() + Duration::from_secs(5);
-      while alive() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-      }
-      assert!(!alive(), "the child of yt-dlp still runs");
+      let beat = dir.path().join("yt-dlp.beat");
+      assert!(beat.exists(), "the child of yt-dlp never started");
+      std::thread::sleep(Duration::from_millis(200));
+      let before = std::fs::read_to_string(&beat).unwrap();
+      std::thread::sleep(Duration::from_millis(500));
+      let after = std::fs::read_to_string(&beat).unwrap();
+      assert_eq!(before, after, "the child of yt-dlp still runs");
     }
 
     #[tokio::test]
