@@ -25,6 +25,8 @@ pub mod settings;
 pub mod stats;
 pub mod tables;
 pub mod util;
+#[cfg(feature = "youtube-video")]
+pub mod video;
 
 use crate::core::app::{App, RouteId};
 use crate::tui::layout::{compute_main_layout, is_wide_layout, main_hidden};

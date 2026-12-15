@@ -7,21 +7,16 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use crossterm::{
   cursor::{MoveTo, RestorePosition, SavePosition},
-  queue, terminal,
+  queue,
 };
 use log::warn;
-use ratatui::{
-  buffer::{Buffer, CellDiffOption},
-  layout::Rect,
-  style::Color,
-};
+use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use tidewarp::{
   presets, presets::BuiltinPreset, Config, Engine, PresetId, TextureFolder, Transition,
 };
@@ -30,17 +25,15 @@ use tidewarp_term::{fit, kitty, sixel, Protocol};
 use crate::core::paths;
 use crate::infra::audio::RecentAudio;
 use crate::tui::event::Key;
+use crate::tui::image_layer::{
+  self, all_cells_skipped, covered_rect, kitty_files_supported, mark_skip_cells,
+};
 
 /// Seconds each preset plays before the next one blends in.
 const SECONDS_PER_PRESET: f64 = 30.0;
 const BLEND_SECONDS: f64 = 5.0;
 /// The id of the MilkDrop Kitty image, apart from the cover art's images.
 const KITTY_ID: u32 = 0x6d69_6c6b;
-/// The id of the query for Kitty frames through temporary files.
-const FILE_QUERY_ID: u32 = KITTY_ID + 1;
-
-/// The terminal answered that it reads Kitty frames from temporary files.
-static KITTY_FILES: AtomicBool = AtomicBool::new(false);
 
 /// Where a preset's text comes from.
 enum Source {
@@ -215,9 +208,7 @@ impl State {
       pending: None,
       image: Vec::new(),
       sixel: sixel::Encoder::default(),
-      files: KITTY_FILES
-        .load(Ordering::Relaxed)
-        .then(kitty::FileFrames::default),
+      files: kitty_files_supported().then(kitty::FileFrames::default),
       kitty_shown: false,
       textures,
     };
@@ -369,112 +360,10 @@ pub fn feed(audio: &RecentAudio) {
   });
 }
 
-/// The image protocol of the terminal, from the cover art's probe.
-fn frame_protocol() -> Option<(Protocol, (u32, u32))> {
-  #[cfg(feature = "cover-art")]
-  {
-    crate::tui::cover_art::frame_protocol()
-  }
-  #[cfg(not(feature = "cover-art"))]
-  {
-    None
-  }
-}
-
-/// Asks a Kitty terminal if it reads frames from temporary files, which only a terminal
-/// on this machine can. Call it after the cover art's probe and before the event thread
-/// reads stdin.
-pub fn probe_frame_files(out: &mut impl Write) {
-  // Only Linux has the read with a deadline. Inside tmux the protocol is not Kitty.
-  if !cfg!(target_os = "linux") || !matches!(frame_protocol(), Some((Protocol::Kitty, _))) {
-    return;
-  }
-  let input = StdinUntil(Instant::now() + Duration::from_secs(1));
-  KITTY_FILES.store(terminal_reads_files(out, input), Ordering::Relaxed);
-}
-
-/// Stdin until a deadline: a read gives no bytes when none come in time, so nothing
-/// reads the terminal after the probe.
-struct StdinUntil(Instant);
-
-impl Read for StdinUntil {
-  fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-    #[cfg(target_os = "linux")]
-    {
-      let left = self.0.saturating_duration_since(Instant::now());
-      // After the deadline, bytes that are ready stay for the event reader.
-      if left.is_zero() {
-        return Ok(0);
-      }
-      let timeout = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
-      let mut stdin = libc::pollfd {
-        fd: libc::STDIN_FILENO,
-        events: libc::POLLIN,
-        revents: 0,
-      };
-      // `stdin` is one valid `pollfd`, and `buf` is writable for `buf.len()` bytes.
-      let read = unsafe {
-        if libc::poll(&mut stdin, 1, timeout) <= 0 {
-          return Ok(0);
-        }
-        libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len())
-      };
-      usize::try_from(read).map_err(|_| io::Error::last_os_error())
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-      let _ = (self.0, buf);
-      Ok(0)
-    }
-  }
-}
-
-/// Sends the query for a frame file to `out` and reads the reply from `input`, until
-/// the reply is complete or `input` gives no more bytes.
-fn terminal_reads_files(out: &mut impl Write, mut input: impl Read) -> bool {
-  // Kept until the reply is in, so the query file exists while the terminal reads it.
-  let mut files = kitty::FileFrames::default();
-  let mut query = Vec::new();
-  if files.query(FILE_QUERY_ID, &mut query).is_err() {
-    return false;
-  }
-  // Every terminal answers the device attributes query, so its reply ends the wait.
-  query.extend_from_slice(b"\x1b[c");
-  if out.write_all(&query).and_then(|()| out.flush()).is_err() {
-    return false;
-  }
-  let mut reply = Vec::new();
-  let mut buf = [0u8; 1024];
-  while !has_device_attributes(&reply) {
-    match input.read(&mut buf) {
-      Ok(0) | Err(_) => break,
-      Ok(n) => reply.extend_from_slice(&buf[..n]),
-    }
-  }
-  reads_files(&reply)
-}
-
-/// True when `reply` holds the reply to the device attributes query, `ESC [ ? ... c`.
-fn has_device_attributes(reply: &[u8]) -> bool {
-  reply.windows(3).enumerate().any(|(at, start)| {
-    start == b"\x1b[?"
-      && reply[at + 3..]
-        .iter()
-        .find(|byte| !byte.is_ascii_digit() && **byte != b';')
-        == Some(&b'c')
-  })
-}
-
-/// True when `reply` says that the terminal read the query file.
-fn reads_files(reply: &[u8]) -> bool {
-  let ok = format!("\x1b_Gi={FILE_QUERY_ID};OK");
-  reply.windows(ok.len()).any(|part| part == ok.as_bytes())
-}
-
 /// Renders the engine for the area: as an image that [`flush`] writes after the frame
 /// when the terminal has Kitty or Sixel, otherwise as half-block cells, two pixels each.
 pub fn render(buf: &mut Buffer, area: Rect) {
-  render_with(buf, area, frame_protocol());
+  render_with(buf, area, image_layer::frame_protocol());
 }
 
 fn render_with(buf: &mut Buffer, area: Rect, protocol: Option<(Protocol, (u32, u32))>) {
@@ -514,23 +403,8 @@ fn render_with(buf: &mut Buffer, area: Rect, protocol: Option<(Protocol, (u32, u
       let rendered = (width as u32, height as u32);
       // A Kitty image fills the area. A Sixel image is drawn pixel for pixel and can
       // end inside the last row or column, whose cells ratatui must still clear.
-      let covered = match protocol {
-        Protocol::Kitty => area,
-        Protocol::Sixel => {
-          let whole = |pixels: u32, cell: u32| (pixels * fitted.scale / cell.max(1)) as u16;
-          Rect {
-            width: whole(rendered.0, cell.0).min(cols),
-            height: whole(rendered.1 / 6 * 6, cell.1).min(rows),
-            ..area
-          }
-        }
-      };
-      // Ratatui leaves skipped cells alone, so the image is not drawn over.
-      for position in covered.positions() {
-        if let Some(cell) = buf.cell_mut(position) {
-          cell.set_diff_option(CellDiffOption::Skip);
-        }
-      }
+      let covered = covered_rect(area, protocol, rendered, fitted.scale, cell);
+      mark_skip_cells(buf, covered);
       state.pending = Some(Pending {
         covered,
         protocol,
@@ -557,6 +431,11 @@ fn render_with(buf: &mut Buffer, area: Rect, protocol: Option<(Protocol, (u32, u
   });
 }
 
+/// True while MilkDrop has a Kitty placement on screen that may need synchronized cleanup.
+pub fn has_active_image() -> bool {
+  STATE.with(|cell| cell.borrow().as_ref().is_some_and(|s| s.kitty_shown))
+}
+
 /// Encodes the frame of the last render and writes it at its area, after ratatui drew
 /// `buf`. An overlay that took cells of the area wins: the image waits, and a Kitty
 /// image, which stays above the text, is deleted. When MilkDrop is not shown, it deletes
@@ -568,7 +447,7 @@ pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
       return Ok(());
     };
     let pending = state.pending.take();
-    let visible = pending.filter(|p| p.covered.positions().all(|position| skipped(buf, position)));
+    let visible = pending.filter(|p| all_cells_skipped(buf, p.covered));
     let mut bytes = Vec::new();
     match visible {
       Some(pending) => {
@@ -576,12 +455,11 @@ pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
         // The cursor goes back to where ratatui put it, for example in the search input.
         queue!(
           out,
-          terminal::BeginSynchronizedUpdate,
           SavePosition,
           MoveTo(pending.covered.x, pending.covered.y)
         )?;
         out.write_all(&state.image)?;
-        queue!(out, RestorePosition, terminal::EndSynchronizedUpdate)?;
+        queue!(out, RestorePosition)?;
         state.kitty_shown = pending.protocol == Protocol::Kitty;
       }
       None if state.kitty_shown => {
@@ -593,12 +471,6 @@ pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
     }
     out.flush()
   })
-}
-
-fn skipped(buf: &Buffer, position: ratatui::layout::Position) -> bool {
-  buf
-    .cell(position)
-    .is_some_and(|cell| cell.diff_option == CellDiffOption::Skip)
 }
 
 /// Deletes the Kitty image on exit.
@@ -617,6 +489,8 @@ pub fn clear(out: &mut impl Write) {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::tui::image_layer::skipped;
+  use ratatui::buffer::CellDiffOption;
 
   fn flushed(buf: &Buffer) -> Vec<u8> {
     let mut out = Vec::new();
@@ -632,13 +506,10 @@ mod tests {
     assert!(area.positions().all(|p| skipped(&buf, p)));
     assert!(!skipped(&buf, (0, 0).into()));
     let out = String::from_utf8_lossy(&flushed(&buf)).into_owned();
-    // Synchronized output, the cursor saved and put at column 3 row 2, the Sixel image,
-    // then the cursor back at its saved position.
-    assert!(
-      out.starts_with("\x1b[?2026h\x1b7\x1b[2;3H\x1bPq"),
-      "{out:?}"
-    );
-    assert!(out.ends_with("\x1b8\x1b[?2026l"), "{out:?}");
+    // The cursor saved and put at column 3 row 2, the Sixel image,
+    // then the cursor back at its saved position (DEC 2026 wraps the frame in runner).
+    assert!(out.starts_with("\x1b7\x1b[2;3H\x1bPq"), "{out:?}");
+    assert!(out.ends_with("\x1b8"), "{out:?}");
     // Nothing is pending until the next render.
     assert!(flushed(&buf).is_empty());
   }
@@ -679,42 +550,6 @@ mod tests {
       .set_symbol("x");
     assert!(flushed(&buf).is_empty());
     assert!(with_state(|state| state.image.is_empty()));
-  }
-
-  #[test]
-  fn the_file_reply_and_the_device_attributes_are_found_in_a_reply() {
-    // kitty on this machine, then kitty over ssh, which does not find the file.
-    let local = format!("\x1b_Gi={FILE_QUERY_ID};OK\x1b\\\x1b[?62;52;c");
-    let remote = format!("\x1b_Gi={FILE_QUERY_ID};EBADF:Failed to open file\x1b\\\x1b[?62;c");
-    assert!(reads_files(local.as_bytes()) && has_device_attributes(local.as_bytes()));
-    assert!(!reads_files(remote.as_bytes()) && has_device_attributes(remote.as_bytes()));
-    // The reply is not complete before the device attributes end.
-    assert!(!has_device_attributes(b"\x1b_Gi=1;OK\x1b\\\x1b[?62;5"));
-    assert!(!has_device_attributes(b"\x1b[?2026;2$y"));
-  }
-
-  #[test]
-  fn the_probe_sends_the_file_query_and_reads_the_reply_of_the_terminal() {
-    let ask = |reply: String| {
-      let mut out = Vec::new();
-      let reads = terminal_reads_files(&mut out, io::Cursor::new(reply.into_bytes()));
-      (reads, String::from_utf8_lossy(&out).into_owned())
-    };
-    let (reads, out) = ask(format!("\x1b_Gi={FILE_QUERY_ID};OK\x1b\\\x1b[?62;c"));
-    assert!(reads);
-    let query = format!("\x1b_Gi={FILE_QUERY_ID},s=1,v=1,a=q,t=t,f=24;");
-    assert!(
-      out.starts_with(&query) && out.ends_with("\x1b\\\x1b[c"),
-      "{out:?}"
-    );
-    // Over ssh the terminal does not find the file; a terminal can also give no reply.
-    assert!(
-      !ask(format!(
-        "\x1b_Gi={FILE_QUERY_ID};EBADF:no file\x1b\\\x1b[?62;c"
-      ))
-      .0
-    );
-    assert!(!ask(String::new()).0);
   }
 
   #[test]

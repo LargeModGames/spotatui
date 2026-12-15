@@ -272,6 +272,16 @@ pub struct ScreenStrings {
   pub album_type_single: &'static str,
   pub album_type_compilation: &'static str,
   pub album_type_appears_on: &'static str,
+  #[cfg(feature = "youtube-video")]
+  pub video_title: &'static str,
+  #[cfg(feature = "youtube-video")]
+  pub video_idle: &'static str,
+  #[cfg(feature = "youtube-video")]
+  pub video_loading: &'static str,
+  #[cfg(feature = "youtube-video")]
+  pub video_no_video: &'static str,
+  #[cfg(feature = "youtube-video")]
+  pub video_fullscreen_hint: &'static str,
 }
 
 pub const EN: ScreenStrings = ScreenStrings {
@@ -545,6 +555,16 @@ pub const EN: ScreenStrings = ScreenStrings {
   album_type_single: "single",
   album_type_compilation: "compilation",
   album_type_appears_on: "appears_on",
+  #[cfg(feature = "youtube-video")]
+  video_title: " YouTube Video ",
+  #[cfg(feature = "youtube-video")]
+  video_idle: "Play a YouTube video to watch it here",
+  #[cfg(feature = "youtube-video")]
+  video_loading: "Loading video...",
+  #[cfg(feature = "youtube-video")]
+  video_no_video: "This track has no video",
+  #[cfg(feature = "youtube-video")]
+  video_fullscreen_hint: "f: exit fullscreen  ·  Esc: back",
 };
 
 // Keep ..EN so new English fields compile before their translations are added.
@@ -822,6 +842,16 @@ pub const ZH_HANS: ScreenStrings = ScreenStrings {
   album_type_single: "单曲",
   album_type_compilation: "精选集",
   album_type_appears_on: "参与作品",
+  #[cfg(feature = "youtube-video")]
+  video_title: " YouTube 视频 ",
+  #[cfg(feature = "youtube-video")]
+  video_idle: "播放 YouTube 视频以在此观看",
+  #[cfg(feature = "youtube-video")]
+  video_loading: "正在加载视频...",
+  #[cfg(feature = "youtube-video")]
+  video_no_video: "此曲目没有视频",
+  #[cfg(feature = "youtube-video")]
+  video_fullscreen_hint: "f：退出全屏  ·  Esc：返回",
   ..EN
 };
 
@@ -1100,6 +1130,16 @@ pub const ZH_HANT: ScreenStrings = ScreenStrings {
   album_type_single: "單曲",
   album_type_compilation: "精選輯",
   album_type_appears_on: "參與作品",
+  #[cfg(feature = "youtube-video")]
+  video_title: " YouTube 影片 ",
+  #[cfg(feature = "youtube-video")]
+  video_idle: "播放 YouTube 影片以在此觀看",
+  #[cfg(feature = "youtube-video")]
+  video_loading: "正在載入影片...",
+  #[cfg(feature = "youtube-video")]
+  video_no_video: "此曲目沒有影片",
+  #[cfg(feature = "youtube-video")]
+  video_fullscreen_hint: "f：退出全螢幕  ·  Esc：返回",
   ..EN
 };
 

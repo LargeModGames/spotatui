@@ -151,6 +151,46 @@ fn animation_active(app: &App) -> bool {
       && app.lyrics_status() == crate::core::app::LyricsStatus::Found)
     || app.view.liked_song_animation_frame.is_some()
     || app.theme_fade_active()
+    || {
+      #[cfg(feature = "youtube-video")]
+      {
+        app.video_frames_live()
+      }
+      #[cfg(not(feature = "youtube-video"))]
+      {
+        false
+      }
+    }
+}
+
+/// Whether this frame draws or clears an animated pixel layer and needs one DEC 2026 pair.
+#[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
+fn frame_needs_sync(app: &App, active_block: ActiveBlock) -> bool {
+  let milkdrop = {
+    #[cfg(feature = "milkdrop")]
+    {
+      (app.view.milkdrop
+        && (active_block == ActiveBlock::Analysis
+          || crate::tui::layout::visible_pane_area(app, Pane::Visualizer).is_some()))
+        || ui::milkdrop::has_active_image()
+    }
+    #[cfg(not(feature = "milkdrop"))]
+    {
+      let _ = (app, active_block);
+      false
+    }
+  };
+  let video = {
+    #[cfg(feature = "youtube-video")]
+    {
+      app.is_video_route() || ui::video::has_active_image()
+    }
+    #[cfg(not(feature = "youtube-video"))]
+    {
+      false
+    }
+  };
+  milkdrop || video
 }
 
 /// Draw one frame of the screen that `active_block` names.
@@ -321,6 +361,8 @@ impl TerminalSession {
     }
     #[cfg(feature = "milkdrop")]
     ui::milkdrop::clear(&mut stdout());
+    #[cfg(feature = "youtube-video")]
+    ui::video::clear(&mut stdout());
     ratatui::restore();
   }
 }
@@ -336,8 +378,8 @@ pub async fn start_ui(
   // `App` construction must not touch stdout.
   #[cfg(feature = "cover-art")]
   crate::tui::cover_art::init_renderer();
-  #[cfg(feature = "milkdrop")]
-  ui::milkdrop::probe_frame_files(&mut stdout());
+  #[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
+  crate::tui::image_layer::probe_frame_files(&mut stdout());
   execute!(stdout(), EnableMouseCapture)?;
   let keyboard_enhancement_supported = supports_keyboard_enhancement().unwrap_or(false);
   let keyboard_enhancement_enabled = keyboard_enhancement_supported
@@ -391,14 +433,29 @@ pub async fn start_ui(
       // position after the write.
       terminal.hide_cursor()?;
 
-      let frame = terminal.draw(|f| draw_frame(f, &mut app, active_block))?;
-      // The MilkDrop image goes after ratatui's cells, over the cells it skipped.
-      #[cfg(feature = "milkdrop")]
-      ui::milkdrop::flush(frame.buffer, &mut stdout())?;
-      if let (Some(inspector), Some(snapshot)) = (&inspector, pending_snapshot.take()) {
-        let route = format!("{:?}/{:?}", app.get_current_route().id, active_block);
-        inspector.write_frame(&snapshot, &route, frame.buffer);
+      #[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
+      let sync_frame = frame_needs_sync(&app, active_block);
+      #[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
+      if sync_frame {
+        let _ = crossterm::queue!(stdout(), crossterm::terminal::BeginSynchronizedUpdate);
       }
+      let draw_and_flush = (|| -> Result<()> {
+        let frame = terminal.draw(|f| draw_frame(f, &mut app, active_block))?;
+        #[cfg(feature = "milkdrop")]
+        ui::milkdrop::flush(frame.buffer, &mut stdout())?;
+        #[cfg(feature = "youtube-video")]
+        ui::video::flush(frame.buffer, &mut stdout())?;
+        if let (Some(inspector), Some(snapshot)) = (&inspector, pending_snapshot.take()) {
+          let route = format!("{:?}/{:?}", app.get_current_route().id, active_block);
+          inspector.write_frame(&snapshot, &route, frame.buffer);
+        }
+        Ok(())
+      })();
+      #[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
+      if sync_frame {
+        let _ = execute!(stdout(), crossterm::terminal::EndSynchronizedUpdate);
+      }
+      draw_and_flush?;
 
       let current_tick_rate = if animation_active(&app) {
         app.user_config.behavior.animation_tick_rate_milliseconds
@@ -466,8 +523,20 @@ pub async fn start_ui(
         );
         #[cfg(feature = "milkdrop")]
         if app.view.milkdrop {
-          if let Some(audio) = driver.recent_audio() {
-            ui::milkdrop::feed(&audio);
+          let paused_for_video = {
+            #[cfg(feature = "youtube-video")]
+            {
+              app.is_video_route()
+            }
+            #[cfg(not(feature = "youtube-video"))]
+            {
+              false
+            }
+          };
+          if !paused_for_video {
+            if let Some(audio) = driver.recent_audio() {
+              ui::milkdrop::feed(&audio);
+            }
           }
         }
       }

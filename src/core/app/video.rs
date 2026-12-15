@@ -238,9 +238,13 @@ impl App {
   }
 
   /// True when the video decoder is actively driving frames at animation tick rate.
-  #[allow(dead_code)] // Consumed by the TUI runner tick rate check.
   pub(crate) fn video_frames_live(&self) -> bool {
     self.video.worker.is_some() && self.video.last_playing
+  }
+
+  /// True while the YouTube video view is the current route (pauses MilkDrop).
+  pub(crate) fn is_video_route(&self) -> bool {
+    false
   }
 
   /// Stop and extract the active decoder handle for bounded off-lock shutdown join.
