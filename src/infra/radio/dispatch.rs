@@ -76,6 +76,17 @@ pub async fn route_radio_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
       teardown_radio(app).await;
       false
     }
+    #[cfg(feature = "streaming")]
+    IoEvent::ReplayStartPlayback(request) => {
+      // A dead replay (expired, or its request cancelled or superseded in
+      // flight) must not stop the radio session; the network handler applies
+      // the same rule.
+      if app.lock().await.retire_expired_replay(request) {
+        return true;
+      }
+      teardown_radio(app).await;
+      false
+    }
     IoEvent::PausePlayback => match player(app).await {
       Some(p) => {
         p.pause();
@@ -381,6 +392,22 @@ async fn start_radio(app: &Arc<Mutex<App>>, uri: &str) {
     return;
   }
   let station = snapshot_station(&*app.lock().await, uri);
+  finish_radio(app, prepare_radio(station, false, None).await).await;
+}
+
+/// Resume the saved station in the queue drain's turn on the serial pump.
+pub(crate) async fn resume_suspended_radio(app: &Arc<Mutex<App>>, station: TrackInfo) {
+  {
+    let mut guard = app.lock().await;
+    if guard.apple_music_owns_playback()
+      || guard.queue_owns_playback()
+      || guard.radio_playback.is_some()
+    {
+      return;
+    }
+    // The queue is done. Radio only takes the sink once preparation succeeds.
+    guard.release_decoded_sink_claim();
+  }
   finish_radio(app, prepare_radio(station, false, None).await).await;
 }
 

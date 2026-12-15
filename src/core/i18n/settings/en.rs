@@ -202,6 +202,8 @@ pub const EN: SettingsStrings = SettingsStrings {
   keys_jump_to_context_description: "Jump to current playback context",
   keys_manage_devices_name: "Switch Music Source",
   keys_manage_devices_description: "Open the source and device picker",
+  keys_reconnect_native_streaming_name: "Reconnect Native Streaming",
+  keys_reconnect_native_streaming_description: "Rebuild native streaming, or restart Soloist when it is the engine",
   keys_listening_party_name: "Listening Party",
   keys_listening_party_description: "Open the Listening Party menu",
   keys_decrease_volume_name: "Decrease Volume",

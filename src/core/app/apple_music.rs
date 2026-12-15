@@ -587,7 +587,8 @@ impl App {
     allow(dead_code)
   )]
   pub(crate) fn report_apple_music_error(&mut self, error: &anyhow::Error) {
-    self.set_error_status_message(self.strings().status.app.music_error(&error.to_string()), 8);
+    let text = crate::infra::apple_music::error_text(error, self.language());
+    self.set_error_status_message(self.strings().status.app.music_error(&text), 8);
   }
 
   pub(crate) fn apple_music_playlists(&self) -> &[PlaylistInfo] {
@@ -995,6 +996,54 @@ mod tests {
       }
     }
   }
+  #[test]
+  fn user_actionable_music_errors_read_in_the_ui_language() {
+    use crate::core::i18n::{Language, LocalizedMessage};
+    use crate::infra::apple_music::CommandError;
+    let cases = || -> Vec<anyhow::Error> {
+      vec![
+        CommandError::AutomationDenied.into(),
+        CommandError::LaunchFailed(anyhow::anyhow!("open failed")).into(),
+        LocalizedMessage::new(|s| s.status.infra.music_library_changed.to_string()).into(),
+      ]
+    };
+    let shown = |language| {
+      cases()
+        .iter()
+        .map(|error| {
+          let (tx, _rx) = channel();
+          let mut app = App::new(tx, UserConfig::new(), None);
+          app.user_config.behavior.language = language;
+          app.refresh_language();
+          app.report_apple_music_error(error);
+          app.status_message().unwrap().to_string()
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+      shown(Language::En),
+      [
+        "Apple Music: Music automation was denied. Allow your terminal/spotatui to control Music in System Settings > Privacy & Security > Automation",
+        "Apple Music: Cannot launch Music: open failed",
+        "Apple Music: Music library changed during loading; reload it",
+      ]
+    );
+    let simplified = shown(Language::ZhHans);
+    assert!(simplified[0].contains("“系统设置” > “隐私与安全” > “自动化”"));
+    assert_eq!(simplified[1], "Apple Music：无法启动“音乐”：open failed");
+    assert_eq!(
+      simplified[2],
+      "Apple Music：“音乐”的音乐库在加载期间发生了变化，请重新加载"
+    );
+    let traditional = shown(Language::ZhHant);
+    assert!(traditional[0].contains("「系統設定」>「隱私權與安全性」>「自動化」"));
+    // Display stays English for logs and for `event_not_delivered`'s callers.
+    assert_eq!(
+      CommandError::HelperSpawn(std::io::Error::other("x")).to_string(),
+      "Cannot start Music helper"
+    );
+  }
+
   #[test]
   fn apple_music_owner_routes_without_spotify_or_a_decoded_player() {
     let (tx, rx) = channel();

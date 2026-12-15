@@ -30,6 +30,7 @@ const revisions = {
   album: 1,
   session: 1,
   discover: 1,
+  browse: 1,
   playlist_sync: 1,
   track_table: 1,
   recently_played: 1,

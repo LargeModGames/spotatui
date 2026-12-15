@@ -309,9 +309,8 @@ impl App {
     if self.native_parked_here() {
       let bare_resume = matches!(event, IoEvent::StartPlayback(None, None, None));
       if !bare_resume || self.native_backend_pending {
-        // A play press during the rebuild still asks the restore to play.
         if bare_resume {
-          self.arm_native_play_intent();
+          self.park_start_playback(None, None, None, None);
         }
         self.refuse_parked_gesture();
       } else if self.native_playback_recovery.is_none() {
@@ -433,7 +432,9 @@ impl App {
   pub(crate) fn decoded_playing_state(&self) -> Option<bool> {
     #[cfg(feature = "audio-decode")]
     {
-      self.active_decoded_player().map(|p| !p.is_paused())
+      self
+        .active_decoded_player()
+        .map(|p| !self.decoded_player_paused(p))
     }
     #[cfg(not(feature = "audio-decode"))]
     {
@@ -866,6 +867,25 @@ impl App {
     self.decoded_context_player()
   }
 
+  /// Whether `player` is paused as the user sees it: a YouTube track change in
+  /// its stage reports how the new track starts, not the sink the stage paused.
+  #[cfg(feature = "audio-decode")]
+  pub(crate) fn decoded_player_paused(
+    &self,
+    player: &std::sync::Arc<crate::infra::audio::LocalPlayer>,
+  ) -> bool {
+    // A queue slot on the suspended session's player has its own pause state.
+    #[cfg(feature = "youtube")]
+    if let Some(s) = self
+      .youtube_playback
+      .as_ref()
+      .filter(|s| !self.queue_owns_playback() && std::sync::Arc::ptr_eq(&s.player, player))
+    {
+      return s.is_paused();
+    }
+    player.is_paused()
+  }
+
   /// The decoded context's player, including when a Spotify queue slot suspended it.
   #[cfg(feature = "audio-decode")]
   pub(crate) fn decoded_context_player(
@@ -1042,6 +1062,7 @@ impl App {
       self.display_revisions.bump(DisplayDomain::Queue);
     }
     self.note_discover_changes();
+    self.note_browse_changes();
     self.note_search_liked_changes();
     self.note_track_table_changes();
     self.note_liked_marks_changes();
@@ -1310,6 +1331,31 @@ mod tests {
 
   #[cfg(feature = "streaming")]
   #[test]
+  fn a_bare_resume_during_the_rebuild_keeps_an_explicit_parked_start() {
+    let (mut app, rx, mut recovery_rx) = parked_native_app();
+    app.native_backend_pending = true;
+    app.park_start_playback(
+      Some("spotify:playlist:explicit".to_string()),
+      None,
+      None,
+      None,
+    );
+
+    app.toggle_playback();
+
+    assert_eq!(
+      app
+        .pending_start_playback
+        .as_ref()
+        .and_then(|pending| pending.context_uri.as_deref()),
+      Some("spotify:playlist:explicit")
+    );
+    assert!(recovery_rx.try_recv().is_err());
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
   fn a_play_press_during_the_rebuild_asks_the_restore_to_play() {
     let (mut app, rx, mut recovery_rx) = parked_native_app();
     app.native_backend_pending = true;
@@ -1320,6 +1366,8 @@ mod tests {
       .native_playback_recovery
       .as_ref()
       .is_some_and(|snapshot| snapshot.desired_playing));
+    // Cleanup requeues only for a parked start, so the resume must be parked.
+    assert!(app.pending_start_playback.is_some());
     assert!(recovery_rx.try_recv().is_err());
     assert!(rx.try_recv().is_err());
     assert_eq!(app.status_message(), Some("Reconnecting native streaming…"));

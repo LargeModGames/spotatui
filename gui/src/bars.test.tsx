@@ -175,6 +175,13 @@ describe("PlayerBar", () => {
     expect(tag(html, "Open mini player")).not.toContain("disabled");
     expect(tag(html, "Connect to a device")).toContain('aria-expanded="false"');
   });
+
+  it("player bar icon buttons show their label on hover", () => {
+    const html = player({ ...song, is_playing: true });
+    expect(tag(html, "Shuffle")).toContain('title="Shuffle"');
+    expect(tag(html, "Lyrics")).toContain('title="Lyrics (l)"');
+    expect(tag(html, "Pause")).toContain('title="Pause"');
+  });
 });
 
 describe("Meter", () => {
@@ -357,6 +364,11 @@ describe("TopBar", () => {
     expect(tag(bar({ page: "settings" }), "Settings")).toContain(
       'aria-current="page"',
     );
+  });
+
+  it("history buttons show their label on hover", () => {
+    expect(tag(bar(), "Go back")).toContain('title="Go back"');
+    expect(tag(bar(), "Go forward")).toContain('title="Go forward"');
   });
 
   it("offers a downloaded update as a pill that installs it", () => {

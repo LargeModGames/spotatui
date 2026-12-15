@@ -1,4 +1,4 @@
-# Soloist
+# Spotify Soloist and its API key
 
 [Spotify Soloist](https://developer.spotify.com/dashboard/soloist) is Spotify's own headless player. spotatui can run it as the engine behind its Spotify Connect device, in place of librespot, the engine that [native streaming](native-streaming.md) uses by default. spotatui then sends play, pause, skip, seek, volume, shuffle and repeat to Soloist, and Soloist plays the audio.
 
@@ -13,8 +13,18 @@
 - **Spotify Premium.**
 - **Native Streaming on** (`enable_streaming: true`, the default). Soloist runs behind the same Connect device, so it starts only when Native Streaming is on.
 - **A supported system:** Linux (x86_64, arm64, arm32), macOS on Apple Silicon, or Windows x86_64. Spotify has no Soloist build for Intel Macs, so the Soloist settings do not show there.
-- **A Soloist API key** from Spotify's developer dashboard.
+- **A Soloist API key** from Spotify's developer dashboard (see [The Soloist API key](#the-soloist-api-key)).
 - **The Spotify app** on a computer or a phone on the same network, once, to pair.
+
+## The Soloist API key
+
+Soloist needs an API key every time it starts.
+
+- **Where to get it:** the [Soloist API Key page](https://developer.spotify.com/dashboard/soloist) of Spotify for Developers. Make a key there and copy it.
+- **Premium:** the account that makes the key must have Spotify Premium.
+- **One key per person:** the key is yours. Do not share it and do not publish it. Every Soloist user makes their own key.
+
+In spotatui, steps 2 and 3 of [Setup](#setup) open that page and save the key.
 
 ## Setup
 

@@ -53,12 +53,12 @@ use std::{
 use std::time::SystemTime;
 use unicode_width::UnicodeWidthStr;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use arboard::Clipboard;
-/// arboard has no Android backend, so the clipboard is never available there.
-#[cfg(target_os = "android")]
+/// arboard has no Android or iOS backend, so the clipboard is never available there.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub enum Clipboard {}
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 impl Clipboard {
   fn new() -> Result<Self, ()> {
     Err(())
@@ -100,13 +100,14 @@ use std::sync::mpsc::channel;
 mod album_theme;
 mod apple_music;
 mod audio_analysis;
+mod browse;
 mod construction;
 mod discover;
 mod display_revisions;
 mod dj;
 mod friends;
 mod help;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod keep_awake;
 mod keybindings;
 mod layout;
@@ -153,6 +154,7 @@ mod welcome;
 mod test_support;
 
 pub use audio_analysis::*;
+pub use browse::*;
 pub use discover::*;
 pub use display_revisions::*;
 pub use friends::*;
@@ -459,7 +461,7 @@ pub struct App {
   #[cfg(feature = "streaming")]
   native_shuffle_generation: u64,
   /// Prevent idle/sleep during playback
-  #[cfg(not(target_os = "android"))]
+  #[cfg(not(any(target_os = "android", target_os = "ios")))]
   keepawake: keep_awake::KeepAwake,
   /// Timestamp of the last native device activation
   #[allow(dead_code)]
@@ -480,6 +482,16 @@ pub struct App {
   discover_shelves: Option<Vec<DiscoverShelf>>,
   discover_loading: bool,
   discover_view: DiscoverView,
+  /// Spotify's "Browse all" tiles; `None` until the first fetch lands.
+  browse_categories: Option<Vec<BrowseCategory>>,
+  browse_categories_loading: bool,
+  /// The browse page of the last fetch that landed.
+  browse_page: Option<BrowsePage>,
+  /// The uri of the browse page a fetch runs for.
+  browse_page_loading: Option<String>,
+  /// Counts the browse page opens; a fetch answers for the count it carries.
+  browse_page_generation: u64,
+  browse_view: BrowseView,
   /// The liked marks the Search revision last counted.
   search_liked_view: Vec<String>,
   /// The liked marks the LikedMarks revision last counted.
@@ -654,6 +666,12 @@ pub struct App {
   /// [`subsonic_playback`](Self::subsonic_playback).
   #[cfg(feature = "youtube")]
   pub youtube_playback: Option<crate::infra::youtube::YouTubePlaybackState>,
+  /// The YouTube search that runs off the pump; a newer search aborts it.
+  #[cfg(feature = "youtube")]
+  youtube_search: Option<tokio::task::AbortHandle>,
+  /// The number of the newest YouTube search the user submitted.
+  #[cfg(feature = "youtube")]
+  youtube_search_generation: u64,
   /// The decoded source that claimed the audio sink: set when its start path
   /// pauses librespot, kept when the session dies with nothing to replace it
   /// (a failed start, a lost output device), cleared when an explicit Spotify
@@ -672,7 +690,7 @@ pub struct App {
   /// session recovering, or startup init still materializing one). Replayed
   /// once the backend is ready so the user's press isn't silently dropped.
   #[cfg(feature = "streaming")]
-  pub pending_start_playback: Option<PendingStartPlayback>,
+  pub pending_start_playback: Option<StartPlaybackRequest>,
   /// True while a native backend may materialize soon (recovery in flight, or
   /// the deferred startup init still running). While set, a playback request
   /// that finds no active device parks itself for replay instead of routing
@@ -697,6 +715,13 @@ pub struct App {
   /// a matching Playing/Paused event from the replacement player.
   #[cfg(feature = "streaming")]
   pub native_restore_pending: Option<NativePlaybackRestoreAttempt>,
+  /// Identity of the currently requested native backend rebuild; see
+  /// `native_recovery_generation()` and `begin_native_recovery()`.
+  #[cfg(feature = "streaming")]
+  native_recovery_generation: u64,
+  #[cfg(feature = "streaming")]
+  native_rebuild_started_at: Option<Instant>,
+  /// Identity of the restore snapshot a native start/restore was issued for.
   #[cfg(feature = "streaming")]
   native_playback_generation: u64,
   /// Reference to MPRIS manager for emitting Seeked signals after native seeks

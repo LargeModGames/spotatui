@@ -93,6 +93,28 @@ export function paneKey(
   return null;
 }
 
+/**
+ * Whether a modal dialog is open anywhere on the page, Shell's own or one portalled from
+ * the sidebar; every modal in the GUI sets `aria-modal="true"`.
+ */
+export function modalOpen(page: Pick<ParentNode, "querySelector">): boolean {
+  return page.querySelector('[aria-modal="true"]') !== null;
+}
+
+/**
+ * The history step a mouse side button asks for; null for every other button, and while
+ * a view or a dialog covers the page.
+ */
+export function mouseNav(
+  button: number,
+  covered: boolean,
+): "back" | "forward" | null {
+  if (covered) return null;
+  if (button === 3) return "back";
+  if (button === 4) return "forward";
+  return null;
+}
+
 /** What a key does on the whole page; null leaves it to the browser. Screen keys run first. */
 export function shellKey(press: ShellKey): ShellCommand | null {
   if (press.handled || press.composing) return null;

@@ -229,7 +229,7 @@ pub fn pane_area(app: &App, pane: Pane) -> Option<Rect> {
 }
 
 /// Whether the current route draws the main layout and with it the panes; keep in step with
-/// the draw match in `runner::start_ui`.
+/// the draw match in `runner::draw_frame`.
 pub fn route_draws_main_layout(app: &App) -> bool {
   match app.get_current_route().active_block {
     ActiveBlock::HelpMenu

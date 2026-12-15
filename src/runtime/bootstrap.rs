@@ -442,6 +442,10 @@ pub(super) async fn boot(
   onboarding: Arc<dyn Onboarding>,
   instance_lock: &mut Option<std::fs::File>,
 ) -> Result<Boot> {
+  // On Android librespot's TLS brings rustls' ring provider next to our aws-lc-rs one,
+  // and rustls panics on the first connection unless the process has a default.
+  #[cfg(feature = "spotify-session")]
+  let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
   // Auto-update on launch: silently check, download, install, and restart.
   // Skip if a CLI subcommand is active or SPOTATUI_SKIP_UPDATE is set (prevents restart loops).
   let mut user_config = UserConfig::new();

@@ -1,6 +1,5 @@
 <h1 align="center">
-  <img src=".github/spotatui-logo.png" alt="spotatui logo" width="200"><br>
-  spotatui
+  <img src=".github/spotatui-banner.png" alt="spotatui">
 </h1>
 <p align="center">
   A fast music player for the terminal and the desktop, written in Rust.<br>
@@ -86,7 +85,7 @@ The installers are not signed yet, so Windows and macOS warn on the first start.
 
 Homebrew, Nix, Void, `.deb` packages and building from source are in the [installation guide](docs/installation.md).
 
-- **Features per build:** the prebuilt terminal binaries include every source, the MCP server and the AI DJ. `cargo install` builds Spotify only unless you add [the features](docs/installation.md#which-build-has-which-features), and the Nix flake builds Spotify only.
+- **Features per build:** the prebuilt terminal binaries include every source, the MCP server and the AI DJ, and so does the Nix flake. `cargo install` builds Spotify only unless you add [the features](docs/installation.md#which-build-has-which-features).
 - **Updates:** the terminal app updates itself. If a package manager installed it, set `behavior.disable_auto_update: true`. See [Updating](docs/installation.md#updating).
 
 ## Quickstart
@@ -312,6 +311,19 @@ Everyone who helped, with code or without. To get on this list, see [Recognition
       <td align="center" valign="top" width="14.28%"><a href="https://alejandroborrego.dev"><img src="https://avatars.githubusercontent.com/u/210245044?v=4&size=100" width="100px" height="100px" alt="Alejandro Borrego"/><br /><sub><b>Alejandro Borrego</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=abp002" title="Code">💻</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://www.aimbytes.com/"><img src="https://avatars.githubusercontent.com/u/48155465?v=4&size=100" width="100px" height="100px" alt="Pranav Arya"/><br /><sub><b>Pranav Arya</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=pranavarya007" title="Tests">⚠️</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/maxwarren929-png"><img src="https://avatars.githubusercontent.com/u/264936309?v=4&size=100" width="100px" height="100px" alt="Ko"/><br /><sub><b>Ko</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=maxwarren929-png" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://dani-google.github.io/"><img src="https://avatars.githubusercontent.com/u/112775035?v=4&size=100" width="100px" height="100px" alt="Danish Dev"/><br /><sub><b>Danish Dev</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=Dani-Google" title="Code">💻</a></td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/jseiden12"><img src="https://avatars.githubusercontent.com/u/101155957?v=4&size=100" width="100px" height="100px" alt="John Sides"/><br /><sub><b>John Sides</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=jseiden12" title="Tests">⚠️</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/hieuvu0611"><img src="https://avatars.githubusercontent.com/u/162115380?v=4&size=100" width="100px" height="100px" alt="watermelon"/><br /><sub><b>watermelon</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=hieuvu0611" title="Tests">⚠️</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/GGGODLIN"><img src="https://avatars.githubusercontent.com/u/26342074?v=4&size=100" width="100px" height="100px" alt="GGGODLIN"/><br /><sub><b>GGGODLIN</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=GGGODLIN" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/lawnninja"><img src="https://avatars.githubusercontent.com/u/83971726?v=4&size=100" width="100px" height="100px" alt="Radu Pavel"/><br /><sub><b>Radu Pavel</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=lawnninja" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/MooseLoveti"><img src="https://avatars.githubusercontent.com/u/174096809?v=4&size=100" width="100px" height="100px" alt="Takihana Shota"/><br /><sub><b>Takihana Shota</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=MooseLoveti" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/keanodiemeer"><img src="https://avatars.githubusercontent.com/u/278745050?v=4&size=100" width="100px" height="100px" alt="keanodiemeer"/><br /><sub><b>keanodiemeer</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=keanodiemeer" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://flaviomartil.com"><img src="https://avatars.githubusercontent.com/u/60192455?v=4&size=100" width="100px" height="100px" alt="Flávio Martil"/><br /><sub><b>Flávio Martil</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=flaviomartil" title="Code">💻</a></td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/ktwu1997"><img src="https://avatars.githubusercontent.com/u/136313490?v=4&size=100" width="100px" height="100px" alt="ktwu1997"/><br /><sub><b>ktwu1997</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=ktwu1997" title="Code">💻</a></td>
     </tr>
   </tbody>
 </table>

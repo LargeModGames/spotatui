@@ -20,15 +20,17 @@
 use std::error::Error;
 use std::fmt;
 use std::io::{Read, Seek};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
-use icy_metadata::{IcyHeaders, IcyMetadataReader};
+use icy_metadata::{error::MetadataParseError, IcyHeaders, IcyMetadataReader};
 use stream_download::http::{reqwest, HttpStream, HttpStreamError};
 use tokio::time::{timeout_at, Instant};
 
 use super::buffer::{self, StartupBuffer};
+use super::icy_title::{charset_from_content_type, decode_legacy_title};
 use super::playlist::{self, ResponseBody};
 use crate::core::i18n::status_infra::{InfraStatusStrings, EN};
 use crate::infra::audio::{LocalPlayer, PreparedStream};
@@ -208,6 +210,9 @@ async fn open_until(url: &str, deadline: Instant) -> Result<OpenedStream> {
   };
 
   let icy_headers = IcyHeaders::parse_from_headers(stream.headers());
+  let charset = stream
+    .header("content-type")
+    .and_then(charset_from_content_type);
   let station_name = icy_headers.name().map(str::to_owned);
   let (download, startup_buffer) = buffer::open(
     stream,
@@ -221,23 +226,12 @@ async fn open_until(url: &str, deadline: Instant) -> Result<OpenedStream> {
 
   let now_playing: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
   let reader: Box<dyn StreamReader> = match icy_headers.metadata_interval() {
-    Some(metaint) => {
-      let cell = Arc::clone(&now_playing);
-      Box::new(IcyMetadataReader::new(
-        download,
-        Some(metaint),
-        move |meta| {
-          // Parse errors on one metadata block are transient — keep the last
-          // good title rather than blanking the playbar.
-          if let Ok(meta) = meta {
-            let title = clean_stream_title(meta.stream_title());
-            if let Ok(mut np) = cell.lock() {
-              *np = title;
-            }
-          }
-        },
-      ))
-    }
+    Some(metaint) => Box::new(icy_reader(
+      download,
+      metaint,
+      charset,
+      Arc::clone(&now_playing),
+    )),
     // No `icy-metaint`: a plain audio stream, pass it through untouched.
     None => Box::new(download),
   };
@@ -268,12 +262,36 @@ fn connect_error(error: HttpStreamError<reqwest::Client>, url: &reqwest::Url) ->
   anyhow!("connecting to radio stream {url}: {error}")
 }
 
+fn icy_reader<T>(
+  reader: T,
+  metaint: NonZeroUsize,
+  charset: Option<String>,
+  now_playing: Arc<Mutex<Option<String>>>,
+) -> IcyMetadataReader<T> {
+  IcyMetadataReader::new(reader, Some(metaint), move |meta| {
+    let title = match meta {
+      Ok(meta) => clean_stream_title(meta.stream_title()),
+      Err(MetadataParseError::InvalidUtf8(error)) => {
+        let Some(title) = decode_legacy_title(error.as_bytes(), charset.as_deref()) else {
+          return;
+        };
+        clean_stream_title(Some(&title))
+      }
+      Err(_) => return,
+    };
+    if let Ok(mut title_cell) = now_playing.lock() {
+      *title_cell = title;
+    }
+  })
+}
+
 fn clean_stream_title(raw: Option<&str>) -> Option<String> {
-  let title = raw?.trim();
-  if title.chars().all(|c| c == '-' || c.is_whitespace()) {
+  let title: String = raw?.chars().filter(|ch| !ch.is_control()).collect();
+  let trimmed = title.trim();
+  if trimmed.chars().all(|c| c == '-' || c.is_whitespace()) {
     None
   } else {
-    Some(title.to_string())
+    Some(trimmed.to_string())
   }
 }
 
@@ -284,6 +302,196 @@ mod tune_in_tests;
 #[cfg(test)]
 mod tests {
   use super::*;
+  use tokio::io::{AsyncReadExt, AsyncWriteExt};
+  use tokio::net::TcpListener;
+
+  const AUDIO: [u8; 4] = [0x5a; 4];
+
+  fn icy_fixture_body(titles: &[(&[u8], Option<&str>)]) -> Vec<u8> {
+    let mut body = AUDIO.to_vec();
+    for (metadata, _) in titles {
+      let blocks = metadata.len().div_ceil(16);
+      body.push(u8::try_from(blocks).unwrap());
+      body.extend_from_slice(metadata);
+      body.resize(body.len() + blocks * 16 - metadata.len(), 0);
+      body.extend_from_slice(&AUDIO);
+    }
+    body
+  }
+
+  fn assert_icy_titles<'a>(
+    mut reader: impl Read,
+    now_playing: &Mutex<Option<String>>,
+    expected: impl IntoIterator<Item = Option<&'a str>>,
+  ) {
+    let mut buffer = [0; AUDIO.len()];
+    reader.read_exact(&mut buffer).unwrap();
+    assert_eq!(buffer, AUDIO);
+    for title in expected {
+      reader.read_exact(&mut buffer).unwrap();
+      assert_eq!(buffer, AUDIO);
+      assert_eq!(now_playing.lock().unwrap().as_deref(), title);
+    }
+  }
+
+  fn check_icy_titles_in_memory(content_type: &str, titles: &[(&[u8], Option<&str>)]) {
+    let now_playing = Arc::new(Mutex::new(None));
+    let reader = icy_reader(
+      std::io::Cursor::new(icy_fixture_body(titles)),
+      NonZeroUsize::new(AUDIO.len()).unwrap(),
+      charset_from_content_type(content_type),
+      Arc::clone(&now_playing),
+    );
+    assert_icy_titles(reader, &now_playing, titles.iter().map(|(_, title)| *title));
+  }
+
+  #[test]
+  fn incomplete_legacy_title_preserves_previous_title_and_empty_title_clears_it() {
+    for content_type in ["audio/mpeg", "audio/mpeg; charset=windows-1252"] {
+      check_icy_titles_in_memory(
+        content_type,
+        &[
+          (b"StreamTitle='Previous';", Some("Previous")),
+          (b"StreamTitle='Caf\xe9;", Some("Previous")),
+          (b"StreamTitle='Caf\xe9;StreamUrl='';", Some("Previous")),
+          (b"StreamTitle='';StreamUrl='caf\xe9';", None),
+        ],
+      );
+    }
+  }
+
+  #[test]
+  fn undeclared_big5_title_with_ascii_trail_preserves_previous_title() {
+    check_icy_titles_in_memory(
+      "audio/mpeg",
+      &[
+        (b"StreamTitle='Previous';", Some("Previous")),
+        (b"StreamTitle='\xa4\x40';", Some("Previous")),
+        (b"StreamTitle='Beyonc\xe9';", Some("Beyoncé")),
+      ],
+    );
+    check_icy_titles_in_memory(
+      "audio/mpeg; charset=Big5",
+      &[(b"StreamTitle='\xa4\x40';", Some("一"))],
+    );
+  }
+
+  #[test]
+  fn bare_icy_charset_preserves_the_previous_title_for_non_utf8_metadata() {
+    for content_type in ["audio/mpeg; charset", "audio/mpeg; ChArSeT ; name=Radio"] {
+      check_icy_titles_in_memory(
+        content_type,
+        &[
+          (b"StreamTitle='Previous';", Some("Previous")),
+          (b"StreamTitle='Beyonc\xe9';", Some("Previous")),
+          ("StreamTitle='Beyoncé';".as_bytes(), Some("Beyoncé")),
+        ],
+      );
+    }
+  }
+
+  #[test]
+  fn icy_charset_ignores_parameters_inside_quoted_mime_values() {
+    for content_type in [
+      r#"audio/mpeg; name="Radio; charset=UTF-8; live"; charset=GBK"#,
+      r#"audio/mpeg; name="Radio\"; charset=UTF-8; live"; ChArSeT = "G\BK""#,
+    ] {
+      check_icy_titles_in_memory(
+        content_type,
+        &[(b"StreamTitle='\xb8\xe8\xc7\xfa';", Some("歌曲"))],
+      );
+    }
+  }
+
+  async fn check_icy_titles(content_type: &str, titles: &[(&[u8], Option<&str>)]) {
+    let body = icy_fixture_body(titles);
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/radio", server.local_addr().unwrap());
+    let headers = format!(
+      "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nicy-metaint: 4\r\nContent-Length: {}\r\n\r\n",
+      body.len()
+    );
+    let serve = tokio::spawn(async move {
+      let (mut socket, _) = server.accept().await.unwrap();
+      let mut request = [0; 2048];
+      assert_ne!(socket.read(&mut request).await.unwrap(), 0);
+      socket.write_all(headers.as_bytes()).await.unwrap();
+      socket.write_all(&body).await.unwrap();
+    });
+    let opened = open_radio_stream(&url).await.unwrap();
+    serve.await.unwrap();
+    let expected: Vec<_> = titles
+      .iter()
+      .map(|(_, value)| value.map(str::to_owned))
+      .collect();
+    tokio::task::spawn_blocking(move || {
+      assert_icy_titles(
+        opened.reader,
+        &opened.now_playing,
+        expected.iter().map(Option::as_deref),
+      );
+    })
+    .await
+    .unwrap();
+  }
+
+  #[tokio::test]
+  async fn icy_titles_keep_utf8_recover_isolated_accents_and_ignore_ambiguous_bytes() {
+    check_icy_titles(
+      "audio/mpeg",
+      &[
+        ("StreamTitle='歌曲';".as_bytes(), Some("歌曲")),
+        (b"StreamTitle='Beyonc\xe9';", Some("Beyoncé")),
+        (b"StreamTitle='It\x92s \x80';", Some("Beyoncé")),
+        (
+          b"StreamTitle='Artists\x92 Picks \x80';",
+          Some("Artists’ Picks €"),
+        ),
+        (
+          b"StreamTitle='\xd6\xdc\xbd\xdc\xc2\xd7';",
+          Some("Artists’ Picks €"),
+        ),
+        (
+          b"StreamTitle='\xe6\x97\xa5\xe3\x81';",
+          Some("Artists’ Picks €"),
+        ),
+        (b"malformed\xe9", Some("Artists’ Picks €")),
+        (b"StreamUrl='caf\xe9';", Some("Artists’ Picks €")),
+        (
+          "StreamTitle='Clean\u{81}\u{1b} title';".as_bytes(),
+          Some("Clean title"),
+        ),
+        (b"StreamTitle=' - ';", None),
+      ],
+    )
+    .await;
+  }
+
+  #[tokio::test]
+  async fn icy_titles_use_declared_legacy_encodings_for_non_utf8_bytes() {
+    check_icy_titles(
+      "audio/mpeg; Charset = \"GBK\"",
+      &[
+        (b"StreamTitle='\xb8\xe8\xc7\xfa';", Some("歌曲")),
+        ("StreamTitle='好的';".as_bytes(), Some("好的")),
+        (b"StreamTitle='\xff';", Some("好的")),
+      ],
+    )
+    .await;
+    check_icy_titles(
+      "audio/mpeg; charset=windows-1251",
+      &[(b"StreamTitle='\xcf\xe5\xf1\xed\xff';", Some("Песня"))],
+    )
+    .await;
+    check_icy_titles(
+      "audio/mpeg; charset=unknown",
+      &[
+        (b"StreamTitle='Previous';", Some("Previous")),
+        (b"StreamTitle='Beyonc\xe9';", Some("Previous")),
+      ],
+    )
+    .await;
+  }
 
   #[test]
   fn blank_stream_titles_clear_to_none() {

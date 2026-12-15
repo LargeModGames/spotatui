@@ -29,6 +29,8 @@ worth knowing before adding an event:
   handler that needs Spotify (the Spotify lyrics) calls only the free funnel
   `requests::spotify_api_request_json_for`, which applies the shared rate window
   and the deadline, and falls back when that call fails.
+  The pump also uses the service lane for a read-only `search_tracks` that
+  resolves through YouTube because its current Spotify session is absent.
 - **Spotify lane**: `Network::runs_on_spotify_lane` lists slow Spotify work (the
   DJ crawl, the DJ tool calls) that runs in order on one worker beside the pump,
   with a `Network` from `spotify_lane_network` (the pump's client, limits,
@@ -55,3 +57,20 @@ worth knowing before adding an event:
 `PartyConnection`); lifecycle logic lives in `src/infra/network/mod.rs`. Handlers
 dispatch `StartParty` / `JoinParty` / `SetPartyControlMode` / `LeaveParty`;
 `SyncPlayback` is fired by `App::on_tick` every 2s while hosting, not by a handler.
+
+### Paginated results
+
+Page caches are `ScrollableResultPages<Paged<T>>` (domain types from
+`core/pagination.rs` - no rspotify `Page<T>` in `App` state; conversion lives in
+`infra/network/mapping.rs`):
+
+- Insert with `upsert_page_by_offset` - never `add_pages`, which repoints the
+  visible index to the tail. Key and dedupe by `page.offset`.
+- Caches may be sparse: next/previous targets adjacent *offsets*, not index ±1.
+- Background prefetch carries a generation snapshot, re-checks it (plus table
+  identity) after every await, and writes via `set_*_to_table_continuous()` -
+  never by appending into `track_table.tracks`.
+- When a page is already cached, render it synchronously from app state instead
+  of routing through another async event.
+- For playlist track tables, `playlist_track_table_id` is the table identity;
+  `active_playlist_index` is sidebar selection state only.

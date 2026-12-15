@@ -34,6 +34,8 @@ mod playlist;
 mod stream;
 mod types;
 
+mod icy_title;
+
 pub use stream::open_radio_stream;
 
 use types::RbStation;

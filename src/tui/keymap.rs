@@ -212,7 +212,6 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       help.context_general_playlist_search,
     ),
     row(help.list_top, Literal("H"), help.context_general),
-    row(help.list_middle, Literal("M"), help.context_general),
     row(help.list_bottom, Literal("L"), help.context_general),
     row(help.search, Binding(|k| k.search), help.context_general).needs(SEARCH),
     row(help.filter_help, Binding(|k| k.search), help.context_help),
@@ -528,7 +527,7 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
     )
     .needs(SPOTIFY),
     row(help.playlist_delete, Literal("D"), help.context_playlist).needs(PLAYLIST_WRITE),
-    row(help.playlist_mirror, Literal("m"), help.context_playlist).needs(PLAYLIST_SYNC),
+    row(help.playlist_mirror, Literal("M"), help.context_playlist).needs(PLAYLIST_SYNC),
     row(help.radio_remove, Literal("D"), help.context_radio).needs(RADIO),
     row(
       help.follow_artist_playlist,
@@ -643,6 +642,19 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       help.context_sidebar_playlists,
     )
     .needs(Requirement::BrowseSource(Source::Spotify)),
+    #[cfg(feature = "milkdrop")]
+    row(help.milkdrop_preset, Literal("[ ]"), help.context_general),
+    #[cfg(feature = "milkdrop")]
+    row(
+      help.milkdrop_open,
+      Binding(|k| k.milkdrop),
+      help.context_general,
+    ),
+    row(
+      help.reconnect_streaming,
+      Binding(|k| k.reconnect_native_streaming),
+      help.context_general,
+    ),
   ]
 }
 
@@ -665,7 +677,14 @@ pub fn help_rows(app: &App) -> Vec<Vec<String>> {
         )
       };
       let key = match entry.key {
-        HelpKey::Binding(read) => read(keys).to_string(),
+        HelpKey::Binding(read) => {
+          let key = read(keys);
+          if key == Key::Unknown {
+            app.strings().help.key_disabled.to_string()
+          } else {
+            key.to_string()
+          }
+        }
         HelpKey::Literal(text) => text.to_string(),
         HelpKey::Custom(build) => build(app),
       };
@@ -755,6 +774,7 @@ pub fn default_binding(action: &Action) -> Exposure<TuiSurface> {
     Action::ClearQueue => Unbound("the terminal queue removes one item at a time"),
     Action::RefreshQueue => Unbound("the terminal refreshes the queue by opening it"),
     Action::RefreshDevices => Unbound("the terminal fetches devices by opening the device picker"),
+    Action::ReconnectNativeStreaming => binding(|k| k.reconnect_native_streaming),
     Action::Search(_) => Unbound("the search box is source-scoped and produces SearchActiveSource"),
     Action::SearchActiveSource(_) => literal(ENTER, "Search input"),
     Action::SearchPlaylistTracks { .. } => {
@@ -769,7 +789,7 @@ pub fn default_binding(action: &Action) -> Exposure<TuiSurface> {
     Action::UnfollowPlaylist(_) => literal("D", "Playlist"),
     Action::DeletePlaylist(_) => literal("D", "Playlist"),
     Action::SetPlaylistPinned { .. } => binding(|k| k.pin_playlist),
-    Action::OpenPlaylistSyncPicker => literal("m", "Playlist"),
+    Action::OpenPlaylistSyncPicker => literal("M", "Playlist"),
     Action::LinkPlaylistTo(_) => literal(ENTER, "Mirror playlist picker"),
     Action::RunPlaylistSync => literal("s", "Playlist sync"),
     Action::RemovePlaylistSyncLink(_) => literal(ENTER, "Remove link confirmation"),
@@ -853,6 +873,9 @@ pub fn default_binding(action: &Action) -> Exposure<TuiSurface> {
       {
         NO_AI_DJ
       }
+    }
+    Action::FetchBrowseCategories | Action::OpenBrowsePage { .. } => {
+      Unbound("the terminal has no Browse page")
     }
     Action::SelectSource(_) => literal(ENTER, "Source and device picker"),
     Action::OpenAddTrackDialog => literal("w", "Track table"),
@@ -1013,6 +1036,12 @@ mod tests {
     for row in entries.iter_mut().filter(|row| row[0] == "Open settings") {
       row[1] = open_settings.clone();
     }
+    for row in entries
+      .iter_mut()
+      .filter(|row| row[0] == "Mirror playlist onto another source")
+    {
+      row[1] = "M".to_string();
+    }
     // New rows append to the historical table so its indexed views stay valid.
     let sidebar_sort = vec![
       "Open sort menu".to_string(),
@@ -1026,8 +1055,31 @@ mod tests {
       "Spotify playlists sidebar".to_string(),
     ];
     entries.push(playlist_pin.clone());
+    #[cfg(feature = "milkdrop")]
+    let milkdrop_row = vec![
+      "Previous / next MilkDrop preset (in MilkDrop)".to_string(),
+      "[ ]".to_string(),
+      "General".to_string(),
+    ];
+    #[cfg(feature = "milkdrop")]
+    entries.push(milkdrop_row.clone());
+    #[cfg(feature = "milkdrop")]
+    let milkdrop_open_row = vec![
+      "Show MilkDrop visuals".to_string(),
+      "m".to_string(),
+      "General".to_string(),
+    ];
+    #[cfg(feature = "milkdrop")]
+    entries.push(milkdrop_open_row.clone());
+    let reconnect = vec![
+      "Reconnect native streaming".to_string(),
+      "F8".to_string(),
+      crate::core::i18n::EN.help.context_general.to_string(),
+    ];
+    entries.push(reconnect.clone());
     let enabled = |row: &Vec<String>| {
-      (cfg!(feature = "cover-art") || row[0] != "Go to cover art view")
+      row[0] != "Move selection to middle of list"
+        && (cfg!(feature = "cover-art") || row[0] != "Go to cover art view")
         && (cfg!(feature = "ai-dj") || row[2] != "AI DJ")
     };
     let app = App::default_connected();
@@ -1091,6 +1143,11 @@ mod tests {
           .unavailable_description(&pin_row[0], &hint);
       }
       expected.push(pin_row);
+      #[cfg(feature = "milkdrop")]
+      expected.push(milkdrop_row.clone());
+      #[cfg(feature = "milkdrop")]
+      expected.push(milkdrop_open_row.clone());
+      expected.push(reconnect.clone());
       assert_eq!(
         help_rows(&app),
         expected,
@@ -1317,6 +1374,25 @@ mod tests {
   }
 
   #[test]
+  fn a_disabled_reconnect_binding_shows_as_disabled_in_help() {
+    let bindings: crate::core::user_config::KeyBindingsString = serde_yaml::from_str(
+      "help: f8\naudio_analysis: f9\nlyrics_view: f10\nminiplayer_view: f11\n\
+       cover_art_view: f12\nadd_item_to_queue: f7\nshow_queue: f6\n\
+       remove_from_queue: f5\nopen_settings: f4\nsave_settings: f3\n\
+       listening_party: f2\nlike_track: f1\n",
+    )
+    .unwrap();
+    let mut app = App::default_connected();
+    app.user_config.load_keybindings(bindings).unwrap();
+
+    let row = help_rows(&app)
+      .into_iter()
+      .find(|row| row[0] == "Reconnect native streaming")
+      .expect("the reconnect row");
+    assert_eq!(row[1], "disabled");
+  }
+
+  #[test]
   fn the_move_up_row_does_not_offer_the_listening_party_key() {
     let app = App::default_connected();
     let party = app.user_config.keys.listening_party.to_string();
@@ -1346,10 +1422,12 @@ mod tests {
     "Back",
     "ClearQueue",
     "CloseScreen",
+    "FetchBrowseCategories",
     "GenerateStatsRecap",
     "Notify",
     "NotifyError",
     "OpenAnnouncementUrl",
+    "OpenBrowsePage",
     "OpenChangelogLink",
     "Pause",
     "Play",
@@ -1562,6 +1640,7 @@ mod tests {
       Action::ClearQueue,
       Action::RefreshQueue,
       Action::RefreshDevices,
+      Action::ReconnectNativeStreaming,
       Action::Search(text()),
       Action::SearchActiveSource(text()),
       Action::SearchPlaylistTracks {
@@ -1621,6 +1700,8 @@ mod tests {
       Action::Open(OpenTarget::SavedAlbum(text())),
       Action::OpenShowEpisodes(ShowInfo::default()),
       Action::OpenLibrary(LibraryTarget::Discover),
+      Action::FetchBrowseCategories,
+      Action::OpenBrowsePage { uri: text() },
       Action::SelectSource(Source::Spotify),
       Action::OpenAddTrackDialog,
       Action::OpenAddTrackDialogFor {

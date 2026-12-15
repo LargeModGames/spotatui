@@ -563,6 +563,44 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_misspelled_vibe_argument_is_rejected_instead_of_clearing_the_vibe() {
+    use super::super::executor::AppExecutor;
+    use crate::core::app::App;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    let app = Arc::new(Mutex::new(App::default()));
+    app.lock().await.dj.vibe = Some("ambient".into());
+    let (tx, _events) = std::sync::mpsc::channel();
+    let executor = AppExecutor::new(Arc::clone(&app), tx);
+    let mut request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+      "_meta": modern_meta(),
+      "name": "set_dj_vibe",
+      "arguments": {"vbie": "mellow"}
+    }});
+    let mut session = Session::default();
+
+    let response = handle_line(&mut session, &request.to_string(), &executor)
+      .await
+      .unwrap();
+    let vibe = app.lock().await.dj.vibe.clone();
+    assert_eq!(
+      response["error"]["code"],
+      json!(proto::INVALID_PARAMS),
+      "reply {response} left the vibe at {vibe:?}"
+    );
+    assert_eq!(vibe.as_deref(), Some("ambient"));
+
+    request["id"] = json!(2);
+    request["params"]["arguments"] = json!({"vibe": null});
+    let response = handle_line(&mut session, &request.to_string(), &executor)
+      .await
+      .unwrap();
+    assert_eq!(response["result"]["isError"], false);
+    assert!(app.lock().await.dj.vibe.is_none());
+  }
+
+  #[tokio::test]
   async fn bad_tool_arguments_are_invalid_params() {
     let mut session = Session::default();
     let response = exchange(

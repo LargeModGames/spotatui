@@ -356,9 +356,8 @@ fn artist_key(name: &str) -> String {
 
 /// YouTube fallback for tracks Spotify does not have (or cannot license).
 ///
-/// Holds a built source rather than building one per lookup, because
-/// `YouTubeSource::search` shells out to `yt-dlp` and the config read behind
-/// `build_source` needs the `App` lock.
+/// Holds a built source rather than building one per lookup, because the
+/// config read behind `build_source` needs the `App` lock.
 pub struct YouTubeResolver {
   #[cfg(feature = "youtube")]
   source: crate::infra::youtube::YouTubeSource,
@@ -372,6 +371,15 @@ impl YouTubeResolver {
     }
   }
 
+  /// Search YouTube for `search_tracks` when there is no Spotify session.
+  #[cfg(feature = "youtube")]
+  pub async fn search(&self, query: &str, limit: usize) -> anyhow::Result<Vec<TrackInfo>> {
+    use crate::core::source::Searcher;
+    let mut tracks = self.source.search(query).await?.tracks;
+    tracks.truncate(limit);
+    Ok(tracks)
+  }
+
   #[cfg(feature = "youtube")]
   async fn resolve(&self, title: &str, artist: &str) -> Option<TrackInfo> {
     use crate::core::source::Searcher;
@@ -383,9 +391,9 @@ impl YouTubeResolver {
         return None;
       }
     };
-    // A YouTube title is free text ("Radiohead - Weird Fishes [HQ]"), so the
-    // strict scoring used for Spotify would reject nearly everything. Require
-    // the normalised title to appear somewhere in the video title instead.
+    // A row from the yt-dlp fallback has a free-text title ("Radiohead - Weird
+    // Fishes [HQ]"), so the strict scoring used for Spotify would reject nearly
+    // everything. Require the normalised title to appear somewhere in the row.
     let wanted = normalize(title);
     results.tracks.into_iter().find(|track| {
       let haystack = normalize(&format!("{} {}", track.name, track.artists.join(" ")));

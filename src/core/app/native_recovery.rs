@@ -122,7 +122,7 @@ impl NativePlaybackRecoverySnapshot {
   pub(super) fn next_raw_list_request(
     &self,
     previous_track_uri: &str,
-  ) -> Option<PendingStartPlayback> {
+  ) -> Option<StartPlaybackRequest> {
     if self.context_uri.is_some() {
       return None;
     }
@@ -144,11 +144,12 @@ impl NativePlaybackRecoverySnapshot {
       _ => return None,
     };
 
-    Some(PendingStartPlayback {
+    Some(StartPlaybackRequest {
       context_uri: None,
       uris: Some(uris.clone()),
       offset: Some(next_index),
-      parked_at: Instant::now(),
+      pressed_at: Instant::now(),
+      recovery_credit: Duration::ZERO,
       recovery_attempts: 0,
     })
   }
@@ -223,6 +224,15 @@ impl App {
     }
     self.native_restore_pending = None;
     self.native_load_watchdog = None;
+  }
+
+  /// The play state that the last start, pause or resume asked for.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn native_playback_intent(&self) -> Option<bool> {
+    self
+      .native_playback_recovery
+      .as_ref()
+      .map(|snapshot| snapshot.desired_playing)
   }
 
   #[cfg(feature = "streaming")]
@@ -414,6 +424,15 @@ impl App {
     }
   }
 
+  /// The position at which librespot loads `base62_id`. A seek during a load
+  /// starts that load again at the new position.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn native_loading_position_ms(&self, base62_id: &str) -> Option<u32> {
+    let snapshot = self.native_playback_recovery.as_ref()?;
+    let loading = snapshot.loading_track_uri.as_deref()?;
+    uri_matches_base62_id(loading, base62_id).then_some(snapshot.position_ms)
+  }
+
   #[cfg(feature = "streaming")]
   pub(crate) fn observe_native_track_changed(
     &mut self,
@@ -501,7 +520,7 @@ impl App {
   pub(crate) fn native_raw_list_next_request(
     &self,
     previous_track_uri: &str,
-  ) -> Option<PendingStartPlayback> {
+  ) -> Option<StartPlaybackRequest> {
     let snapshot = self.native_playback_recovery.as_ref()?;
     if snapshot
       .loading_track_uri

@@ -1,0 +1,74 @@
+# The iOS app under mobile/: the only place that compiles the Swift half of the
+# spotatui-core module and links the Expo shell. Not signed: the artifact is an
+# .ipa that a developer signs and installs with their own account.
+on:
+  pull_request:
+    paths:
+      - "mobile/**"
+      - ".github/workflows/mobile-ios.yml"
+  workflow_dispatch:
+
+name: Mobile iOS
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shell:
+    name: iOS shell (unsigned)
+    runs-on: macos-latest
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: mobile/core
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            gui/package-lock.json
+            mobile/app/package-lock.json
+      # The core embeds gui/dist.
+      - name: Build the page
+        working-directory: gui
+        run: npm ci && npm run build
+      - name: Build the core
+        working-directory: mobile/core
+        run: |
+          cargo rustc --locked --target aarch64-apple-ios --crate-type staticlib
+          cp target/aarch64-apple-ios/debug/libspotatui_mobile.a ../app/modules/spotatui-core/ios/
+      - name: Generate the Xcode project
+        working-directory: mobile/app
+        run: |
+          npm ci
+          npx expo prebuild --platform ios
+      - name: Build the app
+        working-directory: mobile/app/ios
+        run: |
+          xcodebuild -workspace spotatui.xcworkspace -scheme spotatui \
+            -configuration Release -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Package the app
+        working-directory: mobile/app/ios
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/spotatui.app Payload/
+          zip -qry spotatui-unsigned.ipa Payload
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spotatui-ios-unsigned
+          path: mobile/app/ios/spotatui-unsigned.ipa
+          if-no-files-found: error

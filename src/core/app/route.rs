@@ -268,6 +268,7 @@ impl App {
   pub fn set_active_source(&mut self, source: Source) {
     if self.active_source != source {
       self.cancel_apple_music_browse();
+      self.cancel_youtube_search();
       self.display_revisions.bump(DisplayDomain::Source);
       self.view.playlist_scroll_offset.set(0);
       self.set_search_results(SearchResult::default());

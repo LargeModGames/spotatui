@@ -188,10 +188,11 @@ behavior:
   ytdlp_path: "/opt/yt-dlp/yt-dlp"
 ```
 
-Search and playback use `--ignore-config` and `--no-download-archive`.
+yt-dlp downloads and the fallback search use `--ignore-config` and `--no-download-archive`.
 This prevents personal download settings from skipping a video or changing its audio output.
 
 Set `SPOTATUI_YTDLP_ARGS` to pass required yt-dlp options such as cookies, a proxy, a JS runtime or an ffmpeg path.
+These options do not apply to YouTube search, which asks YouTube Music directly. For a proxy there, set `HTTPS_PROXY`.
 Use a JSON array with each option and value as a separate string. On macOS or Linux, run
 
 ```sh
@@ -273,6 +274,8 @@ behavior:
 
 `SPOTATUI_DISCORD_APP_ID` also overrides the app id. Turn it off in Settings or with `enable_discord_rpc: false`.
 
+For Spotify tracks and episodes and YouTube videos, the title, artist line and first button open the current item. For other sources, the text links open the spotatui repository. The **spotatui on GitHub** button is always available to other users. Discord hides buttons on your own profile, so check from another account.
+
 ## Global song counter
 
 spotatui counts how many songs all users played, for the badge and chart in the README. It is **on by default** and anonymous: it sends no personal information, song names, artists or history, only one increment after a song played for 30 seconds, from any source. Internet radio counts one song for every 2.5 minutes. Turn it off with:
@@ -303,6 +306,16 @@ Press `v` for the visualizer and `V` to switch between Cava, Bar Graph, Head Uni
 | macOS | Install a virtual audio device such as [BlackHole](https://github.com/ExistentialAudio/BlackHole) or [Loopback](https://rogueamoeba.com/loopback/), route system audio through it, and set it as your default input |
 
 While a Spotify track plays, `v` opens **Spotify Pitch**, the visualizer of the original spotify-tui: the strength of the twelve pitch classes (C to B) as bars, with the tempo, key and time signature of the current section, from Spotify's own audio analysis. It needs no audio capture, so it also works when Spotify plays on another device.
+
+### MilkDrop
+
+> **Photosensitivity warning.** MilkDrop presets can contain flashing lights and fast patterns.
+
+Builds with the `milkdrop` cargo feature (`cargo run --features milkdrop`) play MilkDrop presets on the visualizer screen, through the [tidewarp](https://github.com/LargeModGames/tidewarp) engine. Press `m` to show MilkDrop and `v` to go back to the other styles. `[` and `]` step to the previous and the next preset, and every preset blends into the next after 30 seconds.
+
+spotatui ships six presets of its own. It also plays every `.milk` preset and `.milk2` double preset in the `milkdrop` folder of the config directory (`~/.config/spotatui/milkdrop`, created at start), subfolders included. A shader preset that samples an image by file name gets the JPEG, PNG or TGA file with that name from this folder or its subfolders, except subfolders whose name starts with `_`. Presets with pixel shaders (most MilkDrop 2 presets) render on the GPU; without a usable GPU, only the presets without shaders play.
+
+In a terminal with the Kitty graphics protocol or Sixel (for example kitty, Ghostty, WezTerm, foot or Windows Terminal), MilkDrop draws real pixels; other terminals, and a Kitty terminal inside tmux, get colored half-blocks. The protocol is detected in builds with the `cover-art` feature, which every release build has.
 
 ## Listening history
 

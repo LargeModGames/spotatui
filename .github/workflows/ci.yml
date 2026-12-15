@@ -81,6 +81,11 @@ jobs:
           # the TUI badge. all-sources carries `soloist` without `gui`.
           - name: soloist
             args: "--locked --no-default-features --features telemetry,tui,gui,streaming,discord-rpc,self-update,scripting,mcp-server,mpris,local-files,subsonic,internet-radio,youtube,qobuz,audio-viz,audio-viz-cpal,soloist"
+          # MilkDrop visuals through tidewarp, with the pixel output that needs
+          # `cover-art`. No release row carries `milkdrop`, so no other leg
+          # compiles it. Check and clippy only, like headless-streaming.
+          - name: milkdrop
+            args: "--locked --no-default-features --features telemetry,tui,milkdrop,cover-art"
     env:
       RUSTFLAGS: "-C linker-features=-lld"
     steps:
@@ -230,6 +235,9 @@ jobs:
           # the TUI badge. all-sources carries `soloist` without `gui`.
           - name: soloist
             args: "--locked --no-default-features --features telemetry,tui,gui,streaming,discord-rpc,self-update,scripting,mcp-server,mpris,local-files,subsonic,internet-radio,youtube,qobuz,audio-viz,audio-viz-cpal,soloist"
+          # See the check job for why the milkdrop leg exists.
+          - name: milkdrop
+            args: "--locked --no-default-features --features telemetry,tui,milkdrop,cover-art"
     env:
       RUSTFLAGS: "-C linker-features=-lld"
     steps:
