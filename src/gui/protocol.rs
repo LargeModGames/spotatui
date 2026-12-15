@@ -695,6 +695,10 @@ pub(crate) struct LyricsPayload {
   /// False when the line times are estimated from plain lyrics.
   synced: bool,
   lines: Vec<LyricLine>,
+  /// The title and the joined artists of the track that asked for these lyrics, so a client can drop the lines of the last track.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  track: Option<(String, String)>,
 }
 
 #[derive(Serialize)]
@@ -1508,6 +1512,7 @@ fn lyrics(app: &App) -> LyricsPayload {
         text: text.clone(),
       })
       .collect(),
+    track: app.desired_lyrics_identity.clone(),
   }
 }
 
@@ -3060,6 +3065,19 @@ mod tests {
     assert_eq!(lyrics["status"], "found");
     assert_eq!(lyrics["synced"], false);
     assert_eq!(lyrics["lines"][1]["at_ms"], 5000);
+  }
+
+  #[test]
+  fn lyrics_name_the_track_that_asked_for_them() {
+    use crate::core::app::LyricsStatus;
+    let (mut app, _rx) = app();
+    let before = app.display_revisions();
+
+    app.desired_lyrics_identity = Some(("Song".to_string(), "A, B".to_string()));
+    app.set_lyrics(LyricsStatus::Found, Some(vec![(0, "a".to_string())]), true);
+
+    let lyrics = &pushed(&diff(&before, &app, Language::En), "lyrics")["payload"];
+    assert_eq!(lyrics["track"], serde_json::json!(["Song", "A, B"]));
   }
 
   #[test]
