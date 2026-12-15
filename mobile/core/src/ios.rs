@@ -16,6 +16,7 @@ use objc2_media_player::{
 use spotatui::{MediaCommand, MediaState};
 use std::ffi::{CStr, CString, c_char};
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,8 @@ const COVER_LIMIT: Duration = Duration::from_secs(10);
 
 /// The URL of the last cover that downloaded and its image, so a new position does not get it again.
 static COVER: Mutex<Option<(String, Arc<[u8]>)>> = Mutex::new(None);
+/// The number of the newest shown state, so a late cover does not replace a newer state.
+static SHOWN: AtomicU64 = AtomicU64::new(0);
 static COMMANDS: Once = Once::new();
 
 /// What the lock screen shows, moved to the main queue.
@@ -38,24 +41,29 @@ struct NowPlaying {
 }
 
 /// Shows the core's track on the lock screen and in Control Center, or removes it.
-/// A cover that is not cached follows once it downloaded, unless `newer` says a newer state waits.
-pub(crate) async fn show_media(state: Option<&MediaState>, newer: impl Fn() -> bool) {
+/// A cover that is not cached downloads in its own task and follows, unless a newer state came first.
+pub(crate) fn show_media(state: Option<&MediaState>) {
   COMMANDS.call_once(|| DispatchQueue::main().exec_async(register_commands));
+  let generation = SHOWN.fetch_add(1, Ordering::Relaxed) + 1;
   let Some(state) = state else {
     return DispatchQueue::main().exec_async(|| set_now_playing(None));
   };
-  let url = state.artwork_url.as_deref();
-  let cached = url.and_then(cached_cover);
-  let missing = url.filter(|_| cached.is_none());
+  let url = state.artwork_url.clone();
+  let cached = url.as_deref().and_then(cached_cover);
+  let missing = cached.is_none();
   publish(state, cached, Duration::ZERO);
-  let Some(url) = missing else { return };
-  let started = Instant::now();
-  let Some(image) = download_cover(url).await else {
+  let Some(url) = url.filter(|_| missing) else {
     return;
   };
-  if !newer() {
-    publish(state, Some(image), started.elapsed());
-  }
+  let state = state.clone();
+  let started = Instant::now();
+  tokio::spawn(async move {
+    if let Some(image) = download_cover(&url).await
+      && SHOWN.load(Ordering::Relaxed) == generation
+    {
+      publish(&state, Some(image), started.elapsed());
+    }
+  });
 }
 
 /// Puts `state` on the lock screen, its position moved on by `late` while it plays.
