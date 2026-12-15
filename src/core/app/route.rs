@@ -65,6 +65,8 @@ pub enum ActiveBlock {
   Artists,
   LyricsView,
   CoverArtView,
+  #[cfg_attr(not(feature = "youtube-video"), allow(dead_code))]
+  Video,
   MiniPlayer,
   Dialog(DialogContext),
 
@@ -134,6 +136,8 @@ pub enum RouteId {
   Artist,
   LyricsView,
   CoverArtView,
+  #[cfg_attr(not(feature = "youtube-video"), allow(dead_code))]
+  Video,
   MiniPlayer,
   Error,
   Home,

@@ -129,6 +129,24 @@ fn frame_cursor_position(app: &App, active_block: ActiveBlock) -> Option<(u16, u
   ))
 }
 
+/// Build the tick's video demand from the active route and probed terminal protocol.
+#[cfg(feature = "youtube-video")]
+fn video_need(app: &App) -> Option<crate::core::video::VideoNeed> {
+  use crate::core::video::{VideoClass, VideoNeed};
+  if app.get_current_route().id != RouteId::Video {
+    return None;
+  }
+  let class = match crate::tui::image_layer::frame_protocol() {
+    Some((tidewarp_term::Protocol::Sixel, _)) => VideoClass::Sixel,
+    Some((tidewarp_term::Protocol::Kitty, _)) => VideoClass::Kitty,
+    None => VideoClass::Cells,
+  };
+  Some(VideoNeed {
+    class,
+    kitty_files: crate::tui::image_layer::kitty_files_supported(),
+  })
+}
+
 /// Whether this frame moves and needs the animation tick rate.
 fn animation_active(app: &App) -> bool {
   let current_route = app.get_current_route();
@@ -220,6 +238,8 @@ fn draw_frame(f: &mut ratatui::Frame<'_>, app: &mut App, active_block: ActiveBlo
     ActiveBlock::MiniPlayer => ui::draw_miniplayer(f, app),
     #[cfg(feature = "cover-art")]
     ActiveBlock::CoverArtView => ui::draw_cover_art_view(f, app),
+    #[cfg(feature = "youtube-video")]
+    ActiveBlock::Video if app.view.video_fullscreen => ui::video::draw_video_fullscreen(f, app),
     ActiveBlock::AnnouncementPrompt => ui::draw_announcement_prompt(f, app),
     ActiveBlock::RecapPrompt => {
       ui::draw_main_layout(f, app);
@@ -325,6 +345,19 @@ fn dispatch_key(key: Key, app: &mut App) -> bool {
         handlers::dismiss_announcement(app);
       } else if let ActiveBlock::Dialog(dialog_context) = current_active_block {
         handlers::dismiss_dialog(app, dialog_context);
+      } else if current_active_block == ActiveBlock::Video {
+        #[cfg(feature = "youtube-video")]
+        {
+          if app.view.video_fullscreen {
+            app.view.video_fullscreen = false;
+          } else {
+            app.pop_navigation_stack();
+          }
+        }
+        #[cfg(not(feature = "youtube-video"))]
+        {
+          app.pop_navigation_stack();
+        }
       } else if app.get_current_route().active_block != ActiveBlock::Input {
         let pop_result = match app.pop_navigation_stack() {
           Some(ref x) if x.id == RouteId::Search => app.pop_navigation_stack(),
@@ -508,6 +541,8 @@ pub async fn start_ui(
         let viz_bars = ui::audio_analysis::visualizer_inner_width(&app).map(|width| {
           ui::audio_analysis::visualizer_bar_count(app.user_config.behavior.visualizer_style, width)
         });
+        #[cfg(feature = "youtube-video")]
+        let video = video_need(&app);
         driver.tick(
           &mut app,
           elapsed,
@@ -518,7 +553,7 @@ pub async fn start_ui(
             #[cfg(feature = "art-decode")]
             cover_art_full_image_support: cover_art_full_image_support(),
             #[cfg(feature = "youtube-video")]
-            video: None,
+            video,
           },
         );
         #[cfg(feature = "milkdrop")]
@@ -1094,5 +1129,20 @@ mod tests {
     dispatch_key(Key::Char('q'), &mut app);
 
     assert_ne!(app.get_current_route().id, RouteId::Friends);
+  }
+
+  #[cfg(feature = "youtube-video")]
+  #[test]
+  fn back_key_leaves_video_fullscreen_first_then_pops_the_route() {
+    let mut app = app();
+    app.push_navigation_stack(RouteId::Video, ActiveBlock::Video);
+    app.view.video_fullscreen = true;
+
+    assert!(!dispatch_key(app.user_config.keys.back, &mut app));
+    assert!(!app.view.video_fullscreen);
+    assert_eq!(app.get_current_route().id, RouteId::Video);
+
+    assert!(!dispatch_key(app.user_config.keys.back, &mut app));
+    assert_eq!(app.get_current_route().id, RouteId::Home);
   }
 }

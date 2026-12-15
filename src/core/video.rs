@@ -12,7 +12,6 @@ const RESTART_AHEAD_MS: i128 = 1_500;
 
 /// Terminal output class used to select the video resolution ceiling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Constructed once the terminal video route supplies its output class.
 pub enum VideoClass {
   Sixel,
   Kitty,
@@ -82,7 +81,6 @@ impl VideoFailure {
 
 /// User-facing state of the video layer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)] // Rendered in the video pane once the TUI route exists.
 pub enum VideoStatus {
   #[default]
   Idle,

@@ -113,6 +113,10 @@ fn draw_route_content(f: &mut Frame<'_>, app: &App, content_area: Rect) {
     RouteId::Home => {
       draw_home(f, app, content_area);
     }
+    RouteId::Video => {
+      #[cfg(feature = "youtube-video")]
+      video::draw_video(f, app, content_area);
+    }
     RouteId::Discover => {
       draw_discover(f, app, content_area);
     }

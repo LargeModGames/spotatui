@@ -560,7 +560,7 @@ pub const EN: ScreenStrings = ScreenStrings {
   #[cfg(feature = "youtube-video")]
   video_idle: "Play a YouTube video to watch it here",
   #[cfg(feature = "youtube-video")]
-  video_loading: "Loading video...",
+  video_loading: "Loading video…",
   #[cfg(feature = "youtube-video")]
   video_no_video: "This track has no video",
   #[cfg(feature = "youtube-video")]
@@ -847,7 +847,7 @@ pub const ZH_HANS: ScreenStrings = ScreenStrings {
   #[cfg(feature = "youtube-video")]
   video_idle: "播放 YouTube 视频以在此观看",
   #[cfg(feature = "youtube-video")]
-  video_loading: "正在加载视频...",
+  video_loading: "正在加载视频…",
   #[cfg(feature = "youtube-video")]
   video_no_video: "此曲目没有视频",
   #[cfg(feature = "youtube-video")]
@@ -1135,7 +1135,7 @@ pub const ZH_HANT: ScreenStrings = ScreenStrings {
   #[cfg(feature = "youtube-video")]
   video_idle: "播放 YouTube 影片以在此觀看",
   #[cfg(feature = "youtube-video")]
-  video_loading: "正在載入影片...",
+  video_loading: "正在載入影片…",
   #[cfg(feature = "youtube-video")]
   video_no_video: "此曲目沒有影片",
   #[cfg(feature = "youtube-video")]

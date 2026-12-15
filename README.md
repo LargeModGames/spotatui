@@ -108,7 +108,7 @@ Then:
 | **Local Files** | A music folder |
 | **Subsonic / Navidrome** | A server account |
 | **Internet Radio** | Nothing (30k+ stations from [radio-browser.info](https://www.radio-browser.info)) |
-| **YouTube** | [yt-dlp](https://github.com/yt-dlp/yt-dlp) on your `PATH` |
+| **YouTube** | [yt-dlp](https://github.com/yt-dlp/yt-dlp) on your `PATH` (plus `ffmpeg` for in-pane video via `Y`) |
 | **Qobuz** | A paid Qobuz account |
 | **Apple Music** | macOS and the Music app |
 

@@ -216,6 +216,12 @@ Local YouTube playlists are stored in `youtube_playlists.yml` in the app config 
 
 The `youtube` cargo feature is required. It is included in the release binaries.
 
+### YouTube video in the TUI
+
+Builds with the `youtube-video` cargo feature (included in the release binaries) can render the playing YouTube track's video inside the main pane. Press `Y` to open the video view (or start the highlighted YouTube row and open it), `f` to toggle fullscreen, and `Esc` to leave fullscreen and close the view while audio continues.
+
+Video decoding requires `ffmpeg`. spotatui checks `--ffmpeg-location` inside `SPOTATUI_YTDLP_ARGS` first, then `ffmpeg` on `PATH`. Terminals with Sixel or Kitty graphics (with `cover-art` built in) show real pixels; other terminals fall back to colored half-blocks.
+
 ## Internet Radio
 
 Preconfigured stations can be declared in `config.yml`:

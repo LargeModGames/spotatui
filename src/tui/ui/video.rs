@@ -229,13 +229,12 @@ pub(crate) fn resample_rgba_nearest(
 }
 
 /// Render the YouTube video view inside the main content pane.
-#[allow(dead_code)] // Wired from draw_route_content when RouteId::Video lands.
 pub fn draw_video(f: &mut Frame<'_>, app: &App, area: Rect) {
-  let active = app.get_current_route().active_block == crate::core::app::ActiveBlock::Empty;
+  let active = app.get_current_route().active_block == crate::core::app::ActiveBlock::Video;
   let border_color = if active {
-    app.user_config.theme.inactive
-  } else {
     app.user_config.theme.active
+  } else {
+    app.user_config.theme.inactive
   };
   let block = Block::default()
     .title(app.strings().screens.video_title)
@@ -247,7 +246,6 @@ pub fn draw_video(f: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 /// Render the fullscreen YouTube video view, always keeping the last terminal row free of Sixel.
-#[allow(dead_code)] // Wired from draw_frame when RouteId::Video lands.
 pub fn draw_video_fullscreen(f: &mut Frame<'_>, app: &App) {
   let (content_area, playbar_area) = fullscreen_view_layout(&app.runtime_state, f.area());
   if let Some(playbar_area) = playbar_area {

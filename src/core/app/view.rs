@@ -29,6 +29,9 @@ pub struct ViewState {
   /// The visualizer screen shows MilkDrop instead of the visualizer style.
   #[cfg(feature = "milkdrop")]
   pub milkdrop: bool,
+  /// The YouTube video screen fills the whole terminal instead of the main pane.
+  #[cfg(feature = "youtube-video")]
+  pub video_fullscreen: bool,
   /// The pre-order index of the split border the mouse drags, from Down until Up.
   pub dragged_pane_split: Option<usize>,
   /// What the terminal can report about key presses, probed at startup and

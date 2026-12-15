@@ -226,25 +226,107 @@ impl App {
   }
 
   /// Latest decoded video frame, if an active decoder has published one.
-  #[allow(dead_code)] // Consumed by the TUI video renderer.
   pub(crate) fn video_frame(&self) -> Option<std::sync::Arc<crate::core::video::VideoFrame>> {
     self.video.worker.as_ref().and_then(|w| w.slot.latest())
   }
 
   /// Current user-facing video layer status.
-  #[allow(dead_code)] // Consumed by the TUI video renderer.
   pub(crate) fn video_status(&self) -> &crate::core::video::VideoStatus {
     &self.video.status
   }
 
   /// True when the video decoder is actively driving frames at animation tick rate.
   pub(crate) fn video_frames_live(&self) -> bool {
-    self.video.worker.is_some() && self.video.last_playing
+    self.is_video_route() && self.video.worker.is_some() && self.video.last_playing
   }
 
   /// True while the YouTube video view is the current route (pauses MilkDrop).
   pub(crate) fn is_video_route(&self) -> bool {
-    false
+    self.get_current_route().id == RouteId::Video
+  }
+
+  /// Currently playing YouTube video URI, following playback ownership order.
+  pub(crate) fn currently_playing_youtube_uri(&self) -> Option<String> {
+    let snapshot = crate::infra::media_metadata::tracking_playback_snapshot(self)?;
+    let uri = snapshot.item_uri?;
+    crate::infra::youtube::video_id_from_uri(&uri)
+      .is_ok()
+      .then_some(uri)
+  }
+
+  /// Seed `state_path` in handler tests without a direct `app.<field> =` write.
+  #[cfg(test)]
+  pub(crate) fn set_test_state_path(&mut self, path: std::path::PathBuf) {
+    self.state_path = Some(path);
+  }
+
+  /// Seed a live YouTube playback session in handler tests without direct field writes.
+  #[cfg(test)]
+  pub(crate) fn seed_test_youtube_playback(&mut self, video_id: &str) {
+    use crate::core::plugin_api::TrackInfo;
+    use crate::core::source::Source;
+    use crate::infra::audio::LocalPlayer;
+    use crate::infra::youtube::{YouTubePlaybackState, YouTubeSource};
+
+    self.claim_decoded_sink(Source::YouTube);
+    let track = TrackInfo {
+      generated_name: None,
+      uri: Some(format!("youtube:{video_id}")),
+      name: video_id.to_string(),
+      artists: vec!["Channel".to_string()],
+      album: String::new(),
+      duration_ms: 180_000,
+      id: Some(video_id.to_string()),
+      album_id: None,
+      artist_refs: vec![],
+      is_playable: true,
+      is_local: false,
+      track_number: 0,
+      explicit: false,
+      image_url: None,
+      release_date: None,
+    };
+    self.youtube_playback = Some(YouTubePlaybackState {
+      player: std::sync::Arc::new(LocalPlayer::without_audio_device()),
+      source: std::sync::Arc::new(YouTubeSource::new(None)),
+      tracks: vec![track],
+      index: 0,
+      advancing: true,
+      tempfile: tempfile::NamedTempFile::new().unwrap(),
+      shuffle_backup: None,
+      resume_at: None,
+      fetch_id: 1,
+      fetch: None,
+      pending_index: None,
+      staging: None,
+      replay_waits: false,
+    });
+  }
+
+  /// Push a track into `native_queue` in handler tests without direct field writes.
+  #[cfg(test)]
+  pub(crate) fn push_test_native_queue_track(&mut self, track: crate::core::plugin_api::TrackInfo) {
+    self.native_queue.push(track);
+  }
+
+  /// Inspect a dispatched playback-start event in TUI handler tests without naming `IoEvent::` there.
+  #[cfg(test)]
+  pub(crate) fn take_started_playback_uris(
+    rx: &std::sync::mpsc::Receiver<IoEvent>,
+  ) -> Option<(Vec<String>, Option<usize>)> {
+    for event in rx.try_iter() {
+      if let IoEvent::StartPlayback(None, Some(uris), offset) = event {
+        return Some((uris, offset));
+      }
+    }
+    None
+  }
+
+  /// Return true when a `PlayQueueItem` action dispatched `AdvanceNativeQueue`.
+  #[cfg(test)]
+  pub(crate) fn took_advance_native_queue(rx: &std::sync::mpsc::Receiver<IoEvent>) -> bool {
+    rx.try_iter()
+      .any(|event| matches!(event, IoEvent::AdvanceNativeQueue))
   }
 
   /// Stop and extract the active decoder handle for bounded off-lock shutdown join.

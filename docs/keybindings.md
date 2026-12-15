@@ -60,6 +60,7 @@ key and its default from `UserConfig::new`. The five AI DJ keys live in the
 | Lyrics view (the old name `basic_view` still works) | `B` | `lyrics_view` |
 | Toggle miniplayer view | `T` | `miniplayer_view` |
 | Cover art view (cover-art builds — every released binary; a plain `cargo run` without the feature ignores it) | `G` | `cover_art_view` |
+| YouTube video view (`f` toggles fullscreen; builds with `youtube-video`, included in release binaries) | `Y` | `video_view` |
 | Add to queue | `z` | `add_item_to_queue` |
 | Show queue | `Q` | `show_queue` |
 | Remove from queue | `x` | `remove_from_queue` |

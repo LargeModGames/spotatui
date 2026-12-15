@@ -680,6 +680,8 @@ pub struct KeyBindingsString {
   audio_analysis: Option<String>,
   #[cfg(feature = "milkdrop")]
   milkdrop: Option<String>,
+  #[cfg(feature = "youtube-video")]
+  video_view: Option<String>,
   #[serde(alias = "basic_view")]
   lyrics_view: Option<String>,
   miniplayer_view: Option<String>,
@@ -760,6 +762,8 @@ pub struct KeyBindings {
   pub audio_analysis: Key,
   #[cfg(feature = "milkdrop")]
   pub milkdrop: Key,
+  #[cfg(feature = "youtube-video")]
+  pub video_view: Key,
   pub lyrics_view: Key,
   pub miniplayer_view: Key,
   pub cover_art_view: Key,
@@ -1467,6 +1471,8 @@ impl UserConfig {
         audio_analysis: Key::Char('v'),
         #[cfg(feature = "milkdrop")]
         milkdrop: Key::Char('m'),
+        #[cfg(feature = "youtube-video")]
+        video_view: Key::Char('Y'),
         lyrics_view: Key::Char('B'),
         miniplayer_view: Key::Char('T'),
         cover_art_view: Key::Char('G'),
@@ -1724,6 +1730,8 @@ impl UserConfig {
     to_keys!(audio_analysis);
     #[cfg(feature = "milkdrop")]
     to_keys!(milkdrop);
+    #[cfg(feature = "youtube-video")]
+    to_keys!(video_view);
     to_keys!(lyrics_view);
     to_keys!(miniplayer_view);
     to_keys!(cover_art_view);
@@ -2561,6 +2569,8 @@ impl UserConfig {
       k.audio_analysis,
       #[cfg(feature = "milkdrop")]
       k.milkdrop,
+      #[cfg(feature = "youtube-video")]
+      k.video_view,
       k.lyrics_view,
       k.miniplayer_view,
       k.cover_art_view,
@@ -2966,6 +2976,8 @@ impl UserConfig {
       audio_analysis: Some(key_to_config_string(self.keys.audio_analysis)),
       #[cfg(feature = "milkdrop")]
       milkdrop: Some(key_to_config_string(self.keys.milkdrop)),
+      #[cfg(feature = "youtube-video")]
+      video_view: Some(key_to_config_string(self.keys.video_view)),
       lyrics_view: Some(key_to_config_string(self.keys.lyrics_view)),
       miniplayer_view: Some(key_to_config_string(self.keys.miniplayer_view)),
       cover_art_view: Some(key_to_config_string(self.keys.cover_art_view)),
@@ -4983,5 +4995,35 @@ mod language_tests {
         serde_yaml::from_str(&format!("language: {value}")).unwrap();
       assert_eq!(config.language, Some(expected), "{value}");
     }
+  }
+
+  #[cfg(feature = "youtube-video")]
+  #[test]
+  fn the_video_view_binding_round_trips_and_is_reserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    let mut config = UserConfig::new();
+    config.path_to_config = Some(UserConfigPaths {
+      config_file_path: path.clone(),
+    });
+    assert_eq!(config.keys.video_view, Key::Char('Y'));
+    assert!(config.named_action_keys().contains(&Key::Char('Y')));
+
+    config
+      .load_keybindings(KeyBindingsString {
+        video_view: Some("ctrl-y".into()),
+        ..Default::default()
+      })
+      .unwrap();
+    assert_eq!(config.keys.video_view, Key::Ctrl('y'));
+    assert!(config.named_action_keys().contains(&Key::Ctrl('y')));
+
+    config.save_config().unwrap();
+    let saved: UserConfigString =
+      serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+      saved.keybindings.unwrap().video_view.as_deref(),
+      Some("ctrl-y")
+    );
   }
 }
