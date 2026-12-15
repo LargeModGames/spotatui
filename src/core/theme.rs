@@ -271,6 +271,7 @@ pub enum ThemePreset {
   GruvboxCove,
   CatppuccinMocha,
   TokyoNight,
+  Kanagawa,
   Custom, // When user has manually customized colors
 }
 
@@ -291,6 +292,7 @@ impl ThemePreset {
       ThemePreset::GruvboxCove,
       ThemePreset::CatppuccinMocha,
       ThemePreset::TokyoNight,
+      ThemePreset::Kanagawa,
       ThemePreset::Custom,
     ]
   }
@@ -311,6 +313,7 @@ impl ThemePreset {
       ThemePreset::GruvboxCove => "Gruvbox Cove",
       ThemePreset::CatppuccinMocha => "Catppuccin Mocha",
       ThemePreset::TokyoNight => "Tokyo Night",
+      ThemePreset::Kanagawa => "Kanagawa",
       ThemePreset::Custom => "Custom",
     }
   }
@@ -331,6 +334,7 @@ impl ThemePreset {
       "Gruvbox Cove" => ThemePreset::GruvboxCove,
       "Catppuccin Mocha" => ThemePreset::CatppuccinMocha,
       "Tokyo Night" => ThemePreset::TokyoNight,
+      "Kanagawa" => ThemePreset::Kanagawa,
       _ => ThemePreset::Custom,
     }
   }
@@ -629,6 +633,30 @@ impl ThemePreset {
         background: Color::Rgb(36, 40, 59),      // Gray #24283b
         header: Color::Rgb(122, 162, 247),       // Blue #7aa2f7,
         highlighted_lyrics: Color::Rgb(42, 195, 222), // Light blue #2ac3de
+      },
+      // Kanagawa (Wave), from rebelot/kanagawa.nvim: Hokusai's ink blues on
+      // sumiInk3, with fujiWhite text. Crystal blue is the primary accent,
+      // spring green marks the active block, and the warm carp yellow and
+      // surimi orange are kept for hints and the sung lyric line.
+      ThemePreset::Kanagawa => Theme {
+        analysis_bar: Color::Rgb(126, 156, 216), // crystalBlue #7E9CD8
+        analysis_bar_text: Color::Rgb(220, 215, 186), // fujiWhite #DCD7BA
+        active: Color::Rgb(152, 187, 108),       // springGreen #98BB6C
+        banner: Color::Rgb(126, 156, 216),       // crystalBlue #7E9CD8
+        error_border: Color::Rgb(232, 36, 36),   // samuraiRed #E82424
+        error_text: Color::Rgb(255, 93, 98),     // peachRed #FF5D62
+        hint: Color::Rgb(230, 195, 132),         // carpYellow #E6C384
+        hovered: Color::Rgb(210, 126, 153),      // sakuraPink #D27E99
+        inactive: Color::Rgb(114, 113, 105),     // fujiGray #727169
+        playbar_background: Color::Rgb(42, 42, 55), // sumiInk4 #2A2A37
+        playbar_progress: Color::Rgb(126, 156, 216), // crystalBlue #7E9CD8
+        playbar_progress_text: Color::Rgb(220, 215, 186), // fujiWhite #DCD7BA
+        playbar_text: Color::Rgb(200, 192, 147), // oldWhite #C8C093
+        selected: Color::Rgb(127, 180, 202),     // springBlue #7FB4CA
+        text: Color::Rgb(220, 215, 186),         // fujiWhite #DCD7BA
+        background: Color::Rgb(31, 31, 40),      // sumiInk3 #1F1F28
+        header: Color::Rgb(149, 127, 184),       // oniViolet #957FB8
+        highlighted_lyrics: Color::Rgb(255, 160, 102), // surimiOrange #FFA066
       },
       ThemePreset::Custom => Theme::default(), // Won't be used directly
     }

@@ -31,12 +31,13 @@ use librespot_playback::{
 use librespot_protocol::{keyexchange::ErrorCode, login5::LoginError};
 use log::{error, info, warn};
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, Mutex};
 use tokio::time::{timeout, Duration};
 
 const FAST_SESSION_RECONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -739,6 +740,53 @@ impl Default for StreamingConfig {
   }
 }
 
+/// Callers with the same `prune_dir` share one walk and prune of it. The worker
+/// owns the entry until it finishes, even if every caller stops waiting. A caller
+/// that joins does not run its own `init` and gets the first caller's result.
+pub(super) async fn init_cache(
+  prune_dir: Option<PathBuf>,
+  init: impl FnOnce() -> Result<Cache> + Send + 'static,
+) -> Result<Cache> {
+  const FAILED: &str = "Streaming cache initialization task failed";
+  static WALKING: std::sync::Mutex<BTreeMap<PathBuf, broadcast::Sender<Result<Cache, String>>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+  let Some(dir) = prune_dir else {
+    return tokio::task::spawn_blocking(init).await.context(FAILED)?;
+  };
+
+  // Keep cleanup on the blocking worker itself, including on panic or runtime shutdown.
+  struct Walk(PathBuf);
+  impl Drop for Walk {
+    fn drop(&mut self) {
+      WALKING.lock().unwrap().remove(&self.0);
+    }
+  }
+  let (worker, mut ready) = {
+    let mut walking = WALKING.lock().unwrap();
+    if let Some(tx) = walking.get(&dir) {
+      (None, tx.subscribe())
+    } else {
+      let (tx, rx) = broadcast::channel(1);
+      walking.insert(dir.clone(), tx.clone());
+      (Some(tx), rx)
+    }
+  };
+  if let Some(tx) = worker {
+    let walk = Walk(dir);
+    tokio::task::spawn_blocking(move || {
+      let result = init();
+      drop(walk);
+      let _ = tx.send(result.map_err(|e| format!("{e:#}")));
+    });
+  }
+  ready
+    .recv()
+    .await
+    .context(FAILED)?
+    .map_err(anyhow::Error::msg)
+}
+
 /// Player state for tracking playback
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default)]
@@ -781,43 +829,60 @@ impl StreamingPlayer {
   }
 
   /// A streaming player from the cached Spotify login; never opens a browser.
+  /// The cache wait has no limit; the setup after it has `player_build_timeout()`.
   pub async fn new_cache_only(
     config: StreamingConfig,
   ) -> std::result::Result<Self, StreamingBuildError> {
-    // Set up cache paths
-    let cache_path = config.cache_path.clone().or_else(get_default_cache_path);
+    Self::build_with_cache(config, Self::from_cache).await
+  }
+
+  async fn build_with_cache<F>(
+    mut config: StreamingConfig,
+    build: impl FnOnce(StreamingConfig, Cache) -> F,
+  ) -> std::result::Result<Self, StreamingBuildError>
+  where
+    F: std::future::Future<Output = Result<Self, StreamingBuildError>> + Send + 'static,
+  {
+    config.cache_path = config.cache_path.or_else(get_default_cache_path);
+    let cache_path = config.cache_path.clone();
     let audio_cache_path = if config.audio_cache {
       cache_path.as_ref().map(|p| p.join("audio"))
     } else {
       None
     };
 
-    // Ensure cache directories exist
-    if let Some(ref path) = cache_path {
-      crate::core::paths::ensure_private_dir(path)?;
-    }
-    if let Some(ref path) = audio_cache_path {
-      std::fs::create_dir_all(path).ok();
-    }
-
-    // Cache::new walks and prunes the audio directory when a limit is set,
-    // which can take a while for a long-unlimited cache; keep that off the
-    // async runtime workers.
-    let cache = tokio::task::spawn_blocking({
-      let credentials_cache_path = cache_path.clone();
-      let audio_cache_limit = config.audio_cache_limit;
-      move || {
-        Cache::new(
-          credentials_cache_path,
-          None,
-          audio_cache_path,
-          audio_cache_limit,
-        )
+    let audio_cache_limit = config.audio_cache_limit;
+    let prune_dir = audio_cache_limit.and(audio_cache_path.clone());
+    let cache = init_cache(prune_dir, move || {
+      if let Some(path) = &cache_path {
+        crate::core::paths::ensure_private_dir(path)?;
       }
+      Ok(Cache::new(
+        cache_path,
+        None,
+        audio_cache_path,
+        audio_cache_limit,
+      )?)
     })
-    .await
-    .context("Streaming cache initialization task failed")??;
+    .await?;
 
+    let limit = player_build_timeout();
+    let mut task = tokio::spawn(build(config, cache));
+    match timeout(limit, &mut task).await {
+      Ok(result) => result.context("Streaming player build task failed")?,
+      Err(_) => {
+        task.abort();
+        Err(StreamingBuildError::Timeout {
+          secs: limit.as_secs(),
+        })
+      }
+    }
+  }
+
+  async fn from_cache(
+    config: StreamingConfig,
+    cache: Cache,
+  ) -> std::result::Result<Self, StreamingBuildError> {
     let credentials = cache
       .credentials()
       .ok_or_else(|| anyhow!("No cached Spotify login; log in to Spotify first"))?;
@@ -831,7 +896,7 @@ impl StreamingPlayer {
     };
     // Reuse a persisted device id so every launch and recovery registers as the
     // same Spotify Connect device instead of accumulating ghost entries (#297).
-    if let Some(device_id) = get_or_create_device_id(cache_path.as_deref())? {
+    if let Some(device_id) = get_or_create_device_id(config.cache_path.as_deref())? {
       session_config.device_id = device_id;
     }
     // librespot dials the access point over a raw TCP socket, so it needs the
@@ -940,7 +1005,7 @@ impl StreamingPlayer {
         // valid credentials and force a browser re-auth next launch — same
         // reasoning as the timeout arm below.
         if login_was_rejected(&e) {
-          clear_cached_streaming_credentials(&cache_path);
+          clear_cached_streaming_credentials(&config.cache_path);
         }
         warn!("Spirc creation error: {:?}", e);
         return Err(StreamingBuildError::Spirc(e));
@@ -1378,8 +1443,7 @@ fn spirc_init_timeout() -> Duration {
   Duration::from_secs(secs)
 }
 
-/// The bound on a whole player build: the Spirc handshake plus 15 s for the
-/// setup around it.
+/// The bound after cache initialization: the Spirc handshake plus 15 s for setup.
 pub fn player_build_timeout() -> Duration {
   spirc_init_timeout().saturating_add(Duration::from_secs(15))
 }
@@ -1451,6 +1515,39 @@ mod tests {
   use std::time::Duration;
 
   const ALSA_NO_DEFAULT: &str = "Audio Sink Error Connection Refused: <AlsaSink> Device default May be Invalid, Busy, or Already in Use, ALSA function 'snd_pcm_open' failed with error 'No such file or directory (2)'";
+
+  #[tokio::test(start_paused = true)]
+  async fn a_shared_cache_walk_leaves_the_full_player_build_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio");
+    let (release, wait) = std::sync::mpsc::channel();
+    let mut startup = Box::pin(super::init_cache(Some(audio.clone()), move || {
+      wait.recv().unwrap();
+      Ok(super::Cache::new(None, None, Some(audio), Some(1))?)
+    }));
+    assert!(futures::poll!(&mut startup).is_pending());
+
+    let config = StreamingConfig {
+      cache_path: Some(dir.path().to_path_buf()),
+      audio_cache: true,
+      audio_cache_limit: Some(1),
+      ..Default::default()
+    };
+    let mut recovery = Box::pin(StreamingPlayer::build_with_cache(config, |_, _| {
+      std::future::pending()
+    }));
+    assert!(futures::poll!(&mut recovery).is_pending());
+    let limit = super::player_build_timeout();
+    tokio::time::advance(limit + Duration::from_secs(1)).await;
+    assert!(futures::poll!(&mut recovery).is_pending());
+    release.send(()).unwrap();
+    startup.await.unwrap();
+
+    let ready = tokio::time::Instant::now();
+    let error = recovery.await.err().expect("player setup hung");
+    assert!(matches!(error, StreamingBuildError::Timeout { secs } if secs == limit.as_secs()));
+    assert_eq!(ready.elapsed(), limit);
+  }
 
   #[tokio::test]
   async fn audio_cache_limit_prunes_existing_audio_only_when_enabled() {

@@ -1,0 +1,1 @@
+- **A slow audio cache scan no longer runs twice or eats the native streaming timeout**: with `behavior.streaming_audio_cache_limit` set, startup and recovery now share one scan of the audio cache, and the player setup timeout starts after the scan ends ([#1302](https://github.com/LargeModGames/spotatui/issues/1302)).

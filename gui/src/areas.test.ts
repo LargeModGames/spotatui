@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PaneKeys } from "./bindings/PaneKeys";
-import { modified, paneKey, shellKey, type ShellKey } from "./areas";
+import { modified, mouseNav, paneKey, shellKey, type ShellKey } from "./areas";
 
 const press = (key: string, patch: Partial<ShellKey> = {}): ShellKey => ({
   key,
@@ -135,5 +135,20 @@ describe("modified", () => {
     expect(modified(keys)).toBe(false);
     for (const key of ["altKey", "ctrlKey", "metaKey", "shiftKey"] as const)
       expect(modified({ ...keys, [key]: true })).toBe(true);
+  });
+});
+
+describe("mouseNav", () => {
+  it("the side buttons step back and forward and the other buttons do nothing", () => {
+    expect(mouseNav(3, false)).toBe("back");
+    expect(mouseNav(4, false)).toBe("forward");
+    expect(mouseNav(0, false)).toBeNull();
+    expect(mouseNav(1, false)).toBeNull();
+    expect(mouseNav(2, false)).toBeNull();
+  });
+
+  it("the side buttons do nothing while a view or a dialog covers the page", () => {
+    for (const button of [0, 1, 2, 3, 4])
+      expect(mouseNav(button, true)).toBeNull();
   });
 });

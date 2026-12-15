@@ -20,7 +20,7 @@ irm https://spotatui.com/install.ps1 | iex
 
 ### Which build has which features
 
-The prebuilt terminal binaries (the installer, GitHub Releases, Homebrew, `spotatui-bin`, winget) include every source (Local Files, Subsonic, Internet Radio, YouTube, Qobuz, and Apple Music on macOS), the MCP server, the AI DJ and the [Soloist](soloist.md) engine. A plain `cargo install` and the Nix flake build the smaller default set: Spotify only, without album art. `cargo binstall` gets the full build only when a release artifact matches your platform; otherwise it falls back to `cargo install` and you get the default set. Add the sources and album art with:
+The prebuilt terminal binaries (the installer, GitHub Releases, Homebrew, `spotatui-bin`, winget) include every source (Local Files, Subsonic, Internet Radio, YouTube, Qobuz, and Apple Music on macOS), the MCP server, the AI DJ and the [Soloist](soloist.md) engine. The Nix flake builds the same set. A plain `cargo install` builds the smaller default set: Spotify only, without album art. `cargo binstall` gets the full build only when a release artifact matches your platform; otherwise it falls back to `cargo install` and you get the default set. Add the sources and album art with:
 
 ```bash
 cargo install --locked spotatui --features local-files,subsonic,internet-radio,youtube,qobuz,soloist,cover-art,mcp-server,ai-dj
@@ -121,6 +121,15 @@ The flake brings every dependency except the audio backend. With ALSA, set `hard
 services.pipewire = {
   enable = true;
   alsa.enable = true;
+};
+```
+
+The [Soloist](soloist.md) engine is a binary spotatui downloads from Spotify. It is built for generic Linux, so NixOS runs it only through `nix-ld`:
+
+```nix
+programs.nix-ld = {
+  enable = true;
+  libraries = [ pkgs.stdenv.cc.cc.lib ];
 };
 ```
 

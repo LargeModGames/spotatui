@@ -19,6 +19,7 @@ pub(super) struct WindowTitleState {
 #[cfg(feature = "discord-rpc")]
 #[derive(Clone, Debug, PartialEq)]
 struct DiscordTrackInfo {
+  item_uri: Option<String>,
   title: String,
   artist: String,
   album: String,
@@ -58,6 +59,7 @@ fn build_discord_playback(app: &App) -> Option<discord_rpc::DiscordPlayback> {
   let snapshot = crate::infra::media_metadata::current_playback_snapshot(app)?;
   let artist = snapshot.primary_artist();
   let track_info = DiscordTrackInfo {
+    item_uri: snapshot.item_uri,
     title: snapshot.metadata.title,
     artist,
     album: snapshot.metadata.album,
@@ -79,6 +81,7 @@ fn build_discord_playback(app: &App) -> Option<discord_rpc::DiscordPlayback> {
   };
 
   Some(discord_rpc::DiscordPlayback {
+    item_uri: track_info.item_uri,
     title: track_info.title,
     artist: track_info.artist,
     album: track_info.album,
@@ -101,6 +104,7 @@ pub(super) fn update_discord_presence(
   match playback {
     Some(playback) => {
       let track_info = DiscordTrackInfo {
+        item_uri: playback.item_uri.clone(),
         title: playback.title.clone(),
         artist: playback.artist.clone(),
         album: playback.album.clone(),
