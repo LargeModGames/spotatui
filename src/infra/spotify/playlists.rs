@@ -119,7 +119,7 @@ fn user_ref(username: &str) -> Value {
   })
 }
 
-/// A profile lookup that takes longer leaves the username in place.
+/// How long the profile lookups of one fetch take together; an owner without an answer keeps the username.
 const PROFILE_WAIT: Duration = Duration::from_secs(3);
 
 /// Puts each owner's profile name in place of the username, which is all that
@@ -140,14 +140,14 @@ async fn name_owners(session: &SpotifySession, playlists: &mut [Value]) {
   let spclient = session.session().spclient();
   let found: Vec<_> = futures::stream::iter(missing)
     .map(|username| async move {
-      let lookup = spclient.get_user_profile(&username, Some(0), Some(0));
-      let bytes = tokio::time::timeout(PROFILE_WAIT, lookup)
+      let bytes = spclient
+        .get_user_profile(&username, Some(0), Some(0))
         .await
-        .ok()?
         .ok()?;
       Some((username, profile_name(&bytes)?))
     })
     .buffer_unordered(6)
+    .take_until(tokio::time::sleep(PROFILE_WAIT))
     .collect()
     .await;
   let mut known = session.owner_names.lock().await;
