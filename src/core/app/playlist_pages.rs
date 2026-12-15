@@ -216,6 +216,7 @@ impl App {
     };
     self.display_revisions.bump(DisplayDomain::Search);
     self.view.search_selected_tracks_index = Some(0);
+    self.view.search_selected_videos_index = Some(0);
     self.view.search_hovered_block = SearchResultBlock::SongSearch;
     self.view.search_selected_block = SearchResultBlock::Empty;
   }

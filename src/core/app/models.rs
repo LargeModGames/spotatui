@@ -324,6 +324,10 @@ impl App {
       &mut self.view.search_selected_shows_index,
       page_len(&pages.shows),
     );
+    clamp_cursor(
+      &mut self.view.search_selected_videos_index,
+      page_len(&pages.videos),
+    );
   }
 
   /// Test seed: a `view` write in a test outside `tui/` is counted by `view_writes_outside_tui`.

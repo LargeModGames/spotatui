@@ -2,7 +2,7 @@
 
 use super::common_key_events;
 use crate::core::action::Action;
-use crate::core::app::{ActiveBlock, App, RouteId, SearchResultBlock};
+use crate::core::app::{ActiveBlock, App, RouteId};
 use crate::infra::youtube::video_id_from_uri;
 use crate::tui::event::Key;
 
@@ -65,25 +65,18 @@ fn maybe_start_highlighted_youtube_row(app: &mut App) {
         });
       }
     }
-    ActiveBlock::SearchResultBlock
-      if app.view.search_selected_block == SearchResultBlock::SongSearch =>
-    {
-      let Some(selected) = app.view.search_selected_tracks_index else {
+    ActiveBlock::SearchResultBlock => {
+      let Some((rows, selected)) = super::search_results::selected_playable_rows(app) else {
         return;
       };
-      let Some(paged) = app.search_results().tracks.as_ref() else {
-        return;
-      };
-      let Some(uri) = paged.items.get(selected).and_then(|t| t.uri.as_deref()) else {
+      let Some(uri) = rows.get(selected).and_then(|t| t.uri.as_deref()) else {
         return;
       };
       if video_id_from_uri(uri).is_err() || playing.as_deref() == Some(uri) {
         return;
       }
-      let (uris, offset) = common_key_events::uri_playback_request(
-        paged.items.iter().map(|t| t.uri.clone()),
-        selected,
-      );
+      let (uris, offset) =
+        common_key_events::uri_playback_request(rows.iter().map(|t| t.uri.clone()), selected);
       if !uris.is_empty() {
         app.apply(Action::PlayUris { uris, offset });
       }
@@ -111,7 +104,7 @@ fn maybe_start_highlighted_youtube_row(app: &mut App) {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::core::app::{SearchResult, TrackTableContext};
+  use crate::core::app::{SearchResult, SearchResultBlock, TrackTableContext};
   use crate::core::pagination::Paged;
   use crate::core::plugin_api::TrackInfo;
   use crate::core::user_config::UserConfig;
@@ -194,6 +187,41 @@ mod tests {
         vec![
           "youtube:first123456".to_string(),
           "youtube:second12345".to_string()
+        ],
+        Some(1)
+      ))
+    );
+  }
+
+  #[test]
+  fn y_on_a_search_video_row_starts_the_video_list_at_that_row() {
+    let (mut app, rx, _dir) = test_app();
+    let page = |ids: &[&str]| {
+      Some(Paged {
+        items: ids.iter().map(|id| yt_track(id)).collect(),
+        total: ids.len() as u32,
+        ..Default::default()
+      })
+    };
+    app.set_active_source(crate::core::source::Source::YouTube);
+    app.set_search_results(crate::core::app::SearchResult {
+      tracks: page(&["songA123456"]),
+      videos: page(&["clipA123456", "clipB123456"]),
+      ..Default::default()
+    });
+    app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
+    app.view.search_hovered_block = SearchResultBlock::VideoSearch;
+    app.view.search_selected_block = SearchResultBlock::VideoSearch;
+    app.view.search_selected_videos_index = Some(1);
+
+    handle_app(Key::Char('Y'), &mut app);
+    assert_eq!(app.get_current_route().id, RouteId::Video);
+    assert_eq!(
+      App::take_started_playback_uris(&rx),
+      Some((
+        vec![
+          "youtube:clipA123456".to_string(),
+          "youtube:clipB123456".to_string()
         ],
         Some(1)
       ))

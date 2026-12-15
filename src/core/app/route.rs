@@ -13,6 +13,8 @@ pub enum SearchResultBlock {
   ArtistSearch,
   PlaylistSearch,
   ShowSearch,
+  /// The video list of a YouTube search.
+  VideoSearch,
   #[default]
   Empty,
 }

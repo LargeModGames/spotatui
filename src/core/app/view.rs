@@ -88,6 +88,7 @@ pub struct ViewState {
   pub search_selected_playlists_index: Option<usize>,
   pub search_selected_tracks_index: Option<usize>,
   pub search_selected_shows_index: Option<usize>,
+  pub search_selected_videos_index: Option<usize>,
   pub search_hovered_block: SearchResultBlock,
   pub search_selected_block: SearchResultBlock,
 
@@ -219,6 +220,7 @@ pub struct ViewState {
   pub search_albums_scroll_offset: Cell<usize>,
   pub search_playlists_scroll_offset: Cell<usize>,
   pub search_shows_scroll_offset: Cell<usize>,
+  pub search_videos_scroll_offset: Cell<usize>,
   pub library_scroll_offset: Cell<usize>,
   pub playlist_scroll_offset: Cell<usize>,
   pub local_files_scroll_offset: Cell<usize>,
