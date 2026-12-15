@@ -148,10 +148,14 @@ mod tests {
     let event1 = app
       .sync_video(VideoInputs {
         playing: PlayingMedia::YouTube("youtube:first123456"),
+        progress_ms: 0,
+        is_playing: true,
         duration_ms: 180_000,
         hold: false,
+        now: std::time::Instant::now(),
         need: Some(VideoNeed {
           class: VideoClass::Sixel,
+          kitty_files: false,
         }),
       })
       .expect("dispatches first fetch");
@@ -168,10 +172,14 @@ mod tests {
     let event2 = app
       .sync_video(VideoInputs {
         playing: PlayingMedia::YouTube("youtube:second12345"),
+        progress_ms: 0,
+        is_playing: true,
         duration_ms: 200_000,
         hold: false,
+        now: std::time::Instant::now(),
         need: Some(VideoNeed {
           class: VideoClass::Kitty,
+          kitty_files: false,
         }),
       })
       .expect("dispatches second fetch");

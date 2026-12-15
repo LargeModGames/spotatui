@@ -1,16 +1,18 @@
 //! Pure scheduling types and planning helpers for YouTube video playback.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tempfile::TempPath;
 
 const MIN_DOWNLOAD_TIMEOUT_SECS: u64 = 180;
 const MAX_DOWNLOAD_TIMEOUT_SECS: u64 = 1800;
+const RESTART_BACK_MS: i128 = -500;
+const RESTART_AHEAD_MS: i128 = 1_500;
 
 /// Terminal output class used to select the video resolution ceiling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Constructed once the terminal video renderer wires the probe.
+#[allow(dead_code)] // Constructed once the terminal video route supplies its output class.
 pub enum VideoClass {
   Sixel,
   Kitty,
@@ -25,13 +27,21 @@ impl VideoClass {
       Self::Sixel | Self::Cells => 360,
     }
   }
+
+  /// Maximum decoded RGBA frame box `(width, height)` for this output class.
+  pub fn decode_bounds(self) -> (u32, u32) {
+    match self {
+      Self::Kitty => (640, 360),
+      Self::Sixel | Self::Cells => (426, 240),
+    }
+  }
 }
 
 /// Frontend demand for a video stream on the current tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Populated once the video route supplies its output class.
 pub struct VideoNeed {
   pub class: VideoClass,
+  pub kitty_files: bool,
 }
 
 /// Metadata printed by yt-dlp for the downloaded video-only format.
@@ -47,6 +57,17 @@ pub struct VideoMeta {
   pub is_live: bool,
 }
 
+/// Structured video download or decoder failure rendered through localized status strings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Consumed once decoder and localized error reporting are wired.
+pub enum VideoFailure {
+  FfmpegMissing,
+  DecoderStopped(String),
+  DownloadTimeout(u64),
+  YtdlpMissing(String),
+  YtdlpFailed(String),
+}
+
 /// User-facing state of the video layer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[allow(dead_code)] // Rendered in the video pane once the TUI route exists.
@@ -55,8 +76,150 @@ pub enum VideoStatus {
   Idle,
   Fetching,
   Ready,
+  Playing,
   NoVideo,
   Failed(String),
+}
+
+/// One decoded RGBA video frame shared between the decoder thread and the UI draw path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VideoFrame {
+  pub seq: u64,
+  pub stamp: u64,
+  pub width: u32,
+  pub height: u32,
+  pub rgba: Arc<[u8]>,
+}
+
+/// Single-slot mailbox holding only the newest decoded frame.
+#[derive(Default)]
+#[allow(dead_code)] // Wired by the decoder worker and TUI draw path.
+pub struct FrameSlot(Mutex<Option<Arc<VideoFrame>>>);
+
+#[allow(dead_code)]
+impl FrameSlot {
+  /// Publish `frame`, replacing any unread earlier frame.
+  pub fn publish(&self, frame: Arc<VideoFrame>) {
+    let mut guard = self
+      .0
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = Some(frame);
+  }
+
+  /// Clone the latest published frame without removing it.
+  pub fn latest(&self) -> Option<Arc<VideoFrame>> {
+    self
+      .0
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+      .clone()
+  }
+
+  /// Clear any retained frame.
+  #[allow(dead_code)]
+  pub fn clear(&self) {
+    let mut guard = self
+      .0
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = None;
+  }
+}
+
+/// Audio playback clock sample updated on each tick.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // Wired by App::sync_video and the decoder worker.
+pub struct ClockSample {
+  pub pos_ms: u64,
+  pub at: Instant,
+  pub playing: bool,
+  pub hold: bool,
+}
+
+#[allow(dead_code)]
+impl ClockSample {
+  /// Extrapolate audio position at `now` while playing and not on hold.
+  pub fn estimate_ms(self, now: Instant) -> u64 {
+    if self.playing && !self.hold {
+      let elapsed = now.saturating_duration_since(self.at).as_millis();
+      self
+        .pos_ms
+        .saturating_add(u64::try_from(elapsed).unwrap_or(u64::MAX))
+    } else {
+      self.pos_ms
+    }
+  }
+}
+
+/// Shared audio playback clock read by the decoder worker without locking `App`.
+#[allow(dead_code)]
+pub struct VideoClock(Mutex<ClockSample>);
+
+#[allow(dead_code)]
+impl VideoClock {
+  /// Create a clock initialized from `sample`.
+  pub fn new(sample: ClockSample) -> Self {
+    Self(Mutex::new(sample))
+  }
+
+  /// Store the latest tick sample.
+  pub fn update(&self, sample: ClockSample) {
+    let mut guard = self
+      .0
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = sample;
+  }
+
+  /// Snapshot the latest clock sample.
+  pub fn snapshot(&self) -> ClockSample {
+    *self
+      .0
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+  }
+
+  /// Extrapolated audio position in milliseconds at `now`.
+  pub fn estimate_ms(&self, now: Instant) -> u64 {
+    self.snapshot().estimate_ms(now)
+  }
+}
+
+/// Shared failure cell written by the decoder worker and polled on the tick.
+#[derive(Default)]
+#[allow(dead_code)]
+pub struct VideoWorkerStatus(Mutex<Option<VideoFailure>>);
+
+#[allow(dead_code)]
+impl VideoWorkerStatus {
+  /// Record the first terminal worker failure.
+  pub fn set_failed(&self, failure: VideoFailure) {
+    let mut guard = self
+      .0
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.is_none() {
+      *guard = Some(failure);
+    }
+  }
+
+  /// Take a pending failure once.
+  pub fn take_failure(&self) -> Option<VideoFailure> {
+    self
+      .0
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+      .take()
+  }
+}
+
+/// Scheduling decision for one decoded frame relative to the audio clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameAction {
+  Drop,
+  Wait(Duration),
+  Publish,
 }
 
 /// Result delivered from the service-lane video download back to `App`.
@@ -81,11 +244,14 @@ pub enum PlayingMedia<'a> {
 
 /// Snapshot inputs the driver feeds into `App::sync_video` each tick.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // `hold` is forwarded to the decoder clock once decoding is wired.
+#[allow(dead_code)] // Clock fields are forwarded to the decoder once decoding is wired.
 pub struct VideoInputs<'a> {
   pub playing: PlayingMedia<'a>,
+  pub progress_ms: u64,
+  pub is_playing: bool,
   pub duration_ms: u64,
   pub hold: bool,
+  pub now: Instant,
   pub need: Option<VideoNeed>,
 }
 
@@ -143,24 +309,100 @@ pub fn download_timeout(duration_ms: u64) -> Duration {
   Duration::from_secs(scaled_secs.clamp(MIN_DOWNLOAD_TIMEOUT_SECS, MAX_DOWNLOAD_TIMEOUT_SECS))
 }
 
+/// Compute even RGBA decode dimensions preserving source aspect within the output class ceiling.
+#[allow(dead_code)] // Called by the ffmpeg decoder worker.
+pub fn decode_box(src_w: Option<u32>, src_h: Option<u32>, class: VideoClass) -> (u32, u32) {
+  let (max_w, max_h) = class.decode_bounds();
+  let (Some(sw), Some(sh)) = (src_w.filter(|&w| w > 0), src_h.filter(|&h| h > 0)) else {
+    return (max_w & !1, max_h & !1);
+  };
+  let scale = (f64::from(max_w) / f64::from(sw))
+    .min(f64::from(max_h) / f64::from(sh))
+    .min(1.0);
+  let even = |value: f64, limit: u32| -> u32 {
+    let rounded = value.round().max(2.0) as u32;
+    (rounded & !1).clamp(2, limit & !1)
+  };
+  (
+    even(f64::from(sw) * scale, max_w),
+    even(f64::from(sh) * scale, max_h),
+  )
+}
+
+/// Select the ffmpeg output frame rate capped by output class and Kitty file transport support.
+#[allow(dead_code)] // Called by the ffmpeg decoder worker.
+pub fn target_fps(src_fps: Option<f64>, class: VideoClass, kitty_files: bool) -> u32 {
+  let cap = match class {
+    VideoClass::Kitty if kitty_files => 30,
+    VideoClass::Kitty => 15,
+    VideoClass::Sixel | VideoClass::Cells => 25,
+  };
+  match src_fps {
+    Some(fps) if fps.is_finite() && fps >= 1.0 => (fps.round() as u32).clamp(1, cap),
+    _ => cap,
+  }
+}
+
+/// True when the audio clock jumped outside the `[-500 ms, +1500 ms]` window around `frame_ms`.
+#[allow(dead_code)] // Called by the ffmpeg decoder worker.
+pub fn needs_restart(clock_ms: u64, frame_ms: u64) -> bool {
+  let delta = i128::from(clock_ms) - i128::from(frame_ms);
+  !(RESTART_BACK_MS..=RESTART_AHEAD_MS).contains(&delta)
+}
+
+/// Decide whether to drop, wait for, or publish a frame stamped at `frame_ms`.
+#[allow(dead_code)] // Called by the ffmpeg decoder worker.
+pub fn frame_action(clock_ms: u64, frame_ms: u64, period_ms: u64) -> FrameAction {
+  let period = i128::from(period_ms.max(1));
+  let diff = i128::from(frame_ms) - i128::from(clock_ms);
+  if diff < -period {
+    FrameAction::Drop
+  } else if diff > period / 2 {
+    let wait_ms = u64::try_from(diff).unwrap_or(0).max(1);
+    FrameAction::Wait(Duration::from_millis(wait_ms))
+  } else {
+    FrameAction::Publish
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
 
   fn need(class: VideoClass) -> Option<VideoNeed> {
-    Some(VideoNeed { class })
+    Some(VideoNeed {
+      class,
+      kitty_files: false,
+    })
+  }
+
+  fn inputs_with<'a>(
+    playing: PlayingMedia<'a>,
+    duration_ms: u64,
+    hold: bool,
+    need: Option<VideoNeed>,
+  ) -> VideoInputs<'a> {
+    VideoInputs {
+      playing,
+      progress_ms: 0,
+      is_playing: true,
+      duration_ms,
+      hold,
+      now: Instant::now(),
+      need,
+    }
   }
 
   #[test]
   fn new_youtube_uri_fetches_even_while_hold_is_true() {
     let plan = plan_video(
       VideoSlotState::default(),
-      VideoInputs {
-        playing: PlayingMedia::YouTube("youtube:dQw4w9WgXcQ"),
-        duration_ms: 212_000,
-        hold: true,
-        need: need(VideoClass::Sixel),
-      },
+      inputs_with(
+        PlayingMedia::YouTube("youtube:dQw4w9WgXcQ"),
+        212_000,
+        true,
+        need(VideoClass::Sixel),
+      ),
     );
     assert_eq!(
       plan,
@@ -173,12 +415,12 @@ mod tests {
 
   #[test]
   fn same_youtube_uri_keeps_loaded_in_flight_and_latched_states() {
-    let inputs = VideoInputs {
-      playing: PlayingMedia::YouTube("youtube:abc12345678"),
-      duration_ms: 180_000,
-      hold: false,
-      need: need(VideoClass::Kitty),
-    };
+    let inputs = inputs_with(
+      PlayingMedia::YouTube("youtube:abc12345678"),
+      180_000,
+      false,
+      need(VideoClass::Kitty),
+    );
     for slot in [
       VideoSlotState {
         loaded_uri: Some("youtube:abc12345678"),
@@ -206,24 +448,19 @@ mod tests {
     assert_eq!(
       plan_video(
         loaded,
-        VideoInputs {
-          playing: PlayingMedia::NonYouTube,
-          duration_ms: 200_000,
-          hold: false,
-          need: need(VideoClass::Sixel),
-        },
+        inputs_with(
+          PlayingMedia::NonYouTube,
+          200_000,
+          false,
+          need(VideoClass::Sixel),
+        ),
       ),
       VideoPlan::ClearToNoVideo
     );
     assert_eq!(
       plan_video(
         loaded,
-        VideoInputs {
-          playing: PlayingMedia::Nothing,
-          duration_ms: 0,
-          hold: false,
-          need: need(VideoClass::Sixel),
-        },
+        inputs_with(PlayingMedia::Nothing, 0, false, need(VideoClass::Sixel)),
       ),
       VideoPlan::ClearToIdle
     );
@@ -237,12 +474,12 @@ mod tests {
           loaded_uri: Some("youtube:abc12345678"),
           ..Default::default()
         },
-        VideoInputs {
-          playing: PlayingMedia::YouTube("youtube:abc12345678"),
-          duration_ms: 200_000,
-          hold: false,
-          need: None,
-        },
+        inputs_with(
+          PlayingMedia::YouTube("youtube:abc12345678"),
+          200_000,
+          false,
+          None,
+        ),
       ),
       VideoPlan::Keep
     );
@@ -252,12 +489,12 @@ mod tests {
           in_flight_uri: Some("youtube:abc12345678"),
           ..Default::default()
         },
-        VideoInputs {
-          playing: PlayingMedia::YouTube("youtube:abc12345678"),
-          duration_ms: 200_000,
-          hold: false,
-          need: None,
-        },
+        inputs_with(
+          PlayingMedia::YouTube("youtube:abc12345678"),
+          200_000,
+          false,
+          None,
+        ),
       ),
       VideoPlan::CancelFetch
     );
@@ -267,12 +504,12 @@ mod tests {
           loaded_uri: Some("youtube:old12345678"),
           ..Default::default()
         },
-        VideoInputs {
-          playing: PlayingMedia::YouTube("youtube:new12345678"),
-          duration_ms: 200_000,
-          hold: false,
-          need: None,
-        },
+        inputs_with(
+          PlayingMedia::YouTube("youtube:new12345678"),
+          200_000,
+          false,
+          None,
+        ),
       ),
       VideoPlan::ClearToIdle
     );
@@ -287,24 +524,24 @@ mod tests {
     assert_eq!(
       plan_video(
         latched,
-        VideoInputs {
-          playing: PlayingMedia::YouTube("youtube:failed12345"),
-          duration_ms: 200_000,
-          hold: false,
-          need: need(VideoClass::Cells),
-        },
+        inputs_with(
+          PlayingMedia::YouTube("youtube:failed12345"),
+          200_000,
+          false,
+          need(VideoClass::Cells),
+        ),
       ),
       VideoPlan::Keep
     );
     assert_eq!(
       plan_video(
         latched,
-        VideoInputs {
-          playing: PlayingMedia::YouTube("youtube:next1234567"),
-          duration_ms: 200_000,
-          hold: false,
-          need: need(VideoClass::Cells),
-        },
+        inputs_with(
+          PlayingMedia::YouTube("youtube:next1234567"),
+          200_000,
+          false,
+          need(VideoClass::Cells),
+        ),
       ),
       VideoPlan::Fetch {
         uri: "youtube:next1234567".to_string(),
@@ -319,5 +556,125 @@ mod tests {
     assert_eq!(download_timeout(200_000), Duration::from_secs(180));
     assert_eq!(download_timeout(600_000), Duration::from_secs(300));
     assert_eq!(download_timeout(7_200_000), Duration::from_secs(1800));
+  }
+
+  #[test]
+  fn decode_box_preserves_aspect_with_even_sides_within_class_limits() {
+    assert_eq!(
+      decode_box(Some(640), Some(360), VideoClass::Sixel),
+      (426, 240)
+    );
+    assert_eq!(
+      decode_box(Some(640), Some(360), VideoClass::Cells),
+      (426, 240)
+    );
+    assert_eq!(
+      decode_box(Some(854), Some(480), VideoClass::Kitty),
+      (640, 360)
+    );
+    assert_eq!(
+      decode_box(Some(640), Some(480), VideoClass::Sixel),
+      (320, 240)
+    );
+    assert_eq!(
+      decode_box(Some(360), Some(640), VideoClass::Sixel),
+      (134, 240)
+    );
+    assert_eq!(
+      decode_box(Some(241), Some(181), VideoClass::Sixel),
+      (240, 180)
+    );
+    assert_eq!(decode_box(None, None, VideoClass::Sixel), (426, 240));
+    assert_eq!(
+      decode_box(Some(0), Some(360), VideoClass::Kitty),
+      (640, 360)
+    );
+  }
+
+  #[test]
+  fn target_fps_respects_output_class_and_kitty_file_support() {
+    assert_eq!(target_fps(Some(60.0), VideoClass::Sixel, false), 25);
+    assert_eq!(target_fps(Some(24.0), VideoClass::Cells, false), 24);
+    assert_eq!(target_fps(Some(60.0), VideoClass::Kitty, true), 30);
+    assert_eq!(target_fps(Some(60.0), VideoClass::Kitty, false), 15);
+    assert_eq!(target_fps(None, VideoClass::Kitty, false), 15);
+    assert_eq!(target_fps(Some(0.0), VideoClass::Sixel, false), 25);
+  }
+
+  #[test]
+  fn needs_restart_handles_near_zero_and_seeks_in_both_directions() {
+    assert!(!needs_restart(0, 0));
+    assert!(!needs_restart(0, 500));
+    assert!(needs_restart(0, 501));
+    assert!(!needs_restart(1_500, 0));
+    assert!(needs_restart(1_501, 0));
+    assert!(needs_restart(2_000, 5_000));
+    assert!(needs_restart(8_000, 6_000));
+    assert!(!needs_restart(5_000, 5_000));
+  }
+
+  #[test]
+  fn frame_action_drops_late_waits_for_early_and_publishes_in_window() {
+    assert_eq!(frame_action(100, 59, 40), FrameAction::Drop);
+    assert_eq!(frame_action(100, 60, 40), FrameAction::Publish);
+    assert_eq!(frame_action(100, 120, 40), FrameAction::Publish);
+    assert_eq!(
+      frame_action(100, 121, 40),
+      FrameAction::Wait(Duration::from_millis(21))
+    );
+    assert_eq!(frame_action(0, 0, 40), FrameAction::Publish);
+  }
+
+  #[test]
+  fn video_clock_extrapolates_only_while_playing_and_not_held() {
+    let start = Instant::now();
+    let clock = VideoClock::new(ClockSample {
+      pos_ms: 1_000,
+      at: start,
+      playing: true,
+      hold: false,
+    });
+    assert_eq!(clock.estimate_ms(start + Duration::from_millis(250)), 1_250);
+
+    clock.update(ClockSample {
+      pos_ms: 1_250,
+      at: start,
+      playing: false,
+      hold: false,
+    });
+    assert_eq!(clock.estimate_ms(start + Duration::from_millis(250)), 1_250);
+
+    clock.update(ClockSample {
+      pos_ms: 1_250,
+      at: start,
+      playing: true,
+      hold: true,
+    });
+    assert_eq!(clock.estimate_ms(start + Duration::from_millis(250)), 1_250);
+  }
+
+  #[test]
+  fn frame_slot_keeps_only_the_newest_frame() {
+    let slot = FrameSlot::default();
+    assert!(slot.latest().is_none());
+    let f1 = Arc::new(VideoFrame {
+      seq: 1,
+      stamp: 1,
+      width: 2,
+      height: 2,
+      rgba: Arc::from([0u8; 16]),
+    });
+    let f2 = Arc::new(VideoFrame {
+      seq: 2,
+      stamp: 1,
+      width: 2,
+      height: 2,
+      rgba: Arc::from([1u8; 16]),
+    });
+    slot.publish(f1);
+    slot.publish(Arc::clone(&f2));
+    assert_eq!(slot.latest(), Some(f2));
+    slot.clear();
+    assert!(slot.latest().is_none());
   }
 }

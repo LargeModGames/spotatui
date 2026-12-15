@@ -452,7 +452,7 @@ impl Driver {
         let playing = match snapshot.as_ref() {
           None => crate::core::video::PlayingMedia::Nothing,
           Some(snap) => match snap.item_uri.as_deref() {
-            Some(uri) if crate::infra::youtube::is_youtube_uri(uri) => {
+            Some(uri) if crate::infra::youtube::video_id_from_uri(uri).is_ok() => {
               crate::core::video::PlayingMedia::YouTube(uri)
             }
             _ => crate::core::video::PlayingMedia::NonYouTube,
@@ -460,10 +460,15 @@ impl Driver {
         };
         let inputs = crate::core::video::VideoInputs {
           playing,
+          progress_ms: snapshot
+            .as_ref()
+            .map_or(0, |s| u64::try_from(s.progress_ms).unwrap_or(u64::MAX)),
+          is_playing: snapshot.as_ref().is_some_and(|s| s.is_playing),
           duration_ms: snapshot
             .as_ref()
             .map_or(0, |s| u64::from(s.metadata.duration_ms)),
           hold: app.decoded_change_pending(),
+          now: env.now,
           need: env.video,
         };
         if let Some(event) = app.sync_video(inputs) {
@@ -1236,6 +1241,7 @@ mod tests {
       Duration::from_millis(16),
       env(Some(VideoNeed {
         class: VideoClass::Sixel,
+        kitty_files: false,
       })),
     );
     let first = rx
@@ -1271,6 +1277,7 @@ mod tests {
       Duration::from_millis(16),
       env(Some(VideoNeed {
         class: VideoClass::Kitty,
+        kitty_files: false,
       })),
     );
     assert!(cancel1.has_changed().is_err());
