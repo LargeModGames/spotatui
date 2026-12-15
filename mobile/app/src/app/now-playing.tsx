@@ -30,9 +30,11 @@ export default function NowPlayingScreen() {
   const send = useSend();
   const { playback, item } = usePlayback();
   const queue = useChannel('queue');
-  // The playback item has no ids; the queue's current song has them.
-  const current = queue?.spotify.currently_playing?.track ?? queue?.now;
-  const now = isSpotify(item?.uri) && current?.uri === item?.uri ? current : null;  const artists = (now?.artist_refs ?? []).flatMap(({ id, name }) => (id ? [{ id, name }] : []));
+  // The playback item has no ids; the queue's current song has them, in the native slot or in Spotify's queue.
+  const now = isSpotify(item?.uri)
+    ? ([queue?.now, queue?.spotify.currently_playing?.track].find((track) => track?.uri === item?.uri) ?? null)
+    : null;
+  const artists = (now?.artist_refs ?? []).flatMap(({ id, name }) => (id ? [{ id, name }] : []));
   const openAlbum = now?.album_id
     ? () => leaveTo({ pathname: '/album/[id]', params: { id: now.album_id!, name: now.album, image: now.image_url ?? '' } })
     : undefined;
