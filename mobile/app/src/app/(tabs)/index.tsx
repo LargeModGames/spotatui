@@ -53,7 +53,13 @@ export default function HomeScreen() {
   const albums = recentAlbums(recentlyPlayed?.tracks ?? []);
   const made = madeForYou(discover);
   const forYou = made.slice(0, SHELF_MAX);
-  const feature = featureOf(recentlyPlayed?.last_context ?? null, albums, library?.spotify ?? [], made);
+  const feature = featureOf(
+    recentlyPlayed?.last_context ?? null,
+    recentlyPlayed?.newest_album ?? null,
+    albums,
+    library?.spotify ?? [],
+    made,
+  );
   // The shelf leaves out the album that the large card shows.
   const recent = albums.filter((album) => album.album_id !== feature?.track?.album_id).slice(0, SHELF_MAX);
   const featureHere = !!feature && item?.context_uri === feature.uri;

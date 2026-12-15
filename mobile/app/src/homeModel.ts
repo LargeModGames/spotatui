@@ -33,9 +33,10 @@ export interface Feature {
   track: TrackInfo | null;
 }
 
-/** The playlist or album of the newest listen when Home knows it, as Spotify shows it; else the first album of Recently played. */
+/** The playlist of the newest listen when Home knows it, as Spotify shows it; else the album of the newest listen. */
 export function featureOf(
   lastContext: string | null,
+  newestAlbum: string | null,
   albums: TrackInfo[],
   playlists: PlaylistInfo[],
   forYou: DiscoverPlaylist[],
@@ -44,7 +45,7 @@ export function featureOf(
   if (own) return { uri: own.uri, name: own.name, image: own.image_url, byline: `Playlist · ${own.owner}`, track: null };
   const made = forYou.find((playlist) => playlist.uri === lastContext);
   if (made) return { uri: made.uri, name: made.name, image: made.image_url, byline: 'Playlist · Spotify', track: null };
-  const track = albums.find((album) => `spotify:album:${album.album_id}` === lastContext) ?? albums[0];
+  const track = albums.find((album) => `spotify:album:${album.album_id}` === newestAlbum) ?? albums[0];
   if (!track?.album_id) return null;
   return {
     uri: `spotify:album:${track.album_id}`,
