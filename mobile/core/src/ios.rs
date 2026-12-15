@@ -16,7 +16,6 @@ use objc2_media_player::{
 use spotatui::{MediaCommand, MediaState};
 use std::ffi::{CStr, CString, c_char};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -25,8 +24,8 @@ const COVER_LIMIT: Duration = Duration::from_secs(10);
 
 /// The URL of the last cover that downloaded and its image, so a new position does not get it again.
 static COVER: Mutex<Option<(String, Arc<[u8]>)>> = Mutex::new(None);
-/// The number of the newest shown state, so a late cover does not replace a newer state.
-static SHOWN: AtomicU64 = AtomicU64::new(0);
+/// The newest shown state and when it came, so a cover that downloads late goes onto it.
+static SHOWN: Mutex<Option<(MediaState, Instant)>> = Mutex::new(None);
 static COMMANDS: Once = Once::new();
 
 /// What the lock screen shows, moved to the main queue.
@@ -41,10 +40,11 @@ struct NowPlaying {
 }
 
 /// Shows the core's track on the lock screen and in Control Center, or removes it.
-/// A cover that is not cached downloads in its own task and follows, unless a newer state came first.
+/// A cover that is not cached downloads in its own task, then goes onto the newest state that still has its URL.
 pub(crate) fn show_media(state: Option<&MediaState>) {
   COMMANDS.call_once(|| DispatchQueue::main().exec_async(register_commands));
-  let generation = SHOWN.fetch_add(1, Ordering::Relaxed) + 1;
+  *SHOWN.lock().unwrap_or_else(PoisonError::into_inner) =
+    state.map(|state| (state.clone(), Instant::now()));
   let Some(state) = state else {
     return DispatchQueue::main().exec_async(|| set_now_playing(None));
   };
@@ -55,13 +55,15 @@ pub(crate) fn show_media(state: Option<&MediaState>) {
   let Some(url) = url.filter(|_| missing) else {
     return;
   };
-  let state = state.clone();
-  let started = Instant::now();
   tokio::spawn(async move {
-    if let Some(image) = download_cover(&url).await
-      && SHOWN.load(Ordering::Relaxed) == generation
+    let Some(image) = download_cover(&url).await else {
+      return;
+    };
+    let shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((state, at)) = shown.as_ref()
+      && state.artwork_url.as_deref() == Some(url.as_str())
     {
-      publish(&state, Some(image), started.elapsed());
+      publish(state, Some(image), at.elapsed());
     }
   });
 }
