@@ -1,0 +1,1 @@
+- **Faster Spotify startup on desktop and mobile**. The player prepares its connection during login and checks for paused playback as soon as it is ready. Mobile starts the player while the interface loads and fetches both Home shelves in parallel. Selecting a track also starts buffering it while Spotify Connect prepares playback.

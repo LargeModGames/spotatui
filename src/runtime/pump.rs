@@ -125,13 +125,17 @@ fn dropped_start_status(event: &IoEvent, strings: &crate::core::i18n::Strings) -
 /// finds the index built, beside the pump instead of on it.
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
 async fn run_spotify_lane(mut lane_rx: tokio::sync::mpsc::UnboundedReceiver<(IoEvent, Network)>) {
-  while let Some((io_event, mut lane)) = lane_rx.recv().await {
-    lane.handle_network_event(io_event).await;
-    events_handled().notify_one();
-    // A window that opened on the way: the pump holds these back and flushes
-    // them to this lane again when it ends.
-    lane.flush_deferred().await;
+  while let Some((io_event, lane)) = lane_rx.recv().await {
+    run_spotify_event(io_event, lane).await;
   }
+}
+
+async fn run_spotify_event(io_event: IoEvent, mut lane: Network) {
+  lane.handle_network_event(io_event).await;
+  events_handled().notify_one();
+  // A window that opened on the way: the pump holds these back and flushes
+  // them to this lane again when it ends.
+  lane.flush_deferred().await;
 }
 
 // CLI mode never starts the pump; only a frontend launch does.
@@ -255,7 +259,16 @@ pub(super) async fn start_tokio(
     // rate-limit window holds it back here, so one flusher keeps the order.
     if io_event.runs_on_spotify_lane() {
       if let Some(io_event) = network.hold_back_if_rate_limited(io_event).await {
-        let _ = lane_tx.send((io_event, network.spotify_lane_network()));
+        let lane = network.spotify_lane_network();
+        // Home shelves are independent of playlist pagination and profile lookups.
+        if matches!(
+          io_event,
+          IoEvent::GetMadeForYou | IoEvent::GetHomeRecentlyPlayed
+        ) {
+          tokio::spawn(run_spotify_event(io_event, lane));
+        } else {
+          let _ = lane_tx.send((io_event, lane));
+        }
       }
       continue;
     }
@@ -393,7 +406,7 @@ mod tests {
   use super::*;
 
   #[tokio::test]
-  async fn the_sidebar_loads_while_connect_is_still_starting() {
+  async fn home_and_the_sidebar_load_while_connect_is_still_starting() {
     use crate::core::{app::App, driver::Driver, user_config::UserConfig};
     use crate::infra::network::metadata::tests::{fake_spotify_login, read_http_request};
     use std::{sync::Arc, time::Duration};
@@ -404,13 +417,21 @@ mod tests {
       fake_spotify_login(format!("http://{}/", listener.local_addr().unwrap()));
     let (tx, rx) = std::sync::mpsc::channel();
     let mut app = App::new(tx, UserConfig::new(), Some(std::time::SystemTime::now()));
+    // Exercise Home on desktop test hosts too.
+    if !cfg!(any(target_os = "android", target_os = "ios")) {
+      app.fetch_mobile_home();
+    }
     Driver::new(None, None).dispatch_startup(&mut app);
     // Send only the startup Spotify reads, in the order the frontend issued them.
     let (pump_tx, pump_rx) = std::sync::mpsc::channel();
     for event in rx.try_iter().filter(|e| {
       matches!(
         e,
-        IoEvent::GetCurrentPlayback | IoEvent::GetPlaylists | IoEvent::GetUser
+        IoEvent::GetCurrentPlayback
+          | IoEvent::GetPlaylists
+          | IoEvent::GetUser
+          | IoEvent::GetMadeForYou
+          | IoEvent::GetHomeRecentlyPlayed
       )
     }) {
       pump_tx.send(event).unwrap();
@@ -432,19 +453,28 @@ mod tests {
       "href":"","external_urls":{},"images":[],"followers":{"total":0}}"#;
 
     tokio::time::timeout(Duration::from_secs(3), async {
-      // Both requests must start before either server response is released.
-      // Reordering them on the same worker would hang here.
-      let (mut playback, mut sidebar) = (None, None);
-      for _ in 0..2 {
+      // Neither Home request should wait for Connect or playlist owners.
+      let (mut playback, mut sidebar, mut recent, mut made) = (None, None, None, None);
+      for _ in 0..4 {
         let (mut stream, _) = listener.accept().await.unwrap();
         let request = read_http_request(&mut stream).await;
         if request.starts_with("GET /me/player?") {
           playback = Some(stream);
+        } else if request.starts_with("GET /me/player/recently-played?") {
+          recent = Some(stream);
+        } else if request.starts_with("GET /views/made-for-x ") {
+          made = Some(stream);
         } else {
           assert!(request.starts_with("GET /me/playlists?"));
           sidebar = Some(stream);
         }
       }
+      respond(
+        recent.unwrap(),
+        r#"{"href":"","items":[],"limit":50,"next":null}"#,
+      )
+      .await;
+      respond(made.unwrap(), r#"{"sections":[]}"#).await;
       respond(sidebar.unwrap(), no_playlists).await;
       let (mut profile, _) = listener.accept().await.unwrap();
       assert!(read_http_request(&mut profile)
@@ -454,7 +484,11 @@ mod tests {
       loop {
         let app = app.lock().await;
         assert!(app.api_error().is_empty(), "{}", app.api_error());
-        if app.playlists().is_some() && app.user().is_some() {
+        if app.playlists().is_some()
+          && app.user().is_some()
+          && app.recently_played.is_some()
+          && !app.discover_loading()
+        {
           assert!(app.is_loading, "Connect still owns the spinner");
           break;
         }

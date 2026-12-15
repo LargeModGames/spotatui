@@ -24,7 +24,6 @@ import { colors, fonts, gridTileWidth, TOUCH, type } from '@/theme';
 const GRID_PLAYLISTS = 5;
 
 export default function HomeScreen() {
-  const liked = useChannel('liked');
   const discoverPayload = useChannel('discover');
   const library = useChannel('library');
   const recentlyPlayed = useChannel('recently_played');
@@ -32,15 +31,7 @@ export default function HomeScreen() {
   const send = useSend();
   const { item } = usePlayback();
   const insets = useSafeAreaInsets();
-  const spotify = liked?.available ?? false;
   const discover = discoverPayload ?? null;
-  // Home asks for its data once a Spotify session is known, as the browser does.
-  const asked = useRef(false);
-  useEffect(() => {
-    if (!spotify || asked.current) return;
-    asked.current = true;
-    send({ Navigate: 'RecentlyPlayed' });
-  }, [spotify, send]);
   // Made For You is asked for once; a reconnect may ask again, as on the browser's Home.
   const askedDiscover = useRef(false);
   useEffect(() => {

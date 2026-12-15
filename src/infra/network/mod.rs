@@ -115,6 +115,8 @@ pub enum IoEvent {
   /// Track id/URI, market.
   GetRecommendationsForTrackId(String, Option<Country>),
   GetRecentlyPlayed,
+  /// Load the mobile Home shelf independently of the ordered plugin reads.
+  GetHomeRecentlyPlayed,
   /// Refresh recently-played data without opening the screen (plugin data reads).
   #[cfg_attr(not(feature = "scripting"), allow(dead_code))]
   GetRecentlyPlayedSilent,
@@ -527,6 +529,7 @@ impl IoEvent {
       Self::GetPlaylists
         | Self::GetUser
         | Self::GetMadeForYou
+        | Self::GetHomeRecentlyPlayed
         | Self::GetBrowseCategories
         | Self::GetBrowsePage(..)
     )
@@ -1015,7 +1018,7 @@ impl Network {
       IoEvent::GetRecentlyPlayed => {
         self.get_recently_played(true).await;
       }
-      IoEvent::GetRecentlyPlayedSilent => {
+      IoEvent::GetHomeRecentlyPlayed | IoEvent::GetRecentlyPlayedSilent => {
         self.get_recently_played(false).await;
       }
       IoEvent::GetFollowedArtists(after) => {
@@ -1638,6 +1641,9 @@ impl Network {
       }
       app.dispatch(IoEvent::GetUser);
       app.dispatch(IoEvent::GetPlaylists);
+      if cfg!(any(target_os = "android", target_os = "ios")) {
+        app.fetch_mobile_home();
+      }
       app.dispatch(IoEvent::GetCurrentPlayback);
       // An open Discover skipped its fetch without a session.
       if app.get_current_route().id == crate::core::app::RouteId::Discover {
@@ -2431,9 +2437,19 @@ mod tests {
     assert!(loaded
       .iter()
       .any(|event| matches!(event, IoEvent::GetPlaylists)));
-    assert!(!loaded
-      .iter()
-      .any(|event| matches!(event, IoEvent::GetMadeForYou)));
+    let mobile = cfg!(any(target_os = "android", target_os = "ios"));
+    assert_eq!(
+      loaded
+        .iter()
+        .any(|event| matches!(event, IoEvent::GetMadeForYou)),
+      mobile
+    );
+    assert_eq!(
+      loaded
+        .iter()
+        .any(|event| matches!(event, IoEvent::GetHomeRecentlyPlayed)),
+      mobile
+    );
   }
 
   #[tokio::test]
@@ -2599,6 +2615,7 @@ mod tests {
       IoEvent::GetPlaylists,
       IoEvent::GetUser,
       IoEvent::GetMadeForYou,
+      IoEvent::GetHomeRecentlyPlayed,
       IoEvent::GetBrowseCategories,
       IoEvent::GetBrowsePage(String::new(), 0),
     ] {

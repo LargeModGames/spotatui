@@ -7,6 +7,15 @@ private enum SessionStorage {
   static var items: [String: String] = [:]
 }
 
+private let coreQueue = DispatchQueue(label: "spotatui.start", qos: .userInitiated)
+
+public class SpotatuiCoreSubscriber: ExpoAppDelegateSubscriber {
+  public func customizeRootView(_ rootView: UIView) {
+    // The module call reuses the running core and reports any startup failure.
+    coreQueue.async { _ = try? startCore() }
+  }
+}
+
 public class SpotatuiCoreModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SpotatuiCore")
@@ -14,7 +23,7 @@ public class SpotatuiCoreModule: Module {
     // The start blocks until the core serves, so it leaves the queue all modules share.
     AsyncFunction("start") { () throws -> String in
       try startCore()
-    }.runOnQueue(DispatchQueue.global(qos: .userInitiated))
+    }.runOnQueue(coreQueue)
 
     Function("getItem") { (key: String) -> String? in
       SessionStorage.lock.withLock { SessionStorage.items[key] }
@@ -26,8 +35,7 @@ public class SpotatuiCoreModule: Module {
   }
 }
 
-/// Starts the core in the app's own folders and returns its launch URL; the symbols are in mobile/core/src/ios.rs.
-private func startCore() throws -> String {
+private let activateAudio: Void = {
   let session = AVAudioSession.sharedInstance()
   do {
     try session.setCategory(.playback)
@@ -35,6 +43,11 @@ private func startCore() throws -> String {
   } catch {
     NSLog("spotatui: audio session: \(error)")
   }
+}()
+
+/// Starts the core in the app's own folders and returns its launch URL; the symbols are in mobile/core/src/ios.rs.
+private func startCore() throws -> String {
+  _ = activateAudio
   let manager = FileManager.default
   let files = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].path
   let cache = manager.urls(for: .cachesDirectory, in: .userDomainMask)[0].path
