@@ -19,7 +19,7 @@ export default function AlbumScreen() {
   const { item } = usePlayback();
   const payload = useChannel('album');
   const library = useChannel('library');
-  const likedSongs = useChannel('liked');
+  const likedMarks = useChannel('liked_marks');
   const album = payload?.album?.id === id ? payload.album : null;
   // The core keeps one album, so a screen under a newer album asks again when it shows.
   useFocusEffect(
@@ -90,7 +90,7 @@ export default function AlbumScreen() {
           onPress={() => play(index)}
           onQueue={() => send({ QueueTrack: track })}
           onMore={() =>
-            openTrackMenu(track, !!likedSongs?.tracks.some((liked) => liked.uri === track.uri), editable, send)
+            openTrackMenu(track, !!track.id && !!likedMarks?.includes(track.id), editable, send)
           }
         />
       )}

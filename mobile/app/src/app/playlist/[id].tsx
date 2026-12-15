@@ -49,6 +49,7 @@ export default function PlaylistScreen() {
   const info = library?.spotify.find((playlist) => playlist.uri === uri);
   const table = useChannel('track_table');
   const likedSongs = useChannel('liked');
+  const likedMarks = useChannel('liked_marks');
   const tracks = liked ? (likedSongs?.tracks ?? NO_TRACKS) : table?.uri === uri ? table.tracks : NO_TRACKS;
   const hasMore = liked ? !!likedSongs?.has_more : table?.uri === uri && table.has_more;
   const total = liked ? likedSongs?.total : info?.track_count;
@@ -141,7 +142,7 @@ export default function PlaylistScreen() {
           onMore={() =>
             openTrackMenu(
               row.track,
-              liked || !!likedSongs?.tracks.some((saved) => saved.uri === row.track.uri),
+              liked || (!!row.track.id && !!likedMarks?.includes(row.track.id)),
               editable,
               send,
               { remove: removeAction(list, library?.editable ?? [], table?.positions ?? null, row.track, row.index) },
