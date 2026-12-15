@@ -196,7 +196,15 @@
   background: var(--raised);
 }
 
-.library-row[aria-current="page"] .library-row-title {
+.library-row[aria-current="page"] .library-row-title,
+.library-row.now .library-row-title {
+  color: var(--accent);
+}
+
+.library-playing {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
   color: var(--accent);
 }
 
@@ -206,6 +214,7 @@
 
 .library-row-text {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
