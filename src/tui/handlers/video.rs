@@ -1,8 +1,9 @@
 //! Input handler and launcher for the YouTube video view.
 
-use super::common_key_events;
+use super::{common_key_events, queue_menu};
 use crate::core::action::Action;
 use crate::core::app::{ActiveBlock, App, RouteId};
+use crate::core::plugin_api::TrackInfo;
 use crate::infra::youtube::video_id_from_uri;
 use crate::tui::event::Key;
 
@@ -40,62 +41,35 @@ pub fn handle_escape(app: &mut App) {
 
 fn maybe_start_highlighted_youtube_row(app: &mut App) {
   let playing = app.currently_playing_youtube_uri();
-  match app.get_current_route().active_block {
-    ActiveBlock::TrackTable => {
-      let selected = app.view.track_table_index;
-      let Some(uri) = app
-        .track_table
-        .tracks
-        .get(selected)
-        .and_then(|t| t.uri.as_deref())
-      else {
-        return;
+  let starts_video = |uri: &str| video_id_from_uri(uri).is_ok() && playing.as_deref() != Some(uri);
+  let block = app.get_current_route().active_block;
+  match block {
+    ActiveBlock::TrackTable | ActiveBlock::SearchResultBlock => {
+      let (rows, selected): (&[TrackInfo], usize) = if block == ActiveBlock::TrackTable {
+        (&app.track_table.tracks, app.view.track_table_index)
+      } else {
+        let Some(found) = super::search_results::selected_playable_rows(app) else {
+          return;
+        };
+        found
       };
-      if video_id_from_uri(uri).is_err() || playing.as_deref() == Some(uri) {
-        return;
-      }
-      let (uris, offset) = common_key_events::uri_playback_request(
-        app.track_table.tracks.iter().map(|t| t.uri.clone()),
-        selected,
-      );
-      if !uris.is_empty() {
-        app.apply(Action::PlayUris {
-          uris,
-          offset: Some(offset.unwrap_or(0)),
-        });
-      }
-    }
-    ActiveBlock::SearchResultBlock => {
-      let Some((rows, selected)) = super::search_results::selected_playable_rows(app) else {
-        return;
-      };
-      let Some(uri) = rows.get(selected).and_then(|t| t.uri.as_deref()) else {
-        return;
-      };
-      if video_id_from_uri(uri).is_err() || playing.as_deref() == Some(uri) {
+      let highlighted = rows.get(selected).and_then(|t| t.uri.as_deref());
+      if !highlighted.is_some_and(starts_video) {
         return;
       }
       let (uris, offset) =
         common_key_events::uri_playback_request(rows.iter().map(|t| t.uri.clone()), selected);
-      if !uris.is_empty() {
-        app.apply(Action::PlayUris { uris, offset });
-      }
+      app.apply(Action::PlayUris { uris, offset });
     }
     ActiveBlock::Queue => {
-      let selected = app.view.queue_selected_index;
-      // Row 0 is the now-playing header, matching `queue_menu::play_selected`.
-      if selected == 0 {
-        return;
+      let highlighted = app
+        .view
+        .queue_selected_index
+        .checked_sub(1)
+        .and_then(|position| queue_menu::queue_item_uri(app, position));
+      if highlighted.as_deref().is_some_and(starts_video) {
+        queue_menu::play_selected(app);
       }
-      let position = selected - 1;
-      let Some(uri) = app.native_queue.get(position).and_then(|t| t.uri.clone()) else {
-        return;
-      };
-      if video_id_from_uri(&uri).is_err() || playing.as_deref() == Some(uri.as_str()) {
-        return;
-      }
-      app.apply(Action::PlayQueueItem { uri, position });
-      app.view.queue_selected_index = 1;
     }
     _ => {}
   }
