@@ -499,6 +499,10 @@ impl YouTubeSource {
           anyhow!("failed to spawn `{}`: {e}", self.ytdlp)
         }
       })?;
+    // Keep one-file yt-dlp launcher children in a kill-on-close Job on Windows so
+    // cancel/timeout tears down the full process tree, not only the launcher PID.
+    #[cfg(windows)]
+    let _job = job::Job::contain(&child);
 
     // Read both pipes concurrently with wait(); reading stdout after wait()
     // would deadlock once the pipe buffer fills on large outputs.
@@ -546,6 +550,56 @@ impl YouTubeSource {
       return Err(error);
     }
     Ok(stdout)
+  }
+}
+
+#[cfg(windows)]
+mod job {
+  use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+  use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+  };
+
+  /// Windows Job object that terminates the yt-dlp process tree on drop.
+  pub struct Job(HANDLE);
+
+  // SAFETY: a job handle is a kernel object handle, valid across threads.
+  unsafe impl Send for Job {}
+  unsafe impl Sync for Job {}
+
+  impl Job {
+    pub fn contain(child: &tokio::process::Child) -> Option<Job> {
+      let process = child.raw_handle()?;
+      // SAFETY: Win32 job calls on a fresh handle and our own child process handle.
+      unsafe {
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if handle.is_null() {
+          return None;
+        }
+        let job = Job(handle);
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let limited = SetInformationJobObject(
+          handle,
+          JobObjectExtendedLimitInformation,
+          std::ptr::from_ref(&info).cast(),
+          std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        ) != 0;
+        (limited && AssignProcessToJobObject(handle, process as HANDLE) != 0).then_some(job)
+      }
+    }
+  }
+
+  impl Drop for Job {
+    fn drop(&mut self) {
+      // SAFETY: handle came from CreateJobObjectW and is terminated and closed once.
+      unsafe {
+        TerminateJobObject(self.0, 1);
+        CloseHandle(self.0);
+      }
+    }
   }
 }
 
