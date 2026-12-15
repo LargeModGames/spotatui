@@ -26,7 +26,7 @@ const PRODUCT_INFO_WAIT: Duration = Duration::from_secs(3);
 pub struct SpotifySession {
   session: Session,
   api_ready: OnceCell<()>,
-  client_token: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+  client_token: Mutex<Option<tokio::task::JoinHandle<()>>>,
   observer: OnceCell<Arc<Observer>>,
   pub(super) rootlist: Mutex<Option<Arc<super::playlists::Rootlist>>>,
 }
@@ -36,7 +36,7 @@ impl SpotifySession {
     Self {
       session,
       api_ready: OnceCell::new(),
-      client_token: std::sync::Mutex::new(client_token),
+      client_token: Mutex::new(client_token),
       observer: OnceCell::new(),
       rootlist: Mutex::new(None),
     }
@@ -61,14 +61,7 @@ impl SpotifySession {
     self
       .api_ready
       .get_or_try_init(|| async {
-        let warmup = self
-          .client_token
-          .lock()
-          .ok()
-          .and_then(|mut slot| slot.take());
-        if let Some(warmup) = warmup {
-          let _ = warmup.await;
-        }
+        wait_for_warmup(&self.client_token).await;
         self.session.login5().auth_token().await.map(drop)
       })
       .await
@@ -143,7 +136,7 @@ impl std::fmt::Display for ConnectTimedOut {
 impl std::error::Error for ConnectTimedOut {}
 
 enum Connected {
-  Session(SpotifySession),
+  Session(Arc<SpotifySession>),
   NoLogin,
   NotPremium,
 }
@@ -222,7 +215,6 @@ fn install(
 ) -> Result<Arc<SpotifySession>, Unavailable> {
   match connected {
     Ok(Connected::Session(session)) => {
-      let session = Arc::new(session);
       slot.current = Some(session.clone());
       slot.last_failure = None;
       Ok(session)
@@ -255,6 +247,15 @@ fn allowed() -> bool {
   return ALLOW_IN_TESTS.load(std::sync::atomic::Ordering::Relaxed);
   #[cfg(not(test))]
   true
+}
+
+/// Keeps the handle until the task ends, so a cancelled waiter leaves it to the next one.
+async fn wait_for_warmup(slot: &Mutex<Option<tokio::task::JoinHandle<()>>>) {
+  let mut slot = slot.lock().await;
+  if let Some(warmup) = slot.as_mut() {
+    let _ = warmup.await;
+    *slot = None;
+  }
 }
 
 fn may_connect(last_failure: Option<Instant>, now: Instant) -> bool {
@@ -296,10 +297,10 @@ async fn connect(credentials: Option<Credentials>) -> Result<Connected> {
     return Ok(Connected::NotPremium);
   }
   info!("Spotify session connected ({})", session.country());
-  Ok(Connected::Session(SpotifySession::new(
+  Ok(Connected::Session(Arc::new(SpotifySession::new(
     session,
     Some(client_token),
-  )))
+  ))))
 }
 
 async fn wait_for_account_type(session: &Session) -> Option<String> {
@@ -323,6 +324,21 @@ fn account_is_premium(account_type: Option<&str>) -> bool {
 mod tests {
   use super::*;
   use anyhow::anyhow;
+
+  #[tokio::test]
+  async fn a_cancelled_login_leaves_the_token_warmup_to_the_next_one() {
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    let slot = Mutex::new(Some(tokio::spawn(async move {
+      let _ = finished.await;
+    })));
+    let first = tokio::time::timeout(Duration::from_millis(10), wait_for_warmup(&slot)).await;
+    assert!(first.is_err());
+    assert!(slot.lock().await.is_some());
+    finish.send(()).unwrap();
+    wait_for_warmup(&slot).await;
+    assert!(slot.lock().await.is_none());
+    wait_for_warmup(&slot).await;
+  }
 
   #[tokio::test(start_paused = true)]
   async fn an_early_product_packet_does_not_cost_a_full_poll_interval() {
