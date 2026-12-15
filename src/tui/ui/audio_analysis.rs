@@ -163,7 +163,6 @@ pub fn draw_in(f: &mut Frame<'_>, app: &App, area: Rect, margin: u16) {
     // Render the appropriate visualizer based on user setting
     #[cfg(feature = "milkdrop")]
     if app.view.milkdrop {
-      #[cfg(feature = "youtube-video")]
       if app.is_video_route() {
         return;
       }

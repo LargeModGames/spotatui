@@ -723,7 +723,7 @@ pub(crate) fn dismiss_dialog(app: &mut App, dialog_context: crate::core::app::Di
   app.clear_dialog_state();
 }
 
-fn handle_escape(app: &mut App) {
+pub(crate) fn handle_escape(app: &mut App) {
   match app.get_current_route().active_block {
     // Delegated rather than duplicated, the way `ActiveBlock::Friends` is below.
     // The DJ's Esc is now three-state (step back through the picker, clear a

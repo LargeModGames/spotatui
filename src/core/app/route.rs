@@ -410,6 +410,15 @@ impl App {
     self.navigation_stack.last().unwrap_or(&DEFAULT_ROUTE)
   }
 
+  /// True while the YouTube video view is the current route (pauses MilkDrop).
+  #[cfg_attr(
+    not(any(feature = "youtube-video", feature = "milkdrop")),
+    allow(dead_code)
+  )]
+  pub(crate) fn is_video_route(&self) -> bool {
+    self.get_current_route().id == RouteId::Video
+  }
+
   fn get_current_route_mut(&mut self) -> &mut Route {
     self.navigation_stack.last_mut().unwrap()
   }

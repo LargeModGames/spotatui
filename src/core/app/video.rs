@@ -215,11 +215,6 @@ impl App {
     self.is_video_route() && self.video.worker.is_some() && self.video.last_playing
   }
 
-  /// True while the YouTube video view is the current route (pauses MilkDrop).
-  pub(crate) fn is_video_route(&self) -> bool {
-    self.get_current_route().id == RouteId::Video
-  }
-
   /// Currently playing YouTube video URI, following playback ownership order.
   pub(crate) fn currently_playing_youtube_uri(&self) -> Option<String> {
     let snapshot = crate::infra::media_metadata::tracking_playback_snapshot(self)?;

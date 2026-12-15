@@ -133,7 +133,7 @@ fn frame_cursor_position(app: &App, active_block: ActiveBlock) -> Option<(u16, u
 #[cfg(feature = "youtube-video")]
 fn video_need(app: &App) -> Option<crate::core::video::VideoNeed> {
   use crate::core::video::{VideoClass, VideoNeed};
-  if app.get_current_route().id != RouteId::Video {
+  if !app.is_video_route() {
     return None;
   }
   let class = match crate::tui::image_layer::frame_protocol() {
@@ -346,18 +346,7 @@ fn dispatch_key(key: Key, app: &mut App) -> bool {
       } else if let ActiveBlock::Dialog(dialog_context) = current_active_block {
         handlers::dismiss_dialog(app, dialog_context);
       } else if current_active_block == ActiveBlock::Video {
-        #[cfg(feature = "youtube-video")]
-        {
-          if app.view.video_fullscreen {
-            app.view.video_fullscreen = false;
-          } else {
-            app.pop_navigation_stack();
-          }
-        }
-        #[cfg(not(feature = "youtube-video"))]
-        {
-          app.pop_navigation_stack();
-        }
+        handlers::handle_escape(app);
       } else if app.get_current_route().active_block != ActiveBlock::Input {
         let pop_result = match app.pop_navigation_stack() {
           Some(ref x) if x.id == RouteId::Search => app.pop_navigation_stack(),
@@ -557,21 +546,9 @@ pub async fn start_ui(
           },
         );
         #[cfg(feature = "milkdrop")]
-        if app.view.milkdrop {
-          let paused_for_video = {
-            #[cfg(feature = "youtube-video")]
-            {
-              app.is_video_route()
-            }
-            #[cfg(not(feature = "youtube-video"))]
-            {
-              false
-            }
-          };
-          if !paused_for_video {
-            if let Some(audio) = driver.recent_audio() {
-              ui::milkdrop::feed(&audio);
-            }
+        if app.view.milkdrop && !app.is_video_route() {
+          if let Some(audio) = driver.recent_audio() {
+            ui::milkdrop::feed(&audio);
           }
         }
       }
