@@ -160,6 +160,17 @@ pub async fn route(
     ));
   };
   let session = session::current().await.map_err(unavailable_error)?;
+  if let Err(error) = session.prepare_api().await {
+    if route != Route::Me {
+      return Err(upstream_error(error));
+    }
+    // `me` falls back to the access-point login, without a second login5 try.
+    return Ok(user_json(
+      &session.username(),
+      &session.country(),
+      &Value::Null,
+    ));
+  }
   log::debug!("Spotify internal route: {method} {path}");
   Box::pin(run(&session, route, query, body)).await
 }

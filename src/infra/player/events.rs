@@ -679,9 +679,7 @@ async fn handle_streaming_recovery<B: RecoveryBackend>(
       RebuildOutcome::Failed(e) => {
         info!("native streaming recovery failed: {}", e);
         let mut app = ctx.app.lock().await;
-        if app.native_recovery_generation() != request.generation
-          || !app.native_engine_still_selected()
-        {
+        if !app.native_rebuild_is_current(request.generation) {
           continue;
         }
         app.native_backend_pending = false;

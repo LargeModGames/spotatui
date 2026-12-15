@@ -5,7 +5,7 @@ use crate::core::app::{
   SpotifySeekRequest,
 };
 #[cfg(feature = "streaming")]
-use crate::core::app::{NativePlaybackOrigin, NativePlaybackRecoverySnapshot};
+use crate::core::app::{NativePlaybackOrigin, NativePlaybackRecoverySnapshot, PluginDataKind};
 #[cfg(feature = "streaming")]
 use crate::infra::player::{select_native, PlaybackBackend};
 use anyhow::anyhow;
@@ -456,6 +456,17 @@ fn spotify_payload_confirms_native_device(payload: &DevicePayload, native_device
     .devices
     .iter()
     .any(|device| device.id.as_deref() == Some(native_device_id))
+}
+
+/// Direct Spirc commands queue during registration. Only a remote resume
+/// and the device picker need the device to be visible to Connect first.
+#[cfg(feature = "streaming")]
+async fn wait_for_native_registration(device_id: &str) {
+  if let Some(observer) = crate::infra::spotify::session::current_observer() {
+    observer
+      .wait_for_device(device_id, Duration::from_millis(400))
+      .await;
+  }
 }
 
 fn is_no_active_device_error(e: &anyhow::Error) -> bool {
@@ -975,25 +986,22 @@ async fn start_playback_backend(network: &Network) -> PlaybackBackend {
 
 /// Resolve the transport backend for `transfert_playback_to_device`.
 ///
-/// The native player is selected only when the *transfer target* `device_id`
-/// refers to the native streaming device, identified either by matching a
-/// cached device whose name equals the native device name, or by matching the
-/// recorded `native_device_id`. This mirrors the previous inline
-/// `is_native_transfer` computation exactly; an unrelated target falls through
-/// to the Web API transfer.
+/// The player's own id is known even before it appears in the device list.
+/// Keep the cached name fallback for an older saved id.
 #[cfg(feature = "streaming")]
 async fn transfer_playback_backend(network: &Network, device_id: &str) -> PlaybackBackend {
   let player = current_streaming_player(network).await;
   let is_native_transfer = if let Some(ref player) = player {
     let native_name = player.device_name().to_lowercase();
     let app = network.app.lock().await;
-    let matches_cached_device = app.devices().is_some_and(|payload| {
-      payload
-        .devices
-        .iter()
-        .any(|d| d.id.as_deref() == Some(device_id) && d.name.to_lowercase() == native_name)
-    });
-    matches_cached_device || app.native_device_id.as_deref() == Some(device_id)
+    device_id == player.device_id()
+      || app.native_device_id.as_deref() == Some(device_id)
+      || app.devices().is_some_and(|payload| {
+        payload
+          .devices
+          .iter()
+          .any(|d| d.id.as_deref() == Some(device_id) && d.name.to_lowercase() == native_name)
+      })
   } else {
     false
   };
@@ -1955,6 +1963,7 @@ impl PlaybackNetwork for Network {
             "starting native resume playback via Spotify API on device {}",
             native_device_id
           );
+          wait_for_native_registration(&native_device_id).await;
           match self
             .spotify_api_request_json(
               Method::PUT,
@@ -2259,6 +2268,7 @@ impl PlaybackNetwork for Network {
                 "default Spotify resume had no active device; retrying on native device {}",
                 native_device_id
               );
+              wait_for_native_registration(&native_device_id).await;
               match self
                 .spotify_api_request_json(
                   Method::PUT,
@@ -3043,7 +3053,7 @@ impl PlaybackNetwork for Network {
         .native_idle_recovery
         .settle_current_episode(activation_time);
 
-      {
+      let (generation, devices_revision) = {
         let mut app = self.app.lock().await;
         app.is_streaming_active = !external_playback_active;
         app.native_activation_pending = false;
@@ -3055,38 +3065,43 @@ impl PlaybackNetwork for Network {
           app.instant_since_last_current_playback_poll = activation_time - Duration::from_secs(6);
         }
         persist_native_device_id_if_needed(&mut app, &native_device_id, native_preference_update);
-      }
+        (
+          app.native_recovery_generation(),
+          app.plugin_data_generations.get(PluginDataKind::Devices),
+        )
+      };
 
-      for _ in 0..2 {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-
-        match self
-          .spotify_get_typed::<DevicePayload>("me/player/devices", &[])
-          .await
+      // Refresh the picker off the pump. An explicit refresh or a replacement
+      // backend while registration was pending takes precedence.
+      let app = Arc::clone(&self.app);
+      let player = Arc::downgrade(&player);
+      tokio::spawn(async move {
+        wait_for_native_registration(&native_device_id).await;
+        let Ok(payload) =
+          super::requests::spotify_get_typed_for::<DevicePayload>("me/player/devices", &[]).await
+        else {
+          return;
+        };
+        if !spotify_payload_confirms_native_device(&payload, &native_device_id)
+          && !payload
+            .devices
+            .iter()
+            .any(|d| d.name.eq_ignore_ascii_case(&device_name))
         {
-          Ok(payload) => {
-            let native_confirmed =
-              spotify_payload_confirms_native_device(&payload, &native_device_id);
-            let name_seen = payload
-              .devices
-              .iter()
-              .any(|device| device.name.eq_ignore_ascii_case(&device_name));
-
-            if native_confirmed || name_seen {
-              let mut app = self.app.lock().await;
-              app.set_devices(payload);
-              app
-                .plugin_data_generations
-                .bump(crate::core::app::PluginDataKind::Devices);
-            }
-
-            if native_confirmed {
-              return;
-            }
-          }
-          Err(_) => continue,
+          return;
         }
-      }
+        let Some(player) = player.upgrade() else {
+          return;
+        };
+        let mut app = app.lock().await;
+        if !app.native_player_is_current(&player, generation)
+          || app.plugin_data_generations.get(PluginDataKind::Devices) != devices_revision
+        {
+          return;
+        }
+        app.set_devices(payload);
+        app.plugin_data_generations.bump(PluginDataKind::Devices);
+      });
     }
   }
 

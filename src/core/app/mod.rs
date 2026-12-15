@@ -818,7 +818,12 @@ impl App {
       );
     let replaces_idle_resume = starts_or_transfers_playback
       || matches!(action, IoEvent::PausePlayback | IoEvent::StartPlayback(..));
-    if !self.try_dispatch(action) {
+    let sent = if action.runs_on_spotify_lane() {
+      self.try_dispatch_without_spinner(action)
+    } else {
+      self.try_dispatch(action)
+    };
+    if !sent {
       return;
     }
     if invalidates_seek {
@@ -860,11 +865,18 @@ impl App {
   /// The Apple Music worker also uses it for the handoff it sends back to the
   /// pump, which is not a user-visible load.
   pub fn dispatch_without_spinner(&self, action: IoEvent) {
-    if let Some(io_tx) = &self.io_tx {
-      if let Err(e) = io_tx.send(action) {
-        log::warn!("dispatch_without_spinner failed (shutting down?): {e}");
-      }
+    self.try_dispatch_without_spinner(action);
+  }
+
+  fn try_dispatch_without_spinner(&self, action: IoEvent) -> bool {
+    let Some(io_tx) = &self.io_tx else {
+      return false;
+    };
+    if let Err(e) = io_tx.send(action) {
+      log::warn!("dispatch_without_spinner failed (shutting down?): {e}");
+      return false;
     }
+    true
   }
 
   // Close the IO channel to allow the network thread to exit gracefully
