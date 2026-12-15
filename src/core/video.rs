@@ -178,6 +178,15 @@ impl VideoClock {
       .unwrap_or_else(std::sync::PoisonError::into_inner)
   }
 
+  /// Wake the waiters without a new sample, for example to stop the decoder.
+  pub fn wake(&self) {
+    let _guard = self
+      .sample
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    self.updated.notify_all();
+  }
+
   /// Wait up to `timeout` for the next update, then snapshot the clock.
   pub fn wait_snapshot(&self, timeout: Duration) -> ClockSample {
     let guard = self

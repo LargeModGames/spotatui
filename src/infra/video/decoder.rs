@@ -55,6 +55,7 @@ impl ActiveChild {
 pub struct VideoDecoder {
   stop: Arc<AtomicBool>,
   active: Arc<Mutex<Option<ActiveChild>>>,
+  clock: Arc<VideoClock>,
   done_rx: Mutex<Option<mpsc::Receiver<()>>>,
   join: Option<JoinHandle<()>>,
 }
@@ -73,6 +74,7 @@ impl VideoDecoder {
     let worker_stop = Arc::clone(&stop);
     let worker_active = Arc::clone(&active);
     let status_on_err = Arc::clone(&config.status);
+    let clock = Arc::clone(&config.clock);
     let join = thread::Builder::new()
       .name("spotatui-video-decode".to_string())
       .spawn(move || {
@@ -112,6 +114,7 @@ impl VideoDecoder {
     Self {
       stop,
       active,
+      clock,
       done_rx: Mutex::new(Some(done_rx)),
       join,
     }
@@ -120,6 +123,7 @@ impl VideoDecoder {
   /// Signal the worker to exit and kill any active ffmpeg child without blocking on join.
   pub fn stop(&self) {
     self.stop.store(true, Ordering::Release);
+    self.clock.wake();
     kill_active(&self.active);
   }
 
