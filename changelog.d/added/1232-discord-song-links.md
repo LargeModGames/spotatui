@@ -1,0 +1,1 @@
+- **Discord Rich Presence links to the playing song**: for Spotify tracks and episodes and YouTube videos, the title, the artist line and a new first button open the current item. Other sources keep the link to the spotatui repository, and a **spotatui on GitHub** button is always shown ([#1232](https://github.com/LargeModGames/spotatui/issues/1232)).

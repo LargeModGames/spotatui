@@ -1,5 +1,8 @@
 {
-  "platforms": ["android"],
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["SpotatuiCoreModule"]
+  },
   "android": {
     "modules": ["expo.modules.spotatuicore.SpotatuiCoreModule"]
   }

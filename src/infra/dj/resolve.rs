@@ -371,6 +371,15 @@ impl YouTubeResolver {
     }
   }
 
+  /// Search YouTube for `search_tracks` when there is no Spotify session.
+  #[cfg(feature = "youtube")]
+  pub async fn search(&self, query: &str, limit: usize) -> anyhow::Result<Vec<TrackInfo>> {
+    use crate::core::source::Searcher;
+    let mut tracks = self.source.search(query).await?.tracks;
+    tracks.truncate(limit);
+    Ok(tracks)
+  }
+
   #[cfg(feature = "youtube")]
   async fn resolve(&self, title: &str, artist: &str) -> Option<TrackInfo> {
     use crate::core::source::Searcher;

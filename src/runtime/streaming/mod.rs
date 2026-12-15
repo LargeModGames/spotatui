@@ -155,7 +155,7 @@ mod tests {
       is_private_session: false,
       is_restricted: false,
       name: name.to_string(),
-      _type: if cfg!(target_os = "android") {
+      _type: if cfg!(any(target_os = "android", target_os = "ios")) {
         DeviceType::Smartphone
       } else {
         DeviceType::Computer

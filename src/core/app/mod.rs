@@ -50,12 +50,12 @@ use std::{
 use std::time::SystemTime;
 use unicode_width::UnicodeWidthStr;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use arboard::Clipboard;
-/// arboard has no Android backend, so the clipboard is never available there.
-#[cfg(target_os = "android")]
+/// arboard has no Android or iOS backend, so the clipboard is never available there.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub enum Clipboard {}
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 impl Clipboard {
   fn new() -> Result<Self, ()> {
     Err(())
@@ -97,13 +97,14 @@ use std::sync::mpsc::channel;
 mod album_theme;
 mod apple_music;
 mod audio_analysis;
+mod browse;
 mod construction;
 mod discover;
 mod display_revisions;
 mod dj;
 mod friends;
 mod help;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod keep_awake;
 mod keybindings;
 mod layout;
@@ -150,6 +151,7 @@ mod welcome;
 mod test_support;
 
 pub use audio_analysis::*;
+pub use browse::*;
 pub use discover::*;
 pub use display_revisions::*;
 pub use friends::*;
@@ -471,7 +473,7 @@ pub struct App {
   #[cfg(feature = "streaming")]
   native_shuffle_generation: u64,
   /// Prevent idle/sleep during playback
-  #[cfg(not(target_os = "android"))]
+  #[cfg(not(any(target_os = "android", target_os = "ios")))]
   keepawake: keep_awake::KeepAwake,
   /// Timestamp of the last native device activation
   #[allow(dead_code)]
@@ -492,6 +494,16 @@ pub struct App {
   discover_shelves: Option<Vec<DiscoverShelf>>,
   discover_loading: bool,
   discover_view: DiscoverView,
+  /// Spotify's "Browse all" tiles; `None` until the first fetch lands.
+  browse_categories: Option<Vec<BrowseCategory>>,
+  browse_categories_loading: bool,
+  /// The browse page of the last fetch that landed.
+  browse_page: Option<BrowsePage>,
+  /// The uri of the browse page a fetch runs for.
+  browse_page_loading: Option<String>,
+  /// Counts the browse page opens; a fetch answers for the count it carries.
+  browse_page_generation: u64,
+  browse_view: BrowseView,
   /// The liked marks the Search revision last counted.
   search_liked_view: Vec<String>,
   /// The liked marks the LikedMarks revision last counted.

@@ -274,6 +274,8 @@ behavior:
 
 `SPOTATUI_DISCORD_APP_ID` also overrides the app id. Turn it off in Settings or with `enable_discord_rpc: false`.
 
+For Spotify tracks and episodes and YouTube videos, the title, artist line and first button open the current item. For other sources, the text links open the spotatui repository. The **spotatui on GitHub** button is always available to other users. Discord hides buttons on your own profile, so check from another account.
+
 ## Global song counter
 
 spotatui counts how many songs all users played, for the badge and chart in the README. It is **on by default** and anonymous: it sends no personal information, song names, artists or history, only one increment after a song played for 30 seconds, from any source. Internet radio counts one song for every 2.5 minutes. Turn it off with:

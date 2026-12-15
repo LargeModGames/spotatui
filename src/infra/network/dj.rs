@@ -15,7 +15,10 @@ use crate::core::action::{Action, ActionOutcome};
 use crate::core::plugin_api::TrackInfo;
 use crate::infra::dj::resolve::{self, ResolveReport};
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
-use crate::infra::dj::tools::{DjToolCall, QueueItem, ToolOutcome};
+use crate::infra::dj::{
+  exec::ToolRequest,
+  tools::{DjToolCall, QueueItem, ToolOutcome},
+};
 use crate::infra::dj::{library, DjLibrary, DjLine, DjSuggestion};
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 use crate::infra::dj::{DjTurn, RefillProgress, TurnKind, MAX_BATCH};
@@ -24,7 +27,7 @@ use rspotify::model::track::FullTrack;
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 use serde_json::{json, Value};
 use std::collections::HashSet;
-#[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+#[cfg(all(test, any(feature = "mcp-server", feature = "ai-dj")))]
 use tokio::sync::oneshot;
 
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
@@ -126,6 +129,46 @@ fn play_now_source_error(
   None
 }
 
+/// The `search_tracks` answer for YouTube results. No `owned` mark: ownership
+/// is a Spotify-library notion, and the `youtube:` URIs say where they came from.
+#[cfg(all(feature = "youtube", any(feature = "mcp-server", feature = "ai-dj")))]
+fn youtube_search_outcome(query: &str, tracks: &[TrackInfo]) -> ToolOutcome {
+  if tracks.is_empty() {
+    return ToolOutcome::ok_localized(|strings| strings.status.tools.no_tracks(query));
+  }
+  let structured = json!({
+    "source": "youtube",
+    "ownership": "unknown",
+    "tracks": tracks.iter().map(|track| json!({
+      "title": track.name,
+      "artist": track.artists.join(", "),
+      "uri": track.uri,
+      "duration_ms": track.duration_ms,
+    })).collect::<Vec<_>>()
+  });
+  let rendered = tracks
+    .iter()
+    .map(|track| {
+      format!(
+        "{} — {} [{}]",
+        track.name,
+        track.artists.join(", "),
+        track.uri.as_deref().unwrap_or("no uri")
+      )
+    })
+    .collect::<Vec<_>>()
+    .join("\n");
+  ToolOutcome::data_localized(
+    |strings| {
+      format!(
+        "{rendered}\n\n{}",
+        strings.status.tools.youtube_ownership_unknown
+      )
+    },
+    structured,
+  )
+}
+
 /// The tool handlers behind `DjToolCall`, shared by both front doors.
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 impl Network {
@@ -214,22 +257,42 @@ impl Network {
   /// The responder is a `oneshot`, so every path that runs the call must send
   /// exactly once — dropping it silently would leave an MCP client waiting out
   /// its timeout with no idea why. A caller that already gave up runs nothing.
-  pub async fn run_dj_tool_call(
-    &mut self,
-    call: DjToolCall,
-    responder: oneshot::Sender<ToolOutcome>,
-    turn: Option<DjTurn>,
-  ) {
+  pub(crate) async fn run_dj_tool_call(&mut self, request: ToolRequest) {
+    let ToolRequest {
+      call,
+      mut responder,
+      turn,
+      deadline,
+    } = request;
     // The caller timed out while the call waited: running it now would queue or
     // play behind its back, and a retry would do it twice.
     if responder.is_closed() {
       log::debug!("DJ: {} dropped, its caller gave up", call.tool_name());
       return;
     }
-    let outcome = self.dj_tool_outcome(call, turn).await;
+    let outcome = if !self.uses_youtube_tool_search(&call) {
+      self.dj_tool_outcome(call, turn).await
+    } else if tokio::time::Instant::now() >= deadline {
+      ToolOutcome::timed_out()
+    } else {
+      // Include queue time in the subprocess budget. Dropping the search
+      // future cancels its kill-on-drop yt-dlp child.
+      tokio::select! {
+        biased;
+        _ = responder.closed() => return,
+        _ = tokio::time::sleep_until(deadline) => ToolOutcome::timed_out(),
+        outcome = self.dj_tool_outcome(call, turn) => outcome,
+      }
+    };
     // The receiver is gone if the MCP client hung up mid-call; that is normal,
     // not an error worth surfacing.
     let _ = responder.send(outcome);
+  }
+
+  pub(crate) fn uses_youtube_tool_search(&self, call: &DjToolCall) -> bool {
+    cfg!(feature = "youtube")
+      && self.spotify.is_none()
+      && matches!(call, DjToolCall::SearchTracks { .. })
   }
 
   async fn dj_tool_outcome(&mut self, call: DjToolCall, turn: Option<DjTurn>) -> ToolOutcome {
@@ -240,6 +303,9 @@ impl Network {
     }
 
     match call {
+      DjToolCall::SearchTracks { query, limit } if self.spotify.is_none() => {
+        self.dj_search_youtube(&query, limit).await
+      }
       DjToolCall::SearchTracks { query, limit } => self.dj_search(&query, limit, turn).await,
       DjToolCall::QueueTracks {
         items,
@@ -538,6 +604,22 @@ impl Network {
       },
       structured,
     )
+  }
+
+  /// `search_tracks` with no Spotify session, answered from YouTube. Only
+  /// reached in a `youtube` build: `needs_spotify_session` refuses it otherwise.
+  async fn dj_search_youtube(&self, query: &str, limit: usize) -> ToolOutcome {
+    #[cfg(feature = "youtube")]
+    if let Some(youtube) = self.dj_youtube_resolver().await {
+      return match youtube.search(query, limit).await {
+        Ok(tracks) => youtube_search_outcome(query, &tracks),
+        Err(e) => {
+          ToolOutcome::error_localized(|strings| strings.status.tools.search_failed(&e.to_string()))
+        }
+      };
+    }
+    let _ = (query, limit);
+    ToolOutcome::error_localized(|strings| strings.status.tools.catalogue_unavailable)
   }
 
   async fn dj_queue(
@@ -1606,21 +1688,56 @@ mod tests {
     }
   }
 
+  #[cfg(feature = "youtube")]
+  #[test]
+  fn youtube_search_results_carry_their_uris_and_indicate_unknown_ownership() {
+    let track = TrackInfo {
+      generated_name: None,
+      uri: Some("youtube:MV_3Dpw-BRY".into()),
+      name: "Nightcall".into(),
+      artists: vec!["Kavinsky".into()],
+      album: String::new(),
+      duration_ms: 258_000,
+      id: None,
+      album_id: None,
+      artist_refs: Vec::new(),
+      is_playable: true,
+      is_local: false,
+      track_number: 0,
+      explicit: false,
+      image_url: None,
+      release_date: None,
+    };
+    let outcome = youtube_search_outcome("nightcall", &[track]);
+    assert!(!outcome.is_error);
+    assert!(outcome
+      .text
+      .contains("Nightcall — Kavinsky [youtube:MV_3Dpw-BRY]"));
+    assert!(outcome
+      .text
+      .contains("Spotify library ownership is unknown"));
+    assert!(outcome
+      .display_text(crate::core::i18n::Language::ZhHans)
+      .contains("收藏状态未知"));
+    let structured = outcome.structured.expect("structured results");
+    assert_eq!(structured["source"], "youtube");
+    assert_eq!(structured["ownership"], "unknown");
+    assert_eq!(structured["tracks"][0]["uri"], "youtube:MV_3Dpw-BRY");
+    assert!(structured["tracks"][0].get("owned").is_none());
+
+    let empty = youtube_search_outcome("nightcall", &[]);
+    assert!(!empty.is_error && empty.structured.is_none());
+  }
+
   #[tokio::test]
   async fn an_unauthenticated_call_answers_instead_of_dropping_the_channel() {
     // The whole reason this event bypasses the auth gate: the caller is an MCP
     // client waiting on a oneshot, and a dropped channel tells it nothing.
     let mut network = unauthenticated_network().await;
     let (tx, rx) = oneshot::channel();
+    // A Spotify-only tool: a search would go to YouTube in a `youtube` build.
     network
-      .run_dj_tool_call(
-        DjToolCall::SearchTracks {
-          query: "nude".into(),
-          limit: 5,
-        },
-        tx,
-        None,
-      )
+      .run_dj_tool_call(ToolRequest::new(DjToolCall::ListDevices, tx, None))
       .await;
     let outcome = rx.await.expect("the responder must always be used");
     assert!(outcome.is_error);
@@ -1634,7 +1751,7 @@ mod tests {
     // Needs no network, so it skips the auth check and reaches the catch-all
     // arm, which still answers; the point is that the responder is consumed.
     network
-      .run_dj_tool_call(DjToolCall::SkipTrack, tx, None)
+      .run_dj_tool_call(ToolRequest::new(DjToolCall::SkipTrack, tx, None))
       .await;
     assert!(rx.await.is_ok());
   }
@@ -1674,7 +1791,9 @@ mod tests {
     let (tx, rx) = oneshot::channel();
     drop(rx);
 
-    network.run_dj_tool_call(local_batch(), tx, None).await;
+    network
+      .run_dj_tool_call(ToolRequest::new(local_batch(), tx, None))
+      .await;
 
     assert_eq!(network.app.lock().await.native_queue.len(), 0);
   }
@@ -2438,9 +2557,8 @@ mod in_tui {
         };
         let tool = async {
           loop {
-            if let Ok(IoEvent::DjToolCall(call)) = events.try_recv() {
-              let (call, responder, turn) = *call;
-              lane.run_dj_tool_call(call, responder, turn).await;
+            if let Ok(IoEvent::DjToolCall(request)) = events.try_recv() {
+              lane.run_dj_tool_call(*request).await;
               break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
@@ -2484,9 +2602,8 @@ mod in_tui {
         let tools = async {
           loop {
             while let Ok(event) = rx.try_recv() {
-              if let IoEvent::DjToolCall(call) = event {
-                let (call, responder, turn) = *call;
-                spotify_lane.run_dj_tool_call(call, responder, turn).await;
+              if let IoEvent::DjToolCall(request) = event {
+                spotify_lane.run_dj_tool_call(*request).await;
               }
             }
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;

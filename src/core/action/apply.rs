@@ -86,6 +86,7 @@ impl App {
       Action::ClearQueue => self.clear_native_queue(),
       Action::RefreshQueue => self.dispatch_without_spinner(IoEvent::GetQueue),
       Action::RefreshDevices => self.dispatch_without_spinner(IoEvent::GetDevicesSilent),
+      Action::ReconnectNativeStreaming => self.reconnect_native_streaming(),
       Action::Search(query) => {
         let country = self.get_user_country();
         let source_rev = self.source_revision();
@@ -241,6 +242,13 @@ impl App {
         self.dispatch(IoEvent::GetShowEpisodes(Box::new(show)));
       }
       Action::OpenLibrary(target) => self.open_library_section(target),
+      Action::FetchBrowseCategories => self.fetch_browse_categories(),
+      Action::OpenBrowsePage { uri } => {
+        let id = uri.strip_prefix("spotify:page:");
+        if id.is_some_and(|id| !id.is_empty() && !id.contains('/')) {
+          self.open_browse_page(uri);
+        }
+      }
       Action::SelectSource(source) => {
         self.set_active_source(source);
         self.load_source_sidebar(source);

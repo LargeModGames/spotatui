@@ -5,7 +5,7 @@ use crate::infra::macos_media;
 use crate::infra::mpris;
 use crate::infra::network::IoEvent;
 use crate::infra::player::{
-  player_build_timeout, PlayerEvent, SessionDisconnectReason, StreamingBuildError, StreamingConfig,
+  PlayerEvent, SessionDisconnectReason, StreamingBuildError, StreamingConfig,
   StreamingConnectionState, StreamingPlayer,
 };
 use log::{info, warn};
@@ -274,23 +274,7 @@ where
     };
     info!("attempting native streaming recovery (attempt {attempt})");
 
-    let build_task = tokio::spawn(build(streaming_config));
-    let abort_handle = build_task.abort_handle();
-    let build_timeout = player_build_timeout();
-    let built = match tokio::time::timeout(build_timeout, build_task).await {
-      Ok(Ok(result)) => result,
-      Ok(Err(e)) => Err(StreamingBuildError::Setup(anyhow::anyhow!(
-        "rebuild task failed: {e}"
-      ))),
-      Err(_) => {
-        abort_handle.abort();
-        Err(StreamingBuildError::Timeout {
-          secs: build_timeout.as_secs(),
-        })
-      }
-    };
-
-    match built {
+    match build(streaming_config).await {
       Ok(player) => return RebuildOutcome::Built(player),
       Err(e) => {
         // Handle retry
@@ -388,7 +372,7 @@ fn replay_recovery_intent(
       // A bare resume carries no target or position; the snapshot does.
       app.pending_start_playback = None;
       info!("recovery route: RestoreNativePlayback({generation}) (bare parked resume)");
-      app.dispatch(IoEvent::RestoreNativePlayback(generation));
+      app.dispatch(IoEvent::RestoreNativePlayback(generation, false));
     } else {
       info!("recovery route: replay parked StartPlayback");
       app.replay_pending_start_playback();
@@ -404,7 +388,7 @@ fn replay_recovery_intent(
     if app.native_transition_has_advanced(previous_track_id) {
       if let Some(generation) = app.native_playback_restore_generation() {
         info!("recovery route: RestoreNativePlayback({generation}) (transition advanced)");
-        app.dispatch(IoEvent::RestoreNativePlayback(generation));
+        app.dispatch(IoEvent::RestoreNativePlayback(generation, false));
       } else {
         warn!("recovery route: none - transition advanced but the snapshot is gone");
       }
@@ -415,9 +399,15 @@ fn replay_recovery_intent(
       ));
     }
   } else if request.reselect_device || (after_rebuild && request.reacquire) {
-    if let Some(generation) = app.native_playback_restore_generation() {
+    // Neither a reacquire nor a reselect is a transfer: the restore yields
+    // to external playback on arrival, even if selection is deferred.
+    if request.reacquire && !request.reselect_device && app.spotify_playing_elsewhere() {
+      info!("recovery route: none - another device started playing during the reacquire");
+      let strings = app.strings();
+      app.set_status_message(strings.status.infra.spotify_playing_elsewhere, 8);
+    } else if let Some(generation) = app.native_playback_restore_generation() {
       info!("recovery route: RestoreNativePlayback({generation}) (reselect or reacquire)");
-      app.dispatch(IoEvent::RestoreNativePlayback(generation));
+      app.dispatch(IoEvent::RestoreNativePlayback(generation, true));
     } else {
       warn!("recovery route: none - restore requested but the snapshot is gone");
       if after_rebuild {
@@ -458,7 +448,7 @@ fn replay_recovery_over_live_player(
 trait RecoveryBackend: Send + Sync {
   type Player: Send + 'static;
 
-  /// One rebuild attempt.
+  /// One rebuild attempt. It must end on its own: the chain sets no timeout.
   fn build(&self, config: StreamingConfig) -> BuildAttempt<Self::Player>;
   /// The player the app publishes, under a held app lock.
   fn published_player(&self, app: &App) -> Option<Arc<Self::Player>>;
@@ -1064,6 +1054,7 @@ async fn handle_player_events(
         {
           let mut app_lock = app.lock().await;
           app_lock.native_is_playing = Some(true);
+          app_lock.confirm_native_shuffle_start(app::base62_id_of(&track_uri));
           app_lock.clear_native_unavailable_halt();
           app_lock.observe_native_position(position_ms, true);
           // A real Playing event proves the session is alive: disarm the load
@@ -1137,6 +1128,7 @@ async fn handle_player_events(
         {
           let mut app_lock = app.lock().await;
           app_lock.native_is_playing = Some(false);
+          app_lock.confirm_native_shuffle_start(app::base62_id_of(&track_uri));
           app_lock.observe_native_position(position_ms, false);
           let restore_confirmed =
             app_lock.observe_native_playback_state(track_uri, position_ms, false);
@@ -1599,6 +1591,7 @@ async fn handle_player_events(
           let mut app = app.lock().await;
           app.song_progress_ms = 0;
           app.native_track_info = None;
+          app.end_native_shuffle_start(app::base62_id_of(&track_id.to_string()));
           app.native_load_watchdog = None;
           app.native_restore_pending = None;
           app.pending_start_playback = None;
@@ -1653,6 +1646,9 @@ async fn handle_player_events(
         }
       }
       PlayerEvent::Preloading { .. } => {}
+      PlayerEvent::PlayRequestIdChanged { .. } => {
+        app.lock().await.note_native_shuffle_load();
+      }
       _ => {}
     }
 
@@ -1965,13 +1961,12 @@ mod tests {
   use super::{
     handle_streaming_recovery, merge_recovery_requests, next_recovery_retry_delay,
     owns_published_player, recovery_needs_native_selection, recovery_watchdog_should_escalate,
-    replay_recovery_intent, request_may_replay_over, session_disconnect_recovery,
-    should_replay_published_queue_slot, stop_disarms_watchdog,
-    unavailable_is_for_the_loading_track, unavailable_is_transport_related, BuildAttempt,
-    RebuildOutcome, RecoveryBackend, SessionDisconnectReason, SessionDisconnectRecovery,
-    StreamingBuildError, StreamingConfig, StreamingConnectionState, StreamingRecoveryContext,
-    StreamingRecoveryRequest, RECOVERY_RETRY_BASE_DELAY, RECOVERY_RETRY_MAX_DELAY,
-    STALLED_PLAYBACK_RECOVERY_TIMEOUT,
+    request_may_replay_over, session_disconnect_recovery, should_replay_published_queue_slot,
+    stop_disarms_watchdog, unavailable_is_for_the_loading_track, unavailable_is_transport_related,
+    BuildAttempt, RebuildOutcome, RecoveryBackend, SessionDisconnectReason,
+    SessionDisconnectRecovery, StreamingBuildError, StreamingConfig, StreamingConnectionState,
+    StreamingRecoveryContext, StreamingRecoveryRequest, RECOVERY_RETRY_BASE_DELAY,
+    RECOVERY_RETRY_MAX_DELAY, STALLED_PLAYBACK_RECOVERY_TIMEOUT,
   };
   use crate::core::app::App;
   use librespot_core::error::Error as LibrespotError;
@@ -2179,6 +2174,54 @@ mod tests {
     );
   }
 
+  #[tokio::test(start_paused = true)]
+  async fn recovery_joins_a_cache_walk_that_outlives_its_first_caller() {
+    use crate::core::user_config::UserConfig;
+    use crate::infra::player::{player_build_timeout, streaming::init_cache, StreamingPlayer};
+    use std::sync::mpsc::channel;
+    use std::time::SystemTime;
+
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio");
+    let (release, wait) = channel();
+    let mut startup = Box::pin(init_cache(Some(audio), move || {
+      wait.recv().unwrap();
+      Err(anyhow::anyhow!("first walk failed"))
+    }));
+    assert!(futures::poll!(&mut startup).is_pending());
+    drop(startup);
+
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    let generation = app.begin_native_recovery();
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+    let (mut ctx, requests) = recovery_context(Arc::clone(&app));
+    ctx.streaming_config.audio_cache = true;
+    ctx.streaming_config.audio_cache_limit = Some(1);
+    ctx.streaming_config.cache_path = Some(dir.path().to_path_buf());
+    let config = ctx.streaming_config.clone();
+    requests.send(restore_request(generation)).unwrap();
+    let mut recovery = Box::pin(handle_streaming_recovery(ctx, super::LibrespotBackend));
+    assert!(futures::poll!(&mut recovery).is_pending());
+    tokio::time::advance(player_build_timeout() + Duration::from_secs(1)).await;
+    assert!(futures::poll!(&mut recovery).is_pending());
+    release.send(()).unwrap();
+    run_recovery_handler_until_parked(recovery).await;
+    assert!(app
+      .lock()
+      .await
+      .status_message()
+      .unwrap()
+      .contains("first walk failed"));
+
+    // The failed walk must not poison a later attempt.
+    let retry = StreamingPlayer::new_cache_only(config).await.err().unwrap();
+    assert_eq!(
+      retry.to_string(),
+      "No cached Spotify login; log in to Spotify first"
+    );
+  }
+
   #[test]
   fn a_replaced_or_cleared_player_is_no_longer_owned() {
     let installed = Arc::new(());
@@ -2322,8 +2365,187 @@ mod tests {
 
   /// A bare resume has no target or position; replay must restore the snapshot
   /// instead of dispatching an empty StartPlayback.
+  #[tokio::test(start_paused = true)]
+  async fn a_bare_parked_resume_restores_the_snapshot() {
+    use crate::core::user_config::UserConfig;
+    use crate::infra::network::IoEvent;
+    use std::sync::mpsc::{channel, TryRecvError};
+    use std::time::SystemTime;
+
+    let (tx, io_rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.last_track_id = Some("spotify:track:old".to_string());
+    let snapshot_generation = app
+      .prepare_native_playback_recovery(42_000, true)
+      .expect("a retained snapshot");
+    app.park_start_playback(None, None, None, None);
+    let generation = app.begin_native_recovery();
+    app.native_backend_pending = true;
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+    let (ctx, request_tx) = recovery_context(Arc::clone(&app));
+
+    let backend = ScriptedBackend::new(move |attempt, _| -> BuildAttempt<ScriptedPlayer> {
+      Box::pin(async move { Ok(ScriptedPlayer::new(attempt)) })
+    });
+    let record = backend.clone();
+    request_tx
+      .send(StreamingRecoveryRequest {
+        generation,
+        reselect_device: false,
+        restore_playback: true,
+        continue_after_track: None,
+        reacquire: true,
+      })
+      .expect("the recovery channel is open");
+
+    run_recovery_handler_until_parked(handle_streaming_recovery(ctx, backend)).await;
+
+    assert_eq!(record.attempts(), 1);
+    assert_eq!(
+      record.events(),
+      [BuildEvent::Published(1), BuildEvent::Watched(1)],
+      "the rebuild publishes and watches the player before the replay"
+    );
+    {
+      let app = app.lock().await;
+      assert!(
+        app.pending_start_playback.is_none(),
+        "the bare resume is consumed by the restore"
+      );
+      assert_eq!(
+        app.native_playback_restore_generation(),
+        Some(snapshot_generation),
+        "the replay dispatches the retained snapshot's restore"
+      );
+    }
+    assert!(matches!(
+      io_rx.try_recv(),
+      Ok(IoEvent::RestoreNativePlayback(g, false)) if g == snapshot_generation
+    ));
+    assert!(matches!(io_rx.try_recv(), Err(TryRecvError::Empty)));
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_reacquire_during_which_another_device_started_playing_does_not_restore() {
+    use crate::core::user_config::UserConfig;
+    use crate::infra::network::IoEvent;
+    use std::sync::mpsc::{channel, TryRecvError};
+    use std::time::SystemTime;
+
+    let (tx, io_rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.last_track_id = Some("spotify:track:old".to_string());
+    let snapshot_generation = app
+      .prepare_native_playback_recovery(42_000, true)
+      .expect("a retained snapshot");
+    let generation = app.begin_native_recovery();
+    app.native_backend_pending = true;
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+    let (ctx, request_tx) = recovery_context(Arc::clone(&app));
+
+    let app_for_build = Arc::clone(&app);
+    let backend = ScriptedBackend::new(move |attempt, _| -> BuildAttempt<ScriptedPlayer> {
+      let app = Arc::clone(&app_for_build);
+      Box::pin(async move {
+        let mut app = app.lock().await;
+        app.current_playback_context = Some(crate::core::test_helpers::playing_with_art("a", "u"));
+        Ok(ScriptedPlayer::new(attempt))
+      })
+    });
+    let record = backend.clone();
+    request_tx
+      .send(StreamingRecoveryRequest {
+        generation,
+        reselect_device: false,
+        restore_playback: true,
+        continue_after_track: None,
+        reacquire: true,
+      })
+      .expect("the recovery channel is open");
+
+    run_recovery_handler_until_parked(handle_streaming_recovery(ctx, backend)).await;
+
+    assert_eq!(record.attempts(), 1);
+    assert_eq!(
+      record.events(),
+      [BuildEvent::Published(1), BuildEvent::Watched(1)],
+      "the rebuilt player is published and watched, then left idle"
+    );
+    {
+      let app = app.lock().await;
+      assert_eq!(
+        app.status_message(),
+        Some(crate::core::i18n::EN.status.infra.spotify_playing_elsewhere)
+      );
+      assert_eq!(
+        app.native_playback_restore_generation(),
+        Some(snapshot_generation),
+        "the snapshot survives for a later explicit start"
+      );
+    }
+    assert!(
+      matches!(io_rx.try_recv(), Err(TryRecvError::Empty)),
+      "no restore over the phone, and no auto-selection to transfer it"
+    );
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_reacquire_with_no_other_device_playing_restores_the_snapshot() {
+    use crate::core::user_config::UserConfig;
+    use crate::infra::network::IoEvent;
+    use std::sync::mpsc::{channel, TryRecvError};
+    use std::time::SystemTime;
+
+    let (tx, io_rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.last_track_id = Some("spotify:track:old".to_string());
+    let snapshot_generation = app
+      .prepare_native_playback_recovery(42_000, true)
+      .expect("a retained snapshot");
+    let generation = app.begin_native_recovery();
+    app.native_backend_pending = true;
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+    let (ctx, request_tx) = recovery_context(Arc::clone(&app));
+
+    let backend = ScriptedBackend::new(move |attempt, _| -> BuildAttempt<ScriptedPlayer> {
+      Box::pin(async move { Ok(ScriptedPlayer::new(attempt)) })
+    });
+    let record = backend.clone();
+    request_tx
+      .send(StreamingRecoveryRequest {
+        generation,
+        reselect_device: false,
+        restore_playback: true,
+        continue_after_track: None,
+        reacquire: true,
+      })
+      .expect("the recovery channel is open");
+
+    run_recovery_handler_until_parked(handle_streaming_recovery(ctx, backend)).await;
+
+    assert_eq!(record.attempts(), 1);
+    assert_eq!(
+      record.events(),
+      [BuildEvent::Published(1), BuildEvent::Watched(1)],
+      "the rebuild publishes and watches the player before the replay"
+    );
+    {
+      let app = app.lock().await;
+      assert_eq!(
+        app.native_playback_restore_generation(),
+        Some(snapshot_generation),
+        "the replay dispatches the retained snapshot's restore"
+      );
+    }
+    assert!(matches!(
+      io_rx.try_recv(),
+      Ok(IoEvent::RestoreNativePlayback(g, true)) if g == snapshot_generation
+    ));
+    assert!(matches!(io_rx.try_recv(), Err(TryRecvError::Empty)));
+  }
+
   #[test]
-  fn a_bare_parked_resume_restores_the_snapshot() {
+  fn a_reselect_restore_carries_the_external_yield_so_a_deferred_selection_cannot_bypass_it() {
     use crate::core::user_config::UserConfig;
     use crate::infra::network::IoEvent;
     use std::sync::mpsc::{channel, TryRecvError};
@@ -2332,22 +2554,24 @@ mod tests {
     let (tx, rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
     app.last_track_id = Some("spotify:track:old".to_string());
-    let generation = app
+    let snapshot_generation = app
       .prepare_native_playback_recovery(42_000, true)
       .expect("a retained snapshot");
-    app.park_start_playback(None, None, None, None);
     let request = StreamingRecoveryRequest {
-      reacquire: true,
+      reselect_device: true,
       restore_playback: true,
       ..StreamingRecoveryRequest::default()
     };
 
-    replay_recovery_intent(&mut app, &request, Some("spotatui"), false);
+    super::replay_recovery_intent(&mut app, &request, Some("spotatui"), false);
 
-    assert!(app.pending_start_playback.is_none());
     assert!(matches!(
       rx.try_recv(),
-      Ok(IoEvent::RestoreNativePlayback(g)) if g == generation
+      Ok(IoEvent::AutoSelectStreamingDevice(_, false, true))
+    ));
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::RestoreNativePlayback(g, true)) if g == snapshot_generation
     ));
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
   }
@@ -2400,7 +2624,7 @@ mod tests {
     }
     while let Ok(event) = io_rx.try_recv() {
       assert!(
-        !matches!(event, IoEvent::RestoreNativePlayback(_)),
+        !matches!(event, IoEvent::RestoreNativePlayback(..)),
         "an expired resume must not restore the snapshot"
       );
     }
@@ -2537,7 +2761,7 @@ mod tests {
       assert!(
         !rx
           .try_iter()
-          .any(|event| matches!(event, IoEvent::RestoreNativePlayback(_))),
+          .any(|event| matches!(event, IoEvent::RestoreNativePlayback(..))),
         "stale snapshot restore with slot_publishes_first={slot_publishes_first}"
       );
     }

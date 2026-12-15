@@ -38,3 +38,13 @@ the draw function index. A new row needs a `LibraryTarget` variant (with its
 `name()`), a table entry, and an `open_library_section` arm. Look a row up
 **by target** (`app.library_rows().iter().position(...)`), never by index: the
 index depends on the features built in and on the session.
+
+### User-configurable keybindings
+
+Check `app.user_config.keys.<action>` instead of hard-coding key literals for
+global actions (`handle_app` in `src/tui/handlers/mod.rs`);
+`common_key_events::{up,down,left,right}_event` extend this to per-screen
+navigation. Adding a binding means fields on both `KeyBindings` and
+`KeyBindingsString` in `src/core/user_config.rs`, a `help_entries` row in
+`src/tui/keymap.rs` with its `Requirement`, and, when the key produces an
+`Action`, that variant's `default_binding` arm pointing at the new field.

@@ -146,6 +146,11 @@ pub enum Action {
   RefreshQueue,
   /// Fetch the Spotify Connect devices without a route change, whatever the browse source.
   RefreshDevices,
+  /// Rebuild the native Connect device: the way back after a start or a
+  /// recovery that gave up. Restarts Soloist when it is the engine; under
+  /// librespot it restores only spotatui's own playback, and never while
+  /// another device plays. A no-op without the `streaming` feature.
+  ReconnectNativeStreaming,
   /// Run a search against the Spotify catalog; the user country is resolved
   /// at apply time. Deliberately source-blind: existing producers (Lua
   /// `spotatui.search`) contracted the Web API search, so browsing scope
@@ -264,6 +269,12 @@ pub enum Action {
   /// Open a library sidebar section and fetch its data, mirroring the
   /// library row's Enter consequence exactly.
   OpenLibrary(LibraryTarget),
+  /// Fetch Spotify's "Browse all" tiles; a no-op while they load and after they landed.
+  FetchBrowseCategories,
+  /// Fetch a browse page by its `spotify:page:` URI; any other URI is ignored.
+  OpenBrowsePage {
+    uri: String,
+  },
   /// Switch the active browse source (and persist the choice), then fetch
   /// the sidebar data that source needs. Browse scope only: never
   /// interrupts playback.

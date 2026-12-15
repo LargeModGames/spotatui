@@ -18,6 +18,12 @@ impl Default for App {
       discover_shelves: None,
       discover_loading: false,
       discover_view: DiscoverView::default(),
+      browse_categories: None,
+      browse_categories_loading: false,
+      browse_page: None,
+      browse_page_loading: None,
+      browse_page_generation: 0,
+      browse_view: BrowseView::default(),
       search_liked_view: Vec::new(),
       liked_marks_view: Vec::new(),
       #[cfg(feature = "gui")]
@@ -164,7 +170,7 @@ impl Default for App {
       native_spotify_shuffle: None,
       #[cfg(feature = "streaming")]
       native_shuffle_generation: 0,
-      #[cfg(not(target_os = "android"))]
+      #[cfg(not(any(target_os = "android", target_os = "ios")))]
       keepawake: Default::default(),
       last_device_activation: None,
       native_activation_pending: false,
