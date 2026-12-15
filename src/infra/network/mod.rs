@@ -871,7 +871,7 @@ impl Network {
         self.get_current_user_saved_tracks(offset).await;
       }
       IoEvent::StartPlayback(context_uri, uris, offset) => {
-        let context = context_uri.as_deref().and_then(ids::play_context_id);
+        let context = context_uri.as_deref().and_then(ids::playback_context);
         let uris = uris.map(|v| ids::playable_ids(&v));
         self.start_playback(context, uris, offset, None).await;
       }
@@ -880,7 +880,7 @@ impl Network {
         let context = request
           .context_uri
           .as_deref()
-          .and_then(ids::play_context_id);
+          .and_then(ids::playback_context);
         let uris = request.uris.as_ref().map(|v| ids::playable_ids(v));
         let offset = request.offset;
         self

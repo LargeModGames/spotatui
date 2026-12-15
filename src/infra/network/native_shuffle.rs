@@ -17,6 +17,8 @@
 //! (non-`streaming`) CI build still compiles and runs their tests.
 
 #[cfg(feature = "streaming")]
+use super::ids::PlaybackContext;
+#[cfg(feature = "streaming")]
 use super::requests::spotify_get_typed_for;
 #[cfg(feature = "streaming")]
 use super::Network;
@@ -279,12 +281,12 @@ enum ShuffleTarget {
 #[cfg(feature = "streaming")]
 fn resolve_shuffle_target(
   app: &App,
-  context_id: &Option<PlayContextId<'static>>,
+  context_id: &Option<PlaybackContext>,
   uris: &Option<Vec<PlayableId<'static>>>,
   offset: Option<usize>,
 ) -> Option<ShuffleTarget> {
   match (context_id, uris) {
-    (Some(PlayContextId::Playlist(id)), maybe_uris) => {
+    (Some(PlaybackContext::Context(PlayContextId::Playlist(id))), maybe_uris) => {
       // The playlist Enter path passes the selected track as a single-item
       // URI list; without it there is nothing to pin first, so fall back.
       let selected_uri = maybe_uris
@@ -296,10 +298,41 @@ fn resolve_shuffle_target(
         selected_uri,
       })
     }
-    (Some(PlayContextId::Album(id)), _) => Some(ShuffleTarget::Album {
+    (Some(PlaybackContext::Context(PlayContextId::Album(id))), _) => Some(ShuffleTarget::Album {
       id: id.clone(),
       selected: offset.unwrap_or(0),
     }),
+    (Some(PlaybackContext::Collection(_)), Some(list)) => {
+      if list.is_empty() {
+        return None;
+      }
+      let idx = offset.unwrap_or(0);
+      let selected_uri = list.get(idx).or_else(|| list.first())?.uri();
+      if matches!(
+        app.track_table.context,
+        Some(TrackTableContext::SavedTracks)
+      ) && !app.is_saved_track_filter_active()
+      {
+        let cached: Vec<String> = app
+          .track_table
+          .tracks
+          .iter()
+          .filter_map(|t| t.uri.as_ref())
+          .filter(|u| u.starts_with("spotify:"))
+          .cloned()
+          .collect();
+        if let Some(pos) = cached.iter().position(|u| u == &selected_uri) {
+          return Some(ShuffleTarget::SavedTracks {
+            list: cached,
+            selected: pos,
+          });
+        }
+      }
+      Some(ShuffleTarget::SavedTracks {
+        list: list.iter().map(|u| u.uri()).collect(),
+        selected: idx,
+      })
+    }
     (None, Some(list)) => {
       // Raw URI lists are only shuffleable when they stand in for Liked
       // Songs (the full library is fetchable); search/recommendation lists
@@ -333,7 +366,7 @@ impl Network {
   pub(super) async fn try_start_native_shuffled_playback(
     &mut self,
     player: &Arc<StreamingPlayer>,
-    context_id: &Option<PlayContextId<'static>>,
+    context_id: &Option<PlaybackContext>,
     uris: &Option<Vec<PlayableId<'static>>>,
     offset: Option<usize>,
     carried: Option<&crate::core::app::StartPlaybackRequest>,
@@ -1739,5 +1772,58 @@ mod tests {
       resolve_shuffle_target(&app, &None, &uris, Some(0)),
       Some(ShuffleTarget::SavedTracks { .. })
     ));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn collection_context_seeds_native_shuffle_from_cached_rows_and_survives_navigation() {
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut app = App::new(
+      tx,
+      crate::core::user_config::UserConfig::new(),
+      Some(std::time::SystemTime::now()),
+    );
+    let tracks = vec![
+      crate::core::test_helpers::queued_track("spotify:track:0000000000000000000001", "A"),
+      crate::core::test_helpers::queued_track("spotify:track:0000000000000000000002", "B"),
+      crate::core::test_helpers::queued_track("spotify:track:0000000000000000000003", "C"),
+    ];
+    app.set_track_table(tracks, TrackTableContext::SavedTracks);
+
+    let selected = PlayableId::Track(
+      rspotify::model::TrackId::from_id("0000000000000000000002")
+        .unwrap()
+        .into_static(),
+    );
+    let uris = Some(vec![selected]);
+    let ctx = Some(PlaybackContext::Collection(
+      "spotify:user:alice:collection".to_string(),
+    ));
+
+    // Singleton URI from SavedTracks Enter seeds from all cached rows with B selected.
+    match resolve_shuffle_target(&app, &ctx, &uris, Some(0)) {
+      Some(ShuffleTarget::SavedTracks { list, selected }) => {
+        assert_eq!(
+          list,
+          vec![
+            "spotify:track:0000000000000000000001",
+            "spotify:track:0000000000000000000002",
+            "spotify:track:0000000000000000000003",
+          ]
+        );
+        assert_eq!(selected, 1);
+      }
+      _ => panic!("expected ShuffleTarget::SavedTracks seeded from cached rows"),
+    }
+
+    // After navigating away from SavedTracks (watchdog recovery), Collection still intercepts.
+    app.track_table.context = None;
+    match resolve_shuffle_target(&app, &ctx, &uris, Some(0)) {
+      Some(ShuffleTarget::SavedTracks { list, selected }) => {
+        assert_eq!(list, vec!["spotify:track:0000000000000000000002"]);
+        assert_eq!(selected, 0);
+      }
+      _ => panic!("expected ShuffleTarget::SavedTracks for collection recovery"),
+    }
   }
 }

@@ -111,6 +111,24 @@ pub(crate) fn track_check_ids<'a, 'b: 'a>(
     .collect()
 }
 
+/// A parsed Spotify playback context: either a typed [`PlayContextId`]
+/// (artist/album/playlist/show) or a user's Liked Songs collection URI
+/// (`spotify:user:<id>:collection`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PlaybackContext {
+  Context(PlayContextId<'static>),
+  Collection(String),
+}
+
+impl PlaybackContext {
+  pub(crate) fn uri(&self) -> String {
+    match self {
+      Self::Context(id) => id.uri(),
+      Self::Collection(uri) => uri.clone(),
+    }
+  }
+}
+
 /// Parse a context URI into a [`PlayContextId`] (artist/album/playlist/show).
 ///
 /// Requires a full `spotify:` URI: a bare base62 id is ambiguous across context
@@ -127,6 +145,21 @@ pub(crate) fn play_context_id(uri: &str) -> Option<PlayContextId<'static>> {
   }
   if let Ok(id) = ShowId::from_uri(uri) {
     return Some(PlayContextId::Show(id.into_static()));
+  }
+  None
+}
+
+/// Parse a context URI into a [`PlaybackContext`], accepting both typed
+/// [`PlayContextId`] URIs and `spotify:user:<id>:collection`.
+pub(crate) fn playback_context(uri: &str) -> Option<PlaybackContext> {
+  if let Some(id) = play_context_id(uri) {
+    return Some(PlaybackContext::Context(id));
+  }
+  let user_id = uri
+    .strip_prefix("spotify:user:")?
+    .strip_suffix(":collection")?;
+  if !user_id.is_empty() && !user_id.contains(':') && !user_id.chars().any(char::is_whitespace) {
+    return Some(PlaybackContext::Collection(uri.to_string()));
   }
   None
 }
@@ -183,6 +216,24 @@ mod tests {
     assert!(play_context_id(BARE).is_none());
     // A track is a playable, not a play context.
     assert!(play_context_id(&format!("spotify:track:{BARE}")).is_none());
+  }
+
+  #[test]
+  fn playback_context_accepts_typed_contexts_and_user_collections() {
+    assert!(matches!(
+      playback_context(&format!("spotify:album:{BARE}")),
+      Some(PlaybackContext::Context(PlayContextId::Album(_)))
+    ));
+    assert_eq!(
+      playback_context("spotify:user:alice:collection"),
+      Some(PlaybackContext::Collection(
+        "spotify:user:alice:collection".to_string()
+      ))
+    );
+    assert!(playback_context("spotify:user::collection").is_none());
+    assert!(playback_context("spotify:user:a:b:collection").is_none());
+    assert!(playback_context("spotify:user:bad id:collection").is_none());
+    assert!(playback_context(&format!("spotify:track:{BARE}")).is_none());
   }
 
   #[test]
