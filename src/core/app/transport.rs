@@ -327,6 +327,9 @@ impl App {
     #[cfg(feature = "streaming")]
     if self.is_native_streaming_active_for_playback() {
       if let Some(player) = self.streaming_player.clone() {
+        // The progress here can be stale, so mark every press. A restart's
+        // `Seeked` event drops the mark again.
+        self.mark_native_shuffle_manual_skip(false);
         player.activate();
         player.prev();
         if self.song_progress_ms >= 3_000 {
@@ -334,7 +337,6 @@ impl App {
           self.pending_native_seek = None;
           self.record_native_seek(0);
         } else {
-          self.mark_native_shuffle_manual_skip(false);
           player.resume_after_skip(false);
         }
         self.song_progress_ms = 0;

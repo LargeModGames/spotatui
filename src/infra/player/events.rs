@@ -1169,6 +1169,7 @@ async fn handle_player_events(
         {
           let mut app = app.lock().await;
           app.seek_ms = None;
+          app.clear_native_shuffle_manual_skip();
           // A newer local seek already moved the clock; a Seeked for an older target must not pull it back.
           if !app.native_seek_settling() {
             app.song_progress_ms = position_ms as u128;
