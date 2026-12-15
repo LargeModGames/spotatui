@@ -821,6 +821,32 @@ pub struct StreamingPlayer {
   skip_resume: SkipResume,
 }
 
+pub(crate) struct PreparedStreaming {
+  config: StreamingConfig,
+  cache: Cache,
+  session: Session,
+  warmup_time: Duration,
+}
+
+impl PreparedStreaming {
+  /// Only device configuration is needed here. Spirc reuses both results.
+  pub(crate) async fn warm_up(mut self) -> Result<Self, StreamingBuildError> {
+    let client = self.session.spclient();
+    let started = tokio::time::Instant::now();
+    let limit = spirc_init_timeout();
+    timeout(limit, async {
+      tokio::try_join!(client.client_token(), client.get_accesspoint())
+    })
+    .await
+    .map_err(|_| StreamingBuildError::Timeout {
+      secs: limit.as_secs(),
+    })?
+    .map_err(StreamingBuildError::Spirc)?;
+    self.warmup_time = started.elapsed();
+    Ok(self)
+  }
+}
+
 #[allow(dead_code)]
 impl StreamingPlayer {
   /// Get the current librespot session (for API calls like rootlist).
@@ -833,14 +859,14 @@ impl StreamingPlayer {
   pub async fn new_cache_only(
     config: StreamingConfig,
   ) -> std::result::Result<Self, StreamingBuildError> {
-    let (config, cache) = Self::prepare_cache(config).await?;
-    Self::start_prepared(config, cache).await
+    let prepared = Self::prepare_cache(config).await?;
+    Self::start_prepared(prepared).await
   }
 
-  /// Only local cache work. Startup can do this while checking the account.
+  /// Local setup only. Read credentials after the account login can refresh them.
   pub(crate) async fn prepare_cache(
     mut config: StreamingConfig,
-  ) -> Result<(StreamingConfig, Cache), StreamingBuildError> {
+  ) -> Result<PreparedStreaming, StreamingBuildError> {
     config.cache_path = config.cache_path.or_else(get_default_cache_path);
     let cache_path = config.cache_path.clone();
     let audio_cache_path = if config.audio_cache {
@@ -863,14 +889,19 @@ impl StreamingPlayer {
       )?)
     })
     .await?;
-    Ok((config, cache))
+    let session = Self::playback_session(&config, &cache)?;
+    Ok(PreparedStreaming {
+      config,
+      cache,
+      session,
+      warmup_time: Duration::ZERO,
+    })
   }
 
   pub(crate) async fn start_prepared(
-    config: StreamingConfig,
-    cache: Cache,
+    prepared: PreparedStreaming,
   ) -> Result<Self, StreamingBuildError> {
-    Self::build_with_timeout(Self::from_cache(config, cache)).await
+    Self::build_with_timeout(Self::from_cache(prepared)).await
   }
 
   async fn build_with_timeout(
@@ -889,14 +920,7 @@ impl StreamingPlayer {
     }
   }
 
-  async fn from_cache(
-    config: StreamingConfig,
-    cache: Cache,
-  ) -> std::result::Result<Self, StreamingBuildError> {
-    let credentials = cache
-      .credentials()
-      .ok_or_else(|| anyhow!("No cached Spotify login; log in to Spotify first"))?;
-
+  fn playback_session(config: &StreamingConfig, cache: &Cache) -> Result<Session> {
     // Create session configuration using spotify-player's client_id
     let mut session_config = SessionConfig {
       client_id: SPOTIFY_PLAYER_CLIENT_ID.to_string(),
@@ -923,8 +947,20 @@ impl StreamingPlayer {
       session_config.proxy = Some(proxy);
     }
 
-    // Create session (Spirc will handle connection)
-    let session = Session::new(session_config.clone(), Some(cache.clone()));
+    Ok(Session::new(session_config, Some(cache.clone())))
+  }
+
+  async fn from_cache(prepared: PreparedStreaming) -> Result<Self, StreamingBuildError> {
+    let PreparedStreaming {
+      config,
+      cache,
+      session,
+      warmup_time,
+    } = prepared;
+    let credentials = cache
+      .credentials()
+      .ok_or_else(|| anyhow!("No cached Spotify login; log in to Spotify first"))?;
+    let session_config = session.config().clone();
 
     // Set up player configuration
     let player_config = PlayerConfig {
@@ -1006,7 +1042,8 @@ impl StreamingPlayer {
       player.clone(),
       mixer.clone(),
     );
-    let (spirc, spirc_task) = match timeout(init_timeout, spirc_new).await {
+    let remaining = init_timeout.saturating_sub(warmup_time);
+    let (spirc, spirc_task) = match timeout(remaining, spirc_new).await {
       Ok(Ok(result)) => result,
       Ok(Err(e)) => {
         // Only discard cached credentials when Spotify actually rejected them

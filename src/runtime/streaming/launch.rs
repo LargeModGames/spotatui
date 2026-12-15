@@ -141,12 +141,36 @@ pub(crate) fn deferred_streaming_startup(ctx: DeferredStreamingContext) {
   });
 }
 
+/// The first playback read captures its player before waiting on Connect. If
+/// it saw no player, let the normal idle check run as soon as one is ready.
+fn refresh_idle_playback(app: &mut App, behavior: Option<StartupBehavior>, device_id: &str) {
+  if behavior == Some(StartupBehavior::Continue)
+    && app.native_context_should_drive()
+    && !app.native_handed_off()
+    && !app.is_streaming_active
+    && app.pending_start_playback.is_none()
+    && app
+      .cached_playback_device_id()
+      .is_none_or(|id| id == device_id)
+  {
+    if app.cached_playback_device_id().is_none() {
+      app.dispatch(IoEvent::GetCurrentPlayback);
+    }
+    // Either read may still see our old connection until registration settles.
+    app.poll_playback_soon();
+  }
+}
+
 async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
-  // Walk the audio cache during login. Only the session can refuse the
-  // account, so a failed login need not wait for a long cache walk.
-  let prepared = match tokio::try_join!(session::current(), async {
-    Ok(player::StreamingPlayer::prepare_cache(ctx.streaming_config).await)
-  }) {
+  // Warm the playback session while the separate browse session checks Premium.
+  // A refusal cancels preparation before Spirc can register a device.
+  let prepare = async {
+    player::StreamingPlayer::prepare_cache(ctx.streaming_config)
+      .await?
+      .warm_up()
+      .await
+  };
+  let prepared = match tokio::try_join!(session::current(), async { Ok(prepare.await) }) {
     Ok((_, prepared)) => prepared,
     Err(reason) => {
       info!("native streaming not started: {}", reason.message());
@@ -159,10 +183,7 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
   };
 
   info!("initializing native streaming player");
-  let built = async {
-    let (config, cache) = prepared?;
-    player::StreamingPlayer::start_prepared(config, cache).await
-  };
+  let built = async { player::StreamingPlayer::start_prepared(prepared?).await };
   let streaming_player = match built.await {
     Ok(p) => {
       info!(
@@ -258,12 +279,41 @@ async fn deferred_streaming_startup_inner(ctx: DeferredStreamingContext) {
   }
   if let Some(event) = startup_decision.event {
     app_mut.dispatch(event.into_io_event());
+  } else {
+    refresh_idle_playback(&mut app_mut, ctx.spotify_startup_behavior, &device_id);
   }
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_ready_player_rechecks_idle_playback_without_issuing_a_transfer() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App::new(
+      tx,
+      crate::core::user_config::UserConfig::new(),
+      Some(std::time::SystemTime::now()),
+    );
+    let passive = Some(StartupBehavior::Continue);
+    refresh_idle_playback(&mut app, None, "native");
+    refresh_idle_playback(&mut app, Some(StartupBehavior::Play), "native");
+    refresh_idle_playback(&mut app, Some(StartupBehavior::Pause), "native");
+    app.mark_native_handed_off();
+    refresh_idle_playback(&mut app, passive, "native");
+    app.clear_native_handoff();
+    assert!(rx.try_recv().is_err());
+    assert!(app.command_poll_at().is_none());
+
+    refresh_idle_playback(&mut app, passive, "native");
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
+    let retry = app.command_poll_at().expect("recheck after registration");
+    app.park_start_playback(Some("spotify:playlist:p".into()), None, None, None);
+    refresh_idle_playback(&mut app, passive, "native");
+    assert!(rx.try_recv().is_err());
+    assert_eq!(app.command_poll_at(), Some(retry));
+  }
 
   #[test]
   fn only_a_missing_login_starts_without_a_status_line() {
