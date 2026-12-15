@@ -16,6 +16,20 @@ Rules when working in here:
   from `tui/` or `infra/` needs `pub(crate)`. Private *fields* need nothing - they
   are declared in `mod.rs` and visible to all descendants.
 - New `impl App` methods go to the concern module that owns that state, not `mod.rs`.
+- **Feature-gate the method body, not the call site**, when a predicate must exist
+  in every build: `#[cfg(any(...))] { … } #[cfg(not(any(...)))] { false }` inside
+  one ungated `fn` (see `queue_owns_playback`), so callers never need their own `#[cfg]`.
+- **Presentation state lives in `App.view: ViewState`** (`core/app/view.rs`): cursor
+  and selection indices (the track table, search, Recently Played and sidebar
+  cursors included), scroll offsets, edit buffers, focus, popup flags, the help
+  pager, the terminal viewport. Handlers and draw functions write `app.view.<field>`
+  freely and the handler-write ratchet skips those chains. A producer outside `tui/`
+  and `core/app/` (a network or source handler, a script effect, the CLI) that
+  resets or clamps a cursor is counted by `view_writes_outside_tui`, which may only
+  fall: a producer that replaces a list resets its cursor through an `App` method
+  (`set_track_table`, `set_search_results`), never by writing `view` itself. A
+  new field goes in `view` only if it is presentation state; a pending operation,
+  or anything a second frontend would also need, stays on `App`.
 
 Tests are colocated (`#[cfg(test)] mod tests`) in most - not all - modules. Shared
 fixtures are `pub(super) fn`s in `test_support.rs`, imported as

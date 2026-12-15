@@ -1,5 +1,21 @@
 ### Native streaming (feature `streaming`, in `default`)
 
+`StreamingPlayer` (`src/infra/player/`) embeds librespot as a Spotify Connect
+device; a supervisor does bounded in-place reconnects without dropping the audio
+pipeline, escalating to full backend replacement with parked-request replay.
+Durable intent (recovery snapshot, parked `StartPlayback`, client-side shuffle
+session) lives in `src/core/app/native_{backend,recovery,shuffle}.rs`.
+
+- It rides our **maintained librespot fork**, published on crates.io as
+  `spotatui-librespot-*` and consumed through `package =` renames, so imports
+  stay `librespot_*`. The fork carries upstream backports *and* fork-only
+  APIs the app depends on (`SessionDisconnectReason`, and the `SpClient`
+  calls `infra/spotify/` makes: collection, playlist changes, player
+  commands, Pathfinder) - it cannot be swapped for upstream 0.8. All seven crates are `=`-pinned in lockstep; bump them together
+  when the fork publishes a new version.
+- Verify native playback changes with the full `cargo run` build, not only the
+  slim telemetry build.
+
 On Windows, the default native playback path uses `sink.rs`, a rodio 0.22
 sink that bounds queue waits and reports output-device loss so recovery can
 reconnect. When no device is pinned, its device thread checks the system

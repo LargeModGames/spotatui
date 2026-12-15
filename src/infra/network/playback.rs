@@ -1,8 +1,9 @@
+use super::ids::PlaybackContext;
 use super::requests::{is_not_found_error, is_transient_network_error};
 use super::{IoEvent, Network};
 use crate::core::app::PlaybackOwner;
 #[cfg(feature = "streaming")]
-use crate::core::app::{App, NativePlaybackOrigin, NativePlaybackRecoverySnapshot};
+use crate::core::app::{App, NativePlaybackOrigin, NativePlaybackRecoverySnapshot, PluginDataKind};
 #[cfg(feature = "streaming")]
 use crate::infra::player::{select_native, PlaybackBackend};
 use anyhow::anyhow;
@@ -12,10 +13,7 @@ use reqwest::Method;
 #[cfg(feature = "streaming")]
 use rspotify::model::device::DevicePayload;
 use rspotify::model::{
-  context::CurrentUserQueue,
-  enums::RepeatState,
-  idtypes::{PlayContextId, PlayableId},
-  PlayableItem,
+  context::CurrentUserQueue, enums::RepeatState, idtypes::PlayableId, PlayableItem,
 };
 use rspotify::prelude::*;
 use serde_json::{json, Value};
@@ -57,7 +55,7 @@ pub trait PlaybackNetwork {
   async fn get_current_playback(&mut self) -> anyhow::Result<()>;
   async fn start_playback(
     &mut self,
-    context_id: Option<PlayContextId<'static>>,
+    context_id: Option<PlaybackContext>,
     uris: Option<Vec<PlayableId<'static>>>,
     offset: Option<usize>,
     carried: Option<StartPlaybackCarry>,
@@ -137,7 +135,7 @@ fn api_playback_offset_json(
 }
 
 fn api_playback_body(
-  context_id: Option<&PlayContextId<'static>>,
+  context_id: Option<&PlaybackContext>,
   uris: Option<&[PlayableId<'static>]>,
   offset: Option<usize>,
 ) -> Option<Value> {
@@ -453,6 +451,17 @@ fn spotify_payload_confirms_native_device(payload: &DevicePayload, native_device
     .devices
     .iter()
     .any(|device| device.id.as_deref() == Some(native_device_id))
+}
+
+/// Direct Spirc commands queue during registration. Only a remote resume
+/// and the device picker need the device to be visible to Connect first.
+#[cfg(feature = "streaming")]
+async fn wait_for_native_registration(device_id: &str) {
+  if let Some(observer) = crate::infra::spotify::session::current_observer() {
+    observer
+      .wait_for_device(device_id, Duration::from_millis(400))
+      .await;
+  }
 }
 
 fn is_no_active_device_error(e: &anyhow::Error) -> bool {
@@ -788,25 +797,22 @@ async fn start_playback_backend(network: &Network) -> PlaybackBackend {
 
 /// Resolve the transport backend for `transfert_playback_to_device`.
 ///
-/// The native player is selected only when the *transfer target* `device_id`
-/// refers to the native streaming device, identified either by matching a
-/// cached device whose name equals the native device name, or by matching the
-/// recorded `native_device_id`. This mirrors the previous inline
-/// `is_native_transfer` computation exactly; an unrelated target falls through
-/// to the Web API transfer.
+/// The player's own id is known even before it appears in the device list.
+/// Keep the cached name fallback for an older saved id.
 #[cfg(feature = "streaming")]
 async fn transfer_playback_backend(network: &Network, device_id: &str) -> PlaybackBackend {
   let player = current_streaming_player(network).await;
   let is_native_transfer = if let Some(ref player) = player {
     let native_name = player.device_name().to_lowercase();
     let app = network.app.lock().await;
-    let matches_cached_device = app.devices().is_some_and(|payload| {
-      payload
-        .devices
-        .iter()
-        .any(|d| d.id.as_deref() == Some(device_id) && d.name.to_lowercase() == native_name)
-    });
-    matches_cached_device || app.native_device_id.as_deref() == Some(device_id)
+    device_id == player.device_id()
+      || app.native_device_id.as_deref() == Some(device_id)
+      || app.devices().is_some_and(|payload| {
+        payload
+          .devices
+          .iter()
+          .any(|d| d.id.as_deref() == Some(device_id) && d.name.to_lowercase() == native_name)
+      })
   } else {
     false
   };
@@ -869,7 +875,7 @@ async fn should_activate_native_streaming_for_playback(network: &Network) -> boo
 #[cfg(feature = "streaming")]
 async fn requested_native_playback_origin(
   network: &Network,
-  context_id: &Option<PlayContextId<'static>>,
+  context_id: &Option<PlaybackContext>,
   uris: &Option<Vec<PlayableId<'static>>>,
 ) -> NativePlaybackOrigin {
   if context_id.is_some() {
@@ -900,7 +906,7 @@ async fn requested_native_playback_origin(
 #[cfg(feature = "streaming")]
 async fn resolve_native_playback_route(
   network: &Network,
-  context_id: &Option<PlayContextId<'static>>,
+  context_id: &Option<PlaybackContext>,
 ) -> NativePlaybackRoute {
   if context_id.is_none() {
     return NativePlaybackRoute::NativeLoad;
@@ -922,7 +928,7 @@ async fn resolve_native_playback_route(
 async fn start_native_context_via_api(
   network: &mut Network,
   device_id: String,
-  context: PlayContextId<'static>,
+  context: PlaybackContext,
   uris: Option<&[PlayableId<'static>]>,
   offset: Option<usize>,
   desired_shuffle_state: bool,
@@ -1028,7 +1034,7 @@ async fn start_native_context_via_api(
 
 #[cfg(feature = "streaming")]
 fn native_load_request(
-  context_id: Option<PlayContextId<'static>>,
+  context_id: Option<PlaybackContext>,
   uris: Option<Vec<PlayableId<'static>>>,
   offset: Option<usize>,
 ) -> Option<LoadRequest> {
@@ -1535,7 +1541,7 @@ impl PlaybackNetwork for Network {
 
   async fn start_playback(
     &mut self,
-    context_id: Option<PlayContextId<'static>>,
+    context_id: Option<PlaybackContext>,
     uris: Option<Vec<PlayableId<'static>>>,
     offset: Option<usize>,
     carried: Option<StartPlaybackCarry>,
@@ -1761,6 +1767,7 @@ impl PlaybackNetwork for Network {
             "starting native resume playback via Spotify API on device {}",
             native_device_id
           );
+          wait_for_native_registration(&native_device_id).await;
           match self
             .spotify_api_request_json(
               Method::PUT,
@@ -2062,6 +2069,7 @@ impl PlaybackNetwork for Network {
                 "default Spotify resume had no active device; retrying on native device {}",
                 native_device_id
               );
+              wait_for_native_registration(&native_device_id).await;
               match self
                 .spotify_api_request_json(
                   Method::PUT,
@@ -2836,7 +2844,7 @@ impl PlaybackNetwork for Network {
         .native_idle_recovery
         .settle_current_episode(activation_time);
 
-      {
+      let (generation, devices_revision) = {
         let mut app = self.app.lock().await;
         app.is_streaming_active = !external_playback_active;
         app.native_activation_pending = false;
@@ -2848,38 +2856,43 @@ impl PlaybackNetwork for Network {
           app.instant_since_last_current_playback_poll = activation_time - Duration::from_secs(6);
         }
         persist_native_device_id_if_needed(&mut app, &native_device_id, native_preference_update);
-      }
+        (
+          app.native_recovery_generation(),
+          app.plugin_data_generations.get(PluginDataKind::Devices),
+        )
+      };
 
-      for _ in 0..2 {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-
-        match self
-          .spotify_get_typed::<DevicePayload>("me/player/devices", &[])
-          .await
+      // Refresh the picker off the pump. An explicit refresh or a replacement
+      // backend while registration was pending takes precedence.
+      let app = Arc::clone(&self.app);
+      let player = Arc::downgrade(&player);
+      tokio::spawn(async move {
+        wait_for_native_registration(&native_device_id).await;
+        let Ok(payload) =
+          super::requests::spotify_get_typed_for::<DevicePayload>("me/player/devices", &[]).await
+        else {
+          return;
+        };
+        if !spotify_payload_confirms_native_device(&payload, &native_device_id)
+          && !payload
+            .devices
+            .iter()
+            .any(|d| d.name.eq_ignore_ascii_case(&device_name))
         {
-          Ok(payload) => {
-            let native_confirmed =
-              spotify_payload_confirms_native_device(&payload, &native_device_id);
-            let name_seen = payload
-              .devices
-              .iter()
-              .any(|device| device.name.eq_ignore_ascii_case(&device_name));
-
-            if native_confirmed || name_seen {
-              let mut app = self.app.lock().await;
-              app.set_devices(payload);
-              app
-                .plugin_data_generations
-                .bump(crate::core::app::PluginDataKind::Devices);
-            }
-
-            if native_confirmed {
-              return;
-            }
-          }
-          Err(_) => continue,
+          return;
         }
-      }
+        let Some(player) = player.upgrade() else {
+          return;
+        };
+        let mut app = app.lock().await;
+        if !app.native_player_is_current(&player, generation)
+          || app.plugin_data_generations.get(PluginDataKind::Devices) != devices_revision
+        {
+          return;
+        }
+        app.set_devices(payload);
+        app.plugin_data_generations.bump(PluginDataKind::Devices);
+      });
     }
   }
 
@@ -3014,11 +3027,18 @@ impl PlaybackNetwork for Network {
     match (context, track) {
       (Some(context), Some(track)) => {
         self
-          .start_playback(Some(context), Some(vec![track]), None, None)
+          .start_playback(
+            Some(PlaybackContext::Context(context)),
+            Some(vec![track]),
+            None,
+            None,
+          )
           .await;
       }
       (Some(context), None) => {
-        self.start_playback(Some(context), None, None, None).await;
+        self
+          .start_playback(Some(PlaybackContext::Context(context)), None, None, None)
+          .await;
       }
       (None, Some(track)) => {
         self
@@ -3416,7 +3436,7 @@ mod tests {
       let mut network = Network::new(Some(spotify), &app);
       network
         .start_playback(
-          crate::infra::network::ids::play_context_id(PLAYLIST),
+          crate::infra::network::ids::playback_context(PLAYLIST),
           None,
           Some(3),
           None,
@@ -3471,7 +3491,7 @@ mod tests {
       start_native_context_via_api(
         &mut network,
         "device-1".to_string(),
-        ids::play_context_id(PLAYLIST).unwrap(),
+        ids::playback_context(PLAYLIST).unwrap(),
         None,
         Some(3),
         false,
@@ -3526,7 +3546,7 @@ mod tests {
       start_native_context_via_api(
         &mut network,
         "device-1".to_string(),
-        ids::play_context_id(PLAYLIST).unwrap(),
+        ids::playback_context(PLAYLIST).unwrap(),
         None,
         Some(3),
         false,
@@ -4672,7 +4692,7 @@ mod tests {
 
     network
       .start_playback(
-        crate::infra::network::ids::play_context_id(PLAYLIST),
+        crate::infra::network::ids::playback_context(PLAYLIST),
         None,
         None,
         None,
@@ -4746,5 +4766,19 @@ mod tests {
       Some("Another source owns playback")
     );
     assert!(app.lock().await.saved_spotify_device_id().is_none());
+  }
+
+  #[test]
+  fn api_playback_body_supports_user_collection_context_with_track_offset() {
+    use rspotify::model::idtypes::TrackId;
+
+    let context = PlaybackContext::Collection("spotify:user:alice:collection".to_string());
+    let track = PlayableId::Track(TrackId::from_id("0000000000000000000001").unwrap());
+    let body = api_playback_body(Some(&context), Some(&[track]), Some(0)).unwrap();
+    assert_eq!(body["context_uri"], "spotify:user:alice:collection");
+    assert_eq!(
+      body["offset"]["uri"],
+      "spotify:track:0000000000000000000001"
+    );
   }
 }

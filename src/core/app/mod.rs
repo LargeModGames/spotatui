@@ -791,6 +791,10 @@ impl App {
   }
 
   pub fn dispatch(&mut self, action: IoEvent) {
+    if action.runs_on_spotify_lane() {
+      self.dispatch_without_spinner(action);
+      return;
+    }
     self.try_dispatch(action);
   }
 

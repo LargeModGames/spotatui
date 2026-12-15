@@ -19,20 +19,10 @@ impl AudioCaptureManager {
   /// Create a new audio capture manager sized for `display_bars`
   /// Returns None if no suitable audio device is found
   pub fn new(display_bars: usize) -> Option<Self> {
-    Self::open(display_bars, true)
-  }
-
-  /// Like `new`, but on Linux it never falls back to the default input, which
-  /// can be a microphone.
-  pub fn new_monitor_only(display_bars: usize) -> Option<Self> {
-    Self::open(display_bars, false)
-  }
-
-  fn open(display_bars: usize, allow_default_input: bool) -> Option<Self> {
     let host = cpal::default_host();
 
     // Try to find a loopback/monitor device
-    let device = Self::find_loopback_device(&host, allow_default_input)?;
+    let device = Self::find_loopback_device(&host)?;
 
     // Device name is now stored internally for debugging if needed
     let _device_name = device
@@ -84,85 +74,40 @@ impl AudioCaptureManager {
     self.active.load(Ordering::Relaxed)
   }
 
-  /// Find a suitable loopback/monitor device
-  /// Prefers: default output monitor > bluetooth > speakers > HDMI
-  #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-  fn find_loopback_device(host: &cpal::Host, allow_default_input: bool) -> Option<Device> {
+  /// Find system output capture without treating a microphone as a fallback.
+  #[cfg_attr(
+    not(any(target_os = "windows", target_os = "linux", target_os = "macos")),
+    allow(unused_variables)
+  )]
+  fn find_loopback_device(host: &cpal::Host) -> Option<Device> {
     #[cfg(target_os = "windows")]
     {
-      // On Windows, WASAPI supports loopback on output devices
+      // WASAPI captures loopback from an output endpoint.
       host.default_output_device()
     }
 
     #[cfg(target_os = "linux")]
     {
-      // On Linux with PipeWire/PulseAudio, look for a monitor or ALSA loopback device
-      // Priority: bluetooth first, then speakers, then anything else
-      if let Ok(devices) = host.input_devices() {
-        let mut monitors: Vec<Device> = Vec::new();
-
-        // Scan available input devices
-
-        for device in devices {
-          if let Ok(description) = device.description() {
-            let name_lower = description.name().to_lowercase();
-            if name_lower.contains("monitor") || name_lower.contains("loopback") {
-              monitors.push(device);
-            }
-          }
-        }
-
-        // If no monitors found, will fall through to default input device
-
-        // Sort by priority: bluetooth first, then speakers, then anything else
-        monitors.sort_by_key(|d| {
-          let name_lower = d
-            .description()
-            .map(|description| description.name().to_lowercase())
-            .unwrap_or_default();
-          if name_lower.contains("bluez") || name_lower.contains("bluetooth") {
-            return 0; // Highest priority - likely the active wireless device
-          }
-          if name_lower.contains("speaker") || name_lower.contains("analog") {
-            return 1; // Second priority - built-in speakers
-          }
-          if name_lower.contains("hdmi") {
-            return 3; // Low priority - usually not used for music
-          }
-          2 // Default priority
-        });
-
-        if let Some(device) = monitors.into_iter().next() {
-          return Some(device);
-        }
-      }
-
-      // Fallback: try default input device - on PipeWire systems this might
-      // route correctly, but may be the microphone on pure ALSA systems.
-      // User can disable audio-viz feature if this causes issues.
-      if allow_default_input {
-        if let Some(device) = host.default_input_device() {
-          return Some(device);
-        }
-      }
-
-      None
+      // CPAL's ALSA backend can expose explicit monitor or loopback inputs.
+      host
+        .input_devices()
+        .ok()?
+        .filter_map(|device| {
+          let description = device.description().ok()?;
+          linux_monitor_priority(description.name()).map(|rank| (rank, device))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, device)| device)
     }
 
     #[cfg(target_os = "macos")]
     {
-      // On macOS, audio loopback requires virtual audio device
-      if let Some(device) = host.default_input_device() {
-        return Some(device);
-      }
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-    {
+      // macOS has no system loopback: the user routes output through a
+      // virtual device (BlackHole, Loopback) and sets it as the default input.
       host.default_input_device()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     None
   }
 
@@ -224,5 +169,47 @@ impl AudioCaptureManager {
 impl Drop for AudioCaptureManager {
   fn drop(&mut self) {
     self.active.store(false, Ordering::Relaxed);
+  }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_monitor_priority(name: &str) -> Option<u8> {
+  let name = name.to_ascii_lowercase();
+  if !name.contains("monitor") && !name.contains("loopback") {
+    return None;
+  }
+  Some(if name.contains("bluez") || name.contains("bluetooth") {
+    0
+  } else if name.contains("speaker") || name.contains("analog") {
+    1
+  } else if name.contains("hdmi") {
+    3
+  } else {
+    2
+  })
+}
+
+#[cfg(test)]
+mod device_selection_tests {
+  use super::linux_monitor_priority;
+
+  #[test]
+  fn linux_recognizes_monitors_and_preserves_priority() {
+    assert_eq!(linux_monitor_priority("bluez Bluetooth Monitor"), Some(0));
+    assert_eq!(linux_monitor_priority("Analog Speakers Monitor"), Some(1));
+    assert_eq!(linux_monitor_priority("ALSA Loopback"), Some(2));
+    assert_eq!(linux_monitor_priority("HDMI Monitor"), Some(3));
+  }
+
+  #[test]
+  fn linux_does_not_consider_normal_audio_inputs() {
+    for name in [
+      "default",
+      "Built-in Analog Microphone",
+      "Bluetooth Headset",
+      "USB Webcam",
+    ] {
+      assert_eq!(linux_monitor_priority(name), None);
+    }
   }
 }

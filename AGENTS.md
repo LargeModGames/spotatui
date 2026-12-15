@@ -32,21 +32,10 @@ cargo test --no-default-features --features telemetry,tui
 ```
 
 These slim commands are the *fast local gate*, not the full picture. GitHub Actions
-(`.github/workflows/ci.yml`) runs `check`, `test`, and `clippy` on `ubuntu-latest`
-across a **ten-leg** feature matrix, plus one `macos-latest` job (below):
-
-| Leg | Features |
-|-----|----------|
-| `default` | a plain `cargo test`: streaming + audio-viz-cpal + scripting + self-update + OS integrations |
-| `all-sources` | the **Linux** release feature set from `cd.yml` (adds cover-art, mcp-server, ai-dj, audio-viz with the audio-viz-cpal fallback, all five sources, soloist) |
-| `mcp-only` | `telemetry,tui,mcp-server` |
-| `ai-dj-only` | `telemetry,tui,ai-dj` |
-| `slim` | `telemetry,tui` |
-| `headless` | `telemetry` - one of three legs without `tui`. `mod tui` is feature-gated, so this leg turns any `crate::tui` import from core/infra/cli into a compile error - what keeps a second frontend from silently re-coupling to the terminal one |
-| `headless-streaming` | `telemetry,streaming` - `check` + `clippy` only, no `test` job. Proves native-streaming startup (`runtime/streaming/`) and the player-event wiring type-check and pass clippy with no terminal frontend in scope. Its entry points carry `allow(dead_code)` there, so the leg does not prove they are live |
-| `gui` | `telemetry,gui,streaming,discord-rpc,self-update,scripting,mcp-server,mpris,local-files,subsonic,internet-radio,youtube,qobuz,audio-viz,audio-viz-cpal` - the third leg without `tui`: the Linux feature set a `spotatui-gui` build carries, the five sources and the player bar's visualizer included. `check`, `clippy` and `test` |
-| `soloist` | the `gui` leg's list plus `tui,soloist`: the Soloist engine with both frontends (the GUI `owns_sound` arm, the TUI badge). `check`, `clippy` and `test` |
-| `milkdrop` | `telemetry,tui,milkdrop,cover-art` - `check` + `clippy` only, no `test` job. The only leg that compiles the MilkDrop view (`tui/ui/milkdrop.rs`) and the tidewarp engine: no release row carries `milkdrop` |
+(`.github/workflows/ci.yml`) runs a **ten-leg** feature matrix on `ubuntu-latest`,
+plus one `macos-latest` job. A change in `gui/`, `desktop/`, `src/gui/` or
+`src/runtime/gui.rs` has its own gate. The legs and those gates:
+`.github/workflows/AGENTS.md`.
 
 - Every CI leg passes `--locked`; the local commands do not. Regenerate
   `Cargo.lock` after any `Cargo.toml` edit or all legs fail at once.
@@ -54,13 +43,6 @@ across a **ten-leg** feature matrix, plus one `macos-latest` job (below):
   `#[cfg(test)]` code are not gated. Run `cargo test` to compile test code. A
   test-only helper whose production caller is compiled out on some leg needs
   `#[allow(dead_code)]`.
-- One further job, `macos`, runs `check` + `clippy` (no `test`) on
-  `macos-latest` with cd.yml's macOS release feature set. It is the only leg
-  that compiles the `#[cfg(target_os = "macos")]` arms, the portaudio playback
-  backend, `macos-media`, and `audio-viz-cpal` - none of which the Linux legs
-  can speak for. No `test`: the suite is platform-independent logic the Linux
-  legs already run, and the device tests are `#[ignore]`d (CI runners have no
-  audio output). Keep its feature list in sync with cd.yml's macOS rows.
 - A pull_request-only `Gates ratchet` job diffs `tools/gates.count` against the
   merge-base (`tools/check_gates_ratchet.sh`): coupling counters may only fall;
   the two adoption counters (`test_attribute_total`,
@@ -68,27 +50,6 @@ across a **ten-leg** feature matrix, plus one `macos-latest` job (below):
   coupling counter exactly, so move its baseline in the same PR that moves the
   number. The adoption counters are floors: do not edit them in a PR, because
   `.github/workflows/gates-floor.yml` raises them on `main` after the merge.
-- `.github/workflows/gui.yml` gates the `gui/` frontend on every PR: run
-  `npm ci`, `npm run lint`, `npm run format:check`, `npm run typecheck`,
-  `npm test` and `npm run build` in `gui/`; the cargo gate above does not cover it.
-  `npm run shots` (Playwright, after a one-time `npx playwright install chromium firefox webkit`)
-  renders the page against the fake bridge in `gui/e2e/` and writes one PNG per
-  scene and browser to `gui/shots/`; CI uploads them as the `gui-shots` artifact.
-- `.github/workflows/desktop.yml` is the only place that compiles the Tauri shell
-  in `desktop/`: `ubuntu-24.04` on pull requests, plus `macos-latest` and
-  `windows-latest` on `main` and manual runs. It lints the shell, lints the root
-  crate with `--locked` under the shell's exact feature list on each OS, and runs
-  the shell's tests on Linux. The local gate when `desktop/`, `src/runtime/gui.rs`
-  or `src/gui/` changes:
-  `cargo clippy --manifest-path desktop/Cargo.toml -- -D warnings` and
-  `cargo test --manifest-path desktop/Cargo.toml`.
-- **Two locks.** `desktop/` has its own committed `Cargo.lock`, separate from the
-  root `Cargo.lock` the ten legs check. Desktop jobs run **without**
-  `--locked`, so a root dependency change only makes the desktop lock stale: the
-  job prints a `::warning::` and keeps going. Refresh it in the release commit
-  (`how_to_release.md` step 1), together with the `desktop/Cargo.toml` version.
-
-Details: `.github/workflows/AGENTS.md`.
 
 ## Run a Single Test
 
@@ -173,22 +134,8 @@ The gates and the rule for a new IoEvent: `src/infra/network/AGENTS.md`.
   counts the `pub` ones and may only fall. An outside reader gets an intent-named
   getter (`status_message()`, `api_error()`); a handler mutates shared state only
   through an `App` method or `app.apply(Action::…)`, never through a field write.
-- **Feature-gate the method body, not the call site**, when a predicate must exist
-  in every build: `#[cfg(any(...))] { … } #[cfg(not(any(...)))] { false }` inside
-  one ungated `fn` (see `queue_owns_playback`), so callers never need their own `#[cfg]`.
-- **Presentation state lives in `App.view: ViewState`** (`core/app/view.rs`): cursor
-  and selection indices (the track table, search, Recently Played and sidebar
-  cursors included), scroll offsets, edit buffers, focus, popup flags, the help
-  pager, the terminal viewport. Handlers and draw functions write `app.view.<field>`
-  freely and the handler-write ratchet skips those chains. A producer outside `tui/`
-  and `core/app/` (a network or source handler, a script effect, the CLI) that
-  resets or clamps a cursor is counted by `view_writes_outside_tui`, which may only
-  fall: a producer that replaces a list resets its cursor through an `App` method
-  (`set_track_table`, `set_search_results`), never by writing `view` itself. A
-  new field goes in `view` only if it is presentation state; a pending operation,
-  or anything a second frontend would also need, stays on `App`.
-- `dispatch` pins the global loading spinner; long work with its own progress
-  surface uses `dispatch_without_spinner`.
+- `dispatch` pins the global loading spinner, except for a Spotify-lane event;
+  other long work with its own progress surface uses `dispatch_without_spinner`.
 
 More rules for this folder: `src/core/app/AGENTS.md`.
 
@@ -205,31 +152,7 @@ session exists.
 
 Details: `src/core/app/AGENTS.md`.
 
-### Native streaming (feature `streaming`, in `default`)
-
-`StreamingPlayer` (`src/infra/player/`) embeds librespot as a Spotify Connect
-device; a supervisor does bounded in-place reconnects without dropping the audio
-pipeline, escalating to full backend replacement with parked-request replay.
-Durable intent (recovery snapshot, parked `StartPlayback`, client-side shuffle
-session) lives in `src/core/app/native_{backend,recovery,shuffle}.rs`.
-
-- It rides our **maintained librespot fork**, published on crates.io as
-  `spotatui-librespot-*` and consumed through `package =` renames, so imports
-  stay `librespot_*`. The fork carries upstream backports *and* fork-only
-  APIs the app depends on (`SessionDisconnectReason`, and the `SpClient`
-  calls `infra/spotify/` makes: collection, playlist changes, player
-  commands, Pathfinder) - it cannot be swapped for upstream 0.8. All seven crates are `=`-pinned in lockstep; bump them together
-  when the fork publishes a new version.
-- Verify native playback changes with the full `cargo run` build, not only the
-  slim telemetry build.
-
-Details: `src/infra/player/AGENTS.md`.
-
 ## Key Conventions
-
-### Adding a new screen
-
-See `src/tui/AGENTS.md` for the six-place checklist.
 
 ### Dispatching network calls
 
@@ -265,24 +188,12 @@ The other rules: `src/core/action/AGENTS.md`.
 
 ### Paginated results
 
-Page caches are `ScrollableResultPages<Paged<T>>` (domain types from
-`core/pagination.rs` - no rspotify `Page<T>` in `App` state; conversion lives in
-`infra/network/mapping.rs`):
+Page caches are `ScrollableResultPages<Paged<T>>` (`core/pagination.rs`). The
+insert, prefetch and table-identity rules: `src/infra/network/AGENTS.md`.
 
-- Insert with `upsert_page_by_offset` - never `add_pages`, which repoints the
-  visible index to the tail. Key and dedupe by `page.offset`.
-- Caches may be sparse: next/previous targets adjacent *offsets*, not index ±1.
-- Background prefetch carries a generation snapshot, re-checks it (plus table
-  identity) after every await, and writes via `set_*_to_table_continuous()` -
-  never by appending into `track_table.tracks`.
-- When a page is already cached, render it synchronously from app state instead
-  of routing through another async event.
-- For playlist track tables, `playlist_track_table_id` is the table identity;
-  `active_playlist_index` is sidebar selection state only.
-
-This generation-guard pattern is repo-wide: every background write into `App`
-re-checks its generation/epoch (`dj.generation`, `native_shuffle_generation`,
-`liked_state_epoch`, …) so stale tasks cannot write into a reloaded view.
+Every background write into `App` re-checks its generation/epoch
+(`dj.generation`, `native_shuffle_generation`, `liked_state_epoch`, …) so stale
+tasks cannot write into a reloaded view.
 
 ### Status messages
 
@@ -320,60 +231,6 @@ The other two rules: `src/core/app/AGENTS.md`.
 Close dialogs with the single call `app.clear_dialog_state()` (clears `dialog`,
 `confirm`, `pending_keybinding_persist`, and playlist-picker state). Do not
 hand-clear the fields. Popping the nav stack is a separate step.
-
-### User-configurable keybindings
-
-Check `app.user_config.keys.<action>` instead of hard-coding key literals for
-global actions (`handle_app` in `src/tui/handlers/mod.rs`);
-`common_key_events::{up,down,left,right}_event` extend this to per-screen
-navigation. Adding a binding means fields on both `KeyBindings` and
-`KeyBindingsString` in `src/core/user_config.rs`, a `help_entries` row in
-`src/tui/keymap.rs` with its `Requirement`, and, when the key produces an
-`Action`, that variant's `default_binding` arm pointing at the new field.
-
-### Requirements
-
-`core/requirement.rs` says what a row or key needs (`Requirement::{None,
-SpotifySession, Capability(_), Source(_), BrowseSource(_), AnyOf(_)}`) and `App::availability(req)`
-answers for the active source and the session. Three tables carry it: the
-sidebar (`library_row_requirements()` in `core/app/library.rs`), the help menu
-(`help_entries()` in `tui/keymap.rs`) and the settings rows
-(`setting_requirement(id)` in `core/app/settings_schema.rs`). The rule on every
-surface: a row with a rebindable key stays visible with the `hint()` as a
-suffix, a row with a fixed key or a sidebar row is hidden. Gate a key on the
-same predicate the row uses, so the two cannot disagree.
-`BrowseSource(Spotify)` allows local changes to cached Spotify rows without a
-login; `Source(Spotify)` also requires a Spotify session.
-
-### Config & on-disk files
-
-Eight files, eight owners - a value that changes as the app runs goes in state,
-never config:
-
-| File | Owner | Contents |
-|------|-------|----------|
-| `config.yml` (config dir) | `core/user_config.rs` | hand-editable settings, keys, theme |
-| `client.yml` (config dir) | `core/migrations.rs` (read only) | written by older releases; boot copies its streaming settings and saved device into `config.yml` and `state.yml` |
-| `state.yml` (state dir) | `core/state.rs` | machine-written runtime values |
-| `last_session.yml` (state dir) | `core/persisted_playback.rs` | non-Spotify playback + native queue |
-| `playlist_sync.yml` (state dir) | `core/playlist_sync/store.rs` | playlist links + match cache |
-| `qobuz_credentials.yml` (config dir) | `infra/qobuz/auth.rs` | the Qobuz login token (feature `qobuz`) |
-| `soloist_credentials.yml` (config dir) | `infra/soloist/auth.rs` | the Soloist API key (feature `soloist`), written by the Soloist API Key settings row; `SPOTATUI_SOLOIST_API_KEY` wins over it. Soloist owns its own `<state dir>/soloist/` and `<cache dir>/soloist/`; `infra/soloist/` writes only its playback keys (quality, normalization) in `settings/Users/*/prefs` and two `.spotatui-*` dot-files there. `infra/soloist/download.rs` owns `<state dir>/soloist-bin/`, one folder per build it downloaded from Spotify |
-| `visualizer.yml` (config dir) | `core/visualizer_look.rs` (read only) | the GUI player-bar visualizer's look; `runtime/gui.rs` reads it at launch and again on each edit (feature `gui`, only where `gui::visualizer::AVAILABLE`) |
-
-- All paths resolve through `core/paths.rs`, never `dirs::` directly.
-- `state.yml` saves are read-modify-write **sparse patches** so a second running
-  instance is never clobbered; never write a whole snapshot.
-- Sensitive writes go through `core::auth::write_private_file_atomic`;
-  `config.yml` can carry plaintext secrets, so never log the serialized config.
-- `UserConfig::save_config()` regenerates only `behavior`/`theme`/`keybindings`;
-  `plugin_commands`, `format`, and `tables` are passed through from disk.
-- Adding a `behavior.*` setting = edits in `core/user_config.rs`
-  (`BehaviorConfigString`, `BehaviorConfig`, `UserConfig::new`,
-  `load_behaviorconfig`, `save_config`) **plus** matching arms in
-  `core/app/settings_schema.rs` and `settings_apply.rs`, coupled only by the raw
-  `"behavior.<name>"` string id - a typo silently drops the write. A row that
-  only works with Spotify also needs a `setting_requirement` arm.
 
 ### Feature flags
 
@@ -421,10 +278,6 @@ never config:
   `src/cli/plugin.rs`; the slim gate never compiles it, so verify scripting
   changes with a default `cargo test`.
 
-### Adding a feature-gated sidebar row
-
-See `src/tui/AGENTS.md`.
-
 ### Domain-specific conventions
 
 Before you change one of these areas, read its file. Claude Code loads it when it
@@ -432,18 +285,19 @@ reads a file in that directory. Other agents must open it.
 
 | Area | Read first |
 |------|------------|
-| A new TUI screen or sidebar row | `src/tui/AGENTS.md` |
+| A new TUI screen or sidebar row, a new keybinding | `src/tui/AGENTS.md` |
 | DJ lanes, guards, avoid-library filter | `src/infra/dj/AGENTS.md` |
 | MCP server | `src/infra/mcp/AGENTS.md` |
 | Lua plugins | `src/infra/scripting/AGENTS.md` |
 | CLI subcommands | `src/cli/AGENTS.md` |
-| CI workflows and legs | `.github/workflows/AGENTS.md` |
-| `core/app/` layout, playback ownership, error reporting | `src/core/app/AGENTS.md` |
+| CI workflows and legs, the `gui/` and `desktop/` gates | `.github/workflows/AGENTS.md` |
+| `core/app/` layout, `App.view`, playback ownership, error reporting | `src/core/app/AGENTS.md` |
+| Config and state files, a new `behavior.*` setting, `Requirement` | `src/core/AGENTS.md` |
 | A new `Action` variant | `src/core/action/AGENTS.md` |
-| A new `IoEvent`, the listening party | `src/infra/network/AGENTS.md` |
-| Native streaming (librespot) | `src/infra/player/AGENTS.md` |
+| A new `IoEvent`, page caches, the listening party | `src/infra/network/AGENTS.md` |
+| Native streaming (librespot), the librespot fork | `src/infra/player/AGENTS.md` |
 | Apple Music remote (macOS) | `src/infra/apple_music/AGENTS.md` |
-| `LocalPlayer`, macOS playback, output-device loss | `src/infra/audio/AGENTS.md` |
+| `LocalPlayer`, the decoded sources, output-device loss | `src/infra/audio/AGENTS.md` |
 | Decoded repeat/shuffle | `src/infra/queue/AGENTS.md` |
 | Radio tune-in | `src/infra/radio/AGENTS.md` |
 | Qobuz streaming | `src/infra/qobuz/AGENTS.md` |
@@ -451,40 +305,13 @@ reads a file in that directory. Other agents must open it.
 
 ### Alternative sources (Local / Subsonic / Radio / YouTube / Qobuz)
 
-- All five decode through **one** shared rodio sink, `LocalPlayer`
-  (`src/infra/audio/player.rs`), where the decoded-source rodio types live. The
-  only other file that names them is the Windows-only native-streaming sink,
-  `src/infra/player/sink.rs` (see Native streaming below); nothing on the
-  decoded-source path touches rodio outside `audio/player.rs`.
-  Subsonic and YouTube download each track to a `NamedTempFile` first (YouTube by
-  shelling out to `yt-dlp`); Radio streams through a non-seekable ring buffer.
-- Set the `advancing` flag synchronously before dispatching a track change: the
-  sink is empty for the whole decode/download, and the tick would otherwise
-  re-fire auto-advance and skip several tracks.
-- Per-source playback state is one `Option` field on `App`
-  (`local_playback`, …), published only on success; position/pause are read live
-  from the player at render time.
-- `App.active_source` (`core/source.rs`) is **browse scope only** - it never
-  changes playback routing, so switching sources must not interrupt playback.
-- OS integrations (MPRIS, SMTC, macOS Now Playing, Discord RPC, window title) all
-  read one `PlaybackSnapshot` from `infra/media_metadata.rs`, which checks
-  decoded sources first so the paused Spotify track is not published.
-- YouTube is unofficial-fragile by design: when it breaks, the fix is a newer
-  `yt-dlp`, not a spotatui release. One in-repo mitigation: a failed download
-  retries once through the embedded player clients (`web_embedded,tv_embedded`),
-  which PO-token enforcement leaves tokenless for embeddable videos - most
-  label uploads. A non-embeddable gated video still fails.
+All five decode through **one** shared rodio sink, `LocalPlayer`
+(`src/infra/audio/player.rs`). `App.active_source` (`core/source.rs`) is
+**browse scope only** - it never changes playback routing, so switching sources
+must not interrupt playback.
 
 Details: `src/infra/audio/AGENTS.md` (`LocalPlayer`, output-device loss),
 `src/infra/queue/AGENTS.md`, `src/infra/radio/AGENTS.md`, `src/infra/qobuz/AGENTS.md`.
-
-### Apple Music (feature `apple-music`, macOS only)
-
-Not a decoded source: the Music app plays, with the user's own login and
-library, and spotatui is a remote for it. Every command is one constant JXA
-program (`infra/apple_music/music.js`) run by `osascript` on the Apple Music
-router's own serial worker, never on the pump. Details:
-`src/infra/apple_music/AGENTS.md`.
 
 ### Testing conventions
 

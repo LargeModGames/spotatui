@@ -833,16 +833,14 @@ impl StreamingPlayer {
   pub async fn new_cache_only(
     config: StreamingConfig,
   ) -> std::result::Result<Self, StreamingBuildError> {
-    Self::build_with_cache(config, Self::from_cache).await
+    let (config, cache) = Self::prepare_cache(config).await?;
+    Self::start_prepared(config, cache).await
   }
 
-  async fn build_with_cache<F>(
+  /// Only local cache work. Startup can do this while checking the account.
+  pub(crate) async fn prepare_cache(
     mut config: StreamingConfig,
-    build: impl FnOnce(StreamingConfig, Cache) -> F,
-  ) -> std::result::Result<Self, StreamingBuildError>
-  where
-    F: std::future::Future<Output = Result<Self, StreamingBuildError>> + Send + 'static,
-  {
+  ) -> Result<(StreamingConfig, Cache), StreamingBuildError> {
     config.cache_path = config.cache_path.or_else(get_default_cache_path);
     let cache_path = config.cache_path.clone();
     let audio_cache_path = if config.audio_cache {
@@ -865,9 +863,21 @@ impl StreamingPlayer {
       )?)
     })
     .await?;
+    Ok((config, cache))
+  }
 
+  pub(crate) async fn start_prepared(
+    config: StreamingConfig,
+    cache: Cache,
+  ) -> Result<Self, StreamingBuildError> {
+    Self::build_with_timeout(Self::from_cache(config, cache)).await
+  }
+
+  async fn build_with_timeout(
+    build: impl std::future::Future<Output = Result<Self, StreamingBuildError>> + Send + 'static,
+  ) -> Result<Self, StreamingBuildError> {
     let limit = player_build_timeout();
-    let mut task = tokio::spawn(build(config, cache));
+    let mut task = tokio::spawn(build);
     match timeout(limit, &mut task).await {
       Ok(result) => result.context("Streaming player build task failed")?,
       Err(_) => {
@@ -1533,9 +1543,10 @@ mod tests {
       audio_cache_limit: Some(1),
       ..Default::default()
     };
-    let mut recovery = Box::pin(StreamingPlayer::build_with_cache(config, |_, _| {
-      std::future::pending()
-    }));
+    let mut recovery = Box::pin(async {
+      let _prepared = StreamingPlayer::prepare_cache(config).await?;
+      StreamingPlayer::build_with_timeout(std::future::pending()).await
+    });
     assert!(futures::poll!(&mut recovery).is_pending());
     let limit = super::player_build_timeout();
     tokio::time::advance(limit + Duration::from_secs(1)).await;

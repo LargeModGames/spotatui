@@ -1,0 +1,1 @@
+- **Liked Songs queue on Soloist**: Playing a track from Liked Songs now uses the user's `spotify:user:<id>:collection` context so Soloist queues the remaining Liked Songs instead of falling back to autoplay.
