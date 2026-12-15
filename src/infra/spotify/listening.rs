@@ -37,14 +37,21 @@ fn context(uri: &str) -> Option<Value> {
     .then(|| json!({ "uri": uri, "type": kind, "href": "", "external_urls": {} }))
 }
 
-pub async fn recently_played(session: &SpotifySession, limit: usize) -> anyhow::Result<Value> {
-  let listens = listens().await;
-  let recent: Vec<(&str, &ListenRecord)> = listens
+/// The newest `limit` played songs by start time; another instance can append an older listen late.
+fn newest_played(listens: &[ListenRecord], limit: usize) -> Vec<(&str, &ListenRecord)> {
+  let mut played: Vec<(&str, &ListenRecord)> = listens
     .iter()
     .rev()
     .filter_map(|listen| played_spotify_track_uri(listen).map(|uri| (uri, listen)))
-    .take(limit)
     .collect();
+  played.sort_by_key(|(_, listen)| std::cmp::Reverse(listen.started_at));
+  played.truncate(limit);
+  played
+}
+
+pub async fn recently_played(session: &SpotifySession, limit: usize) -> anyhow::Result<Value> {
+  let listens = listens().await;
+  let recent = newest_played(&listens, limit);
   let uris: Vec<String> = recent.iter().map(|(uri, _)| uri.to_string()).collect();
   let tracks = get_many::<Track>(session, &uris).await?;
   let items: Vec<Value> = recent
@@ -98,6 +105,22 @@ mod tests {
       played_spotify_track_uri(&listen("qobuz:track:1", 204_915)),
       None
     );
+  }
+
+  #[test]
+  fn recently_played_orders_listens_by_start_time_not_by_file_order() {
+    use chrono::TimeZone;
+    let mut newer = listen("spotify:track:new", 60_000);
+    newer.started_at = Utc.timestamp_opt(2_000, 0).unwrap();
+    let mut older = listen("spotify:track:old", 60_000);
+    older.started_at = Utc.timestamp_opt(1_000, 0).unwrap();
+
+    let appended = [newer, older];
+
+    let played = newest_played(&appended, 1);
+
+    assert_eq!(played.len(), 1);
+    assert_eq!(played[0].0, "spotify:track:new");
   }
 
   #[test]
