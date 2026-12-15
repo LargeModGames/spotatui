@@ -97,6 +97,33 @@ pub fn all_cells_skipped(buf: &Buffer, rect: Rect) -> bool {
   rect.width > 0 && rect.height > 0 && rect.positions().all(|position| skipped(buf, position))
 }
 
+/// Encode a Kitty frame through a temporary file when `files` is set, else inline.
+/// A file that cannot be written ends the file path for this run.
+pub fn encode_kitty(
+  files: &mut Option<kitty::FileFrames>,
+  rgba: &[u8],
+  dims: (u32, u32),
+  cells: (u16, u16),
+  id: u32,
+  out: &mut Vec<u8>,
+) {
+  let sent = files
+    .as_mut()
+    .is_some_and(|files| files.encode(rgba, dims, cells, id, out).is_ok());
+  if !sent {
+    *files = None;
+    kitty::encode(rgba, dims, cells, id, out);
+  }
+}
+
+/// Delete the Kitty image `id` and flush `out`.
+pub fn delete_kitty(id: u32, out: &mut impl Write) -> io::Result<()> {
+  let mut bytes = Vec::new();
+  kitty::delete(id, &mut bytes);
+  out.write_all(&bytes)?;
+  out.flush()
+}
+
 /// Stdin until a deadline so bytes arriving late stay for the event reader.
 struct StdinUntil(Instant);
 

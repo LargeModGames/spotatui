@@ -26,7 +26,8 @@ use crate::core::paths;
 use crate::infra::audio::RecentAudio;
 use crate::tui::event::Key;
 use crate::tui::image_layer::{
-  self, all_cells_skipped, covered_rect, kitty_files_supported, mark_skip_cells,
+  self, all_cells_skipped, covered_rect, delete_kitty, encode_kitty, kitty_files_supported,
+  mark_skip_cells,
 };
 
 /// Seconds each preset plays before the next one blends in.
@@ -262,28 +263,14 @@ impl State {
     self.image.clear();
     match pending.protocol {
       Protocol::Kitty => {
-        let sent = self.files.as_mut().is_some_and(|files| {
-          files
-            .encode(
-              &self.rgba,
-              pending.rendered,
-              pending.cells,
-              KITTY_ID,
-              &mut self.image,
-            )
-            .is_ok()
-        });
-        if !sent {
-          // A file that cannot be written ends the file path for this run.
-          self.files = None;
-          kitty::encode(
-            &self.rgba,
-            pending.rendered,
-            pending.cells,
-            KITTY_ID,
-            &mut self.image,
-          );
-        }
+        encode_kitty(
+          &mut self.files,
+          &self.rgba,
+          pending.rendered,
+          pending.cells,
+          KITTY_ID,
+          &mut self.image,
+        );
       }
       Protocol::Sixel => {
         self.sixel.encode(
@@ -448,7 +435,6 @@ pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
     };
     let pending = state.pending.take();
     let visible = pending.filter(|p| all_cells_skipped(buf, p.covered));
-    let mut bytes = Vec::new();
     match visible {
       Some(pending) => {
         state.encode(pending);
@@ -463,9 +449,8 @@ pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
         state.kitty_shown = pending.protocol == Protocol::Kitty;
       }
       None if state.kitty_shown => {
-        kitty::delete(KITTY_ID, &mut bytes);
-        out.write_all(&bytes)?;
         state.kitty_shown = false;
+        return delete_kitty(KITTY_ID, out);
       }
       None => return Ok(()),
     }
@@ -477,10 +462,7 @@ pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
 pub fn clear(out: &mut impl Write) {
   STATE.with(|cell| {
     if let Some(state) = cell.borrow_mut().as_mut().filter(|s| s.kitty_shown) {
-      let mut bytes = Vec::new();
-      kitty::delete(KITTY_ID, &mut bytes);
-      let _ = out.write_all(&bytes);
-      let _ = out.flush();
+      let _ = delete_kitty(KITTY_ID, out);
       state.kitty_shown = false;
     }
   });

@@ -20,7 +20,8 @@ use tidewarp_term::{fit, kitty, sixel, Protocol};
 use crate::core::app::App;
 use crate::core::video::{VideoFrame, VideoStatus};
 use crate::tui::image_layer::{
-  self, all_cells_skipped, covered_rect, kitty_files_supported, mark_skip_cells,
+  self, all_cells_skipped, covered_rect, delete_kitty, encode_kitty, kitty_files_supported,
+  mark_skip_cells,
 };
 use crate::tui::layout::fullscreen_view_layout;
 
@@ -75,28 +76,14 @@ impl State {
     self.image.clear();
     match pending.protocol {
       Protocol::Kitty => {
-        let dims = (pending.frame.width, pending.frame.height);
-        let sent = self.files.as_mut().is_some_and(|files| {
-          files
-            .encode(
-              &pending.frame.rgba,
-              dims,
-              pending.cells,
-              KITTY_ID,
-              &mut self.image,
-            )
-            .is_ok()
-        });
-        if !sent {
-          self.files = None;
-          kitty::encode(
-            &pending.frame.rgba,
-            dims,
-            pending.cells,
-            KITTY_ID,
-            &mut self.image,
-          );
-        }
+        encode_kitty(
+          &mut self.files,
+          &pending.frame.rgba,
+          (pending.frame.width, pending.frame.height),
+          pending.cells,
+          KITTY_ID,
+          &mut self.image,
+        );
       }
       Protocol::Sixel => {
         let key = (pending.frame.stamp, pending.target_size);
@@ -146,12 +133,10 @@ pub fn has_active_image() -> bool {
 /// A frame that was covered is written again, even when it is the same frame.
 pub(crate) fn should_write(
   last_written: Option<WrittenKey>,
-  seq: u64,
-  stamp: u64,
-  rect: Rect,
+  key: WrittenKey,
   was_hidden: bool,
 ) -> bool {
-  was_hidden || last_written != Some(WrittenKey { seq, stamp, rect })
+  was_hidden || last_written != Some(key)
 }
 
 /// Compute the centered letterboxed cell rectangle inside `area` preserving aspect ratio.
@@ -250,18 +235,14 @@ pub fn draw_video_fullscreen(f: &mut Frame<'_>, app: &App) {
   if let Some(playbar_area) = playbar_area {
     draw_video_inner(f, app, content_area);
     super::draw_playbar(f, app, playbar_area);
-  } else if content_area.height > 1 {
+  } else {
+    // On a one-row screen the video row is empty and only the hint draws.
     let chunks = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(content_area);
     draw_video_inner(f, app, chunks[0]);
     let hint = Paragraph::new(app.strings().screens.video_fullscreen_hint)
       .style(Style::default().fg(app.user_config.theme.hint.into()))
       .alignment(Alignment::Center);
     f.render_widget(hint, chunks[1]);
-  } else if content_area.height == 1 {
-    let hint = Paragraph::new(app.strings().screens.video_fullscreen_hint)
-      .style(Style::default().fg(app.user_config.theme.hint.into()))
-      .alignment(Alignment::Center);
-    f.render_widget(hint, content_area);
   }
 }
 
@@ -381,13 +362,12 @@ pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
     let visible = pending.filter(|p| all_cells_skipped(buf, p.covered));
     match visible {
       Some(pending) => {
-        if !should_write(
-          state.last_written,
-          pending.frame.seq,
-          pending.frame.stamp,
-          pending.covered,
-          state.was_hidden,
-        ) {
+        let key = WrittenKey {
+          seq: pending.frame.seq,
+          stamp: pending.frame.stamp,
+          rect: pending.covered,
+        };
+        if !should_write(state.last_written, key, state.was_hidden) {
           state.was_hidden = false;
           return Ok(());
         }
@@ -399,11 +379,7 @@ pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
         )?;
         out.write_all(&state.image)?;
         queue!(out, RestorePosition)?;
-        state.last_written = Some(WrittenKey {
-          seq: pending.frame.seq,
-          stamp: pending.frame.stamp,
-          rect: pending.covered,
-        });
+        state.last_written = Some(key);
         state.was_hidden = false;
         state.kitty_shown = pending.protocol == Protocol::Kitty;
         out.flush()
@@ -414,11 +390,8 @@ pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
           state.last_written = None;
         }
         if state.kitty_shown {
-          let mut bytes = Vec::new();
-          kitty::delete(KITTY_ID, &mut bytes);
-          out.write_all(&bytes)?;
           state.kitty_shown = false;
-          return out.flush();
+          return delete_kitty(KITTY_ID, out);
         }
         Ok(())
       }
@@ -434,10 +407,7 @@ pub fn clear(out: &mut impl Write) {
       state.last_written = None;
       state.was_hidden = false;
       if state.kitty_shown {
-        let mut bytes = Vec::new();
-        kitty::delete(KITTY_ID, &mut bytes);
-        let _ = out.write_all(&bytes);
-        let _ = out.flush();
+        let _ = delete_kitty(KITTY_ID, out);
         state.kitty_shown = false;
       }
     }
@@ -496,16 +466,13 @@ mod tests {
   fn should_write_deduplicates_and_redraws_on_rect_or_hidden_change() {
     let r1 = Rect::new(2, 2, 20, 10);
     let r2 = Rect::new(4, 2, 30, 15);
-    let last = Some(WrittenKey {
-      seq: 5,
-      stamp: 1,
-      rect: r1,
-    });
-    assert!(!should_write(last, 5, 1, r1, false));
-    assert!(should_write(last, 6, 1, r1, false));
-    assert!(should_write(last, 5, 2, r1, false));
-    assert!(should_write(last, 5, 1, r2, false));
-    assert!(should_write(last, 5, 1, r1, true));
+    let key = |seq, stamp, rect| WrittenKey { seq, stamp, rect };
+    let last = Some(key(5, 1, r1));
+    assert!(!should_write(last, key(5, 1, r1), false));
+    assert!(should_write(last, key(6, 1, r1), false));
+    assert!(should_write(last, key(5, 2, r1), false));
+    assert!(should_write(last, key(5, 1, r2), false));
+    assert!(should_write(last, key(5, 1, r1), true));
   }
 
   #[test]
