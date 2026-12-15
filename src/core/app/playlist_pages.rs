@@ -241,6 +241,27 @@ impl App {
     true
   }
 
+  /// Add the video rows of a YouTube search to the song rows of the same query.
+  #[cfg(feature = "youtube")]
+  pub(crate) fn show_source_search_videos_if_current(
+    &mut self,
+    source_rev: u64,
+    query: &str,
+    videos: Vec<TrackInfo>,
+  ) -> bool {
+    if self.source_revision() != source_rev || self.search_results.query.as_deref() != Some(query) {
+      return false;
+    }
+    let total = videos.len() as u32;
+    self.search_results.videos = Some(Paged {
+      items: videos,
+      total,
+      ..Default::default()
+    });
+    self.display_revisions.bump(DisplayDomain::Search);
+    true
+  }
+
   /// Keep the handle of a new YouTube search and abort the one before it.
   #[cfg(feature = "youtube")]
   pub(crate) fn replace_youtube_search(&mut self, search: tokio::task::AbortHandle) {

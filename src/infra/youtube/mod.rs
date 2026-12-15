@@ -355,20 +355,25 @@ impl YouTubeSource {
 
   /// Song rows from YouTube Music, or yt-dlp's video rows when that search fails.
   async fn search_tracks(&self, query: &str) -> Result<Vec<TrackInfo>> {
+    Ok(self.search_tracks_with_origin(query).await?.0)
+  }
+
+  /// The rows of `search_tracks`, and true when YouTube Music gave them.
+  async fn search_tracks_with_origin(&self, query: &str) -> Result<(Vec<TrackInfo>, bool)> {
     match self.music.search_songs(query).await {
-      Ok(songs) => return Ok(songs.into_iter().map(song_to_track_info).collect()),
+      Ok(songs) => return Ok((songs.into_iter().map(song_to_track_info).collect(), true)),
       // yt-dlp from the same address only adds load.
       Err(error) if error.is::<music::RateLimited>() => return Err(error),
       Err(error) => log::info!("YouTube Music search failed, searching with yt-dlp: {error:#}"),
     }
-    Ok(
-      self
-        .search_videos(query)
-        .await?
-        .iter()
-        .map(video_to_track_info)
-        .collect(),
-    )
+    let videos = self.search_videos(query).await?;
+    Ok((videos.iter().map(video_to_track_info).collect(), false))
+  }
+
+  /// Video rows from YouTube Music: each one plays with its own audio.
+  async fn search_video_rows(&self, query: &str) -> Result<Vec<TrackInfo>> {
+    let videos = self.music.search_videos(query).await?;
+    Ok(videos.into_iter().map(song_to_track_info).collect())
   }
 
   /// Search YouTube by keywords, returning up to [`SEARCH_LIMIT`] videos.

@@ -46,6 +46,8 @@ pub struct SearchResult {
   pub artists: Option<crate::core::pagination::Paged<crate::core::plugin_api::ArtistInfo>>,
   pub playlists: Option<crate::core::pagination::Paged<crate::core::plugin_api::PlaylistInfo>>,
   pub tracks: Option<crate::core::pagination::Paged<crate::core::plugin_api::TrackInfo>>,
+  /// The video rows of a YouTube search; `None` for every other source.
+  pub videos: Option<crate::core::pagination::Paged<crate::core::plugin_api::TrackInfo>>,
   pub shows: Option<crate::core::pagination::Paged<crate::core::plugin_api::ShowInfo>>,
 }
 
@@ -279,6 +281,16 @@ impl App {
 
   pub(crate) fn search_results(&self) -> &SearchResult {
     &self.search_results
+  }
+
+  /// The song rows and then the video rows of the search results.
+  #[cfg(feature = "youtube")]
+  pub(crate) fn search_playable_rows(&self) -> impl Iterator<Item = &TrackInfo> {
+    let pages = &self.search_results;
+    [&pages.tracks, &pages.videos]
+      .into_iter()
+      .flatten()
+      .flat_map(|page| page.items.iter())
   }
 
   /// Replace every search page, keeping each cursor inside its new page.

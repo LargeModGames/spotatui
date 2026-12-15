@@ -188,6 +188,7 @@ impl SearchNetwork for Network {
 
     // Convert rspotify pages to domain Paged<T> before storing on App.
     app.set_search_results(crate::core::app::SearchResult {
+      videos: None,
       tracks: track_result
         .as_ref()
         .map(|p| map_page(p, |t| TrackInfo::from(t))),
