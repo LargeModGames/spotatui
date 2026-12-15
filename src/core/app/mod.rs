@@ -495,6 +495,8 @@ pub struct App {
   browse_page: Option<BrowsePage>,
   /// The uri of the browse page a fetch runs for.
   browse_page_loading: Option<String>,
+  /// The uri of the browse page whose last fetch failed; a new open clears it.
+  browse_page_failed: Option<String>,
   /// Counts the browse page opens; a fetch answers for the count it carries.
   browse_page_generation: u64,
   browse_view: BrowseView,

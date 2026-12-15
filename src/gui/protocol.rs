@@ -687,6 +687,8 @@ pub(crate) struct BrowsePayload {
   categories: Option<Vec<BrowseCategory>>,
   /// The uri of the page a fetch runs for.
   page_loading: Option<String>,
+  /// The uri of the page whose last fetch failed; a new open of any page clears it.
+  page_failed: Option<String>,
   /// The page of the last fetch that landed.
   page: Option<BrowsePage>,
 }
@@ -1253,6 +1255,7 @@ fn channel_message(
           categories_loading: view.categories_loading,
           categories: view.categories.clone(),
           page_loading: view.page_loading.clone(),
+          page_failed: view.page_failed.clone(),
           page: view.page.clone(),
         }),
       }
@@ -3939,6 +3942,29 @@ mod tests {
     assert_eq!(browse["available"], true);
     assert!(browse["page_loading"].is_null());
     assert!(browse["page"].is_null());
+  }
+
+  #[test]
+  fn a_failed_browse_page_fetch_pushes_the_failed_uri() {
+    let (mut app, rx) = app();
+    let uri = "spotify:page:0JQ5DAqbMKFz6FAsUtgAab";
+    apply_from_page(
+      &mut app,
+      &action_frame(Action::OpenBrowsePage {
+        uri: uri.to_string(),
+      }),
+    );
+    let Ok(IoEvent::GetBrowsePage(_, generation)) = rx.try_recv() else {
+      panic!("expected a browse page fetch");
+    };
+    let before = app.display_revisions();
+
+    app.end_browse_page_fetch(generation, None);
+    app.note_display_changes();
+
+    let browse = &pushed(&diff(&before, &app, Language::En), "browse")["payload"];
+    assert!(browse["page_loading"].is_null());
+    assert_eq!(browse["page_failed"], uri);
   }
 
   #[test]
