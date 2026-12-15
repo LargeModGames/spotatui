@@ -10,6 +10,7 @@ use librespot_core::{
   authentication::Credentials, cache::Cache, config::SessionConfig, session::Session,
 };
 use log::{info, warn};
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, OnceCell};
@@ -31,6 +32,8 @@ pub struct SpotifySession {
   client_token: Mutex<Option<tokio::task::JoinHandle<()>>>,
   observer: OnceCell<Arc<Observer>>,
   pub(super) rootlist: Mutex<Option<Arc<super::playlists::Rootlist>>>,
+  /// Profile names of playlist owners, by username.
+  pub(super) owner_names: Mutex<HashMap<String, String>>,
 }
 
 impl SpotifySession {
@@ -41,6 +44,7 @@ impl SpotifySession {
       client_token: Mutex::new(client_token),
       observer: OnceCell::new(),
       rootlist: Mutex::new(None),
+      owner_names: Mutex::new(HashMap::new()),
     }
   }
 
