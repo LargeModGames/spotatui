@@ -121,6 +121,7 @@ impl Observer {
         && (current.active_device_id != next.active_device_id
           || !current.device.contains_key(&next.active_device_id)
           || current.player_state.track.uri != next.player_state.track.uri
+          || current.player_state.playback_id != next.player_state.playback_id
           || current.player_state.is_playing != next.player_state.is_playing
           || current.player_state.is_paused != next.player_state.is_paused)
       {
@@ -321,12 +322,20 @@ fn context_json(cluster: &Cluster) -> Option<Value> {
 }
 
 /// `GET me/player`: no body when no device is active, as the Web API answers 204.
-pub async fn playback_state(session: &SpotifySession) -> anyhow::Result<Value> {
+pub async fn playback_state(
+  session: &SpotifySession,
+  query: &[(&str, String)],
+) -> anyhow::Result<Value> {
   let observer = observer(session).await?;
   let cluster = observer.cluster();
-  let Some(device) = cluster.device.get(&cluster.active_device_id) else {
+  check_idle_device(&cluster, query)?;
+  if cluster.active_device_id.is_empty() {
     return Ok(Value::Null);
-  };
+  }
+  let device = cluster
+    .device
+    .get(&cluster.active_device_id)
+    .ok_or_else(playback_target_changed)?;
   let state = &cluster.player_state;
   let track_uri = state.track.uri.as_str();
   let item = playable(session, track_uri).await?;
@@ -528,16 +537,32 @@ fn no_active_device() -> anyhow::Error {
   )
 }
 
+fn playback_target_changed() -> anyhow::Error {
+  api_error(
+    StatusCode::CONFLICT,
+    crate::infra::network::playback::PLAYBACK_TARGET_CHANGED,
+  )
+}
+
+/// An active ID still owns playback while its device details are being loaded.
+fn check_idle_device(cluster: &Cluster, query: &[(&str, String)]) -> anyhow::Result<()> {
+  use crate::infra::network::playback::REQUIRE_IDLE_DEVICE;
+
+  if query_value(query, REQUIRE_IDLE_DEVICE) == Some("true") && !cluster.active_device_id.is_empty()
+  {
+    return Err(playback_target_changed());
+  }
+  Ok(())
+}
+
 /// The device a command goes to: `device_id` from the query, else the active one.
 fn target(cluster: &Cluster, query: &[(&str, String)]) -> anyhow::Result<String> {
+  check_idle_device(cluster, query)?;
   let device = query_value(query, "device_id");
   if query_value(query, "expected_playback_id")
     .is_some_and(|id| cluster.active_device_id.is_empty() || id != cluster.player_state.playback_id)
   {
-    return Err(api_error(
-      StatusCode::CONFLICT,
-      crate::infra::network::playback::PLAYBACK_TARGET_CHANGED,
-    ));
+    return Err(playback_target_changed());
   }
   if requires_active_device(query) {
     let state = &cluster.player_state;
@@ -546,10 +571,7 @@ fn target(cluster: &Cluster, query: &[(&str, String)]) -> anyhow::Result<String>
       && query_value(query, "expected_item_timestamp")
         .is_none_or(|timestamp| timestamp.parse::<i64>().ok() == Some(state.timestamp));
     if !item_matches || !device.is_some_and(|id| !id.is_empty() && id == cluster.active_device_id) {
-      return Err(api_error(
-        StatusCode::CONFLICT,
-        crate::infra::network::playback::PLAYBACK_TARGET_CHANGED,
-      ));
+      return Err(playback_target_changed());
     }
   }
   match device {
@@ -1082,7 +1104,7 @@ mod tests {
       let state = cluster.player_state.mut_or_insert_default();
       state.track.mut_or_insert_default().uri = "spotify:track:0000000000000000000004".into();
       observer.update(cluster);
-      playback_state(&session().unwrap()).await.unwrap();
+      playback_state(&session().unwrap(), &[]).await.unwrap();
 
       let tick = |app: &mut crate::core::app::App| {
         app.update_on_tick(Duration::from_millis(100));
@@ -1142,14 +1164,17 @@ mod tests {
     cluster.player_state.mut_or_insert_default().is_paused = true;
     observer.update(cluster.clone());
     assert!(observer.take_playback_change());
-    cluster
-      .player_state
-      .mut_or_insert_default()
-      .track
-      .mut_or_insert_default()
-      .uri = "spotify:track:new".into();
+    let state = cluster.player_state.mut_or_insert_default();
+    state.track.mut_or_insert_default().uri = "spotify:track:new".into();
+    state.playback_id = "first-play".into();
     observer.update(cluster.clone());
     assert!(observer.take_playback_change());
+    cluster.player_state.mut_or_insert_default().playback_id = "second-play".into();
+    observer.update(cluster.clone());
+    assert!(
+      observer.take_playback_change(),
+      "a repeated track should wake the poll"
+    );
     cluster.active_device_id = "speaker".into();
     cluster
       .device
@@ -1291,6 +1316,33 @@ mod tests {
       target(&cluster, &[("device_id", String::new())]).unwrap(),
       "speaker"
     );
+  }
+
+  #[test]
+  fn an_idle_resume_refuses_an_active_device_even_without_its_record() {
+    use crate::infra::network::playback::{PLAYBACK_TARGET_CHANGED, REQUIRE_IDLE_DEVICE};
+    use crate::infra::network::requests::SpotifyApiError;
+
+    let mut cluster = Cluster::new();
+    let idle_probe = [(REQUIRE_IDLE_DEVICE, "true".to_string())];
+    let retry = [
+      (REQUIRE_IDLE_DEVICE, "true".to_string()),
+      ("device_id", "saved".to_string()),
+    ];
+    assert!(check_idle_device(&cluster, &idle_probe).is_ok());
+    assert_eq!(target(&cluster, &retry).unwrap(), "saved");
+
+    cluster.active_device_id = "speaker".to_string();
+    assert!(cluster.device.is_empty());
+    for rejected in [
+      check_idle_device(&cluster, &idle_probe).unwrap_err(),
+      target(&cluster, &idle_probe).unwrap_err(),
+      target(&cluster, &retry).unwrap_err(),
+    ] {
+      let error = rejected.downcast_ref::<SpotifyApiError>().unwrap();
+      assert_eq!(error.status, StatusCode::CONFLICT);
+      assert_eq!(error.body, PLAYBACK_TARGET_CHANGED);
+    }
   }
 
   #[test]

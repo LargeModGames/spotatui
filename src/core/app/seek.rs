@@ -433,12 +433,12 @@ impl App {
     // A poll can outlive the seek or arrive while the seek waits in the pump.
     let suppress_progress = self.api_seek.as_ref().is_some_and(|seek| match seek.state {
       ApiSeekState::Debouncing | ApiSeekState::InFlight => true,
-      ApiSeekState::Settling(applied_at) => {
-        requested_at < applied_at || received_at < applied_at + API_SEEK_SETTLE
-      }
+      // Connect snapshots the position before it awaits item metadata.
+      ApiSeekState::Settling(applied_at) => requested_at < applied_at + API_SEEK_SETTLE,
     });
     if suppress_progress {
       self.polled_progress_at = None;
+      self.track_end_progress_at = None;
     }
     #[cfg(feature = "soloist")]
     self.overlay_soloist_snapshot(SoloistSnapshotSource::Poll { suppress_progress });
@@ -515,7 +515,9 @@ impl App {
     let Some(player) = &self.streaming_player else {
       return false;
     };
-    player.seek(position_ms);
+    if !player.seek(position_ms) {
+      return false;
+    }
     self.song_progress_ms = position_ms as u128;
     self.record_native_seek(position_ms);
 
@@ -813,6 +815,45 @@ mod remote_seek_tests {
     app.apply_playback_poll(fresh, received_at, received_at, None);
     app.update_on_tick(Duration::from_millis(250));
 
+    assert_eq!(app.song_progress_ms, 61_000);
+  }
+
+  #[test]
+  fn a_poll_started_during_seek_settling_cannot_drive_progress_or_the_end_poll() {
+    let (mut app, rx) = app_with_debounced_seek(60_000);
+    app.flush_pending_api_seek();
+    let Ok(IoEvent::SpotifySeek(request)) = rx.try_recv() else {
+      panic!("expected the debounced seek");
+    };
+    app.user_config.behavior.keepawake_enabled = false;
+    let received_at = Instant::now();
+    let applied_at = received_at - API_SEEK_SETTLE - Duration::from_millis(100);
+    app.finish_spotify_seek(&request, Some(applied_at));
+    let mut stale = context(TRACK_ID);
+    stale.progress = Some(chrono::TimeDelta::milliseconds(179_500));
+    stale.shuffle_state = true;
+    app.apply_playback_poll(
+      stale,
+      applied_at + Duration::from_millis(100),
+      received_at,
+      None,
+    );
+
+    assert!(app.track_end_poll_sample().is_none());
+    assert_eq!(
+      app.spotify_control_state(SpotifyControl::Shuffle),
+      Some(true)
+    );
+    app.update_on_tick(Duration::ZERO);
+    assert_eq!(app.song_progress_ms, 60_000);
+
+    let mut fresh = context(TRACK_ID);
+    fresh.progress = Some(chrono::TimeDelta::milliseconds(61_000));
+    fresh.is_playing = false;
+    app.apply_playback_poll(fresh, received_at, received_at, None);
+
+    assert_eq!(app.track_end_progress_at, Some(received_at));
+    app.update_on_tick(Duration::ZERO);
     assert_eq!(app.song_progress_ms, 61_000);
   }
 

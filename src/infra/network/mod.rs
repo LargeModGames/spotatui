@@ -918,7 +918,12 @@ impl Network {
         let uris = request.uris.as_ref().map(|v| ids::playable_ids(v));
         let offset = request.offset;
         self
-          .start_playback(context, uris, offset, Some(request))
+          .start_playback(
+            context,
+            uris,
+            offset,
+            Some(playback::StartPlaybackCarry::Replay(request)),
+          )
           .await;
       }
       #[cfg(feature = "streaming")]
@@ -3242,25 +3247,28 @@ mod tests {
       (
         Method::GET,
         "me/player",
-        vec![("additional_types", "episode,track".into())],
+        vec![(playback::REQUIRE_IDLE_DEVICE, "true".into())],
         Ok(Value::Null),
       ),
       (
         Method::GET,
         "me/player",
-        vec![("additional_types", "episode,track".into())],
+        vec![(playback::REQUIRE_IDLE_DEVICE, "true".into())],
         Err(player_api_error(StatusCode::NOT_FOUND, "NO_ACTIVE_DEVICE")),
       ),
       (
         Method::PUT,
         "me/player/play",
-        vec![],
+        vec![(playback::REQUIRE_IDLE_DEVICE, "true".into())],
         Err(player_api_error(StatusCode::NOT_FOUND, "NO_ACTIVE_DEVICE")),
       ),
       (
         Method::PUT,
         "me/player/play",
-        vec![("device_id", "saved".into())],
+        vec![
+          (playback::REQUIRE_IDLE_DEVICE, "true".into()),
+          ("device_id", "saved".into()),
+        ],
         Ok(Value::Null),
       ),
       (
@@ -3304,6 +3312,51 @@ mod tests {
       app.spotify_control_state(crate::core::app::SpotifyControl::Playing),
       None
     );
+  }
+
+  #[tokio::test]
+  async fn a_saved_resume_only_refreshes_if_a_device_becomes_active_after_the_idle_probe() {
+    use reqwest::{Method, StatusCode};
+    use serde_json::Value;
+    use std::{cell::Cell, rc::Rc};
+
+    let reads = Rc::new(Cell::new(0));
+    let observed = Rc::clone(&reads);
+    let _fake = requests::fake::use_scripted_spotify(move |method, path, query, _| {
+      let step = observed.get();
+      observed.set(step + 1);
+      let idle_only = query.contains(&(playback::REQUIRE_IDLE_DEVICE, "true".to_string()));
+      match (step, method, path) {
+        (0, &Method::PUT, "me/player/play") if !idle_only => Err(player_api_error(
+          StatusCode::CONFLICT,
+          playback::PLAYBACK_TARGET_CHANGED,
+        )),
+        (1 | 2, &Method::GET, "me/player") if idle_only => Ok(Value::Null),
+        (3, &Method::PUT, "me/player/play") if idle_only => {
+          assert!(!query.iter().any(|(key, _)| *key == "device_id"));
+          Err(player_api_error(StatusCode::NOT_FOUND, "NO_ACTIVE_DEVICE"))
+        }
+        (4, &Method::PUT, "me/player/play") if idle_only => {
+          assert!(query.contains(&("device_id", "saved".to_string())));
+          Err(player_api_error(
+            StatusCode::CONFLICT,
+            playback::PLAYBACK_TARGET_CHANGED,
+          ))
+        }
+        _ => panic!("unexpected player request {step}: {method} {path} {query:?}"),
+      }
+    });
+    let (app, rx) = app_with_a_paused_phone();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    app.lock().await.toggle_playback();
+    network.handle_network_event(rx.try_recv().unwrap()).await;
+    network.handle_network_event(rx.try_recv().unwrap()).await;
+
+    assert_eq!(reads.get(), 5);
+    assert!(rx.try_recv().is_err());
+    let app = app.lock().await;
+    assert!(app.command_poll_at().is_some());
+    assert!(app.api_error().is_empty());
   }
 
   #[tokio::test]

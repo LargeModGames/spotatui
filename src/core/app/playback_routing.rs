@@ -2426,7 +2426,11 @@ mod soloist_tests {
     polled.is_playing = false;
     polled.progress = Some(chrono::Duration::milliseconds(10_000));
     app.current_playback_context = Some(polled.clone());
-    app.apply_soloist_event(&link, &playing_state());
+    let Event::State(mut playing) = playing_state() else {
+      unreachable!();
+    };
+    playing.position.as_mut().unwrap().speed = 0.0;
+    app.apply_soloist_event(&link, &Event::State(playing));
 
     app.seek_to(60_000);
     let Ok(IoEvent::SpotifySeek(request)) = rx.try_recv() else {
@@ -2435,11 +2439,22 @@ mod soloist_tests {
     let anchor = app.instant_since_last_current_playback_poll;
     let now = Instant::now();
     let stale_request_at = now - Duration::from_secs(1);
-    for applied_at in [None, Some(now - Duration::from_millis(600))] {
+    let applied_at = now - Duration::from_millis(600);
+    let requested_during_settle = applied_at + Duration::from_millis(100);
+    let received_during_settle = applied_at + Duration::from_millis(200);
+    for (applied_at, requested_at, received_at) in [
+      (None, stale_request_at, now),
+      (Some(applied_at), stale_request_at, now),
+      (
+        Some(applied_at),
+        requested_during_settle,
+        received_during_settle,
+      ),
+    ] {
       if let Some(applied_at) = applied_at {
         app.finish_spotify_seek(&request, Some(applied_at));
       }
-      app.apply_playback_poll(polled.clone(), stale_request_at, now, None);
+      app.apply_playback_poll(polled.clone(), requested_at, received_at, None);
       let context = app.current_playback_context.as_ref().unwrap();
       assert!(context.is_playing);
       assert!(context.shuffle_state);
@@ -2449,7 +2464,12 @@ mod soloist_tests {
       assert_eq!(app.song_progress_ms, 60_000);
       assert_eq!(app.instant_since_last_current_playback_poll, anchor);
       assert!(app.polled_progress_at.is_none());
+      assert!(app.track_end_progress_at.is_none());
     }
+
+    app.apply_playback_poll(polled, now, now, None);
+    assert_eq!(app.song_progress_ms, 5_000);
+    assert!(app.polled_progress_at.is_some());
   }
 
   #[test]
