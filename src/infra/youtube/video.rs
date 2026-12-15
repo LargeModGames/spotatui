@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use serde::Deserialize;
 use tempfile::NamedTempFile;
 use tokio::sync::{watch, Mutex};
@@ -252,7 +252,7 @@ pub(crate) async fn download_video(
     Ok(tmp) => tmp,
     Err(err) => {
       return Some(VideoFetchOutcome::Failed(VideoFailure::YtdlpFailed(
-        anyhow!("creating video tempfile: {err}").to_string(),
+        format!("creating video tempfile: {err}"),
       )))
     }
   };
@@ -319,6 +319,7 @@ pub(crate) async fn handle_fetch(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use anyhow::anyhow;
   use std::sync::atomic::{AtomicUsize, Ordering};
 
   #[test]

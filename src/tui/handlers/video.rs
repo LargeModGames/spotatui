@@ -80,7 +80,6 @@ mod tests {
   use super::*;
   use crate::core::app::{SearchResult, SearchResultBlock, TrackTableContext};
   use crate::core::pagination::Paged;
-  use crate::core::plugin_api::TrackInfo;
   use crate::core::user_config::UserConfig;
   use crate::tui::handlers::handle_app;
   use std::sync::mpsc::channel;
