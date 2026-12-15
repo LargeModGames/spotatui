@@ -237,14 +237,6 @@ impl App {
     }
   }
 
-  /// A seek keeps the track, so a skip mark that waits for a `TrackChanged` is void.
-  #[cfg(feature = "streaming")]
-  pub(crate) fn clear_native_shuffle_manual_skip(&mut self) {
-    if let Some(session) = self.native_spotify_shuffle.as_mut() {
-      session.pending_manual_skip = None;
-    }
-  }
-
   /// Keep the shuffle session's index in step with what Spirc is actually
   /// playing (called from `PlayerEvent::TrackChanged` with librespot's base62
   /// track id). Also detects a completed repeat-all lap (last track wrapping
@@ -457,35 +449,6 @@ mod tests {
     app.sync_native_shuffle_index(base62_id_of(&playing_uri));
 
     assert_eq!(app.native_spotify_shuffle.as_ref().unwrap().index, 1);
-  }
-
-  #[cfg(feature = "streaming")]
-  #[test]
-  fn a_previous_that_restarts_the_track_leaves_the_next_auto_advance_forward() {
-    let (tx, _rx) = channel();
-    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    let order: Vec<String> = ["a", "b", "a", "c"]
-      .iter()
-      .map(|id| format!("spotify:track:{id}"))
-      .collect();
-    app.native_spotify_shuffle = Some(NativeSpotifyShuffleSession {
-      order: order.clone(),
-      original: order,
-      index: 1,
-      shuffled: true,
-      fetch_complete: true,
-      fetch_failed: false,
-      generation: 1,
-      pending_reload: None,
-      pending_manual_skip: None,
-      start: ShuffleStart::Confirmed,
-    });
-
-    app.mark_native_shuffle_manual_skip(false);
-    app.clear_native_shuffle_manual_skip();
-    app.sync_native_shuffle_index("a");
-
-    assert_eq!(app.native_spotify_shuffle.as_ref().unwrap().index, 2);
   }
 
   /// A session whose start at index 0 librespot did not confirm yet.
