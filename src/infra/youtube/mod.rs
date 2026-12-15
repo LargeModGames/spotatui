@@ -581,26 +581,48 @@ fn ytdlp_exit_detail(stderr: &str, stdout: &str) -> (String, bool) {
   let last_line = diagnostics.next();
   // aria2c normally logs to stdout, alongside yt-dlp's JSON metadata.
   let aria2c_stdout = if downloader == "aria2c" { stdout } else { "" };
-  let mut aria2c_lines = aria2c_stdout
-    .rsplit('\r')
-    .flat_map(|chunk| chunk.lines().rev())
-    .map(str::trim)
-    .filter(|line| !line.starts_with('{'));
+  let aria2c_lines = aria2c_stdout
+    .lines()
+    .rev()
+    .flat_map(|line| line.rsplit('\r'))
+    .map(str::trim);
   // aria2c logs to one stream per call, so searching each newest-first finds the last response.
   let response = last_line
     .into_iter()
     .chain(diagnostics)
-    .chain(aria2c_lines.clone())
+    .chain(aria2c_lines.clone().filter(|line| !line.starts_with('{')))
     .find_map(|line| external_http_status(downloader, line).map(|status| (line, status)));
-  let diagnostic = response.map(|(line, _)| line).or(last_line).or_else(|| {
-    // Only fall back to aria2c error records, not transfer summaries or progress.
-    aria2c_lines.find(|line| line.contains("[ERROR]"))
-  });
+  let diagnostic = response
+    .map(|(line, _)| line)
+    .or(last_line)
+    .map(str::to_owned)
+    .or_else(|| aria2c_error_record(aria2c_lines));
   let detail = match diagnostic {
     Some(diagnostic) => format!("{diagnostic} | {summary}"),
     None => summary,
   };
   (detail, response.is_some_and(|(_, status)| status == 403))
+}
+
+fn aria2c_error_record<'a>(newest_first: impl Iterator<Item = &'a str>) -> Option<String> {
+  // The console logger prints a timestamp and level, then any exception stack
+  // immediately after the header. A different kind of line breaks the record.
+  let mut record = Vec::new();
+  for line in newest_first {
+    if line.as_bytes().first().is_some_and(u8::is_ascii_digit)
+      && line.split_ascii_whitespace().nth(2) == Some("[ERROR]")
+    {
+      record.push(line);
+      record.reverse();
+      return Some(record.join(" | "));
+    }
+    if line.starts_with("Exception: [") || line.starts_with("-> [") {
+      record.push(line);
+    } else {
+      record.clear();
+    }
+  }
+  None
 }
 
 fn ytdlp_error_message(line: &str) -> Option<&str> {
@@ -1514,14 +1536,26 @@ printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
 
     #[test]
     fn aria2c_non_http_errors_keep_the_latest_stdout_diagnostic() {
-      let error = "12/10 16:00:00 [ERROR] CUID#7 - Name resolution failed";
+      let error =
+        "12/10 16:00:00 [ERROR] CUID#7 - Download aborted. URI=https://media.example/audio";
+      let exception =
+        "Exception: [AbstractCommand.cc:351] errorCode=19 URI=https://media.example/audio";
+      let cause = "  -> [NameResolver.cc:60] errorCode=19 Failed to resolve the hostname media.example, cause: Name or service not known";
       let summary = "ERROR: aria2c exited with code 19";
-      let stdout = format!(
-        "12/10 15:59:59 [ERROR] earlier error\r{error}\n[#123456 0B/0B CN:1 DL:0B]\r\nDownload Results:\n{{\"title\":\"[ERROR] a song\"}}\n"
-      );
+      let stdout = [
+        "12/10 15:59:59 [ERROR] earlier error",
+        "Exception: [Earlier.cc:1] errorCode=19 Earlier failure",
+        "[#123456 0B/0B CN:1 DL:0B]\r",
+        error,
+        exception,
+        cause,
+        "[#123456 0B/0B CN:1 DL:0B]\r\nDownload Results:",
+        r#"{"title": "a [ERROR] song"}"#,
+      ]
+      .join("\n");
       assert_eq!(
         ytdlp_exit_detail(summary, &stdout),
-        (format!("{error} | {summary}"), false)
+        ([error, exception, cause.trim(), summary].join(" | "), false)
       );
     }
 
