@@ -1,6 +1,5 @@
 //! Worker-thread ffmpeg raw RGBA decoder synchronized to [`VideoClock`].
 
-use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -21,7 +20,6 @@ use crate::infra::youtube::{parse_extra_args, YTDLP_ARGS_ENV};
 /// The longest wait for a clock update while paused, held or at the end of the file.
 const IDLE_WAIT: Duration = Duration::from_millis(100);
 const WAIT_SLICE: Duration = Duration::from_millis(10);
-const STDERR_TAIL_LINES: usize = 4;
 
 pub struct DecoderConfig {
   pub file: Arc<TempPath>,
@@ -56,7 +54,7 @@ pub struct VideoDecoder {
   stop: Arc<AtomicBool>,
   active: Arc<Mutex<Option<ActiveChild>>>,
   clock: Arc<VideoClock>,
-  done_rx: Mutex<Option<mpsc::Receiver<()>>>,
+  done_rx: Option<mpsc::Receiver<()>>,
   join: Option<JoinHandle<()>>,
 }
 
@@ -115,7 +113,7 @@ impl VideoDecoder {
       stop,
       active,
       clock,
-      done_rx: Mutex::new(Some(done_rx)),
+      done_rx: Some(done_rx),
       join,
     }
   }
@@ -130,12 +128,7 @@ impl VideoDecoder {
   /// Stop the worker and wait up to `timeout` for it to reap ffmpeg and unlink its tempfile.
   pub fn stop_and_join(&mut self, timeout: Duration) {
     self.stop();
-    let rx = self
-      .done_rx
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner)
-      .take();
-    if let Some(rx) = rx {
+    if let Some(rx) = self.done_rx.take() {
       match rx.recv_timeout(timeout) {
         Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
           if let Some(handle) = self.join.take() {
@@ -318,7 +311,7 @@ struct FfmpegFactory {
 
 struct FfmpegStream {
   stdout: Option<std::process::ChildStdout>,
-  stderr_join: Option<JoinHandle<Vec<String>>>,
+  stderr_join: Option<JoinHandle<Option<String>>>,
   active: Arc<Mutex<Option<ActiveChild>>>,
 }
 
@@ -435,17 +428,15 @@ impl FrameStream for FfmpegStream {
     } else {
       None
     };
-    let stderr_tail = self
+    let last_stderr = self
       .stderr_join
       .take()
       .and_then(|h| h.join().ok())
-      .unwrap_or_default();
+      .flatten();
     if kill || exit_status.is_some_and(|s| s.success()) {
       StreamExit::Clean
     } else {
-      let detail = stderr_tail
-        .last()
-        .cloned()
+      let detail = last_stderr
         .or_else(|| exit_status.map(|s| format!("exit {s}")))
         .unwrap_or_else(|| "ffmpeg exited unexpectedly".to_string());
       StreamExit::Failed(detail)
@@ -453,21 +444,17 @@ impl FrameStream for FfmpegStream {
   }
 }
 
-fn spawn_stderr_drain(stderr: std::process::ChildStderr) -> JoinHandle<Vec<String>> {
+/// Drain ffmpeg's stderr and keep its last non-empty line.
+fn spawn_stderr_drain(stderr: std::process::ChildStderr) -> JoinHandle<Option<String>> {
   thread::spawn(move || {
-    let mut ring = VecDeque::with_capacity(STDERR_TAIL_LINES);
-    let reader = BufReader::new(stderr);
-    for line in reader.lines().map_while(Result::ok) {
-      let trimmed = line.trim();
-      if trimmed.is_empty() {
-        continue;
-      }
-      if ring.len() == STDERR_TAIL_LINES {
-        ring.pop_front();
-      }
-      ring.push_back(trimmed.to_string());
-    }
-    ring.into_iter().collect()
+    BufReader::new(stderr)
+      .lines()
+      .map_while(Result::ok)
+      .filter_map(|line| {
+        let trimmed = line.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+      })
+      .last()
   })
 }
 
