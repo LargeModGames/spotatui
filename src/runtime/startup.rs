@@ -774,8 +774,21 @@ pub(super) async fn launch_ui(boot: Boot) -> Result<()> {
   #[cfg(feature = "mcp-server")]
   crate::infra::mcp::clear_handshake();
   if ui_result.is_err() {
-    let mut app = app.lock().await;
-    app.flush_state_save(true);
+    #[cfg(feature = "youtube-video")]
+    let video_decoder = {
+      let mut app = app.lock().await;
+      app.flush_state_save(true);
+      app.take_video_decoder()
+    };
+    #[cfg(not(feature = "youtube-video"))]
+    {
+      let mut app = app.lock().await;
+      app.flush_state_save(true);
+    }
+    #[cfg(feature = "youtube-video")]
+    if let Some(mut decoder) = video_decoder {
+      decoder.stop_and_join(std::time::Duration::from_millis(500));
+    }
   }
   ui_result?;
 
@@ -832,6 +845,13 @@ pub(super) async fn shutdown_frontend(
 
   #[cfg(feature = "streaming")]
   let native_teardown = park_native_playback_before_exit(app).await;
+  #[cfg(feature = "youtube-video")]
+  {
+    let video_decoder = app.lock().await.take_video_decoder();
+    if let Some(mut decoder) = video_decoder {
+      decoder.stop_and_join(std::time::Duration::from_millis(500));
+    }
+  }
   #[cfg(feature = "soloist")]
   crate::infra::soloist::supervisor::stop(std::time::Duration::from_millis(1500)).await;
 

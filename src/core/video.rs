@@ -59,13 +59,25 @@ pub struct VideoMeta {
 
 /// Structured video download or decoder failure rendered through localized status strings.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Consumed once decoder and localized error reporting are wired.
 pub enum VideoFailure {
   FfmpegMissing,
   DecoderStopped(String),
   DownloadTimeout(u64),
   YtdlpMissing(String),
   YtdlpFailed(String),
+}
+
+impl VideoFailure {
+  /// Render this failure using the active locale's infrastructure status strings.
+  pub fn format(&self, strings: &crate::core::i18n::status_infra::InfraStatusStrings) -> String {
+    match self {
+      Self::FfmpegMissing => strings.youtube_video_ffmpeg_missing.to_string(),
+      Self::DecoderStopped(detail) => strings.youtube_video_decoder_stopped(detail),
+      Self::DownloadTimeout(secs) => strings.youtube_video_timeout(*secs),
+      Self::YtdlpMissing(hint) => hint.clone(),
+      Self::YtdlpFailed(detail) => strings.youtube_video_load_failed(detail),
+    }
+  }
 }
 
 /// User-facing state of the video layer.
@@ -93,10 +105,8 @@ pub struct VideoFrame {
 
 /// Single-slot mailbox holding only the newest decoded frame.
 #[derive(Default)]
-#[allow(dead_code)] // Wired by the decoder worker and TUI draw path.
 pub struct FrameSlot(Mutex<Option<Arc<VideoFrame>>>);
 
-#[allow(dead_code)]
 impl FrameSlot {
   /// Publish `frame`, replacing any unread earlier frame.
   pub fn publish(&self, frame: Arc<VideoFrame>) {
@@ -129,7 +139,6 @@ impl FrameSlot {
 
 /// Audio playback clock sample updated on each tick.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // Wired by App::sync_video and the decoder worker.
 pub struct ClockSample {
   pub pos_ms: u64,
   pub at: Instant,
@@ -137,7 +146,6 @@ pub struct ClockSample {
   pub hold: bool,
 }
 
-#[allow(dead_code)]
 impl ClockSample {
   /// Extrapolate audio position at `now` while playing and not on hold.
   pub fn estimate_ms(self, now: Instant) -> u64 {
@@ -153,10 +161,8 @@ impl ClockSample {
 }
 
 /// Shared audio playback clock read by the decoder worker without locking `App`.
-#[allow(dead_code)]
 pub struct VideoClock(Mutex<ClockSample>);
 
-#[allow(dead_code)]
 impl VideoClock {
   /// Create a clock initialized from `sample`.
   pub fn new(sample: ClockSample) -> Self {
@@ -188,10 +194,8 @@ impl VideoClock {
 
 /// Shared failure cell written by the decoder worker and polled on the tick.
 #[derive(Default)]
-#[allow(dead_code)]
 pub struct VideoWorkerStatus(Mutex<Option<VideoFailure>>);
 
-#[allow(dead_code)]
 impl VideoWorkerStatus {
   /// Record the first terminal worker failure.
   pub fn set_failed(&self, failure: VideoFailure) {
@@ -224,14 +228,13 @@ pub enum FrameAction {
 
 /// Result delivered from the service-lane video download back to `App`.
 #[derive(Debug)]
-#[allow(dead_code)] // Consumed by the decoder worker once decoding is wired.
 pub enum VideoFetchOutcome {
   Ready {
     file: Arc<TempPath>,
     meta: Option<VideoMeta>,
   },
   NoVideo,
-  Failed(String),
+  Failed(VideoFailure),
 }
 
 /// Classification of the currently playing item for the video planner.
@@ -244,7 +247,6 @@ pub enum PlayingMedia<'a> {
 
 /// Snapshot inputs the driver feeds into `App::sync_video` each tick.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // Clock fields are forwarded to the decoder once decoding is wired.
 pub struct VideoInputs<'a> {
   pub playing: PlayingMedia<'a>,
   pub progress_ms: u64,
@@ -310,7 +312,6 @@ pub fn download_timeout(duration_ms: u64) -> Duration {
 }
 
 /// Compute even RGBA decode dimensions preserving source aspect within the output class ceiling.
-#[allow(dead_code)] // Called by the ffmpeg decoder worker.
 pub fn decode_box(src_w: Option<u32>, src_h: Option<u32>, class: VideoClass) -> (u32, u32) {
   let (max_w, max_h) = class.decode_bounds();
   let (Some(sw), Some(sh)) = (src_w.filter(|&w| w > 0), src_h.filter(|&h| h > 0)) else {
@@ -330,7 +331,6 @@ pub fn decode_box(src_w: Option<u32>, src_h: Option<u32>, class: VideoClass) -> 
 }
 
 /// Select the ffmpeg output frame rate capped by output class and Kitty file transport support.
-#[allow(dead_code)] // Called by the ffmpeg decoder worker.
 pub fn target_fps(src_fps: Option<f64>, class: VideoClass, kitty_files: bool) -> u32 {
   let cap = match class {
     VideoClass::Kitty if kitty_files => 30,
@@ -344,14 +344,12 @@ pub fn target_fps(src_fps: Option<f64>, class: VideoClass, kitty_files: bool) ->
 }
 
 /// True when the audio clock jumped outside the `[-500 ms, +1500 ms]` window around `frame_ms`.
-#[allow(dead_code)] // Called by the ffmpeg decoder worker.
 pub fn needs_restart(clock_ms: u64, frame_ms: u64) -> bool {
   let delta = i128::from(clock_ms) - i128::from(frame_ms);
   !(RESTART_BACK_MS..=RESTART_AHEAD_MS).contains(&delta)
 }
 
 /// Decide whether to drop, wait for, or publish a frame stamped at `frame_ms`.
-#[allow(dead_code)] // Called by the ffmpeg decoder worker.
 pub fn frame_action(clock_ms: u64, frame_ms: u64, period_ms: u64) -> FrameAction {
   let period = i128::from(period_ms.max(1));
   let diff = i128::from(frame_ms) - i128::from(clock_ms);

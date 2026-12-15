@@ -1,13 +1,22 @@
 use super::*;
 
-#[allow(dead_code)] // Read by the decoder worker once ffmpeg playback is wired.
 struct LoadedVideo {
   uri: String,
   file: std::sync::Arc<tempfile::TempPath>,
   meta: Option<crate::core::video::VideoMeta>,
 }
 
-/// Private YouTube video download and cache state held on `App`.
+struct ActiveWorker {
+  uri: String,
+  class: crate::core::video::VideoClass,
+  kitty_files: bool,
+  clock: std::sync::Arc<crate::core::video::VideoClock>,
+  slot: std::sync::Arc<crate::core::video::FrameSlot>,
+  worker_status: std::sync::Arc<crate::core::video::VideoWorkerStatus>,
+  decoder: crate::infra::video::VideoDecoder,
+}
+
+/// Private YouTube video download, cache, and decoder state held on `App`.
 #[derive(Default)]
 pub(super) struct VideoState {
   generation: u64,
@@ -15,15 +24,39 @@ pub(super) struct VideoState {
   in_flight: Option<(String, tokio::sync::watch::Sender<()>)>,
   latched_uri: Option<String>,
   status: crate::core::video::VideoStatus,
+  worker: Option<ActiveWorker>,
+  last_playing: bool,
 }
 
 impl App {
-  /// Reconcile the video slot with this tick's playback snapshot and frontend demand.
+  /// Reconcile the video download and decoder worker with this tick's playback snapshot.
   pub(crate) fn sync_video(
     &mut self,
     inputs: crate::core::video::VideoInputs<'_>,
   ) -> Option<IoEvent> {
-    use crate::core::video::{plan_video, VideoPlan, VideoSlotState, VideoStatus};
+    use crate::core::video::{
+      decode_box, plan_video, target_fps, ClockSample, FrameSlot, VideoClock, VideoPlan,
+      VideoSlotState, VideoStatus, VideoWorkerStatus,
+    };
+    use crate::infra::video::decoder::DecoderConfig;
+    use crate::infra::video::VideoDecoder;
+
+    self.video.last_playing = inputs.is_playing;
+
+    // Poll terminal worker failures first and clear `loaded` so the latch holds across ticks.
+    let worker_failure = self
+      .video
+      .worker
+      .as_ref()
+      .and_then(|w| w.worker_status.take_failure().map(|f| (w.uri.clone(), f)));
+    if let Some((failed_uri, failure)) = worker_failure {
+      self.stop_video_worker();
+      let msg = failure.format(&self.strings().status.infra);
+      self.video.loaded = None;
+      self.video.latched_uri = Some(failed_uri);
+      self.video.status = VideoStatus::Failed(msg.clone());
+      self.set_error_status_message(msg, 8);
+    }
 
     let slot = VideoSlotState {
       loaded_uri: self.video.loaded.as_ref().map(|v| v.uri.as_str()),
@@ -31,7 +64,7 @@ impl App {
       latched_uri: self.video.latched_uri.as_deref(),
     };
 
-    match plan_video(slot, inputs) {
+    let dispatched = match plan_video(slot, inputs) {
       VideoPlan::Keep => None,
       VideoPlan::CancelFetch => {
         self.video.generation = self.video.generation.wrapping_add(1);
@@ -44,6 +77,7 @@ impl App {
         None
       }
       VideoPlan::ClearToNoVideo => {
+        self.stop_video_worker();
         if self.video.in_flight.is_some()
           || self.video.loaded.is_some()
           || self.video.latched_uri.is_some()
@@ -61,6 +95,7 @@ impl App {
         None
       }
       VideoPlan::ClearToIdle => {
+        self.stop_video_worker();
         if self.video.in_flight.is_some()
           || self.video.loaded.is_some()
           || self.video.latched_uri.is_some()
@@ -74,6 +109,7 @@ impl App {
         None
       }
       VideoPlan::Fetch { uri, class } => {
+        self.stop_video_worker();
         self.video.generation = self.video.generation.wrapping_add(1);
         let generation = self.video.generation;
         self.video.loaded = None;
@@ -89,7 +125,69 @@ impl App {
           cancel: rx,
         })
       }
+    };
+
+    // Reconcile the decoder worker independently of `plan_video` (also on `Keep`).
+    let sample = ClockSample {
+      pos_ms: inputs.progress_ms,
+      at: inputs.now,
+      playing: inputs.is_playing,
+      hold: inputs.hold,
+    };
+    if let (Some(need), true) = (inputs.need, self.video.loaded.is_some()) {
+      let loaded_uri = self.video.loaded.as_ref().unwrap().uri.as_str();
+      let worker_matches = self.video.worker.as_ref().is_some_and(|w| {
+        w.uri == loaded_uri && w.class == need.class && w.kitty_files == need.kitty_files
+      });
+      if worker_matches {
+        if let Some(worker) = self.video.worker.as_ref() {
+          worker.clock.update(sample);
+        }
+        self.video.status = VideoStatus::Playing;
+      } else {
+        self.stop_video_worker();
+        let loaded = self.video.loaded.as_ref().unwrap();
+        let (width, height) = decode_box(
+          loaded.meta.as_ref().and_then(|m| m.width),
+          loaded.meta.as_ref().and_then(|m| m.height),
+          need.class,
+        );
+        let fps = target_fps(
+          loaded.meta.as_ref().and_then(|m| m.fps),
+          need.class,
+          need.kitty_files,
+        );
+        let clock = std::sync::Arc::new(VideoClock::new(sample));
+        let frame_slot = std::sync::Arc::new(FrameSlot::default());
+        let worker_status = std::sync::Arc::new(VideoWorkerStatus::default());
+        let decoder = VideoDecoder::spawn(DecoderConfig {
+          file: std::sync::Arc::clone(&loaded.file),
+          width,
+          height,
+          fps,
+          clock: std::sync::Arc::clone(&clock),
+          slot: std::sync::Arc::clone(&frame_slot),
+          status: std::sync::Arc::clone(&worker_status),
+        });
+        self.video.worker = Some(ActiveWorker {
+          uri: loaded.uri.clone(),
+          class: need.class,
+          kitty_files: need.kitty_files,
+          clock,
+          slot: frame_slot,
+          worker_status,
+          decoder,
+        });
+        self.video.status = VideoStatus::Playing;
+      }
+    } else if self.video.worker.is_some() {
+      self.stop_video_worker();
+      if self.video.loaded.is_some() {
+        self.video.status = VideoStatus::Ready;
+      }
     }
+
+    dispatched
   }
 
   /// Apply a completed service-lane video fetch when its generation is still current.
@@ -117,18 +215,45 @@ impl App {
         self.video.latched_uri = Some(uri);
         self.video.status = VideoStatus::NoVideo;
       }
-      VideoFetchOutcome::Failed(message) => {
+      VideoFetchOutcome::Failed(failure) => {
+        let msg = failure.format(&self.strings().status.infra);
         self.video.loaded = None;
         self.video.latched_uri = Some(uri);
-        self.video.status = VideoStatus::Failed(message);
+        self.video.status = VideoStatus::Failed(msg.clone());
+        self.set_error_status_message(msg, 8);
       }
     }
   }
 
-  /// Current video layer status, for tests until the TUI pane renders it.
-  #[cfg(test)]
+  /// Latest decoded video frame, if an active decoder has published one.
+  #[allow(dead_code)] // Consumed by the TUI video renderer.
+  pub(crate) fn video_frame(&self) -> Option<std::sync::Arc<crate::core::video::VideoFrame>> {
+    self.video.worker.as_ref().and_then(|w| w.slot.latest())
+  }
+
+  /// Current user-facing video layer status.
+  #[allow(dead_code)] // Consumed by the TUI video renderer.
   pub(crate) fn video_status(&self) -> &crate::core::video::VideoStatus {
     &self.video.status
+  }
+
+  /// True when the video decoder is actively driving frames at animation tick rate.
+  #[allow(dead_code)] // Consumed by the TUI runner tick rate check.
+  pub(crate) fn video_frames_live(&self) -> bool {
+    self.video.worker.is_some() && self.video.last_playing
+  }
+
+  /// Stop and extract the active decoder handle for bounded off-lock shutdown join.
+  pub(crate) fn take_video_decoder(&mut self) -> Option<crate::infra::video::VideoDecoder> {
+    let worker = self.video.worker.take()?;
+    worker.decoder.stop();
+    Some(worker.decoder)
+  }
+
+  fn stop_video_worker(&mut self) {
+    if let Some(worker) = self.video.worker.take() {
+      worker.decoder.stop();
+    }
   }
 }
 
@@ -136,9 +261,25 @@ impl App {
 mod tests {
   use super::*;
   use crate::core::video::{
-    PlayingMedia, VideoClass, VideoFetchOutcome, VideoInputs, VideoNeed, VideoStatus,
+    PlayingMedia, VideoClass, VideoFailure, VideoFetchOutcome, VideoInputs, VideoNeed, VideoStatus,
   };
   use tempfile::NamedTempFile;
+
+  fn inputs(
+    playing: PlayingMedia<'_>,
+    need: Option<VideoNeed>,
+    is_playing: bool,
+  ) -> VideoInputs<'_> {
+    VideoInputs {
+      playing,
+      progress_ms: 0,
+      is_playing,
+      duration_ms: 180_000,
+      hold: false,
+      now: std::time::Instant::now(),
+      need,
+    }
+  }
 
   #[test]
   fn stale_video_fetch_generation_is_ignored_and_superseded_fetch_is_cancelled() {
@@ -146,18 +287,14 @@ mod tests {
     let mut app = App::default();
     app.state_path = Some(dir.path().join("state.yml"));
     let event1 = app
-      .sync_video(VideoInputs {
-        playing: PlayingMedia::YouTube("youtube:first123456"),
-        progress_ms: 0,
-        is_playing: true,
-        duration_ms: 180_000,
-        hold: false,
-        now: std::time::Instant::now(),
-        need: Some(VideoNeed {
+      .sync_video(inputs(
+        PlayingMedia::YouTube("youtube:first123456"),
+        Some(VideoNeed {
           class: VideoClass::Sixel,
           kitty_files: false,
         }),
-      })
+        true,
+      ))
       .expect("dispatches first fetch");
 
     let (gen1, cancel1) = match event1 {
@@ -170,18 +307,14 @@ mod tests {
     assert!(cancel1.has_changed().is_ok());
 
     let event2 = app
-      .sync_video(VideoInputs {
-        playing: PlayingMedia::YouTube("youtube:second12345"),
-        progress_ms: 0,
-        is_playing: true,
-        duration_ms: 200_000,
-        hold: false,
-        now: std::time::Instant::now(),
-        need: Some(VideoNeed {
+      .sync_video(inputs(
+        PlayingMedia::YouTube("youtube:second12345"),
+        Some(VideoNeed {
           class: VideoClass::Kitty,
           kitty_files: false,
         }),
-      })
+        true,
+      ))
       .expect("dispatches second fetch");
 
     assert!(cancel1.has_changed().is_err());
@@ -209,5 +342,186 @@ mod tests {
       },
     );
     assert_eq!(*app.video_status(), VideoStatus::Ready);
+  }
+
+  #[test]
+  fn decoder_failure_clears_loaded_and_latches_across_ticks_and_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::default();
+    app.state_path = Some(dir.path().join("state.yml"));
+    let need = Some(VideoNeed {
+      class: VideoClass::Cells,
+      kitty_files: false,
+    });
+    let uri = "youtube:fail1234567";
+
+    let ev = app
+      .sync_video(inputs(PlayingMedia::YouTube(uri), need, true))
+      .unwrap();
+    let gen = match ev {
+      IoEvent::FetchYouTubeVideo { generation, .. } => generation,
+      _ => unreachable!(),
+    };
+    let tmp = NamedTempFile::with_suffix(".mp4").unwrap();
+    app.video_fetched(
+      gen,
+      VideoFetchOutcome::Ready {
+        file: std::sync::Arc::new(tmp.into_temp_path()),
+        meta: None,
+      },
+    );
+    assert_eq!(*app.video_status(), VideoStatus::Ready);
+
+    // Simulate a running worker reporting a fatal decoder error.
+    let worker_status = std::sync::Arc::new(crate::core::video::VideoWorkerStatus::default());
+    worker_status.set_failed(VideoFailure::FfmpegMissing);
+    app.video.worker = Some(ActiveWorker {
+      uri: uri.to_string(),
+      class: VideoClass::Cells,
+      kitty_files: false,
+      clock: std::sync::Arc::new(crate::core::video::VideoClock::new(
+        crate::core::video::ClockSample {
+          pos_ms: 0,
+          at: std::time::Instant::now(),
+          playing: true,
+          hold: false,
+        },
+      )),
+      slot: std::sync::Arc::new(crate::core::video::FrameSlot::default()),
+      worker_status,
+      decoder: crate::infra::video::VideoDecoder::spawn(
+        crate::infra::video::decoder::DecoderConfig {
+          file: std::sync::Arc::clone(&app.video.loaded.as_ref().unwrap().file),
+          width: 2,
+          height: 2,
+          fps: 25,
+          clock: std::sync::Arc::new(crate::core::video::VideoClock::new(
+            crate::core::video::ClockSample {
+              pos_ms: 0,
+              at: std::time::Instant::now(),
+              playing: false,
+              hold: true,
+            },
+          )),
+          slot: std::sync::Arc::new(crate::core::video::FrameSlot::default()),
+          status: std::sync::Arc::new(crate::core::video::VideoWorkerStatus::default()),
+        },
+      ),
+    });
+
+    // Next tick latches the failure, drops `loaded`, and does NOT respawn or refetch.
+    assert!(app
+      .sync_video(inputs(PlayingMedia::YouTube(uri), need, true))
+      .is_none());
+    assert!(matches!(app.video_status(), VideoStatus::Failed(_)));
+    assert!(app.video.loaded.is_none());
+    assert!(app.video.worker.is_none());
+    assert!(app.status_message_is_error());
+
+    // Closing and reopening the same failed URI keeps the latch without respawning.
+    assert!(app
+      .sync_video(inputs(PlayingMedia::YouTube(uri), None, true))
+      .is_none());
+    assert!(app
+      .sync_video(inputs(PlayingMedia::YouTube(uri), need, true))
+      .is_none());
+    assert!(app.video.worker.is_none());
+    assert!(matches!(app.video_status(), VideoStatus::Failed(_)));
+
+    // Changing to a new YouTube URI clears the latch and dispatches a new fetch.
+    assert!(app
+      .sync_video(inputs(
+        PlayingMedia::YouTube("youtube:other123456"),
+        need,
+        true
+      ))
+      .is_some());
+    assert_eq!(*app.video_status(), VideoStatus::Fetching);
+  }
+
+  #[test]
+  fn fetch_failure_localizes_and_sets_error_status_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::default();
+    app.state_path = Some(dir.path().join("state.yml"));
+    let ev = app
+      .sync_video(inputs(
+        PlayingMedia::YouTube("youtube:timeout1234"),
+        Some(VideoNeed {
+          class: VideoClass::Sixel,
+          kitty_files: false,
+        }),
+        true,
+      ))
+      .unwrap();
+    let gen = match ev {
+      IoEvent::FetchYouTubeVideo { generation, .. } => generation,
+      _ => unreachable!(),
+    };
+    app.video_fetched(
+      gen,
+      VideoFetchOutcome::Failed(VideoFailure::DownloadTimeout(180)),
+    );
+    assert_eq!(
+      app.video_status(),
+      &VideoStatus::Failed("Video download timed out after 180s".to_string())
+    );
+    assert!(app.status_message_is_error());
+    assert_eq!(
+      app.status_message(),
+      Some("Video download timed out after 180s")
+    );
+  }
+
+  #[test]
+  fn closing_and_reopening_video_stops_worker_keeps_file_and_restarts_without_refetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::default();
+    app.state_path = Some(dir.path().join("state.yml"));
+    let uri = "youtube:reopen12345";
+    let need = Some(VideoNeed {
+      class: VideoClass::Cells,
+      kitty_files: false,
+    });
+
+    let ev = app
+      .sync_video(inputs(PlayingMedia::YouTube(uri), need, true))
+      .unwrap();
+    let gen = match ev {
+      IoEvent::FetchYouTubeVideo { generation, .. } => generation,
+      _ => unreachable!(),
+    };
+    let tmp = NamedTempFile::with_suffix(".mp4").unwrap();
+    app.video_fetched(
+      gen,
+      VideoFetchOutcome::Ready {
+        file: std::sync::Arc::new(tmp.into_temp_path()),
+        meta: None,
+      },
+    );
+
+    // Tick while held so the spawned worker sleeps on hold without touching ffmpeg.
+    let mut open_inputs = inputs(PlayingMedia::YouTube(uri), need, true);
+    open_inputs.hold = true;
+    assert!(app.sync_video(open_inputs).is_none());
+    assert!(app.video.worker.is_some());
+    assert_eq!(*app.video_status(), VideoStatus::Playing);
+
+    // Closing the view stops the worker but retains the downloaded file as Ready.
+    let mut close_inputs = inputs(PlayingMedia::YouTube(uri), None, true);
+    close_inputs.hold = true;
+    assert!(app.sync_video(close_inputs).is_none());
+    assert!(app.video.worker.is_none());
+    assert!(app.video.loaded.is_some());
+    assert_eq!(*app.video_status(), VideoStatus::Ready);
+
+    // Reopening starts a fresh worker immediately with no new FetchYouTubeVideo.
+    assert!(app.sync_video(open_inputs).is_none());
+    assert!(app.video.worker.is_some());
+    assert_eq!(*app.video_status(), VideoStatus::Playing);
+
+    if let Some(mut decoder) = app.take_video_decoder() {
+      decoder.stop_and_join(std::time::Duration::from_secs(1));
+    }
   }
 }

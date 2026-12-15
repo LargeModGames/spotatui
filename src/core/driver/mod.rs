@@ -1300,7 +1300,12 @@ mod tests {
     };
 
     // Stale result for gen1 is ignored; gen2 completes to Ready.
-    app.video_fetched(gen1, VideoFetchOutcome::Failed("stale".to_string()));
+    app.video_fetched(
+      gen1,
+      VideoFetchOutcome::Failed(crate::core::video::VideoFailure::YtdlpFailed(
+        "stale".to_string(),
+      )),
+    );
     assert_eq!(*app.video_status(), VideoStatus::Fetching);
     let tmp = tempfile::NamedTempFile::with_suffix(".mp4").unwrap();
     app.video_fetched(

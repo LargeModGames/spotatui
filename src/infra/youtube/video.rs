@@ -17,7 +17,9 @@ use super::{
   EMBEDDED_PLAYER_CLIENTS,
 };
 use crate::core::app::App;
-use crate::core::video::{download_timeout, VideoClass, VideoFetchOutcome, VideoMeta};
+use crate::core::video::{
+  download_timeout, VideoClass, VideoFailure, VideoFetchOutcome, VideoMeta,
+};
 
 const VIDEO_FORMAT_SELECTOR: &str =
   "bv[fps<=30][vcodec^=avc1][protocol=https]/bv[fps<=30][vcodec^=vp9][protocol=https]/bv[protocol=https]/bv";
@@ -65,7 +67,7 @@ enum AttemptOutcome {
 enum DownloadResult {
   Ready(Option<VideoMeta>),
   NoVideo,
-  Failed(String),
+  Failed(VideoFailure),
   Cancelled,
 }
 
@@ -177,7 +179,9 @@ where
     return DownloadResult::Cancelled;
   }
   let Some(dest_str) = dest.to_str() else {
-    return DownloadResult::Failed("Non-UTF-8 tempfile path".to_string());
+    return DownloadResult::Failed(VideoFailure::YtdlpFailed(
+      "Non-UTF-8 tempfile path".to_string(),
+    ));
   };
   let res_sort = format!("res:{}", class.max_height());
   let total_secs = total_timeout.as_secs();
@@ -220,14 +224,21 @@ where
   };
 
   match result {
-    Err(_) => DownloadResult::Failed(VideoDownloadError::TimedOut(total_secs).to_string()),
+    Err(_) => DownloadResult::Failed(VideoFailure::DownloadTimeout(total_secs)),
     Ok(Ok(AttemptOutcome::NoVideo)) => DownloadResult::NoVideo,
     Ok(Ok(AttemptOutcome::Ready(meta))) => DownloadResult::Ready(meta),
     Ok(Err(err)) => {
-      if is_unavailable_format_error(&err) {
+      if let Some(VideoDownloadError::TimedOut(secs)) = err.downcast_ref::<VideoDownloadError>() {
+        DownloadResult::Failed(VideoFailure::DownloadTimeout(*secs))
+      } else if is_unavailable_format_error(&err) {
         DownloadResult::NoVideo
       } else {
-        DownloadResult::Failed(err.to_string())
+        let detail = err.to_string();
+        if detail.contains("install yt-dlp") {
+          DownloadResult::Failed(VideoFailure::YtdlpMissing(detail))
+        } else {
+          DownloadResult::Failed(VideoFailure::YtdlpFailed(detail))
+        }
       }
     }
   }
@@ -246,14 +257,18 @@ pub(crate) async fn download_video(
   }
   let video_id = match video_id_from_uri(uri) {
     Ok(id) => id.to_string(),
-    Err(err) => return Some(VideoFetchOutcome::Failed(err.to_string())),
+    Err(err) => {
+      return Some(VideoFetchOutcome::Failed(VideoFailure::YtdlpFailed(
+        err.to_string(),
+      )))
+    }
   };
   let tmp = match NamedTempFile::with_suffix(".mp4") {
     Ok(tmp) => tmp,
     Err(err) => {
-      return Some(VideoFetchOutcome::Failed(
+      return Some(VideoFetchOutcome::Failed(VideoFailure::YtdlpFailed(
         anyhow!("creating video tempfile: {err}").to_string(),
-      ))
+      )))
     }
   };
   let url = format!("https://www.youtube.com/watch?v={video_id}");
@@ -473,7 +488,10 @@ mod tests {
     .await;
 
     assert!(
-      matches!(outcome, DownloadResult::Failed(ref msg) if msg.contains("180s")),
+      matches!(
+        outcome,
+        DownloadResult::Failed(VideoFailure::DownloadTimeout(180))
+      ),
       "{outcome:?}"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);

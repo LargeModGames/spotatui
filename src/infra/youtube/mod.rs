@@ -57,7 +57,7 @@ const YOUTUBE_PREFIX: &str = "youtube:";
 /// The `yt-dlp` binary to invoke when the user has not configured
 /// `behavior.ytdlp_path` — resolved through `$PATH`.
 const DEFAULT_YTDLP: &str = "yt-dlp";
-const YTDLP_ARGS_ENV: &str = "SPOTATUI_YTDLP_ARGS";
+pub(crate) const YTDLP_ARGS_ENV: &str = "SPOTATUI_YTDLP_ARGS";
 
 /// Result page size of the yt-dlp fallback search. Each flat-search page is one
 /// remote request for yt-dlp, so this is also the dominant term in its latency (~3-6 s).
@@ -556,7 +556,8 @@ impl YouTubeSource {
 }
 
 #[cfg(windows)]
-mod job {
+pub(crate) mod job {
+  use std::ffi::c_void;
   use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
   use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -564,7 +565,7 @@ mod job {
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
   };
 
-  /// Windows Job object that terminates the yt-dlp process tree on drop.
+  /// Windows Job object that terminates its assigned process tree on drop.
   pub struct Job(HANDLE);
 
   // SAFETY: a job handle is a kernel object handle, valid across threads.
@@ -572,8 +573,16 @@ mod job {
   unsafe impl Sync for Job {}
 
   impl Job {
+    /// Contain a tokio child process in a kill-on-close Job object.
     pub fn contain(child: &tokio::process::Child) -> Option<Job> {
-      let process = child.raw_handle()?;
+      Self::contain_raw_handle(child.raw_handle()?)
+    }
+
+    /// Contain any Win32 child process handle in a kill-on-close Job object.
+    pub fn contain_raw_handle(process: *mut c_void) -> Option<Job> {
+      if process.is_null() {
+        return None;
+      }
       // SAFETY: Win32 job calls on a fresh handle and our own child process handle.
       unsafe {
         let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -590,6 +599,15 @@ mod job {
           std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         ) != 0;
         (limited && AssignProcessToJobObject(handle, process as HANDLE) != 0).then_some(job)
+      }
+    }
+
+    /// Terminate every process currently assigned to this Job object.
+    #[cfg(feature = "youtube-video")]
+    pub fn terminate(&self) {
+      // SAFETY: handle came from CreateJobObjectW and stays open until Drop.
+      unsafe {
+        TerminateJobObject(self.0, 1);
       }
     }
   }
