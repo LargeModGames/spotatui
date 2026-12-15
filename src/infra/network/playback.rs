@@ -1032,6 +1032,24 @@ async fn start_native_context_via_api(
   }
 }
 
+/// A playlist identifies the selected track by URI. Albums and flat lists use an offset.
+#[cfg(feature = "streaming")]
+fn native_preload_uri<'a>(
+  app: &'a App,
+  context: Option<&str>,
+  uris: Option<&'a [String]>,
+  offset: Option<usize>,
+) -> Option<&'a str> {
+  let index = offset.unwrap_or(0);
+  match context {
+    Some(uri) => uris
+      .and_then(|list| list.first())
+      .map(String::as_str)
+      .or_else(|| app.loaded_album_tracks(uri)?.get(index)?.uri.as_deref()),
+    None => uris?.get(index).map(String::as_str),
+  }
+}
+
 #[cfg(feature = "streaming")]
 fn native_load_request(
   context_id: Option<PlaybackContext>,
@@ -1867,6 +1885,19 @@ impl PlaybackNetwork for Network {
         return;
       };
 
+      // Spirc may still be activating the device or resolving the playlist.
+      // Its zero-position load adopts the player's in-flight preload.
+      {
+        let app = self.app.lock().await;
+        if let Some(uri) = native_preload_uri(
+          &app,
+          parked_context.as_deref(),
+          parked_uris.as_deref(),
+          offset,
+        ) {
+          player.preload_uri(uri);
+        }
+      }
       info!("starting native playback via direct load route");
       match player.load(request) {
         Ok(()) => {
@@ -3131,6 +3162,63 @@ mod tests {
 
   fn playable_track(id: &str) -> PlayableId<'static> {
     PlayableId::Track(TrackId::from_id(id).unwrap().into_static())
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_native_preload_targets_only_the_explicit_start_track() {
+    let app = App::default();
+    let tracks = ["spotify:track:a".to_owned(), "spotify:track:b".to_owned()];
+    let list = Some(tracks.as_slice());
+    let playlist = Some("spotify:playlist:p");
+    assert_eq!(
+      native_preload_uri(&app, playlist, list, Some(1)),
+      Some("spotify:track:a")
+    );
+    assert_eq!(
+      native_preload_uri(&app, None, list, None),
+      Some("spotify:track:a")
+    );
+    assert_eq!(
+      native_preload_uri(&app, None, list, Some(1)),
+      Some("spotify:track:b")
+    );
+    assert_eq!(native_preload_uri(&app, None, list, Some(2)), None);
+    assert_eq!(native_preload_uri(&app, playlist, None, Some(1)), None);
+    assert_eq!(native_preload_uri(&app, None, Some(&[]), None), None);
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_native_preload_resolves_an_album_offset_only_from_the_matching_album() {
+    use crate::core::app::{AlbumTableContext, SelectedFullAlbum};
+    use crate::core::plugin_api::AlbumInfo;
+    let album = Some("spotify:album:a");
+    let mut app = App::default();
+    app.album_table_context = AlbumTableContext::Full;
+    app.selected_album_full = Some(SelectedFullAlbum {
+      album: AlbumInfo {
+        uri: album.map(str::to_owned),
+        tracks: vec![
+          queued_track("spotify:track:a"),
+          queued_track("spotify:track:b"),
+        ],
+        total_tracks: Some(2),
+        ..Default::default()
+      },
+      selected_index: 0,
+    });
+    assert_eq!(
+      native_preload_uri(&app, album, None, Some(1)),
+      Some("spotify:track:b")
+    );
+    assert_eq!(
+      native_preload_uri(&app, Some("spotify:album:other"), None, Some(1)),
+      None
+    );
+    assert_eq!(native_preload_uri(&app, album, None, Some(2)), None);
+    app.selected_album_full.as_mut().unwrap().album.total_tracks = Some(3);
+    assert_eq!(native_preload_uri(&app, album, None, Some(1)), None);
   }
 
   #[test]

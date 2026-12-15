@@ -386,19 +386,30 @@ impl Network {
         Some(FullFetch::Playlist(id)),
       ),
       ShuffleTarget::Album { id, selected } => {
-        // Albums are small: fetch the whole track list up front (one page for
-        // almost every album) so the first load is already complete.
-        let tracks = match super::metadata::fetch_album_tracks_from(self, id.id(), 0).await {
-          Ok(tracks) => tracks,
-          Err(e) => {
-            info!("native shuffle: album track fetch failed, falling back: {e}");
-            return false;
-          }
+        let loaded = self
+          .app
+          .lock()
+          .await
+          .loaded_album_tracks(&id.uri())
+          .and_then(|tracks| {
+            tracks
+              .iter()
+              .map(|t| t.uri.clone())
+              .collect::<Option<Vec<_>>>()
+          });
+        let uris = match loaded {
+          Some(uris) => uris,
+          None => match super::metadata::fetch_album_tracks_from(self, id.id(), 0).await {
+            Ok(tracks) => tracks
+              .iter()
+              .filter_map(|t| t.id.as_ref().map(|id| id.uri()))
+              .collect(),
+            Err(e) => {
+              info!("native shuffle: album track fetch failed, falling back: {e}");
+              return false;
+            }
+          },
         };
-        let uris: Vec<String> = tracks
-          .iter()
-          .filter_map(|t| t.id.as_ref().map(|id| id.uri()))
-          .collect();
         if uris.is_empty() {
           return false;
         }
@@ -461,6 +472,9 @@ impl Network {
       "starting native playback via client-side shuffle ({} tracks loaded)",
       order.len()
     );
+    if let Some(first) = order.first() {
+      player.preload_uri(first);
+    }
     if let Err(e) = load_session_tracks(player, order, 0, 0, true) {
       let mut app = self.app.lock().await;
       app.clear_native_shuffle_session();

@@ -907,6 +907,27 @@ impl App {
     }
   }
 
+  /// An album tap carries an offset. Only reuse a complete list for that album.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn loaded_album_tracks(&self, uri: &str) -> Option<&[TrackInfo]> {
+    let (album, tracks, total) = match self.album_table_context {
+      AlbumTableContext::Full => {
+        let album = &self.selected_album_full.as_ref()?.album;
+        (album, &album.tracks, album.total_tracks?)
+      }
+      AlbumTableContext::Simplified => {
+        let selected = self.selected_album_simplified.as_ref()?;
+        (
+          &selected.album,
+          &selected.tracks.items,
+          selected.tracks.total,
+        )
+      }
+    };
+    (album.uri.as_deref() == Some(uri) && tracks.len() == total as usize && total > 0)
+      .then_some(tracks)
+  }
+
   /// Open a saved album's track list from the visible saved-albums page.
   pub fn open_saved_album(&mut self, album_id: String) {
     let Some(album) = self
