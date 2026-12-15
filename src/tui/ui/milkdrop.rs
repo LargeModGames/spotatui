@@ -11,10 +11,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
-use crossterm::{
-  cursor::{MoveTo, RestorePosition, SavePosition},
-  queue,
-};
 use log::warn;
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use tidewarp::{
@@ -27,7 +23,7 @@ use crate::infra::audio::RecentAudio;
 use crate::tui::event::Key;
 use crate::tui::image_layer::{
   self, all_cells_skipped, covered_rect, delete_kitty, encode_kitty, kitty_files_supported,
-  mark_skip_cells,
+  mark_skip_cells, write_image_at,
 };
 
 /// Seconds each preset plays before the next one blends in.
@@ -439,13 +435,7 @@ pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
       Some(pending) => {
         state.encode(pending);
         // The cursor goes back to where ratatui put it, for example in the search input.
-        queue!(
-          out,
-          SavePosition,
-          MoveTo(pending.covered.x, pending.covered.y)
-        )?;
-        out.write_all(&state.image)?;
-        queue!(out, RestorePosition)?;
+        write_image_at(out, pending.covered, &state.image)?;
         state.kitty_shown = pending.protocol == Protocol::Kitty;
       }
       None if state.kitty_shown => {

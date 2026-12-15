@@ -4,6 +4,10 @@ use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crossterm::{
+  cursor::{MoveTo, RestorePosition, SavePosition},
+  queue,
+};
 use ratatui::{
   buffer::{Buffer, CellDiffOption},
   layout::{Position, Rect},
@@ -114,6 +118,13 @@ pub fn encode_kitty(
     *files = None;
     kitty::encode(rgba, dims, cells, id, out);
   }
+}
+
+/// Write `image` at the top-left cell of `rect`; the cursor goes back to where ratatui put it.
+pub fn write_image_at(out: &mut impl Write, rect: Rect, image: &[u8]) -> io::Result<()> {
+  queue!(out, SavePosition, MoveTo(rect.x, rect.y))?;
+  out.write_all(image)?;
+  queue!(out, RestorePosition)
 }
 
 /// Delete the Kitty image `id` and flush `out`.

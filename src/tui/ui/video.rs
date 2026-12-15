@@ -4,10 +4,6 @@ use std::cell::RefCell;
 use std::io::{self, Write};
 use std::sync::Arc;
 
-use crossterm::{
-  cursor::{MoveTo, RestorePosition, SavePosition},
-  queue,
-};
 use ratatui::{
   buffer::Buffer,
   layout::{Alignment, Constraint, Layout, Rect},
@@ -21,7 +17,7 @@ use crate::core::app::App;
 use crate::core::video::{VideoFrame, VideoStatus};
 use crate::tui::image_layer::{
   self, all_cells_skipped, covered_rect, delete_kitty, encode_kitty, kitty_files_supported,
-  mark_skip_cells,
+  mark_skip_cells, write_image_at,
 };
 use crate::tui::layout::fullscreen_view_layout;
 
@@ -372,13 +368,7 @@ pub fn flush(buf: &Buffer, out: &mut impl Write) -> io::Result<()> {
           return Ok(());
         }
         state.encode(&pending);
-        queue!(
-          out,
-          SavePosition,
-          MoveTo(pending.covered.x, pending.covered.y)
-        )?;
-        out.write_all(&state.image)?;
-        queue!(out, RestorePosition)?;
+        write_image_at(out, pending.covered, &state.image)?;
         state.last_written = Some(key);
         state.was_hidden = false;
         state.kitty_shown = pending.protocol == Protocol::Kitty;
