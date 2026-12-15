@@ -39,6 +39,7 @@
           "imageWidth": 76
         }
       ],
+      "./plugins/withLoopbackCleartext",
       [
         "expo-build-properties",
         {
