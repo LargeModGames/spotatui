@@ -331,6 +331,9 @@ pub struct App {
   /// The Recently Played page. Its cursor is `view.recently_played_index`.
   pub recently_played:
     Option<crate::core::pagination::CursorPaged<crate::core::plugin_api::TrackInfo>>,
+  /// The context (playlist, album, artist) of the newest listen, for a Home page.
+  #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+  last_played_context: Option<String>,
   pub recommendations_seed: String,
   /// The seed track id of the recommendation rows in the track table.
   radio_seed_id: Option<String>,

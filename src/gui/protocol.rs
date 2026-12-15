@@ -156,7 +156,7 @@ pub(crate) enum ServerMessage {
   /// Spotify's recently played tracks, most recent first.
   RecentlyPlayed {
     rev: u64,
-    payload: Vec<TrackInfo>,
+    payload: RecentlyPlayedPayload,
   },
   /// The liked Spotify track ids among the rows the page can show: the track
   /// table, the album, the artist's top tracks, recently played and Liked Songs.
@@ -460,6 +460,14 @@ pub(crate) struct QueuePayload {
   spotify: QueueSnapshot,
   native: Vec<TrackInfo>,
   now: Option<TrackInfo>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
+pub(crate) struct RecentlyPlayedPayload {
+  tracks: Vec<TrackInfo>,
+  /// The playlist, album or artist of the newest listen; `null` for a song that played on its own.
+  last_context: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1264,7 +1272,10 @@ fn channel_message(
     },
     DisplayDomain::RecentlyPlayed => ServerMessage::RecentlyPlayed {
       rev,
-      payload: recently_played_snapshot(app),
+      payload: RecentlyPlayedPayload {
+        tracks: recently_played_snapshot(app),
+        last_context: app.last_played_context().map(str::to_string),
+      },
     },
     DisplayDomain::LikedMarks => ServerMessage::LikedMarks {
       rev,
@@ -3781,10 +3792,12 @@ mod tests {
       items: liked_page(0, 1, 1, false).items,
       ..Default::default()
     });
+    app.set_last_played_context(Some("spotify:playlist:p".to_string()));
     app.bump_display(DisplayDomain::RecentlyPlayed);
 
     let recent = &pushed(&diff(&before, &app, Language::En), "recently_played")["payload"];
-    assert_eq!(recent[0]["name"], "Track 0");
+    assert_eq!(recent["tracks"][0]["name"], "Track 0");
+    assert_eq!(recent["last_context"], "spotify:playlist:p");
   }
 
   #[test]

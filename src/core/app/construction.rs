@@ -58,6 +58,7 @@ impl Default for App {
       runtime_state: RuntimeState::default(),
       state_path: None,
       recently_played: None,
+      last_played_context: None,
       selected_album_simplified: None,
       selected_album_full: None,
       library: Library {

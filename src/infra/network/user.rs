@@ -270,6 +270,13 @@ impl UserNetwork for Network {
           app.dispatch(IoEvent::CurrentUserSavedTracksContains(track_check));
         }
         app.recently_played = Some(domain_page);
+        app.set_last_played_context(
+          recently_played
+            .items
+            .first()
+            .and_then(|played| played.context.as_ref())
+            .map(|context| context.uri.clone()),
+        );
         app.sort_recently_played_items();
         app.bump_display(crate::core::app::DisplayDomain::RecentlyPlayed);
         app

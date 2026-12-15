@@ -226,6 +226,15 @@ impl Artist {
 }
 
 impl App {
+  #[cfg(feature = "gui")]
+  pub(crate) fn last_played_context(&self) -> Option<&str> {
+    self.last_played_context.as_deref()
+  }
+
+  pub fn set_last_played_context(&mut self, uri: Option<String>) {
+    self.last_played_context = uri;
+  }
+
   /// Sort the recently-played track list in place per `recently_played_sort`.
   /// `Default` keeps the API's play order (a re-fetch restores it).
   pub fn sort_recently_played_items(&mut self) {
