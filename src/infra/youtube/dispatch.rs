@@ -633,6 +633,9 @@ fn download_error_message(
   strings: &crate::core::i18n::status_infra::InfraStatusStrings,
   error: &anyhow::Error,
 ) -> String {
+  if matches!(error.downcast_ref(), Some(super::YtdlpError::LiveStream)) {
+    return strings.youtube_no_live.to_string();
+  }
   strings.youtube_download_failed(&super::error_detail(strings, error))
 }
 
@@ -1247,6 +1250,22 @@ mod tests {
   use crate::core::user_config::UserConfig;
   use std::sync::mpsc::channel;
   use std::time::SystemTime;
+
+  #[test]
+  fn a_download_rejected_as_live_uses_the_same_message_as_a_known_live_row() {
+    let error = super::super::YtdlpError::LiveStream.into();
+    for strings in [
+      &crate::core::i18n::EN,
+      &crate::core::i18n::ZH_HANS,
+      &crate::core::i18n::ZH_HANT,
+    ] {
+      let strings = &strings.status.infra;
+      assert_eq!(
+        download_error_message(strings, &error),
+        strings.youtube_no_live
+      );
+    }
+  }
 
   #[test]
   fn a_missing_audio_file_reports_the_download_failure_in_each_language() {

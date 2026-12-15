@@ -297,6 +297,7 @@ pub fn uri_for_video_id(id: &str) -> String {
 #[derive(Debug)]
 pub(super) enum YtdlpError {
   InvalidArgs,
+  LiveStream,
   NoAudioFile,
   WithConfigHint(String),
 }
@@ -305,6 +306,7 @@ impl YtdlpError {
   fn message(&self, strings: &InfraStatusStrings) -> String {
     match self {
       Self::InvalidArgs => strings.youtube_invalid_ytdlp_args.to_string(),
+      Self::LiveStream => strings.youtube_no_live.to_string(),
       Self::NoAudioFile => strings.youtube_no_audio_file.to_string(),
       Self::WithConfigHint(error) => strings.youtube_config_ignored(error),
     }
@@ -331,6 +333,11 @@ pub(super) fn ytdlp_error_detail(
   error
     .downcast_ref::<YtdlpError>()
     .map(|error| error.message(strings))
+}
+
+enum YtdlpRequest {
+  Search,
+  Download,
 }
 
 /// Client for YouTube: YouTube Music for search, an external `yt-dlp` binary for the rest.
@@ -446,7 +453,7 @@ impl YouTubeSource {
         // only the attempt that succeeds can supply the audio.
         discard_partial_download(dest).await?;
         let stdout = self
-          .run_command(&args, extra_args, DOWNLOAD_TIMEOUT)
+          .run_command(&args, extra_args, DOWNLOAD_TIMEOUT, YtdlpRequest::Download)
           .await?;
         // yt-dlp can exit successfully without writing the requested audio.
         let has_audio = match tokio::fs::metadata(dest).await {
@@ -466,7 +473,12 @@ impl YouTubeSource {
 
   async fn run(&self, args: &[&str], timeout: Duration) -> Result<String> {
     self
-      .run_command(args, &self.configured_args()?, timeout)
+      .run_command(
+        args,
+        &self.configured_args()?,
+        timeout,
+        YtdlpRequest::Search,
+      )
       .await
   }
 
@@ -491,6 +503,7 @@ impl YouTubeSource {
     args: &[&str],
     extra_args: &[String],
     timeout: Duration,
+    request: YtdlpRequest,
   ) -> Result<String> {
     let mut command = Command::new(&self.ytdlp);
     #[cfg(windows)]
@@ -535,6 +548,11 @@ impl YouTubeSource {
         .map_err(|_| anyhow!("yt-dlp timed out after {}s", timeout.as_secs()))?;
 
     let status = status.context("waiting for yt-dlp")?;
+    // Exit 101 means a breaking filter stopped yt-dlp. Downloads reset
+    // those filters to !is_live, while searches may use configured filters.
+    if matches!(request, YtdlpRequest::Download) && status.code() == Some(101) {
+      return Err(YtdlpError::LiveStream.into());
+    }
     if !status.success() {
       // yt-dlp's real error is the last stderr lines ("ERROR: ...").
       let tail: String = stderr
@@ -566,10 +584,9 @@ impl YouTubeSource {
 }
 
 /// The download's attempt sequence: the default clients first, then one
-/// retry through the embedded players (see [`EMBEDDED_PLAYER_CLIENTS`]). On
-/// a double failure the *primary* error surfaces: it names the canonical
-/// problem (403, missing binary, dead network), where the fallback's usually
-/// degenerates to a less useful "format not available".
+/// retry through the embedded players (see [`EMBEDDED_PLAYER_CLIENTS`]).
+/// A live rejection ends the download. For other double failures the primary
+/// error surfaces, since the fallback often just reports an unavailable format.
 async fn run_with_embedded_fallback<T, F, Fut>(mut attempt: F) -> Result<T>
 where
   F: FnMut(bool) -> Fut,
@@ -577,8 +594,10 @@ where
 {
   match attempt(false).await {
     Ok(out) => Ok(out),
+    Err(error) if matches!(error.downcast_ref(), Some(YtdlpError::LiveStream)) => Err(error),
     Err(primary) => match attempt(true).await {
       Ok(out) => Ok(out),
+      Err(error) if matches!(error.downcast_ref(), Some(YtdlpError::LiveStream)) => Err(error),
       Err(fallback) => {
         log::info!("youtube: embedded-client download fallback also failed: {fallback:#}");
         Err(primary)
@@ -1210,6 +1229,49 @@ printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
         let detail = message.find(&diagnostic).expect("diagnostic");
         assert!(hint < detail, "{message}");
       }
+    }
+
+    #[tokio::test]
+    async fn a_download_stopped_by_the_live_filter_is_not_retried() {
+      let (dir, source) = fake_ytdlp("exit 101");
+      let error = source
+        .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
+        .await
+        .unwrap_err();
+
+      let args = std::fs::read_to_string(dir.path().join("yt-dlp.args")).unwrap();
+      assert!(args.lines().any(|arg| arg == "!is_live"));
+      assert!(!args.lines().any(|arg| arg == EMBEDDED_PLAYER_CLIENTS));
+      assert_eq!(
+        error_detail(&status_infra::EN, &error),
+        status_infra::EN.youtube_no_live
+      );
+    }
+
+    #[tokio::test]
+    async fn the_embedded_retry_can_also_report_a_live_stream() {
+      let script = format!(
+        "case \" $* \" in\n  *\" {EMBEDDED_PLAYER_CLIENTS} \"*) exit 101 ;;\n  *) exit 1 ;;\nesac"
+      );
+      let (dir, source) = fake_ytdlp(&script);
+      let error = source
+        .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
+        .await
+        .unwrap_err();
+
+      assert_eq!(
+        error_detail(&status_infra::EN, &error),
+        status_infra::EN.youtube_no_live
+      );
+    }
+
+    #[tokio::test]
+    async fn a_breaking_filter_in_search_keeps_the_configuration_hint() {
+      let (_dir, mut source) = fake_ytdlp("exit 101");
+      source.extra_args = Some(r#"["--break-match-filters","duration < 60"]"#.into());
+      let error = source.search_videos("song").await.unwrap_err();
+
+      assert!(error_detail(&status_infra::EN, &error).contains(YTDLP_ARGS_ENV));
     }
 
     #[tokio::test]
