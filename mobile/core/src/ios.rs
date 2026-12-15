@@ -1,6 +1,193 @@
-//! The C entry points of the iOS app.
+//! The C entry points of the iOS app, and the lock screen and Control Center controls.
 
+use block2::RcBlock;
+use dispatch2::DispatchQueue;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{AnyThread, class, msg_send};
+use objc2_foundation::{NSData, NSMutableDictionary, NSNumber, NSSize, NSString};
+use objc2_media_player::{
+  MPChangePlaybackPositionCommandEvent, MPMediaItemArtwork, MPMediaItemPropertyAlbumTitle,
+  MPMediaItemPropertyArtist, MPMediaItemPropertyArtwork, MPMediaItemPropertyPlaybackDuration,
+  MPMediaItemPropertyTitle, MPNowPlayingInfoCenter, MPNowPlayingInfoPropertyElapsedPlaybackTime,
+  MPNowPlayingInfoPropertyPlaybackRate, MPRemoteCommand, MPRemoteCommandCenter,
+  MPRemoteCommandEvent, MPRemoteCommandHandlerStatus,
+};
+use spotatui::{MediaCommand, MediaState};
 use std::ffi::{CStr, CString, c_char};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Once, PoisonError};
+use std::time::Duration;
+
+/// How long the controls wait for a cover.
+const COVER_LIMIT: Duration = Duration::from_secs(10);
+
+/// If the shown track plays, for the toggle button of headphones.
+static PLAYING: AtomicBool = AtomicBool::new(false);
+/// The URL of the shown cover and its image, so a new position does not get it again.
+static COVER: Mutex<Option<(String, Option<Arc<[u8]>>)>> = Mutex::new(None);
+static COMMANDS: Once = Once::new();
+
+/// What the lock screen shows, moved to the main queue.
+struct NowPlaying {
+  title: String,
+  artist: String,
+  album: String,
+  duration: f64,
+  elapsed: f64,
+  rate: f64,
+  cover: Option<Arc<[u8]>>,
+}
+
+/// Shows the core's track on the lock screen and in Control Center, or removes it.
+pub(crate) async fn show_media(state: Option<&MediaState>) {
+  COMMANDS.call_once(|| DispatchQueue::main().exec_async(register_commands));
+  let shown = match state {
+    None => None,
+    Some(state) => {
+      PLAYING.store(state.playing, Ordering::Relaxed);
+      Some(NowPlaying {
+        title: state.title.clone(),
+        artist: state.artists.join(", "),
+        album: state.album.clone(),
+        duration: state.duration_ms as f64 / 1000.0,
+        elapsed: state.position_ms as f64 / 1000.0,
+        rate: if state.playing { 1.0 } else { 0.0 },
+        cover: cover(state.artwork_url.as_deref()).await,
+      })
+    }
+  };
+  DispatchQueue::main().exec_async(move || set_now_playing(shown));
+}
+
+/// The image at `url`, from the last call when the URL is the same.
+async fn cover(url: Option<&str>) -> Option<Arc<[u8]>> {
+  let url = url?;
+  if let Some((last, image)) = COVER
+    .lock()
+    .unwrap_or_else(PoisonError::into_inner)
+    .as_ref()
+    && last == url
+  {
+    return image.clone();
+  }
+  let image = download(url)
+    .await
+    .inspect_err(|e| log::warn!("media controls: no cover: {e}"))
+    .ok();
+  *COVER.lock().unwrap_or_else(PoisonError::into_inner) = Some((url.to_string(), image.clone()));
+  image
+}
+
+async fn download(url: &str) -> reqwest::Result<Arc<[u8]>> {
+  let client = reqwest::Client::builder().timeout(COVER_LIMIT).build()?;
+  let response = client.get(url).send().await?.error_for_status()?;
+  Ok(Arc::from(response.bytes().await?.as_ref()))
+}
+
+fn set_now_playing(shown: Option<NowPlaying>) {
+  // SAFETY: the default center lives as long as the app.
+  let center = unsafe { MPNowPlayingInfoCenter::defaultCenter() };
+  let Some(shown) = shown else {
+    // SAFETY: nil removes the shown track.
+    return unsafe { center.setNowPlayingInfo(None) };
+  };
+  let info = NSMutableDictionary::<NSString, AnyObject>::new();
+  // SAFETY: the keys are constants of the MediaPlayer framework, each with a value of its documented type.
+  unsafe {
+    info.insert(MPMediaItemPropertyTitle, &*NSString::from_str(&shown.title));
+    info.insert(
+      MPMediaItemPropertyArtist,
+      &*NSString::from_str(&shown.artist),
+    );
+    info.insert(
+      MPMediaItemPropertyAlbumTitle,
+      &*NSString::from_str(&shown.album),
+    );
+    info.insert(
+      MPMediaItemPropertyPlaybackDuration,
+      &*NSNumber::new_f64(shown.duration),
+    );
+    info.insert(
+      MPNowPlayingInfoPropertyElapsedPlaybackTime,
+      &*NSNumber::new_f64(shown.elapsed),
+    );
+    info.insert(
+      MPNowPlayingInfoPropertyPlaybackRate,
+      &*NSNumber::new_f64(shown.rate),
+    );
+    if let Some(artwork) = shown.cover.as_deref().and_then(artwork) {
+      info.insert(MPMediaItemPropertyArtwork, &*artwork);
+    }
+    center.setNowPlayingInfo(Some(&**info));
+  }
+}
+
+/// The cover as lock screen artwork, or `None` for an image that UIKit cannot read.
+fn artwork(bytes: &[u8]) -> Option<Retained<MPMediaItemArtwork>> {
+  let data = NSData::with_bytes(bytes);
+  // SAFETY: imageWithData: returns nil for data that is not an image.
+  let image: Option<Retained<AnyObject>> =
+    unsafe { msg_send![class!(UIImage), imageWithData: &*data] };
+  let image = image?;
+  // SAFETY: `size` of a UIImage is a CGSize.
+  let size: NSSize = unsafe { msg_send![&*image, size] };
+  // The objc2 binding of this initializer takes an AppKit image, so the iOS one is sent by hand.
+  let handler: RcBlock<dyn Fn(NSSize) -> *mut AnyObject> =
+    RcBlock::new(move |_: NSSize| Retained::as_ptr(&image).cast_mut());
+  // SAFETY: the block returns the image that it owns, so the image lives as long as the artwork.
+  Some(unsafe {
+    msg_send![MPMediaItemArtwork::alloc(), initWithBoundsSize: size, requestHandler: &*handler]
+  })
+}
+
+/// Sends the buttons of the lock screen, Control Center and headphones to the core.
+fn register_commands() {
+  // SAFETY: the shared center and its commands live as long as the app.
+  unsafe {
+    let center = MPRemoteCommandCenter::sharedCommandCenter();
+    on(&center.playCommand(), |_| Some(MediaCommand::Play));
+    on(&center.pauseCommand(), |_| Some(MediaCommand::Pause));
+    on(&center.togglePlayPauseCommand(), |_| {
+      Some(match PLAYING.load(Ordering::Relaxed) {
+        true => MediaCommand::Pause,
+        false => MediaCommand::Play,
+      })
+    });
+    on(&center.nextTrackCommand(), |_| Some(MediaCommand::Next));
+    on(&center.previousTrackCommand(), |_| {
+      Some(MediaCommand::Previous)
+    });
+    on(&center.changePlaybackPositionCommand(), seek);
+  }
+}
+
+fn on(command: &MPRemoteCommand, to_core: fn(&MPRemoteCommandEvent) -> Option<MediaCommand>) {
+  let handler: RcBlock<dyn Fn(NonNull<MPRemoteCommandEvent>) -> MPRemoteCommandHandlerStatus> =
+    RcBlock::new(move |event: NonNull<MPRemoteCommandEvent>| {
+      // SAFETY: MediaPlayer passes an event that is valid during the call.
+      match to_core(unsafe { event.as_ref() }) {
+        Some(command) => {
+          crate::send_media_command(command);
+          MPRemoteCommandHandlerStatus::Success
+        }
+        None => MPRemoteCommandHandlerStatus::CommandFailed,
+      }
+    });
+  // SAFETY: the command keeps the handler for as long as the app runs.
+  unsafe {
+    command.setEnabled(true);
+    command.addTargetWithHandler(&handler);
+  }
+}
+
+fn seek(event: &MPRemoteCommandEvent) -> Option<MediaCommand> {
+  let event = event.downcast_ref::<MPChangePlaybackPositionCommandEvent>()?;
+  // SAFETY: a getter of the event.
+  let seconds = unsafe { event.positionTime() };
+  Some(MediaCommand::SeekTo((seconds * 1000.0) as u64))
+}
 
 /// Starts the core and returns its launch URL. On a failure it returns null
 /// and puts the message in `error`. `spotatui_free` releases each string.
