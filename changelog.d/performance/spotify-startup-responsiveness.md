@@ -1,0 +1,1 @@
+- **Spotify starts and browses faster**: the sidebar, profile, Browse and Made For You load beside playback instead of behind it, so a slow Connect start no longer holds them. Playlist pages share one rootlist snapshot, the login overlaps its first requests, and a Connect handoff from another device shows on the next tick instead of the next poll.
