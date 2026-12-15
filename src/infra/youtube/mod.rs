@@ -82,6 +82,9 @@ const EMBEDDED_PLAYER_CLIENTS: &str = "youtube:player_client=web_embedded,tv_emb
 /// the download (it implies `--simulate`), hence `--no-simulate` next to it.
 const METADATA_TEMPLATE: &str = "%(.{id,title,channel,uploader,duration,view_count,thumbnail})j";
 
+/// Printed before match filters run, so exit 101 can be tied to a live video.
+const LIVE_STATUS_TEMPLATE: &str = "pre_process:spotatui-is-live:%(is_live)j";
+
 /// Cap on a search invocation. yt-dlp searches normally return in a few
 /// seconds; a hung process must not wedge the IoEvent pump forever.
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
@@ -548,9 +551,13 @@ impl YouTubeSource {
         .map_err(|_| anyhow!("yt-dlp timed out after {}s", timeout.as_secs()))?;
 
     let status = status.context("waiting for yt-dlp")?;
-    // Exit 101 means a breaking filter stopped yt-dlp. Downloads reset
-    // those filters to !is_live, while searches may use configured filters.
-    if matches!(request, YtdlpRequest::Download) && status.code() == Some(101) {
+    // A legacy rejection flag or download limit can also exit 101. Confirm
+    // the video's status before attributing the exit to !is_live. With
+    // --break-per-input, yt-dlp treats the same rejection as a successful exit.
+    if matches!(request, YtdlpRequest::Download)
+      && matches!(status.code(), Some(0 | 101))
+      && stdout.lines().any(|line| line == "spotatui-is-live:true")
+    {
       return Err(YtdlpError::LiveStream.into());
     }
     if !status.success() {
@@ -638,6 +645,8 @@ fn download_args<'a>(dest: &'a str, url: &'a str, embedded_fallback: bool) -> Ve
     "--no-simulate",
     "--print",
     METADATA_TEMPLATE,
+    "--print",
+    LIVE_STATUS_TEMPLATE,
     // A saved row or bare URI might have no live status. Let the extractor
     // check once it has the page and fail before starting an endless download.
     // Multiple breaking filters are alternatives, so reset any from extra args.
@@ -974,6 +983,9 @@ mod tests {
       let args = download_args("dest.m4a", url, embedded);
       let print = args.iter().position(|a| *a == "--print").unwrap();
       assert_eq!(args[print + 1], METADATA_TEMPLATE);
+      assert!(args
+        .windows(2)
+        .any(|pair| pair == ["--print", LIVE_STATUS_TEMPLATE]));
       // Without it `--print` turns the download into a dry run.
       assert!(args.contains(&"--no-simulate"));
       assert!(args
@@ -1233,25 +1245,46 @@ printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
 
     #[tokio::test]
     async fn a_download_stopped_by_the_live_filter_is_not_retried() {
-      let (dir, source) = fake_ytdlp("exit 101");
+      // A per-input break may exit successfully without writing anything.
+      for status in [101, 0] {
+        let script = format!("printf '%s\\n' 'spotatui-is-live:true'\nexit {status}");
+        let (dir, source) = fake_ytdlp(&script);
+        let error = source
+          .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
+          .await
+          .unwrap_err();
+
+        let args = std::fs::read_to_string(dir.path().join("yt-dlp.args")).unwrap();
+        assert!(args.lines().any(|arg| arg == "!is_live"));
+        assert!(args.lines().any(|arg| arg == LIVE_STATUS_TEMPLATE));
+        assert!(!args.lines().any(|arg| arg == EMBEDDED_PLAYER_CLIENTS));
+        assert_eq!(
+          error_detail(&status_infra::EN, &error),
+          status_infra::EN.youtube_no_live
+        );
+      }
+    }
+
+    #[tokio::test]
+    async fn a_recording_rejected_by_a_configured_filter_keeps_its_own_error() {
+      let (dir, mut source) = fake_ytdlp(
+        "printf '%s\\n' 'spotatui-is-live:false'\nprintf '%s\\n' 'Rejected by duration filter' >&2\nexit 101",
+      );
+      source.extra_args = Some(r#"["--match-filters","duration < 60","--break-on-reject"]"#.into());
       let error = source
         .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
         .await
         .unwrap_err();
 
       let args = std::fs::read_to_string(dir.path().join("yt-dlp.args")).unwrap();
-      assert!(args.lines().any(|arg| arg == "!is_live"));
-      assert!(!args.lines().any(|arg| arg == EMBEDDED_PLAYER_CLIENTS));
-      assert_eq!(
-        error_detail(&status_infra::EN, &error),
-        status_infra::EN.youtube_no_live
-      );
+      assert!(args.contains("--match-filters\nduration < 60\n"));
+      assert!(error_detail(&status_infra::EN, &error).contains("Rejected by duration filter"));
     }
 
     #[tokio::test]
     async fn the_embedded_retry_can_also_report_a_live_stream() {
       let script = format!(
-        "case \" $* \" in\n  *\" {EMBEDDED_PLAYER_CLIENTS} \"*) exit 101 ;;\n  *) exit 1 ;;\nesac"
+        "case \" $* \" in\n  *\" {EMBEDDED_PLAYER_CLIENTS} \"*) printf '%s\\n' 'spotatui-is-live:true'; exit 101 ;;\n  *) exit 1 ;;\nesac"
       );
       let (dir, source) = fake_ytdlp(&script);
       let error = source
