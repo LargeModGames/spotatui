@@ -168,7 +168,8 @@ impl App {
           keep_aspect: loaded
             .meta
             .as_ref()
-            .is_none_or(|m| m.width.is_none() || m.height.is_none()),
+            .and_then(|m| crate::core::video::known_size(m.width, m.height))
+            .is_none(),
           clock: std::sync::Arc::clone(&clock),
           slot: std::sync::Arc::clone(&frame_slot),
           status: std::sync::Arc::clone(&worker_status),

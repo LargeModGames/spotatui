@@ -309,10 +309,15 @@ pub fn download_timeout(duration_ms: u64) -> Duration {
   Duration::from_secs(scaled_secs.clamp(MIN_DOWNLOAD_TIMEOUT_SECS, MAX_DOWNLOAD_TIMEOUT_SECS))
 }
 
+/// The source size, when the two sides are known and not zero.
+pub fn known_size(src_w: Option<u32>, src_h: Option<u32>) -> Option<(u32, u32)> {
+  Some((src_w.filter(|&w| w > 0)?, src_h.filter(|&h| h > 0)?))
+}
+
 /// Compute even RGBA decode dimensions preserving source aspect within the output class ceiling.
 pub fn decode_box(src_w: Option<u32>, src_h: Option<u32>, class: VideoClass) -> (u32, u32) {
   let (max_w, max_h) = class.decode_bounds();
-  let (Some(sw), Some(sh)) = (src_w.filter(|&w| w > 0), src_h.filter(|&h| h > 0)) else {
+  let Some((sw, sh)) = known_size(src_w, src_h) else {
     return (max_w & !1, max_h & !1);
   };
   let scale = (f64::from(max_w) / f64::from(sw))
@@ -590,6 +595,14 @@ mod tests {
       decode_box(Some(0), Some(360), VideoClass::Kitty),
       (640, 360)
     );
+  }
+
+  #[test]
+  fn a_missing_or_zero_side_makes_the_source_size_unknown() {
+    assert_eq!(known_size(Some(640), Some(360)), Some((640, 360)));
+    assert_eq!(known_size(Some(0), Some(360)), None);
+    assert_eq!(known_size(Some(640), Some(0)), None);
+    assert_eq!(known_size(None, Some(360)), None);
   }
 
   #[test]
