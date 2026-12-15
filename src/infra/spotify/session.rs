@@ -22,6 +22,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(35);
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(30);
 /// The account type arrives in a packet right after the login.
 const PRODUCT_INFO_WAIT: Duration = Duration::from_secs(3);
+/// A client token normally arrives in well under a second.
+const TOKEN_WARMUP_WAIT: Duration = Duration::from_secs(10);
 
 pub struct SpotifySession {
   session: Session,
@@ -249,11 +251,12 @@ fn allowed() -> bool {
   true
 }
 
-/// Keeps the handle until the task ends, so a cancelled waiter leaves it to the next one.
+/// Keeps the handle until the task ends or the wait times out, so a cancelled
+/// waiter leaves it to the next one and a stalled request holds no login.
 async fn wait_for_warmup(slot: &Mutex<Option<tokio::task::JoinHandle<()>>>) {
   let mut slot = slot.lock().await;
   if let Some(warmup) = slot.as_mut() {
-    let _ = warmup.await;
+    let _ = tokio::time::timeout(TOKEN_WARMUP_WAIT, warmup).await;
     *slot = None;
   }
 }
@@ -338,6 +341,15 @@ mod tests {
     wait_for_warmup(&slot).await;
     assert!(slot.lock().await.is_none());
     wait_for_warmup(&slot).await;
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_stalled_token_warmup_holds_the_login_for_a_bounded_time() {
+    let slot = Mutex::new(Some(tokio::spawn(std::future::pending::<()>())));
+    let started = tokio::time::Instant::now();
+    wait_for_warmup(&slot).await;
+    assert_eq!(started.elapsed(), TOKEN_WARMUP_WAIT);
+    assert!(slot.lock().await.is_none());
   }
 
   #[tokio::test(start_paused = true)]
