@@ -11,8 +11,7 @@ import { SeekBar, Transport } from '@/components/Controls';
 import { Cover } from '@/components/Cover';
 import { Glass } from '@/components/Glass';
 import { Icon } from '@/components/Icon';
-import { useChannel } from '@/core-context';
-import { usePlayback, usePositionSelect } from '@/playback';
+import { useItemLyrics, usePlayback, usePositionSelect } from '@/playback';
 import { colors, fonts, TOUCH, type } from '@/theme';
 
 /** One empty list for every render without lyrics, so the hooks see no change. */
@@ -20,7 +19,7 @@ const NO_LINES: LyricLine[] = [];
 
 /** The lyrics: the glass panel of the player grown to the top, with the current line filled as it is sung. */
 export default function LyricsScreen() {
-  const lyrics = useChannel('lyrics');
+  const lyrics = useItemLyrics();
   const { item } = usePlayback();
   const insets = useSafeAreaInsets();
   const found = lyrics?.status === 'found';
