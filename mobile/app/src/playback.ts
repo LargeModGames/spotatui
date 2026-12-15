@@ -11,11 +11,15 @@ export function usePlayback() {
   return { playback, item: playback?.item ?? null };
 }
 
-/** The lyrics channel when it belongs to the playing item, so the lines of the last track never show with a new one. */
+/**
+ * The lyrics channel when it belongs to the playing item, so the lines of the last track never show with a new one.
+ * Lyrics without a track, as for an episode, have no lines and always pass.
+ */
 export function useItemLyrics() {
   const lyrics = useChannel('lyrics') ?? null;
   const { item } = usePlayback();
-  const [title, artist] = lyrics?.track ?? [];
+  if (!lyrics?.track) return lyrics;
+  const [title, artist] = lyrics.track;
   return title === item?.title && artist === item?.artists.join(', ') ? lyrics : null;
 }
 
