@@ -55,6 +55,7 @@ export default function RootLayout() {
               <Stack.Screen name="playlist/[id]" options={EDGE_BACK} />
               <Stack.Screen name="artist/[id]" options={EDGE_BACK} />
               <Stack.Screen name="album/[id]" options={EDGE_BACK} />
+              <Stack.Screen name="browse/[id]" />
               <Stack.Screen name="settings" />
               <Stack.Screen name="now-playing" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
               <Stack.Screen name="lyrics" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />

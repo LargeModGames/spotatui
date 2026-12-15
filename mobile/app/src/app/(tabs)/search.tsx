@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { AlbumInfo } from '@gui/bindings/AlbumInfo';
@@ -22,7 +22,7 @@ import { StatusScrim } from '@/components/StatusScrim';
 import { TrackRow } from '@/components/TrackRow';
 import { useChannel, useSend } from '@/core-context';
 import { usePlayback } from '@/playback';
-import { colors, fonts, type } from '@/theme';
+import { colors, fonts, gridTileWidth, type } from '@/theme';
 
 /** Songs shown under All; the Songs chip shows every hit. */
 const ALL_SONGS = 4;
@@ -32,6 +32,8 @@ const TYPE_PAUSE_MS = 350;
 const START_ARTISTS = 12;
 /** With fewer artists than this, their row comes after the shelves: a row of one or two is a weak start. */
 const ARTISTS_FIRST = 4;
+/** Category tiles shown before "Show all". */
+const START_TILES = 8;
 
 export default function SearchScreen() {
   const send = useSend();
@@ -136,6 +138,7 @@ function Start() {
   const artistsFirst = artists.length >= ARTISTS_FIRST;
   return (
     <>
+      <Browse />
       {artistsFirst && artistRow}
       {(discover?.shelves ?? []).map((shelf, index) => (
         <Shelf key={`${index}-${shelf.title}`} title={shelf.title}>
@@ -154,6 +157,51 @@ function Start() {
       ))}
       {!artistsFirst && artistRow}
     </>
+  );
+}
+
+/** Spotify's Browse categories as tiles in their own colors; a tile opens the page of its category. */
+function Browse() {
+  const send = useSend();
+  const browse = useChannel('browse');
+  const [all, setAll] = useState(false);
+  const { width } = useWindowDimensions();
+  // The categories are asked for one time, when a Spotify session is known.
+  const available = browse?.available ?? false;
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!available || asked.current) return;
+    asked.current = true;
+    send('FetchBrowseCategories');
+  }, [available, send]);
+  const categories = browse?.categories ?? [];
+  if (categories.length === 0) return null;
+  return (
+    <View style={styles.browse}>
+      <Text style={[type.heading, styles.heading]}>Browse all</Text>
+      <View style={styles.grid}>
+        {(all ? categories : categories.slice(0, START_TILES)).map((category) => (
+          <Pressable
+            key={category.uri}
+            style={[styles.tile, { width: gridTileWidth(width) }, !!category.color && { backgroundColor: `${category.color}99` }]}
+            onPress={() =>
+              router.push({ pathname: '/browse/[id]', params: { id: category.uri.split(':')[2], name: category.title, color: category.color ?? '' } })
+            }
+            accessibilityRole="button"
+            accessibilityLabel={category.title}>
+            <Cover uri={category.image_url} size={56} radius={0} />
+            <Text style={styles.tileTitle} numberOfLines={2} android_hyphenationFrequency="normal">
+              {category.title}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      {!all && categories.length > START_TILES && (
+        <Pressable style={styles.more} onPress={() => setAll(true)} accessibilityRole="button">
+          <Text style={styles.moreText}>Show all {categories.length}</Text>
+        </Pressable>
+      )}
+    </View>
   );
 }
 
@@ -288,6 +336,32 @@ const styles = StyleSheet.create({
   results: { gap: 24, paddingTop: 24 },
   section: { gap: 12 },
   heading: { paddingHorizontal: 20 },
+  browse: { gap: 14, marginTop: 30 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 20 },
+  tile: {
+    height: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    paddingRight: 10,
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: colors.tile,
+    borderWidth: 1,
+    borderColor: colors.tileBorder,
+  },
+  tileTitle: { flex: 1, fontFamily: fonts.bold, fontSize: 13.5, color: colors.text },
+  more: {
+    alignSelf: 'center',
+    height: 40,
+    paddingHorizontal: 18,
+    borderRadius: 20,
+    justifyContent: 'center',
+    backgroundColor: colors.tile,
+    borderWidth: 1,
+    borderColor: colors.tileBorder,
+  },
+  moreText: { fontFamily: fonts.semibold, fontSize: 13.5, color: colors.text },
   songsHeading: { marginBottom: 4 },
   topCard: {
     flexDirection: 'row',
