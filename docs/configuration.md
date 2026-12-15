@@ -211,6 +211,7 @@ Set the variable in the environment that launches spotatui.
 An executable configured through `ytdlp_path` can also supply options before forwarding spotatui's arguments.
 Both methods accept an explicit `--config-locations PATH`.
 Keep these settings limited to authentication, networking and extraction. Spotatui supplies its own audio format and output arguments.
+To prevent live streams from slipping through, spotatui clears any `--break-match-filters` set in `SPOTATUI_YTDLP_ARGS` on both download attempts; use `--match-filters` for additional restrictions.
 
 Local YouTube playlists are stored in `youtube_playlists.yml` in the app config directory. Set `SPOTATUI_YOUTUBE_PLAYLISTS_PATH` to replace that location; its value must be the full path to the `.yml` file, not a directory.
 

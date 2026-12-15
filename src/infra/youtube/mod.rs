@@ -82,6 +82,9 @@ const EMBEDDED_PLAYER_CLIENTS: &str = "youtube:player_client=web_embedded,tv_emb
 /// the download (it implies `--simulate`), hence `--no-simulate` next to it.
 const METADATA_TEMPLATE: &str = "%(.{id,title,channel,uploader,duration,view_count,thumbnail})j";
 
+/// Printed before match filters run, so exit 101 can be tied to a live video.
+const LIVE_STATUS_TEMPLATE: &str = "pre_process:spotatui-is-live:%(is_live)j";
+
 /// Cap on a search invocation. yt-dlp searches normally return in a few
 /// seconds; a hung process must not wedge the IoEvent pump forever.
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
@@ -297,6 +300,7 @@ pub fn uri_for_video_id(id: &str) -> String {
 #[derive(Debug)]
 pub(super) enum YtdlpError {
   InvalidArgs,
+  LiveStream,
   NoAudioFile,
   WithConfigHint(String),
 }
@@ -305,6 +309,7 @@ impl YtdlpError {
   fn message(&self, strings: &InfraStatusStrings) -> String {
     match self {
       Self::InvalidArgs => strings.youtube_invalid_ytdlp_args.to_string(),
+      Self::LiveStream => strings.youtube_no_live.to_string(),
       Self::NoAudioFile => strings.youtube_no_audio_file.to_string(),
       Self::WithConfigHint(error) => strings.youtube_config_ignored(error),
     }
@@ -331,6 +336,11 @@ pub(super) fn ytdlp_error_detail(
   error
     .downcast_ref::<YtdlpError>()
     .map(|error| error.message(strings))
+}
+
+enum YtdlpRequest {
+  Search,
+  Download,
 }
 
 /// Client for YouTube: YouTube Music for search, an external `yt-dlp` binary for the rest.
@@ -398,12 +408,14 @@ impl YouTubeSource {
     )
   }
 
+  /// Recordings from search that can be used as sync candidates.
   pub(crate) async fn sync_search(&self, query: &str) -> Result<Vec<SyncTrack>> {
     Ok(
       self
         .search_tracks(query)
         .await?
         .into_iter()
+        .filter(|track| track.is_playable)
         .map(track_info_to_sync_track)
         .collect(),
     )
@@ -429,14 +441,23 @@ impl YouTubeSource {
       .ok_or_else(|| anyhow!("Non-UTF-8 tempfile path"))?;
     let url = format!("https://www.youtube.com/watch?v={video_id}");
 
+    let extra_args = self.configured_args()?;
+    if has_configured_break_match_filters(&extra_args) {
+      log::warn!(
+        "youtube: ignoring --break-match-filters from {YTDLP_ARGS_ENV} on both download attempts to exclude live streams; use --match-filters for additional restrictions"
+      );
+    }
     let stdout = run_with_embedded_fallback(|embedded| {
+      let extra_args = &extra_args;
       let args = download_args(dest, &url, embedded);
       async move {
         // `--no-part` writes into `dest` directly, so a failed attempt can
         // leave a fragment there. Start every attempt from an empty file, so
         // only the attempt that succeeds can supply the audio.
         discard_partial_download(dest).await?;
-        let stdout = self.run(&args, DOWNLOAD_TIMEOUT).await?;
+        let stdout = self
+          .run_command(&args, extra_args, DOWNLOAD_TIMEOUT, YtdlpRequest::Download)
+          .await?;
         // yt-dlp can exit successfully without writing the requested audio.
         let has_audio = match tokio::fs::metadata(dest).await {
           Ok(metadata) => metadata.is_file() && metadata.len() > 0,
@@ -454,17 +475,27 @@ impl YouTubeSource {
   }
 
   async fn run(&self, args: &[&str], timeout: Duration) -> Result<String> {
-    let extra_args = if let Some(value) = &self.extra_args {
+    self
+      .run_command(
+        args,
+        &self.configured_args()?,
+        timeout,
+        YtdlpRequest::Search,
+      )
+      .await
+  }
+
+  fn configured_args(&self) -> Result<Vec<String>> {
+    if let Some(value) = &self.extra_args {
       let json = value.to_str().ok_or(YtdlpError::InvalidArgs)?;
       let args: Vec<String> = serde_json::from_str(json).map_err(|_| YtdlpError::InvalidArgs)?;
       if args.iter().any(|arg| arg == "--" || arg.contains('\0')) {
         return Err(YtdlpError::InvalidArgs.into());
       }
-      args
+      Ok(args)
     } else {
-      Vec::new()
-    };
-    self.run_command(args, &extra_args, timeout).await
+      Ok(Vec::new())
+    }
   }
 
   /// Run `yt-dlp` with `args`, returning stdout. Fails with the tail of
@@ -475,6 +506,7 @@ impl YouTubeSource {
     args: &[&str],
     extra_args: &[String],
     timeout: Duration,
+    request: YtdlpRequest,
   ) -> Result<String> {
     let mut command = Command::new(&self.ytdlp);
     #[cfg(windows)]
@@ -519,6 +551,15 @@ impl YouTubeSource {
         .map_err(|_| anyhow!("yt-dlp timed out after {}s", timeout.as_secs()))?;
 
     let status = status.context("waiting for yt-dlp")?;
+    // A legacy rejection flag or download limit can also exit 101. Confirm
+    // the video's status before attributing the exit to !is_live. With
+    // --break-per-input, yt-dlp treats the same rejection as a successful exit.
+    if matches!(request, YtdlpRequest::Download)
+      && matches!(status.code(), Some(0 | 101))
+      && stdout.lines().any(|line| line == "spotatui-is-live:true")
+    {
+      return Err(YtdlpError::LiveStream.into());
+    }
     if !status.success() {
       // yt-dlp's real error is the last stderr lines ("ERROR: ...").
       let tail: String = stderr
@@ -550,10 +591,9 @@ impl YouTubeSource {
 }
 
 /// The download's attempt sequence: the default clients first, then one
-/// retry through the embedded players (see [`EMBEDDED_PLAYER_CLIENTS`]). On
-/// a double failure the *primary* error surfaces: it names the canonical
-/// problem (403, missing binary, dead network), where the fallback's usually
-/// degenerates to a less useful "format not available".
+/// retry through the embedded players (see [`EMBEDDED_PLAYER_CLIENTS`]).
+/// A live rejection ends the download. For other double failures the primary
+/// error surfaces, since the fallback often just reports an unavailable format.
 async fn run_with_embedded_fallback<T, F, Fut>(mut attempt: F) -> Result<T>
 where
   F: FnMut(bool) -> Fut,
@@ -561,8 +601,10 @@ where
 {
   match attempt(false).await {
     Ok(out) => Ok(out),
+    Err(error) if matches!(error.downcast_ref(), Some(YtdlpError::LiveStream)) => Err(error),
     Err(primary) => match attempt(true).await {
       Ok(out) => Ok(out),
+      Err(error) if matches!(error.downcast_ref(), Some(YtdlpError::LiveStream)) => Err(error),
       Err(fallback) => {
         log::info!("youtube: embedded-client download fallback also failed: {fallback:#}");
         Err(primary)
@@ -586,6 +628,12 @@ async fn discard_partial_download(dest: &str) -> Result<()> {
   }
 }
 
+fn has_configured_break_match_filters(args: &[String]) -> bool {
+  args
+    .iter()
+    .any(|arg| arg == "--break-match-filters" || arg.starts_with("--break-match-filters="))
+}
+
 /// Arguments for one download attempt; the retry differs from the first try
 /// only by the embedded-client extractor override.
 fn download_args<'a>(dest: &'a str, url: &'a str, embedded_fallback: bool) -> Vec<&'a str> {
@@ -597,6 +645,14 @@ fn download_args<'a>(dest: &'a str, url: &'a str, embedded_fallback: bool) -> Ve
     "--no-simulate",
     "--print",
     METADATA_TEMPLATE,
+    "--print",
+    LIVE_STATUS_TEMPLATE,
+    // A saved row or bare URI might have no live status. Let the extractor
+    // check once it has the page and fail before starting an endless download.
+    // Multiple breaking filters are alternatives, so reset any from extra args.
+    "--no-break-match-filters",
+    "--break-match-filters",
+    "!is_live",
     "-f",
     FORMAT_SELECTOR,
     "--no-playlist",
@@ -636,7 +692,8 @@ impl Searcher for YouTubeSource {
 /// - `uri` = `youtube:<video-id>`.
 /// - `artists` (the subtitle column) = the channel name.
 /// - `album` = a `"YouTube • 863M views"` style summary.
-/// - `duration_ms` = 0 for livestreams (the playbar's LIVE sentinel).
+/// - `is_playable` = false for known live or upcoming streams.
+/// - `duration_ms` = 0 for livestreams and rows with no known duration.
 fn video_to_track_info(v: &YtVideo) -> TrackInfo {
   let channel = v
     .channel
@@ -645,14 +702,19 @@ fn video_to_track_info(v: &YtVideo) -> TrackInfo {
     .unwrap_or_default()
     .trim()
     .to_string();
-  youtube_track_info(
+  let mut track = youtube_track_info(
     &v.id,
     v.title.trim().to_string(),
     vec![channel],
     video_summary(v.view_count),
     v.duration.map(|s| (s * 1000.0) as u64).unwrap_or(0),
     v.thumbnail.clone(),
-  )
+  );
+  if v.is_live_or_upcoming() {
+    track.duration_ms = 0;
+    track.is_playable = false;
+  }
+  track
 }
 
 fn song_to_track_info(song: MusicTrack) -> TrackInfo {
@@ -700,16 +762,12 @@ pub(super) fn youtube_track_info(
 /// anything else on stdout (a notice, an older yt-dlp printing nothing) gives
 /// `None`, never an error.
 ///
-/// A line with no duration gives `None` as well: a row with a 0 duration reads
-/// as a livestream, so a revisit would refuse to play a video that just
-/// downloaded in full. The placeholder stays replayable instead.
 fn track_from_download_output(stdout: &str, video_id: &str) -> Option<TrackInfo> {
   stdout
     .lines()
     .rev()
     .filter_map(|line| serde_json::from_str::<YtVideo>(line.trim()).ok())
     .find(|v| v.id == video_id && !v.title.trim().is_empty())
-    .filter(|v| v.duration.is_some_and(|secs| secs > 0.0))
     .map(|v| video_to_track_info(&v))
 }
 
@@ -784,7 +842,7 @@ mod tests {
     r#"{"id": "5NV6Rdv1a3I", "title": " Daft Punk - Get Lucky (Official Audio) ", "channel": "Daft Punk", "uploader": "Daft Punk", "duration": 249.0, "view_count": 863781229}"#,
     "\n",
     "not json at all\n",
-    r#"{"id": "dQw4w9WgXcQ", "title": "Live now", "uploader": "Some Channel", "duration": null}"#,
+    r#"{"id": "dQw4w9WgXcQ", "title": "Live now", "uploader": "Some Channel", "duration": null, "live_status": "is_live"}"#,
     "\n",
   );
 
@@ -809,8 +867,49 @@ mod tests {
     // back to uploader.
     let live = video_to_track_info(&videos[1]);
     assert_eq!(live.duration_ms, 0);
+    assert!(!live.is_playable);
     assert_eq!(live.artists, vec!["Some Channel"]);
     assert_eq!(live.album, "YouTube");
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn sync_search_excludes_known_streams_and_keeps_recordings_without_duration() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mock = dir.path().join("yt-dlp-fixture");
+    std::fs::write(
+      &mock,
+      concat!(
+        "#!/bin/sh\n/bin/cat <<'RESULTS'\n",
+        "{\"id\":\"live\",\"title\":\"Song\",\"live_status\":\"is_live\"}\n",
+        "{\"id\":\"upcoming\",\"title\":\"Song\",\"live_status\":\"is_upcoming\"}\n",
+        "{\"id\":\"recorded\",\"title\":\"Song\",\"live_status\":\"not_live\"}\n",
+        "{\"id\":\"unknown\",\"title\":\"Song\"}\n",
+        "RESULTS\n",
+      ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (base_url, server) = music::tests::serve(vec![(
+      "500 Internal Server Error",
+      "application/json",
+      "{}",
+    )])
+    .await;
+    let source = YouTubeSource {
+      ytdlp: mock.to_str().unwrap().into(),
+      extra_args: None,
+      music: Arc::new(MusicSearch::new(&base_url)),
+    };
+
+    let candidates = source.sync_search("Song").await.unwrap();
+    server.await.unwrap();
+
+    let keys: Vec<_> = candidates.iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(keys, ["recorded", "unknown"]);
+    assert!(candidates.iter().all(|row| row.duration_ms.is_none()));
   }
 
   #[test]
@@ -884,9 +983,43 @@ mod tests {
       let args = download_args("dest.m4a", url, embedded);
       let print = args.iter().position(|a| *a == "--print").unwrap();
       assert_eq!(args[print + 1], METADATA_TEMPLATE);
+      assert!(args
+        .windows(2)
+        .any(|pair| pair == ["--print", LIVE_STATUS_TEMPLATE]));
       // Without it `--print` turns the download into a dry run.
       assert!(args.contains(&"--no-simulate"));
+      assert!(args
+        .windows(2)
+        .any(|pair| pair == ["--break-match-filters", "!is_live"]));
       assert_eq!(args[args.len() - 3..], ["-o", "dest.m4a", url]);
+    }
+  }
+
+  #[test]
+  fn detects_configured_breaking_filters_in_both_option_forms() {
+    for option in [
+      "--break-match-filters",
+      "--break-match-filters=duration < 60",
+    ] {
+      assert!(has_configured_break_match_filters(&[option.into()]));
+    }
+    assert!(!has_configured_break_match_filters(&[
+      "--match-filters".into(),
+      "duration < 60".into(),
+    ]));
+  }
+
+  #[test]
+  fn downloads_reset_configured_breaking_filters_on_both_attempts() {
+    let url = "https://www.youtube.com/watch?v=5NV6Rdv1a3I";
+    for embedded in [false, true] {
+      let args = download_args("dest.m4a", url, embedded);
+      assert!(args.windows(3).any(|args| args
+        == [
+          "--no-break-match-filters",
+          "--break-match-filters",
+          "!is_live",
+        ]));
     }
   }
 
@@ -922,15 +1055,14 @@ mod tests {
   }
 
   #[test]
-  fn a_download_with_no_duration_keeps_the_row_out_of_the_livestream_check() {
+  fn a_download_with_no_duration_still_reports_playable_metadata() {
     for duration in ["null", "0"] {
       let stdout = format!(
         r#"{{"id": "5NV6Rdv1a3I", "title": "Daft Punk - Get Lucky", "duration": {duration}}}"#
       );
-      assert!(
-        track_from_download_output(&stdout, "5NV6Rdv1a3I").is_none(),
-        "duration {duration} would turn the row into Plan::Live on a revisit"
-      );
+      let track = track_from_download_output(&stdout, "5NV6Rdv1a3I").unwrap();
+      assert_eq!(track.duration_ms, 0);
+      assert!(track.is_playable);
     }
   }
 
@@ -1109,6 +1241,70 @@ printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
         let detail = message.find(&diagnostic).expect("diagnostic");
         assert!(hint < detail, "{message}");
       }
+    }
+
+    #[tokio::test]
+    async fn a_download_stopped_by_the_live_filter_is_not_retried() {
+      // A per-input break may exit successfully without writing anything.
+      for status in [101, 0] {
+        let script = format!("printf '%s\\n' 'spotatui-is-live:true'\nexit {status}");
+        let (dir, source) = fake_ytdlp(&script);
+        let error = source
+          .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
+          .await
+          .unwrap_err();
+
+        let args = std::fs::read_to_string(dir.path().join("yt-dlp.args")).unwrap();
+        assert!(args.lines().any(|arg| arg == "!is_live"));
+        assert!(args.lines().any(|arg| arg == LIVE_STATUS_TEMPLATE));
+        assert!(!args.lines().any(|arg| arg == EMBEDDED_PLAYER_CLIENTS));
+        assert_eq!(
+          error_detail(&status_infra::EN, &error),
+          status_infra::EN.youtube_no_live
+        );
+      }
+    }
+
+    #[tokio::test]
+    async fn a_recording_rejected_by_a_configured_filter_keeps_its_own_error() {
+      let (dir, mut source) = fake_ytdlp(
+        "printf '%s\\n' 'spotatui-is-live:false'\nprintf '%s\\n' 'Rejected by duration filter' >&2\nexit 101",
+      );
+      source.extra_args = Some(r#"["--match-filters","duration < 60","--break-on-reject"]"#.into());
+      let error = source
+        .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
+        .await
+        .unwrap_err();
+
+      let args = std::fs::read_to_string(dir.path().join("yt-dlp.args")).unwrap();
+      assert!(args.contains("--match-filters\nduration < 60\n"));
+      assert!(error_detail(&status_infra::EN, &error).contains("Rejected by duration filter"));
+    }
+
+    #[tokio::test]
+    async fn the_embedded_retry_can_also_report_a_live_stream() {
+      let script = format!(
+        "case \" $* \" in\n  *\" {EMBEDDED_PLAYER_CLIENTS} \"*) printf '%s\\n' 'spotatui-is-live:true'; exit 101 ;;\n  *) exit 1 ;;\nesac"
+      );
+      let (dir, source) = fake_ytdlp(&script);
+      let error = source
+        .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
+        .await
+        .unwrap_err();
+
+      assert_eq!(
+        error_detail(&status_infra::EN, &error),
+        status_infra::EN.youtube_no_live
+      );
+    }
+
+    #[tokio::test]
+    async fn a_breaking_filter_in_search_keeps_the_configuration_hint() {
+      let (_dir, mut source) = fake_ytdlp("exit 101");
+      source.extra_args = Some(r#"["--break-match-filters","duration < 60"]"#.into());
+      let error = source.search_videos("song").await.unwrap_err();
+
+      assert!(error_detail(&status_infra::EN, &error).contains(YTDLP_ARGS_ENV));
     }
 
     #[tokio::test]
