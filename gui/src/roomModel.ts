@@ -1,5 +1,6 @@
 import type { AlbumInfo } from "./bindings/AlbumInfo";
 import type { LyricLine } from "./bindings/LyricLine";
+import type { LyricsPayload } from "./bindings/LyricsPayload";
 import type { NowPlaying } from "./bindings/NowPlaying";
 import type { TrackInfo } from "./bindings/TrackInfo";
 
@@ -94,6 +95,21 @@ export function activeLyric(lines: LyricLine[], positionMs: number): number {
     active = index;
   }
   return active;
+}
+
+/**
+ * The lyrics when they belong to `item`, so the lines of the last track never show with a new one.
+ * Lyrics without a track, as for an episode, have no lines and always pass.
+ */
+export function lyricsOfItem(
+  lyrics: LyricsPayload | null,
+  item: NowPlaying | null,
+): LyricsPayload | null {
+  if (!lyrics?.track) return lyrics;
+  const [title, artist] = lyrics.track;
+  return title === item?.title && artist === item?.artists.join(", ")
+    ? lyrics
+    : null;
 }
 
 /** The Spotify track id of a playable track URI; the Room fetches its album by it. */

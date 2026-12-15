@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 
 import type { NowPlaying } from '@gui/bindings/NowPlaying';
 import type { State } from '@gui/connection';
+import { lyricsOfItem } from '@gui/roomModel';
 
 import { useChannel, useConnection, useCoreSelect } from '@/core-context';
 
@@ -11,16 +12,11 @@ export function usePlayback() {
   return { playback, item: playback?.item ?? null };
 }
 
-/**
- * The lyrics channel when it belongs to the playing item, so the lines of the last track never show with a new one.
- * Lyrics without a track, as for an episode, have no lines and always pass.
- */
+/** The lyrics channel when it belongs to the playing item (`lyricsOfItem`). */
 export function useItemLyrics() {
   const lyrics = useChannel('lyrics') ?? null;
   const { item } = usePlayback();
-  if (!lyrics?.track) return lyrics;
-  const [title, artist] = lyrics.track;
-  return title === item?.title && artist === item?.artists.join(', ') ? lyrics : null;
+  return lyricsOfItem(lyrics, item);
 }
 
 function isPlaying(state: State): boolean {
