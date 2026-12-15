@@ -31,8 +31,9 @@ worth knowing before adding an event:
   and the deadline, and falls back when that call fails.
   The pump also uses the service lane for a read-only `search_tracks` that
   resolves through YouTube because its current Spotify session is absent.
-- **Spotify lane**: `Network::runs_on_spotify_lane` lists slow Spotify work (the
-  DJ crawl, the DJ tool calls) that runs in order on one worker beside the pump,
+- **Spotify lane**: `IoEvent::runs_on_spotify_lane` lists slow Spotify work (the
+  DJ crawl, the DJ tool calls, the sidebar and browse reads) that runs in order
+  on one worker beside the pump, without the spinner (`App::dispatch` skips it),
   with a `Network` from `spotify_lane_network` (the pump's client, limits,
   fallback cache and rate gate, taken per event). In a rate-limit window the
   pump holds a gated lane event (`DjIndexLibrary`) back before the hand-off, so

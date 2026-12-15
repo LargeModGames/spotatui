@@ -84,13 +84,18 @@ impl App {
     }
   }
 
+  /// Whether no later open replaced the open of `generation`.
+  pub(crate) fn browse_page_is_current(&self, generation: u64) -> bool {
+    self.browse_page_generation == generation
+  }
+
   /// End the fetch of one open; false for an open that a later one replaced, whose answer is dropped.
   pub(crate) fn end_browse_page_fetch(
     &mut self,
     generation: u64,
     page: Option<BrowsePage>,
   ) -> bool {
-    if generation != self.browse_page_generation {
+    if !self.browse_page_is_current(generation) {
       return false;
     }
     self.browse_page_loading = None;

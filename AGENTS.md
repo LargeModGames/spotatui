@@ -134,8 +134,8 @@ The gates and the rule for a new IoEvent: `src/infra/network/AGENTS.md`.
   counts the `pub` ones and may only fall. An outside reader gets an intent-named
   getter (`status_message()`, `api_error()`); a handler mutates shared state only
   through an `App` method or `app.apply(Action::…)`, never through a field write.
-- `dispatch` pins the global loading spinner; long work with its own progress
-  surface uses `dispatch_without_spinner`.
+- `dispatch` pins the global loading spinner, except for a Spotify-lane event;
+  other long work with its own progress surface uses `dispatch_without_spinner`.
 
 More rules for this folder: `src/core/app/AGENTS.md`.
 

@@ -144,6 +144,26 @@ impl App {
     self.native_recovery_generation
   }
 
+  /// Whether rebuild `generation` is still wanted under the librespot engine.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn native_rebuild_is_current(&self, generation: u64) -> bool {
+    self.native_recovery_generation == generation && self.native_engine_still_selected()
+  }
+
+  /// Whether `player` is the published backend of the current rebuild `generation`.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn native_player_is_current(
+    &self,
+    player: &Arc<crate::infra::player::StreamingPlayer>,
+    generation: u64,
+  ) -> bool {
+    self.native_rebuild_is_current(generation)
+      && self
+        .streaming_player
+        .as_ref()
+        .is_some_and(|published| Arc::ptr_eq(published, player))
+  }
+
   /// Start a new rebuild identity and return it.
   #[cfg(feature = "streaming")]
   pub(crate) fn begin_native_recovery(&mut self) -> u64 {
@@ -607,17 +627,16 @@ impl App {
       .pending_start_playback
       .as_ref()
       .filter(|pending| pending.pressed_at == request.pressed_at);
-    let expired = match matched {
-      Some(pending) => pending.expired_at(now, credit),
-      // No matching parked request: it was cancelled (a pause) or superseded
-      // (a newer press) in flight, and the dispatch only sent a live request,
-      // so the replay is dead either way.
-      None => true,
-    };
-    if !expired {
-      return false;
-    }
-    if matched.is_some() {
+    if let Some(pending) = matched {
+      if !pending.expired_at(now, credit) {
+        // Two starts during a handoff can share a clock tick. A different
+        // target supersedes the replay even when the timestamps match.
+        return !pending.same_target(
+          request.context_uri.as_deref(),
+          request.uris.as_deref(),
+          request.offset,
+        );
+      }
       self.pending_start_playback = None;
     }
     self.set_status_message(self.strings().status.app.native_request_expired, 6);
@@ -1648,7 +1667,7 @@ mod tests {
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
     app.park_start_playback(Some("spotify:playlist:live".to_string()), None, None, None);
     let orphan = StartPlaybackRequest {
-      pressed_at: Instant::now(),
+      pressed_at: app.pending_start_playback.as_ref().unwrap().pressed_at,
       ..StartPlaybackRequest::pressed(None, None, None)
     };
 
