@@ -146,6 +146,13 @@ pub enum IoEvent {
   /// this fetch ID. Consumed by the serial queue router.
   #[cfg(feature = "queue-download")]
   AdvanceNativeQueueAfterFetchFailure(u64),
+  /// Advance after a decoded track ends, provided the same slot is current.
+  #[cfg(feature = "audio-decode-queue")]
+  AdvanceDecodedQueueTrack(u64),
+  /// Skip a decoded queue slot or a successor reached by an earlier manual
+  /// skip from the same slot. Play the successor even if paused.
+  #[cfg(feature = "audio-decode-queue")]
+  SkipDecodedQueueTrack(u64),
   /// Give up the native queue slot without playing anything else: run the same
   /// teardown a drained queue does (stop the slot, resume the suspended
   /// context). Dispatched by the driver's tick when the slot's output device is
@@ -161,6 +168,9 @@ pub enum IoEvent {
   /// dispatched by the runner tick under a decoded source feature.
   #[cfg_attr(not(feature = "audio-decode-queue"), allow(dead_code))]
   ReplayCurrentTrack,
+  /// End-of-track advance for a Subsonic or Qobuz context, not a manual skip.
+  #[cfg(any(feature = "subsonic", feature = "qobuz"))]
+  AdvanceRemoteContext,
   /// Pump-only envelope for an automatic transport from a decoded player.
   /// The pump checks the player identity before routing the nested event.
   #[cfg(feature = "audio-decode-queue")]
@@ -527,6 +537,14 @@ impl IoEvent {
   /// startup radio restore that has not taken the sink yet.
   #[cfg(feature = "internet-radio")]
   pub(crate) fn supersedes_radio_restore(&self) -> bool {
+    #[cfg(feature = "audio-decode-queue")]
+    if matches!(
+      self,
+      IoEvent::AdvanceDecodedQueueTrack(_) | IoEvent::SkipDecodedQueueTrack(_)
+    ) {
+      return true;
+    }
+
     matches!(
       self,
       IoEvent::StartPlayback(..)
@@ -578,6 +596,10 @@ impl Network {
     }
     #[cfg(feature = "audio-decode-queue")]
     if matches!(io_event, IoEvent::DecodedFollowup(..)) {
+      return true;
+    }
+    #[cfg(any(feature = "subsonic", feature = "qobuz"))]
+    if matches!(io_event, IoEvent::AdvanceRemoteContext) {
       return true;
     }
     #[cfg(feature = "art-decode")]
@@ -721,6 +743,10 @@ impl Network {
     }
     #[cfg(feature = "audio-decode-queue")]
     if matches!(io_event, IoEvent::DecodedFollowup(..)) {
+      return true;
+    }
+    #[cfg(any(feature = "subsonic", feature = "qobuz"))]
+    if matches!(io_event, IoEvent::AdvanceRemoteContext) {
       return true;
     }
     matches!(
@@ -1084,6 +1110,8 @@ impl Network {
       // Consumed by the queue router before it reaches the network; only lands
       // here if the router somehow let it through. No Spotify work to do.
       IoEvent::AdvanceNativeQueue | IoEvent::FinishNativeQueue => {}
+      #[cfg(feature = "audio-decode-queue")]
+      IoEvent::AdvanceDecodedQueueTrack(_) | IoEvent::SkipDecodedQueueTrack(_) => {}
       #[cfg(feature = "queue-download")]
       IoEvent::AdvanceNativeQueueAfterFetchFailure(_) => {}
       #[cfg(feature = "local-files")]
@@ -1092,6 +1120,8 @@ impl Network {
       IoEvent::ReplayPublishedSpotifyQueueSlot => {}
       // Consumed by a per-source router when a decoded source owns playback; only
       // lands here otherwise (e.g. Spotify is playing). No Spotify work to do.
+      #[cfg(any(feature = "subsonic", feature = "qobuz"))]
+      IoEvent::AdvanceRemoteContext => {}
       IoEvent::ReplayCurrentTrack => {}
       #[cfg(feature = "audio-decode-queue")]
       IoEvent::DecodedFollowup(..) => {}
@@ -1259,7 +1289,7 @@ impl Network {
       IoEvent::AppleMusicVolume { generation, .. } => {
         self.app.lock().await.finish_apple_music_volume(generation);
       }
-      // Radio browse/search events are handled by infra::radio::dispatch before
+      // Radio events are handled by infra::radio::dispatch before
       // reaching the network; they only arrive here when the feature is off.
       IoEvent::GetRadioStations | IoEvent::GetRadioSearchResults(..) => {}
       // YouTube search/playlist events are handled by infra::youtube::dispatch
@@ -2270,6 +2300,10 @@ mod tests {
       IoEvent::AdvanceNativeQueue,
       #[cfg(feature = "queue-download")]
       IoEvent::AdvanceNativeQueueAfterFetchFailure(1),
+      #[cfg(feature = "audio-decode-queue")]
+      IoEvent::AdvanceDecodedQueueTrack(1),
+      #[cfg(feature = "audio-decode-queue")]
+      IoEvent::SkipDecodedQueueTrack(1),
       IoEvent::FinishNativeQueue,
     ] {
       assert!(!Network::runs_on_service_lane(&event));

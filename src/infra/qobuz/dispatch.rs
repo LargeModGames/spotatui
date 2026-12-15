@@ -144,8 +144,9 @@ pub async fn route_qobuz_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
       }
       None => false,
     },
-    IoEvent::NextTrack => skip(app, Direction::Next).await,
-    IoEvent::PreviousTrack | IoEvent::ForcePreviousTrack => skip(app, Direction::Prev).await,
+    IoEvent::NextTrack => skip(app, Direction::Next, false).await,
+    IoEvent::AdvanceRemoteContext => skip(app, Direction::Next, true).await,
+    IoEvent::PreviousTrack | IoEvent::ForcePreviousTrack => skip(app, Direction::Prev, false).await,
     IoEvent::ReplayCurrentTrack => replay_current(app).await,
     IoEvent::Repeat(state) => app.lock().await.set_decoded_repeat_from_state(*state),
     _ => false,
@@ -979,6 +980,7 @@ pub(crate) async fn start_qobuz_queue(
     tracks,
     index,
     advancing: true,
+    auto_next_pending: false,
     tempfile: None,
     complete: Default::default(),
     quality: None,
@@ -998,29 +1000,28 @@ pub(crate) async fn start_qobuz_queue(
 
 /// Move the queue index in `direction` and play the new track. Returns `true`
 /// if Qobuz owns the session (so the event is consumed).
-async fn skip(app: &Arc<Mutex<App>>, direction: Direction) -> bool {
+async fn skip(app: &Arc<Mutex<App>>, direction: Direction, automatic: bool) -> bool {
   let target = {
     let mut guard = app.lock().await;
     let mode = guard.decoded_repeat;
     let Some(s) = guard.qobuz_playback.as_mut() else {
       return false;
     };
-    s.advancing = true;
-    let forward = matches!(direction, Direction::Next);
-    advance_index(s.index, s.tracks.len(), mode, forward)
-  };
-  match target {
-    Some(idx) => play_index(app, idx, None).await,
-    None => {
-      // Queue boundary: clear the guard so auto-advance is not wedged off. A
-      // pending first download keeps it (the sink is still empty).
-      if let Some(s) = app.lock().await.qobuz_playback.as_mut() {
-        if s.tempfile.is_some() {
-          s.advancing = false;
-        }
-      }
+    if automatic && (!std::mem::take(&mut s.auto_next_pending) || s.resume_at.is_some()) {
+      return true; // Superseded by a track change or device replay.
     }
-  }
+    let forward = matches!(direction, Direction::Next);
+    let Some(target) = advance_index(s.index, s.tracks.len(), mode, forward) else {
+      if automatic {
+        s.advancing = false; // No stage started; let the next tick reconsider.
+      }
+      return true;
+    };
+    s.auto_next_pending = false;
+    s.advancing = true;
+    target
+  };
+  play_index(app, target, None).await;
   true
 }
 
@@ -1032,6 +1033,7 @@ async fn replay_current(app: &Arc<Mutex<App>>) -> bool {
     let Some(s) = guard.qobuz_playback.as_mut() else {
       return false;
     };
+    s.auto_next_pending = false;
     s.advancing = true;
     // Still downloading: the commit applies `resume_at`, clears `advancing`
     // and starts playback.
@@ -1084,6 +1086,7 @@ pub(crate) async fn play_index(app: &Arc<Mutex<App>>, target: usize, resume: Opt
   let Some(s) = guard.qobuz_playback.as_mut() else {
     return; // session torn down between dispatch and here
   };
+  s.auto_next_pending = false;
   let Some(track) = s.tracks.get(target) else {
     s.advancing = false;
     return;
@@ -1158,6 +1161,84 @@ mod tests {
     fn drop(&mut self) {
       LOGIN_IN_PROGRESS.store(false, Ordering::SeqCst);
     }
+  }
+
+  #[tokio::test]
+  async fn qobuz_boundary_releases_only_the_auto_advance_guard() {
+    let tempfile = NamedTempFile::new().unwrap();
+    let player = Arc::new(LocalPlayer::without_audio_device(false));
+    let mut state = App::default();
+    state.qobuz_playback = Some(QobuzPlaybackState {
+      player: Arc::clone(&player),
+      source: Arc::new(QobuzSource {
+        app_id: String::new(),
+        secret: String::new(),
+        token: String::new(),
+        base: String::new(),
+        http: reqwest::Client::builder().no_proxy().build().unwrap(),
+      }),
+      tracks: snapshot_tracks(&[], None, &["qobuz:track:1".to_string()]),
+      index: 0,
+      advancing: true,
+      auto_next_pending: false,
+      // commit_fetch has published the file, but has yet to stage the decoder.
+      tempfile: Some(tempfile),
+      complete: Default::default(),
+      quality: Some(StreamQuality {
+        sample_rate: 44_100,
+        bits_per_sample: 16,
+        flac: true,
+      }),
+      shuffle_backup: None,
+      fetch_id: 1,
+      resume_at: None,
+      fetch: None,
+    });
+    let app = Arc::new(Mutex::new(state));
+    assert!(player.is_finished());
+
+    assert!(route_qobuz_event(&app, &IoEvent::NextTrack).await);
+
+    let guard = app.lock().await;
+    let playback = guard.qobuz_playback.as_ref().unwrap();
+    assert_eq!(
+      crate::infra::queue::advance_decision(
+        player.is_finished(),
+        playback.advancing,
+        false,
+        0,
+        guard.decoded_repeat,
+      ),
+      crate::infra::queue::Decision::None,
+      "the empty sink belongs to an in-flight stage",
+    );
+    drop(guard);
+    // A queued auto event that has lost its reservation must leave the stage alone.
+    assert!(route_qobuz_event(&app, &IoEvent::AdvanceRemoteContext).await);
+    assert!(app.lock().await.qobuz_playback.as_ref().unwrap().advancing);
+
+    // Repeat All queued a wrap, but Repeat One is selected before delivery.
+    {
+      let mut guard = app.lock().await;
+      guard.decoded_repeat = crate::infra::queue::RepeatMode::Track;
+      let playback = guard.qobuz_playback.as_mut().unwrap();
+      playback.resume_at = None;
+      playback.auto_next_pending = true;
+    }
+    assert!(route_qobuz_event(&app, &IoEvent::AdvanceRemoteContext).await);
+    let guard = app.lock().await;
+    let playback = guard.qobuz_playback.as_ref().unwrap();
+    assert!(!playback.auto_next_pending);
+    assert_eq!(
+      crate::infra::queue::advance_decision(
+        player.is_finished(),
+        playback.advancing,
+        false,
+        0,
+        guard.decoded_repeat,
+      ),
+      crate::infra::queue::Decision::RepeatTrack,
+    );
   }
 
   #[test]

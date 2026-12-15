@@ -170,6 +170,39 @@ impl App {
     }
   }
 
+  /// The ID shared by a decoded queue item and its automatic advance events.
+  #[cfg(feature = "audio-decode-queue")]
+  pub(crate) fn queue_now_decoded_fetch_id(&self) -> Option<u64> {
+    match self.queue_now.as_ref() {
+      Some(QueueNowPlaying::Decoded(slot)) => Some(slot.fetch_id),
+      _ => None,
+    }
+  }
+
+  /// Manual skips can follow a previous manual skip to its successor. Other
+  /// advances start a new chain, so a pending skip cannot act on their slot.
+  #[cfg(feature = "queue")]
+  pub(crate) fn queue_skip_origin(&self) -> Option<u64> {
+    #[cfg(feature = "audio-decode-queue")]
+    if self.queue_owns_playback() {
+      return self
+        .manual_queue_skip_origin
+        .or_else(|| self.queue_now_decoded_fetch_id());
+    }
+    None
+  }
+
+  /// Publish the skip chain together with its new slot under the same lock.
+  #[cfg(feature = "queue")]
+  pub(crate) fn set_queue_skip_origin(&mut self, origin: Option<u64>) {
+    #[cfg(feature = "audio-decode-queue")]
+    {
+      self.manual_queue_skip_origin = origin;
+    }
+    #[cfg(not(feature = "audio-decode-queue"))]
+    let _ = origin;
+  }
+
   /// Whether the queue slot is playing a Spotify track via native streaming.
   /// While true, librespot owns the sink and any still-`Some` decoded
   /// `*_playback` struct is a *suspended* context that must stay invisible to
@@ -231,6 +264,7 @@ impl App {
   /// the caller can stop it). Clears [`Self::queue_now`] either way.
   #[cfg(feature = "audio-decode-queue")]
   pub fn take_queue_now_decoded_player(&mut self) -> Option<Arc<crate::infra::audio::LocalPlayer>> {
+    self.manual_queue_skip_origin = None;
     match self.queue_now.take() {
       Some(QueueNowPlaying::Decoded(d)) => Some(d.player),
       _ => None,

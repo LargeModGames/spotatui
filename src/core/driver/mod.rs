@@ -610,12 +610,12 @@ impl Driver {
           if plan::native_queue_advance_due(d.player.is_finished(), d.advancing) =>
         {
           d.advancing = true; // atomic check-and-set: one dispatch only
-          true
+          Some(d.fetch_id)
         }
-        _ => false,
+        _ => None,
       };
-      if advance {
-        app.dispatch_decoded_followup(IoEvent::AdvanceNativeQueue);
+      if let Some(fetch_id) = advance {
+        app.dispatch_decoded_followup(IoEvent::AdvanceDecodedQueueTrack(fetch_id));
       }
     }
 
@@ -656,7 +656,7 @@ impl Driver {
     // next tick would re-dispatch and skip several tracks per advance.
     #[cfg(feature = "audio-decode-queue")]
     macro_rules! decoded_auto_advance {
-      ($app:ident, $playback:ident, $queue:ident) => {
+      ($app:ident, $playback:ident, $queue:ident, $next:expr $(, $pending:ident)?) => {
         if !$app.queue_owns_playback() {
           use crate::infra::queue::next_index;
           let queue_len = $app.native_queue.len();
@@ -674,11 +674,12 @@ impl Driver {
             Some(plan::DecodedAdvance::Dispatch { replay }) => {
               if let Some(s) = $app.$playback.as_mut() {
                 s.advancing = true; // atomic check-and-set: one dispatch only
+                $(s.$pending = !replay;)?
               }
               $app.dispatch_decoded_followup(if replay {
                 IoEvent::ReplayCurrentTrack
               } else {
-                IoEvent::NextTrack
+                $next
               });
             }
             Some(plan::DecodedAdvance::SuspendToQueue) => {
@@ -699,13 +700,25 @@ impl Driver {
       };
     }
     #[cfg(feature = "local-files")]
-    decoded_auto_advance!(app, local_playback, queue);
+    decoded_auto_advance!(app, local_playback, queue, IoEvent::NextTrack);
     #[cfg(feature = "subsonic")]
-    decoded_auto_advance!(app, subsonic_playback, tracks);
+    decoded_auto_advance!(
+      app,
+      subsonic_playback,
+      tracks,
+      IoEvent::AdvanceRemoteContext,
+      auto_next_pending
+    );
     #[cfg(feature = "qobuz")]
-    decoded_auto_advance!(app, qobuz_playback, tracks);
+    decoded_auto_advance!(
+      app,
+      qobuz_playback,
+      tracks,
+      IoEvent::AdvanceRemoteContext,
+      auto_next_pending
+    );
     #[cfg(feature = "youtube")]
-    decoded_auto_advance!(app, youtube_playback, tracks);
+    decoded_auto_advance!(app, youtube_playback, tracks, IoEvent::NextTrack);
 
     // Apply any shuffle toggle that was deferred while a track change was in
     // flight, now that the advance may have committed (a cheap no-op when the
@@ -999,7 +1012,7 @@ mod tests {
     // The router publishes a session only after appending its decoder. The
     // empty sink here represents that decoder reaching EOF before the tick.
     app.radio_playback = Some(RadioPlaybackState {
-      player: Arc::new(LocalPlayer::without_audio_device()),
+      player: Arc::new(LocalPlayer::without_audio_device(false)),
       station: config_station_to_track_info("Station", "https://station.invalid/live"),
       now_playing: Arc::new(Mutex::new(None)),
     });

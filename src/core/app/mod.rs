@@ -263,6 +263,9 @@ pub struct App {
   /// [`Self::queue_owns_playback`] accessor.
   #[cfg(feature = "queue")]
   pub queue_now: Option<crate::infra::queue::QueueNowPlaying>,
+  /// Decoded slot that began the current run of manual queue skips.
+  #[cfg(feature = "audio-decode-queue")]
+  manual_queue_skip_origin: Option<u64>,
   /// Bounded retry guard for the native-Spotify queue slot. When a queued
   /// Spotify track is playing via a direct `player.load` (no Spirc context) and
   /// Spirc self-advances to a different track, the player-event handler reissues

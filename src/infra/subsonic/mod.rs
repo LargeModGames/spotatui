@@ -104,6 +104,8 @@ pub struct SubsonicPlaybackState {
   /// The download window is much longer than local's decode, so this guard is
   /// load-bearing for remote playback.
   pub advancing: bool,
+  /// The tick reserved a Next event that has not started a track change yet.
+  pub(crate) auto_next_pending: bool,
   /// The downloaded audio for the current track, kept alive while it plays.
   pub tempfile: tempfile::NamedTempFile,
   /// Backup of the pre-shuffle track order while shuffle is on (`None` in natural
