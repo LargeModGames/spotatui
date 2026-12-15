@@ -60,6 +60,17 @@ pub fn handler(mouse: MouseEvent, app: &mut App) {
     return;
   }
 
+  #[cfg(feature = "youtube-video")]
+  if current_route_id == RouteId::Video && app.view.video_fullscreen {
+    handle_fullscreen_playbar_mouse(
+      ActiveBlock::Video,
+      fullscreen_view_playbar_area(app),
+      mouse,
+      app,
+    );
+    return;
+  }
+
   if current_route_id == RouteId::MiniPlayer {
     handle_fullscreen_playbar_mouse(
       ActiveBlock::MiniPlayer,

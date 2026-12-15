@@ -650,6 +650,14 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Binding(|k| k.milkdrop),
       help.context_general,
     ),
+    #[cfg(feature = "youtube-video")]
+    row(
+      help.video_view,
+      Binding(|k| k.video_view),
+      help.context_youtube,
+    ),
+    #[cfg(feature = "youtube-video")]
+    row(help.video_fullscreen, Literal("f"), help.context_youtube),
     row(
       help.reconnect_streaming,
       Binding(|k| k.reconnect_native_streaming),
@@ -1071,6 +1079,22 @@ mod tests {
     ];
     #[cfg(feature = "milkdrop")]
     entries.push(milkdrop_open_row.clone());
+    #[cfg(feature = "youtube-video")]
+    let video_view_row = vec![
+      "Show YouTube video in the main pane".to_string(),
+      "Y".to_string(),
+      "YouTube".to_string(),
+    ];
+    #[cfg(feature = "youtube-video")]
+    entries.push(video_view_row.clone());
+    #[cfg(feature = "youtube-video")]
+    let video_fullscreen_row = vec![
+      "Toggle fullscreen in the video view".to_string(),
+      "f".to_string(),
+      "YouTube".to_string(),
+    ];
+    #[cfg(feature = "youtube-video")]
+    entries.push(video_fullscreen_row.clone());
     let reconnect = vec![
       "Reconnect native streaming".to_string(),
       "F8".to_string(),
@@ -1147,6 +1171,10 @@ mod tests {
       expected.push(milkdrop_row.clone());
       #[cfg(feature = "milkdrop")]
       expected.push(milkdrop_open_row.clone());
+      #[cfg(feature = "youtube-video")]
+      expected.push(video_view_row.clone());
+      #[cfg(feature = "youtube-video")]
+      expected.push(video_fullscreen_row.clone());
       expected.push(reconnect.clone());
       assert_eq!(
         help_rows(&app),

@@ -244,6 +244,16 @@ pub fn route_draws_main_layout(app: &App) -> bool {
     | ActiveBlock::Settings
     | ActiveBlock::PluginScreen => false,
     ActiveBlock::CoverArtView => !cfg!(feature = "cover-art"),
+    ActiveBlock::Video => {
+      #[cfg(feature = "youtube-video")]
+      {
+        !app.view.video_fullscreen
+      }
+      #[cfg(not(feature = "youtube-video"))]
+      {
+        true
+      }
+    }
     _ => true,
   }
 }
@@ -258,6 +268,10 @@ pub fn visible_pane_area(app: &App, pane: Pane) -> Option<Rect> {
 
 /// Whether the panes are on screen and can take keys: no full-screen view or modal covers them.
 pub fn main_layout_has_keys(app: &App) -> bool {
+  #[cfg(feature = "youtube-video")]
+  if app.get_current_route().active_block == ActiveBlock::Video && app.view.video_fullscreen {
+    return false;
+  }
   !matches!(
     app.get_current_route().active_block,
     ActiveBlock::HelpMenu

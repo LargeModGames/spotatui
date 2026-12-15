@@ -367,6 +367,15 @@ pub enum IoEvent {
   /// auth.
   #[cfg(feature = "art-decode")]
   FetchCoverArt(crate::core::art::CoverArtRequest),
+  /// Fetch a YouTube item's video-only file on the service lane.
+  #[cfg(feature = "youtube-video")]
+  FetchYouTubeVideo {
+    uri: String,
+    generation: u64,
+    duration_ms: u64,
+    class: crate::core::video::VideoClass,
+    cancel: tokio::sync::watch::Receiver<()>,
+  },
   /// Download the official Soloist build for this system from Spotify (the
   /// Soloist Path row's button). Needs no Spotify login.
   #[cfg(feature = "soloist")]
@@ -584,6 +593,10 @@ impl Network {
     if matches!(io_event, IoEvent::FetchCoverArt(_)) {
       return true;
     }
+    #[cfg(feature = "youtube-video")]
+    if matches!(io_event, IoEvent::FetchYouTubeVideo { .. }) {
+      return true;
+    }
     #[cfg(feature = "soloist")]
     if matches!(
       io_event,
@@ -675,6 +688,10 @@ impl Network {
     }
     #[cfg(feature = "art-decode")]
     if matches!(io_event, IoEvent::FetchCoverArt(_)) {
+      return true;
+    }
+    #[cfg(feature = "youtube-video")]
+    if matches!(io_event, IoEvent::FetchYouTubeVideo { .. }) {
       return true;
     }
     #[cfg(feature = "soloist")]
@@ -1136,6 +1153,24 @@ impl Network {
       #[cfg(feature = "art-decode")]
       IoEvent::FetchCoverArt(request) => {
         self.fetch_cover_art(request).await;
+      }
+      #[cfg(feature = "youtube-video")]
+      IoEvent::FetchYouTubeVideo {
+        uri,
+        generation,
+        duration_ms,
+        class,
+        cancel,
+      } => {
+        crate::infra::youtube::video::handle_fetch(
+          std::sync::Arc::clone(&self.app),
+          uri,
+          generation,
+          duration_ms,
+          class,
+          cancel,
+        )
+        .await;
       }
       #[cfg(feature = "soloist")]
       IoEvent::DownloadSoloist => {

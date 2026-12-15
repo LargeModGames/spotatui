@@ -129,6 +129,24 @@ fn frame_cursor_position(app: &App, active_block: ActiveBlock) -> Option<(u16, u
   ))
 }
 
+/// Build the tick's video demand from the active route and probed terminal protocol.
+#[cfg(feature = "youtube-video")]
+fn video_need(app: &App) -> Option<crate::core::video::VideoNeed> {
+  use crate::core::video::{VideoClass, VideoNeed};
+  if !app.is_video_route() {
+    return None;
+  }
+  let class = match crate::tui::image_layer::frame_protocol() {
+    Some((tidewarp_term::Protocol::Sixel, _)) => VideoClass::Sixel,
+    Some((tidewarp_term::Protocol::Kitty, _)) => VideoClass::Kitty,
+    None => VideoClass::Cells,
+  };
+  Some(VideoNeed {
+    class,
+    kitty_files: crate::tui::image_layer::kitty_files_supported(),
+  })
+}
+
 /// Whether this frame moves and needs the animation tick rate.
 fn animation_active(app: &App) -> bool {
   let current_route = app.get_current_route();
@@ -151,6 +169,46 @@ fn animation_active(app: &App) -> bool {
       && app.lyrics_status() == crate::core::app::LyricsStatus::Found)
     || app.view.liked_song_animation_frame.is_some()
     || app.theme_fade_active()
+    || {
+      #[cfg(feature = "youtube-video")]
+      {
+        app.video_frames_live()
+      }
+      #[cfg(not(feature = "youtube-video"))]
+      {
+        false
+      }
+    }
+}
+
+/// Whether this frame draws or clears an animated pixel layer and needs one DEC 2026 pair.
+#[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
+fn frame_needs_sync(app: &App, active_block: ActiveBlock) -> bool {
+  let milkdrop = {
+    #[cfg(feature = "milkdrop")]
+    {
+      (app.view.milkdrop
+        && (active_block == ActiveBlock::Analysis
+          || crate::tui::layout::visible_pane_area(app, Pane::Visualizer).is_some()))
+        || ui::milkdrop::has_active_image()
+    }
+    #[cfg(not(feature = "milkdrop"))]
+    {
+      let _ = (app, active_block);
+      false
+    }
+  };
+  let video = {
+    #[cfg(feature = "youtube-video")]
+    {
+      app.is_video_route() || ui::video::has_active_image()
+    }
+    #[cfg(not(feature = "youtube-video"))]
+    {
+      false
+    }
+  };
+  milkdrop || video
 }
 
 /// Draw one frame of the screen that `active_block` names.
@@ -180,6 +238,8 @@ fn draw_frame(f: &mut ratatui::Frame<'_>, app: &mut App, active_block: ActiveBlo
     ActiveBlock::MiniPlayer => ui::draw_miniplayer(f, app),
     #[cfg(feature = "cover-art")]
     ActiveBlock::CoverArtView => ui::draw_cover_art_view(f, app),
+    #[cfg(feature = "youtube-video")]
+    ActiveBlock::Video if app.view.video_fullscreen => ui::video::draw_video_fullscreen(f, app),
     ActiveBlock::AnnouncementPrompt => ui::draw_announcement_prompt(f, app),
     ActiveBlock::RecapPrompt => {
       ui::draw_main_layout(f, app);
@@ -285,6 +345,8 @@ fn dispatch_key(key: Key, app: &mut App) -> bool {
         handlers::dismiss_announcement(app);
       } else if let ActiveBlock::Dialog(dialog_context) = current_active_block {
         handlers::dismiss_dialog(app, dialog_context);
+      } else if current_active_block == ActiveBlock::Video {
+        handlers::handle_escape(app);
       } else if app.get_current_route().active_block != ActiveBlock::Input {
         let pop_result = match app.pop_navigation_stack() {
           Some(ref x) if x.id == RouteId::Search => app.pop_navigation_stack(),
@@ -321,6 +383,8 @@ impl TerminalSession {
     }
     #[cfg(feature = "milkdrop")]
     ui::milkdrop::clear(&mut stdout());
+    #[cfg(feature = "youtube-video")]
+    ui::video::clear(&mut stdout());
     ratatui::restore();
   }
 }
@@ -336,8 +400,8 @@ pub async fn start_ui(
   // `App` construction must not touch stdout.
   #[cfg(feature = "cover-art")]
   crate::tui::cover_art::init_renderer();
-  #[cfg(feature = "milkdrop")]
-  ui::milkdrop::probe_frame_files(&mut stdout());
+  #[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
+  crate::tui::image_layer::probe_frame_files(&mut stdout());
   execute!(stdout(), EnableMouseCapture)?;
   let keyboard_enhancement_supported = supports_keyboard_enhancement().unwrap_or(false);
   let keyboard_enhancement_enabled = keyboard_enhancement_supported
@@ -391,14 +455,29 @@ pub async fn start_ui(
       // position after the write.
       terminal.hide_cursor()?;
 
-      let frame = terminal.draw(|f| draw_frame(f, &mut app, active_block))?;
-      // The MilkDrop image goes after ratatui's cells, over the cells it skipped.
-      #[cfg(feature = "milkdrop")]
-      ui::milkdrop::flush(frame.buffer, &mut stdout())?;
-      if let (Some(inspector), Some(snapshot)) = (&inspector, pending_snapshot.take()) {
-        let route = format!("{:?}/{:?}", app.get_current_route().id, active_block);
-        inspector.write_frame(&snapshot, &route, frame.buffer);
+      #[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
+      let sync_frame = frame_needs_sync(&app, active_block);
+      #[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
+      if sync_frame {
+        let _ = crossterm::queue!(stdout(), crossterm::terminal::BeginSynchronizedUpdate);
       }
+      let draw_and_flush = (|| -> Result<()> {
+        let frame = terminal.draw(|f| draw_frame(f, &mut app, active_block))?;
+        #[cfg(feature = "milkdrop")]
+        ui::milkdrop::flush(frame.buffer, &mut stdout())?;
+        #[cfg(feature = "youtube-video")]
+        ui::video::flush(frame.buffer, &mut stdout())?;
+        if let (Some(inspector), Some(snapshot)) = (&inspector, pending_snapshot.take()) {
+          let route = format!("{:?}/{:?}", app.get_current_route().id, active_block);
+          inspector.write_frame(&snapshot, &route, frame.buffer);
+        }
+        Ok(())
+      })();
+      #[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
+      if sync_frame {
+        let _ = execute!(stdout(), crossterm::terminal::EndSynchronizedUpdate);
+      }
+      draw_and_flush?;
 
       let current_tick_rate = if animation_active(&app) {
         app.user_config.behavior.animation_tick_rate_milliseconds
@@ -451,6 +530,8 @@ pub async fn start_ui(
         let viz_bars = ui::audio_analysis::visualizer_inner_width(&app).map(|width| {
           ui::audio_analysis::visualizer_bar_count(app.user_config.behavior.visualizer_style, width)
         });
+        #[cfg(feature = "youtube-video")]
+        let video = video_need(&app);
         driver.tick(
           &mut app,
           elapsed,
@@ -460,10 +541,12 @@ pub async fn start_ui(
             viz: viz_bars.map(crate::core::driver::VizNeed::Bars),
             #[cfg(feature = "art-decode")]
             cover_art_full_image_support: cover_art_full_image_support(),
+            #[cfg(feature = "youtube-video")]
+            video,
           },
         );
         #[cfg(feature = "milkdrop")]
-        if app.view.milkdrop {
+        if app.view.milkdrop && !app.is_video_route() {
           if let Some(audio) = driver.recent_audio() {
             ui::milkdrop::feed(&audio);
           }
@@ -1023,5 +1106,20 @@ mod tests {
     dispatch_key(Key::Char('q'), &mut app);
 
     assert_ne!(app.get_current_route().id, RouteId::Friends);
+  }
+
+  #[cfg(feature = "youtube-video")]
+  #[test]
+  fn back_key_leaves_video_fullscreen_first_then_pops_the_route() {
+    let mut app = app();
+    app.push_navigation_stack(RouteId::Video, ActiveBlock::Video);
+    app.view.video_fullscreen = true;
+
+    assert!(!dispatch_key(app.user_config.keys.back, &mut app));
+    assert!(!app.view.video_fullscreen);
+    assert_eq!(app.get_current_route().id, RouteId::Video);
+
+    assert!(!dispatch_key(app.user_config.keys.back, &mut app));
+    assert_eq!(app.get_current_route().id, RouteId::Home);
   }
 }

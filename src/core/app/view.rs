@@ -29,6 +29,9 @@ pub struct ViewState {
   /// The visualizer screen shows MilkDrop instead of the visualizer style.
   #[cfg(feature = "milkdrop")]
   pub milkdrop: bool,
+  /// The YouTube video screen fills the whole terminal instead of the main pane.
+  #[cfg(feature = "youtube-video")]
+  pub video_fullscreen: bool,
   /// The pre-order index of the split border the mouse drags, from Down until Up.
   pub dragged_pane_split: Option<usize>,
   /// What the terminal can report about key presses, probed at startup and
@@ -85,6 +88,7 @@ pub struct ViewState {
   pub search_selected_playlists_index: Option<usize>,
   pub search_selected_tracks_index: Option<usize>,
   pub search_selected_shows_index: Option<usize>,
+  pub search_selected_videos_index: Option<usize>,
   pub search_hovered_block: SearchResultBlock,
   pub search_selected_block: SearchResultBlock,
 
@@ -216,6 +220,7 @@ pub struct ViewState {
   pub search_albums_scroll_offset: Cell<usize>,
   pub search_playlists_scroll_offset: Cell<usize>,
   pub search_shows_scroll_offset: Cell<usize>,
+  pub search_videos_scroll_offset: Cell<usize>,
   pub library_scroll_offset: Cell<usize>,
   pub playlist_scroll_offset: Cell<usize>,
   pub local_files_scroll_offset: Cell<usize>,

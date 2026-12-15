@@ -216,6 +216,7 @@ impl App {
     };
     self.display_revisions.bump(DisplayDomain::Search);
     self.view.search_selected_tracks_index = Some(0);
+    self.view.search_selected_videos_index = Some(0);
     self.view.search_hovered_block = SearchResultBlock::SongSearch;
     self.view.search_selected_block = SearchResultBlock::Empty;
   }
@@ -238,6 +239,27 @@ impl App {
       return false;
     }
     self.show_source_search_tracks(query, tracks);
+    true
+  }
+
+  /// Add the video rows of a YouTube search to the song rows of the same query.
+  #[cfg(feature = "youtube")]
+  pub(crate) fn show_source_search_videos_if_current(
+    &mut self,
+    source_rev: u64,
+    query: &str,
+    videos: Vec<TrackInfo>,
+  ) -> bool {
+    if self.source_revision() != source_rev || self.search_results.query.as_deref() != Some(query) {
+      return false;
+    }
+    let total = videos.len() as u32;
+    self.search_results.videos = Some(Paged {
+      items: videos,
+      total,
+      ..Default::default()
+    });
+    self.display_revisions.bump(DisplayDomain::Search);
     true
   }
 
