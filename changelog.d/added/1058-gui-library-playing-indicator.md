@@ -1,0 +1,1 @@
+- **See what is playing in Your Library**: in the GUI, the playlist or album that is playing shows a speaker icon in the Your Library panel ([#1058](https://github.com/LargeModGames/spotatui/issues/1058)).
