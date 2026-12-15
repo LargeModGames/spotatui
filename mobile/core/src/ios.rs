@@ -16,17 +16,14 @@ use objc2_media_player::{
 use spotatui::{MediaCommand, MediaState};
 use std::ffi::{CStr, CString, c_char};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long the controls wait for a cover.
 const COVER_LIMIT: Duration = Duration::from_secs(10);
 
-/// If the shown track plays, for the toggle button of headphones.
-static PLAYING: AtomicBool = AtomicBool::new(false);
-/// The URL of the shown cover and its image, so a new position does not get it again.
-static COVER: Mutex<Option<(String, Option<Arc<[u8]>>)>> = Mutex::new(None);
+/// The URL of the last cover that downloaded and its image, so a new position does not get it again.
+static COVER: Mutex<Option<(String, Arc<[u8]>)>> = Mutex::new(None);
 static COMMANDS: Once = Once::new();
 
 /// What the lock screen shows, moved to the main queue.
@@ -41,43 +38,62 @@ struct NowPlaying {
 }
 
 /// Shows the core's track on the lock screen and in Control Center, or removes it.
-pub(crate) async fn show_media(state: Option<&MediaState>) {
+/// A cover that is not cached follows once it downloaded, unless `newer` says a newer state waits.
+pub(crate) async fn show_media(state: Option<&MediaState>, newer: impl Fn() -> bool) {
   COMMANDS.call_once(|| DispatchQueue::main().exec_async(register_commands));
-  let shown = match state {
-    None => None,
-    Some(state) => {
-      PLAYING.store(state.playing, Ordering::Relaxed);
-      Some(NowPlaying {
-        title: state.title.clone(),
-        artist: state.artists.join(", "),
-        album: state.album.clone(),
-        duration: state.duration_ms as f64 / 1000.0,
-        elapsed: state.position_ms as f64 / 1000.0,
-        rate: if state.playing { 1.0 } else { 0.0 },
-        cover: cover(state.artwork_url.as_deref()).await,
-      })
-    }
+  let Some(state) = state else {
+    return DispatchQueue::main().exec_async(|| set_now_playing(None));
   };
-  DispatchQueue::main().exec_async(move || set_now_playing(shown));
+  let url = state.artwork_url.as_deref();
+  let cached = url.and_then(cached_cover);
+  let missing = url.filter(|_| cached.is_none());
+  publish(state, cached, Duration::ZERO);
+  let Some(url) = missing else { return };
+  let started = Instant::now();
+  let Some(image) = download_cover(url).await else {
+    return;
+  };
+  if !newer() {
+    publish(state, Some(image), started.elapsed());
+  }
 }
 
-/// The image at `url`, from the last call when the URL is the same.
-async fn cover(url: Option<&str>) -> Option<Arc<[u8]>> {
-  let url = url?;
-  if let Some((last, image)) = COVER
+/// Puts `state` on the lock screen, its position moved on by `late` while it plays.
+fn publish(state: &MediaState, cover: Option<Arc<[u8]>>, late: Duration) {
+  let late = if state.playing {
+    late.as_secs_f64()
+  } else {
+    0.0
+  };
+  let shown = NowPlaying {
+    title: state.title.clone(),
+    artist: state.artists.join(", "),
+    album: state.album.clone(),
+    duration: state.duration_ms as f64 / 1000.0,
+    elapsed: state.position_ms as f64 / 1000.0 + late,
+    rate: if state.playing { 1.0 } else { 0.0 },
+    cover,
+  };
+  DispatchQueue::main().exec_async(move || set_now_playing(Some(shown)));
+}
+
+fn cached_cover(url: &str) -> Option<Arc<[u8]>> {
+  COVER
     .lock()
     .unwrap_or_else(PoisonError::into_inner)
     .as_ref()
-    && last == url
-  {
-    return image.clone();
-  }
+    .filter(|(last, _)| last == url)
+    .map(|(_, image)| image.clone())
+}
+
+/// Downloads the cover at `url` and caches it; a failure is not cached, so the next state tries again.
+async fn download_cover(url: &str) -> Option<Arc<[u8]>> {
   let image = download(url)
     .await
     .inspect_err(|e| log::warn!("media controls: no cover: {e}"))
-    .ok();
+    .ok()?;
   *COVER.lock().unwrap_or_else(PoisonError::into_inner) = Some((url.to_string(), image.clone()));
-  image
+  Some(image)
 }
 
 async fn download(url: &str) -> reqwest::Result<Arc<[u8]>> {
@@ -150,10 +166,7 @@ fn register_commands() {
     on(&center.playCommand(), |_| Some(MediaCommand::Play));
     on(&center.pauseCommand(), |_| Some(MediaCommand::Pause));
     on(&center.togglePlayPauseCommand(), |_| {
-      Some(match PLAYING.load(Ordering::Relaxed) {
-        true => MediaCommand::Pause,
-        false => MediaCommand::Play,
-      })
+      Some(MediaCommand::Toggle)
     });
     on(&center.nextTrackCommand(), |_| Some(MediaCommand::Next));
     on(&center.previousTrackCommand(), |_| {

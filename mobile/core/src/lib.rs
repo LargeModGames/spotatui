@@ -134,7 +134,7 @@ fn forward_media(mut states: watch::Receiver<Option<MediaState>>) {
       #[cfg(target_os = "android")]
       android::show_media(state.as_ref());
       #[cfg(target_os = "ios")]
-      ios::show_media(state.as_ref()).await;
+      ios::show_media(state.as_ref(), || states.has_changed().unwrap_or(true)).await;
       #[cfg(not(any(target_os = "android", target_os = "ios")))]
       let _ = state;
     }
