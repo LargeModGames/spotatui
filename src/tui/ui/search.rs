@@ -14,8 +14,9 @@ use rspotify::prelude::Id;
 
 use super::util::{
   draw_selectable_list, get_color, get_search_results_highlight_state, join_artist_names,
+  pad_to_width, truncate_text,
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 /// Below this width the two lists of a YouTube search are stacked.
 const YOUTUBE_STACK_WIDTH: u16 = 80;
@@ -183,28 +184,8 @@ fn row_with_duration(text: &str, duration_ms: u64, width: usize) -> String {
     return text.to_string();
   }
   let duration = crate::core::format::millis_to_minutes(u128::from(duration_ms));
-  let room = width.saturating_sub(duration.len() + 1);
-  let mut row = String::new();
-  let mut used = 0;
-  if text.width() > room {
-    for ch in text.chars() {
-      let ch_width = ch.width().unwrap_or(0);
-      if used + ch_width + 1 > room {
-        break;
-      }
-      row.push(ch);
-      used += ch_width;
-    }
-    if room > 0 {
-      row.push('…');
-      used += 1;
-    }
-  } else {
-    row.push_str(text);
-    used = text.width();
-  }
-  row.push_str(&" ".repeat(width.saturating_sub(used + duration.len())));
-  row + &duration
+  let cut = truncate_text(text, width.saturating_sub(duration.len() + 1));
+  pad_to_width(&cut, width.saturating_sub(duration.len())) + &duration
 }
 
 /// One list of a YouTube search: Songs, or Videos when `videos` is set.
@@ -620,7 +601,6 @@ mod tests {
     );
   }
 
-  /// The Spotify layout is untouched for the default source.
   fn youtube_row(id: &str, name: &str, duration_ms: u64) -> TrackInfo {
     TrackInfo {
       uri: Some(format!("youtube:{id}")),
