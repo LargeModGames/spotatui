@@ -190,6 +190,23 @@ impl App {
     }
   }
 
+  #[cfg(feature = "streaming")]
+  pub(crate) fn spotify_queue_slot_generation(&self) -> Option<u64> {
+    self
+      .queue_now_is_spotify()
+      .then_some(self.spotify_queue_slot_generation)
+  }
+
+  #[cfg(feature = "streaming")]
+  pub(crate) fn publish_spotify_queue_slot(&mut self, track: TrackInfo) {
+    self.spotify_queue_slot_generation = self.spotify_queue_slot_generation.wrapping_add(1);
+    self.queue_now = Some(QueueNowPlaying::Spotify { track });
+    self.pending_native_seek = None;
+    self.spotify_queue_guard_reloads = 0;
+    self.queue_slot_desired_playing = true;
+    self.native_is_playing = Some(true);
+  }
+
   /// What a Spotify Connect handoff (or local stop) does to the native queue
   /// today: the published Spotify slot goes, so it cannot ghost-own the
   /// playbar and transport (#437).

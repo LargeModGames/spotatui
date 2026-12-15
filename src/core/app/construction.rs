@@ -88,6 +88,8 @@ impl Default for App {
       #[cfg(feature = "queue")]
       queue_now: None,
       #[cfg(feature = "streaming")]
+      spotify_queue_slot_generation: 0,
+      #[cfg(feature = "streaming")]
       spotify_queue_guard_reloads: 0,
       #[cfg(feature = "queue")]
       queue_slot_desired_playing: true,
@@ -112,8 +114,9 @@ impl Default for App {
       last_native_seek: None,
       #[cfg(feature = "streaming")]
       pending_native_seek: None,
-      last_api_seek: None,
-      pending_api_seek: None,
+      #[cfg(feature = "streaming")]
+      spotify_queue_seek_sequence: 0,
+      api_seek: None,
       last_source_seek: None,
       pending_source_seek: None,
       track_table: Default::default(),
@@ -122,8 +125,17 @@ impl Default for App {
       selected_show_full: None,
       user: None,
       instant_since_last_current_playback_poll: Instant::now(),
+      polled_progress_at: None,
+      track_end_progress_at: None,
+      spotify_playback_id: None,
       track_end_polled_for: None,
       command_poll_at: None,
+      pending_spotify_playing: None,
+      pending_spotify_shuffle: None,
+      spotify_control_sequence: 0,
+      confirmed_spotify_shuffle_sequence: 0,
+      confirmed_spotify_playing_sequence: 0,
+      confirmed_idle_spotify_resume: false,
       clipboard: Clipboard::new().ok(),
       is_loading: false,
       io_tx: None,
@@ -255,6 +267,8 @@ impl Default for App {
       native_rebuild_started_at: None,
       #[cfg(feature = "streaming")]
       native_parked: false,
+      #[cfg(feature = "streaming")]
+      parked_resume_generation: None,
       #[cfg(feature = "streaming")]
       native_load_watchdog: None,
       #[cfg(feature = "streaming")]

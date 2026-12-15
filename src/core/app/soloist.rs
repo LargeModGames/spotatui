@@ -1,10 +1,36 @@
 //! The Soloist engine's state on the App: the link, its events, the notices.
 
 use super::*;
+pub(super) use crate::infra::soloist::link::ItemGeneration;
 
 impl App {
   pub(crate) fn soloist_link(&self) -> Option<Arc<crate::infra::soloist::SoloistLink>> {
     self.soloist_link.clone()
+  }
+
+  pub(super) fn active_soloist_item_generation(&self) -> Option<ItemGeneration> {
+    self.soloist_link.as_ref()?.active_item_generation()
+  }
+
+  pub(crate) fn queue_soloist_seek(&self, request: &SpotifySeekRequest) -> bool {
+    use crate::infra::soloist::protocol::Command;
+
+    let (Some(link), Some(generation)) = (
+      self.soloist_link.as_ref(),
+      request.soloist_item_generation(),
+    ) else {
+      return false;
+    };
+    let uri = match request.expected_item() {
+      SpotifySeekItem::Track(id) => id.uri(),
+      SpotifySeekItem::Episode(id) => id.uri(),
+      SpotifySeekItem::Unidentified(_) => return false,
+    };
+    let command = match request.command {
+      SpotifySeekCommand::Position(position_ms) => Command::Seek(position_ms.into()),
+      SpotifySeekCommand::NextTrack => Command::SkipNext,
+    };
+    link.send_for_item(command, uri, generation)
   }
 
   pub(crate) fn is_current_soloist(&self, link: &Arc<crate::infra::soloist::SoloistLink>) -> bool {
@@ -104,7 +130,7 @@ impl App {
     ) {
       link.pause();
     }
-    self.overlay_soloist_snapshot(false);
+    self.overlay_soloist_snapshot(SoloistSnapshotSource::Live);
   }
 
   /// Report the stream Soloist plays: once per engine start, and again on a drop from lossless.

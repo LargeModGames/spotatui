@@ -685,6 +685,9 @@ async fn handle_streaming_recovery<B: RecoveryBackend>(
         app.native_backend_pending = false;
         app.native_restore_pending = None;
         app.native_load_watchdog = None;
+        if let Some(generation) = app.native_playback_restore_generation() {
+          app.clear_parked_spotify_resume(generation);
+        }
         // A published Spotify slot waits on this rebuild: show it paused. Space
         // retries a parked backend.
         if app.queue_now_is_spotify() {
@@ -2421,6 +2424,74 @@ mod tests {
       Ok(IoEvent::RestoreNativePlayback(g, false)) if g == snapshot_generation
     ));
     assert!(matches!(io_rx.try_recv(), Err(TryRecvError::Empty)));
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn play_retries_a_parked_resume_after_the_rebuild_gives_up() {
+    use crate::core::action::Action;
+    use crate::core::app::SpotifyControl;
+    use crate::core::test_helpers::playing_with_art;
+    use crate::core::user_config::UserConfig;
+    use crate::infra::network::IoEvent;
+    use std::sync::mpsc::channel;
+    use std::time::SystemTime;
+
+    let (tx, io_rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.seed_native_parked();
+    app.last_track_id = Some("spotify:track:0000000000000000000001".into());
+    assert!(app
+      .prepare_native_playback_recovery(42_000, false)
+      .is_some());
+    let mut phone = playing_with_art("0000000000000000000002", "");
+    phone.is_playing = false;
+    app.set_polled_playback(phone, Instant::now());
+
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+    let (ctx, request_tx) = recovery_context(Arc::clone(&app));
+    {
+      let mut app = app.lock().await;
+      app.streaming_recovery_tx = Some(request_tx);
+      app.apply(Action::Play);
+      assert!(matches!(io_rx.try_recv(), Ok(IoEvent::SpotifyControl(_))));
+      app.clear_idle_spotify_playback();
+      assert!(app.native_backend_pending);
+      assert_eq!(
+        app.spotify_control_state(SpotifyControl::Playing),
+        Some(true)
+      );
+    }
+
+    let backend = ScriptedBackend::new(|attempt, _| -> BuildAttempt<ScriptedPlayer> {
+      Box::pin(async move {
+        if attempt == 1 {
+          Err(StreamingBuildError::Setup(anyhow::anyhow!(
+            "No cached Spotify login"
+          )))
+        } else {
+          Ok(ScriptedPlayer::new(attempt))
+        }
+      })
+    });
+    let mut recovery = std::pin::pin!(handle_streaming_recovery(ctx, backend));
+    run_recovery_handler_until_parked(recovery.as_mut()).await;
+    let snapshot_generation = {
+      let mut app = app.lock().await;
+      assert!(!app.native_backend_pending);
+      assert_eq!(app.spotify_control_state(SpotifyControl::Playing), None);
+      app.apply(Action::Play);
+      assert!(
+        app.native_backend_pending,
+        "one Play must request another rebuild"
+      );
+      app.native_playback_restore_generation().unwrap()
+    };
+    run_recovery_handler_until_parked(recovery.as_mut()).await;
+
+    assert!(matches!(
+      io_rx.try_recv(),
+      Ok(IoEvent::RestoreNativePlayback(g, true)) if g == snapshot_generation
+    ));
   }
 
   #[tokio::test(start_paused = true)]

@@ -17,7 +17,7 @@ use tokio::sync::{oneshot, Mutex, MutexGuard, Notify};
 use tokio_tungstenite::tungstenite::{Message, Result as WsResult};
 
 use super::auth::ApiKey;
-use super::link::{QueuedCommand, SoloistLink, StreamQuality, VolumeGate};
+use super::link::{CommandTarget, QueuedCommand, SoloistLink, StreamQuality, VolumeGate};
 use super::logline::{self, LogEvent};
 use super::process::{self, Exit, SpawnFailure, SpawnPlan};
 use super::protocol::{self, Command, Event, Status};
@@ -326,12 +326,12 @@ async fn write_commands<S>(
       _ = sleep_until(deadline) => match gate.due(Instant::now()) {
         Some(volume) => QueuedCommand {
           command: Command::SetVolume(volume),
-          activity_generation: None,
+          target: CommandTarget::Any,
         },
         None => continue,
       },
     };
-    // Check the activity generation after the sink is ready.
+    // Check the transport's target after the sink is ready.
     if poll_fn(|cx| sink.poll_ready_unpin(cx)).await.is_err() {
       break;
     }
