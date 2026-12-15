@@ -1422,8 +1422,10 @@ async fn finish_playlists_fetch(
 
   #[cfg(feature = "streaming")]
   let (folder_nodes, rootlist_complete, rootlist_account) = {
-    let session = streaming_session(&app).await.ok();
-    let (nodes, complete) = fetch_rootlist_folders(session.as_ref())
+    // The browse session fetched the whole rootlist for me/playlists. Use its
+    // folder markers even when the playback device is still starting.
+    let session = crate::infra::spotify::session::current().await.ok();
+    let (nodes, complete) = rootlist_folders(session.as_deref())
       .await
       .map(|(nodes, complete)| (Some(nodes), complete))
       .unwrap_or((None, false));
@@ -1435,7 +1437,7 @@ async fn finish_playlists_fetch(
     if let (Some(nodes), Some(session)) = (nodes.as_ref(), session.as_ref()) {
       let missing = rootlist_only_playlist_ids(nodes, &all_playlists);
       if !missing.is_empty() {
-        let resolved = resolve_rootlist_only_playlists(session, &missing).await;
+        let resolved = resolve_rootlist_only_playlists(session.session(), &missing).await;
         log::debug!(
           "rootlist-only playlists: {} missing from the Web API, {} resolved via librespot",
           missing.len(),
@@ -1542,15 +1544,6 @@ fn maybe_prompt_community_pin(app: &mut App) {
 
 impl LibraryNetwork for Network {
   async fn get_current_user_playlists(&mut self) {
-    let original_selection = {
-      let app = self.app.lock().await;
-      (
-        app.get_selected_playlist_id(),
-        app.current_playlist_folder_id,
-        app.view.selected_playlist_index,
-      )
-    };
-
     let limit = 50u32;
 
     // Page 1 first: publish it immediately so the sidebar is usable, then
@@ -1587,8 +1580,14 @@ impl LibraryNetwork for Network {
     let has_more = first_page.next.is_some() && !first_page.items.is_empty();
     let mapped_first = map_page(&first_page, PlaylistInfo::from_simplified);
 
-    let (generation, page_one_selection, previous_complete) = {
+    let (generation, original_selection, page_one_selection, previous_complete) = {
       let mut app = self.app.lock().await;
+      // The user can keep browsing while the first page is in flight.
+      let original_selection = (
+        app.get_selected_playlist_id(),
+        app.current_playlist_folder_id,
+        app.view.selected_playlist_index,
+      );
       let had_previous_complete = !app.all_playlists().is_empty();
       // Snapshot the existing complete list only when background pagination can
       // fail partway (`has_more`) and there is something worth restoring. A
@@ -1630,6 +1629,7 @@ impl LibraryNetwork for Network {
       );
       (
         app.playlist_refresh_generation,
+        original_selection,
         page_one_selection,
         previous_complete,
       )
@@ -3482,24 +3482,14 @@ mod tests {
 }
 
 #[cfg(feature = "streaming")]
-async fn fetch_rootlist_folders(
-  session: Option<&librespot_core::Session>,
+async fn rootlist_folders(
+  session: Option<&crate::infra::spotify::session::SpotifySession>,
 ) -> Option<(Vec<PlaylistFolderNode>, bool)> {
-  let session = session?;
-
-  let bytes = match session.spclient().get_rootlist(0, Some(100_000)).await {
-    Ok(bytes) => bytes,
-    Err(_) => return None,
-  };
-
-  use protobuf::Message;
-  let selected: librespot_protocol::playlist4_external::SelectedListContent =
-    Message::parse_from_bytes(&bytes).ok()?;
-
-  let contents = selected.contents.as_ref()?;
+  let list = session?.rootlist_snapshot().await?;
+  let contents = list.content.contents.as_ref()?;
   Some((
     parse_rootlist_items(&contents.items),
-    rootlist_response_is_complete(&selected),
+    rootlist_response_is_complete(&list.content),
   ))
 }
 
