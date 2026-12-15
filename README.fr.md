@@ -1,6 +1,5 @@
 <h1 align="center">
-  <img src=".github/spotatui-logo.png" alt="spotatui logo" width="200"><br>
-  spotatui
+  <img src=".github/spotatui-banner.png" alt="spotatui">
 </h1>
 <p align="center">
   Un lecteur de musique rapide pour le terminal et le bureau, écrit en Rust.<br>

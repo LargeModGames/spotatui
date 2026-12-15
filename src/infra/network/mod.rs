@@ -61,10 +61,15 @@ pub enum IoEvent {
   GetCurrentSavedTracks(Option<u32>),
   /// Context URI (album/artist/playlist), specific playable URIs, start offset.
   StartPlayback(Option<String>, Option<Vec<String>>, Option<usize>),
+  /// A parked start being replayed, carrying the whole request so every path
+  /// keeps its press time, credited rebuild time and retry budget.
+  #[cfg(feature = "streaming")]
+  ReplayStartPlayback(crate::core::app::StartPlaybackRequest),
   /// Restore a generation-guarded native playback snapshot after rebuilding
   /// the librespot backend. This is a direct Spirc load and does not use the Web API.
+  /// The bool yields to external playback on arrival (reselect/reacquire).
   #[cfg(feature = "streaming")]
-  RestoreNativePlayback(u64),
+  RestoreNativePlayback(u64, bool),
   /// Replay the published native Spotify queue slot after recovery. Routed by
   /// the native queue before the Spotify network handler.
   #[cfg(feature = "streaming")]
@@ -195,6 +200,10 @@ pub enum IoEvent {
   GetLyrics(String, Vec<String>, f64, Option<String>),
   /// Fetch Spotify's Made For You page for Discover.
   GetMadeForYou,
+  /// Fetch Spotify's "Browse all" tiles.
+  GetBrowseCategories,
+  /// Fetch one browse page by its `spotify:page:` URI, for the open with this count.
+  GetBrowsePage(String, u64),
   /// Fetch all playlist tracks and apply sorting
   FetchAllPlaylistTracksAndSort(String),
   /// Start hosting a listening party
@@ -306,11 +315,12 @@ pub enum IoEvent {
   /// `internet-radio` feature.
   #[cfg_attr(not(feature = "internet-radio"), allow(dead_code))]
   GetRadioSearchResults(String, u64),
-  /// Run a YouTube search (via yt-dlp) and populate `app.search_results`.
+  /// Run a YouTube search (YouTube Music, else yt-dlp) and populate `app.search_results`:
+  /// the query, the source revision and the search generation.
   /// Only read by `infra::youtube::dispatch`; an inert no-op without the
   /// `youtube` feature.
   #[cfg_attr(not(feature = "youtube"), allow(dead_code))]
-  GetYouTubeSearchResults(String, u64),
+  GetYouTubeSearchResults(String, u64, u64),
   /// Load the local YouTube playlists file into the sidebar (handled by
   /// `infra::youtube::dispatch`; a no-op on the Spotify network).
   GetYouTubePlaylists,
@@ -365,24 +375,15 @@ pub enum IoEvent {
   /// carries the request's number, so an older request arriving late does nothing.
   #[cfg(feature = "soloist")]
   ApplyPlaybackEngine(u64),
-  /// A DJ tool call that needs the live Spotify client, plus the channel to
-  /// answer on.
+  /// A catalogue-backed DJ tool call, its reply channel, and its deadline.
   ///
-  /// Runs on the **Spotify** lane, not the service lane: resolving a track name
-  /// to a URI needs the real Spotify client, and the service lane deliberately
-  /// builds its `Network` with `None` for it. It does bypass the auth *gate* so
-  /// the handler can answer an unauthenticated caller with a useful message
-  /// rather than silently dropping the response channel.
+  /// The pump routes YouTube fallback searches to the service lane and other
+  /// calls to the ordered Spotify lane. The call bypasses the auth gate so the
+  /// handler can send a useful reply to an unauthenticated caller.
   ///
   /// Boxed because the payload is much larger than the other variants.
   #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
-  DjToolCall(
-    Box<(
-      crate::infra::dj::tools::DjToolCall,
-      tokio::sync::oneshot::Sender<crate::infra::dj::tools::ToolOutcome>,
-      Option<crate::infra::dj::DjTurn>,
-    )>,
-  ),
+  DjToolCall(Box<crate::infra::dj::exec::ToolRequest>),
   /// Ask the in-TUI DJ's brain for tracks. Optionally carries the listener's
   /// words; `None` means "keep the queue going in the current direction".
   ///
@@ -572,7 +573,7 @@ impl Network {
     #[cfg(feature = "streaming")]
     if matches!(
       io_event,
-      IoEvent::RestoreNativePlayback(_) | IoEvent::ReplayPublishedSpotifyQueueSlot
+      IoEvent::RestoreNativePlayback(..) | IoEvent::ReplayPublishedSpotifyQueueSlot
     ) {
       return true;
     }
@@ -702,6 +703,11 @@ impl Network {
   /// it would reach the player that owned the sink when it was queued. A new
   /// transport event goes here too.
   pub fn event_is_transport(io_event: &IoEvent) -> bool {
+    // A replay is gated here on the body, so the arm compiles without `streaming`.
+    #[cfg(feature = "streaming")]
+    if matches!(io_event, IoEvent::ReplayStartPlayback(..)) {
+      return true;
+    }
     #[cfg(feature = "local-files")]
     if matches!(io_event, IoEvent::CommitDecodedRestore(_)) {
       return true;
@@ -782,12 +788,19 @@ impl Network {
         if matches!(io_event, IoEvent::GetMadeForYou) {
           app.end_discover_fetch(None);
         }
+        if matches!(io_event, IoEvent::GetBrowseCategories) {
+          app.end_browse_categories_fetch(None);
+        }
+        if let IoEvent::GetBrowsePage(_, generation) = &io_event {
+          app.end_browse_page_fetch(*generation, None);
+        }
         if pending_playlist_id
           .as_deref()
           .is_some_and(|id| app.pending_playlist_open.as_deref() == Some(id))
         {
           app.pending_playlist_open = None;
         }
+        app.note_display_changes();
         return;
       }
       io_event = match self.hold_back_if_rate_limited(io_event).await {
@@ -851,11 +864,25 @@ impl Network {
       IoEvent::StartPlayback(context_uri, uris, offset) => {
         let context = context_uri.as_deref().and_then(ids::play_context_id);
         let uris = uris.map(|v| ids::playable_ids(&v));
-        self.start_playback(context, uris, offset).await;
+        self.start_playback(context, uris, offset, None).await;
       }
       #[cfg(feature = "streaming")]
-      IoEvent::RestoreNativePlayback(generation) => {
-        self.restore_native_playback(generation).await;
+      IoEvent::ReplayStartPlayback(request) => {
+        let context = request
+          .context_uri
+          .as_deref()
+          .and_then(ids::play_context_id);
+        let uris = request.uris.as_ref().map(|v| ids::playable_ids(v));
+        let offset = request.offset;
+        self
+          .start_playback(context, uris, offset, Some(request))
+          .await;
+      }
+      #[cfg(feature = "streaming")]
+      IoEvent::RestoreNativePlayback(generation, yield_to_external_playback) => {
+        self
+          .restore_native_playback(generation, yield_to_external_playback)
+          .await;
       }
       IoEvent::UpdateSearchLimits(large_search_limit, small_search_limit) => {
         self.large_search_limit = large_search_limit;
@@ -1112,8 +1139,7 @@ impl Network {
       }
       #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
       IoEvent::DjToolCall(payload) => {
-        let (call, responder, turn) = *payload;
-        self.run_dj_tool_call(call, responder, turn).await;
+        self.run_dj_tool_call(*payload).await;
       }
       #[cfg(feature = "ai-dj")]
       IoEvent::AskDj(request) => {
@@ -1129,6 +1155,12 @@ impl Network {
       }
       IoEvent::GetMadeForYou => {
         self.get_made_for_you().await;
+      }
+      IoEvent::GetBrowseCategories => {
+        self.get_browse_categories().await;
+      }
+      IoEvent::GetBrowsePage(uri, generation) => {
+        self.get_browse_page(uri, generation).await;
       }
       IoEvent::FetchAllPlaylistTracksAndSort(playlist_id) => {
         if let Some(id) = ids::playlist_id(&playlist_id) {
@@ -2173,20 +2205,14 @@ mod tests {
     );
   }
 
-  /// `DjToolCall` is the one event that bypasses the auth gate *without* moving
-  /// onto the service lane, so it gets its own assertion.
-  ///
-  /// Both halves matter. It must stay off the service lane because resolving a
-  /// track name needs the real Spotify client, and the service lane builds its
-  /// `Network` with `None` for it. It must bypass the gate so the handler can
-  /// answer an unauthenticated caller with a diagnosable message instead of
-  /// dropping the `oneshot`. Both front doors block on that channel: an MCP
-  /// client through the server, and the in-TUI DJ through its own tool loop.
+  /// The static lane policy keeps catalogue calls on the Spotify lane and
+  /// lets the handler report missing auth. The pump checks for YouTube fallback
+  /// using the live session before applying this policy.
   #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
   #[test]
   fn dj_tool_calls_bypass_auth_and_run_on_the_spotify_lane() {
     let (tx, _rx) = tokio::sync::oneshot::channel();
-    let event = IoEvent::DjToolCall(Box::new((
+    let event = IoEvent::DjToolCall(Box::new(crate::infra::dj::exec::ToolRequest::new(
       crate::infra::dj::tools::DjToolCall::GetNowPlaying,
       tx,
       None,
@@ -2197,6 +2223,16 @@ mod tests {
       "the service lane has no Spotify client, so the resolver could not run there"
     );
     assert!(Network::runs_on_spotify_lane(&event));
+    let app = Arc::new(Mutex::new(App::default()));
+    let search = crate::infra::dj::tools::DjToolCall::SearchTracks {
+      query: "night".into(),
+      limit: 1,
+    };
+    assert!(!Network::new(Some(SpotifyLogin::new()), &app).uses_youtube_tool_search(&search));
+    assert_eq!(
+      Network::new(None, &app).uses_youtube_tool_search(&search),
+      cfg!(feature = "youtube")
+    );
   }
 
   /// The crawl and the tool calls share one ordered lane, and nothing on it is
@@ -2509,6 +2545,188 @@ mod tests {
     let app = app.lock().await;
     assert!(!app.api_error().is_empty());
     assert_eq!(app.get_current_route().id, crate::core::app::RouteId::Error);
+  }
+
+  #[test]
+  fn the_browse_fetches_stay_on_the_pump_behind_the_auth_gate() {
+    for event in [
+      IoEvent::GetBrowseCategories,
+      IoEvent::GetBrowsePage(String::new(), 0),
+    ] {
+      assert!(!Network::event_bypasses_spotify_auth(&event));
+      assert!(!Network::runs_on_service_lane(&event));
+      assert!(!Network::runs_on_spotify_lane(&event));
+      assert!(!Network::event_is_transport(&event));
+    }
+  }
+
+  const BROWSE_PAGE: &str = "spotify:page:0JQ5DAqbMKFz6FAsUtgAab";
+
+  /// Starts both browse fetches and returns how many of each the pump got so far.
+  fn ask_for_browse(app: &mut App, io_rx: &std::sync::mpsc::Receiver<IoEvent>) -> (usize, usize) {
+    app.fetch_browse_categories();
+    app.open_browse_page(BROWSE_PAGE.to_string());
+    let sent: Vec<IoEvent> = io_rx.try_iter().collect();
+    let count = |wanted: fn(&IoEvent) -> bool| sent.iter().filter(|event| wanted(event)).count();
+    (
+      count(|event| matches!(event, IoEvent::GetBrowseCategories)),
+      count(|event| matches!(event, IoEvent::GetBrowsePage(uri, _) if uri == BROWSE_PAGE)),
+    )
+  }
+
+  #[tokio::test]
+  async fn browse_fetches_dropped_at_the_auth_gate_can_be_asked_again() {
+    let (app, io_rx) = app_with_a_session_and_channel();
+    assert_eq!(ask_for_browse(&mut *app.lock().await, &io_rx), (1, 1));
+    assert_eq!(ask_for_browse(&mut *app.lock().await, &io_rx), (0, 0));
+
+    let mut network = Network::new(None, &app);
+    network
+      .handle_network_event(IoEvent::GetBrowseCategories)
+      .await;
+    network
+      .handle_network_event(IoEvent::GetBrowsePage(BROWSE_PAGE.to_string(), 1))
+      .await;
+
+    assert_eq!(ask_for_browse(&mut *app.lock().await, &io_rx), (1, 1));
+  }
+
+  #[tokio::test]
+  async fn the_browse_view_stops_loading_when_the_auth_gate_drops_its_fetches() {
+    let (app, io_rx) = app_with_a_session_and_channel();
+    {
+      let mut app = app.lock().await;
+      app.fetch_browse_categories();
+      app.open_browse_page(BROWSE_PAGE.to_string());
+      app.note_display_changes();
+      assert!(app.browse_view().categories_loading);
+      assert_eq!(app.browse_view().page_loading.as_deref(), Some(BROWSE_PAGE));
+    }
+
+    let mut network = Network::new(None, &app);
+    for event in io_rx.try_iter() {
+      network.handle_network_event(event).await;
+    }
+
+    let app = app.lock().await;
+    assert!(!app.browse_view().categories_loading);
+    assert_eq!(app.browse_view().page_loading, None);
+  }
+
+  #[tokio::test]
+  async fn rate_limited_browse_fetches_clear_loading_without_opening_an_error_route() {
+    let (app, io_rx) = app_with_a_session_and_channel();
+    let mut network = rate_limited_pump_network(&app).await;
+    assert_eq!(ask_for_browse(&mut *app.lock().await, &io_rx), (1, 1));
+    let route = app.lock().await.get_current_route().id.clone();
+
+    network.get_browse_categories().await;
+    network.get_browse_page(BROWSE_PAGE.to_string(), 1).await;
+
+    let mut app = app.lock().await;
+    assert_eq!(app.get_current_route().id, route);
+    assert!(app.api_error().is_empty());
+    assert!(app.status_message_is_error());
+    assert_eq!(ask_for_browse(&mut app, &io_rx), (1, 1));
+  }
+
+  #[tokio::test]
+  async fn landed_browse_categories_are_not_fetched_again() {
+    let (app, io_rx) = app_with_a_session_and_channel();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    network.rate_gate = requests::RateLimitGate::default();
+    let _spotify = requests::fake::use_scripted_spotify(|method, path| {
+      assert_eq!((method.as_str(), path), ("GET", "browse/categories"));
+      Ok(serde_json::json!({ "categories": [{
+        "uri": "spotify:page:music",
+        "title": "Music",
+        "color": "#dc148c",
+        "image_url": null,
+      }]}))
+    });
+    app.lock().await.fetch_browse_categories();
+
+    network
+      .handle_network_event(IoEvent::GetBrowseCategories)
+      .await;
+
+    let mut app = app.lock().await;
+    assert!(app.api_error().is_empty());
+    let view = app.browse_view();
+    assert!(!view.categories_loading);
+    let tiles = view.categories.as_ref().expect("the categories landed");
+    assert_eq!(tiles[0].uri, "spotify:page:music");
+    assert_eq!(tiles[0].title, "Music");
+    assert_eq!(ask_for_browse(&mut app, &io_rx).0, 1);
+  }
+
+  #[tokio::test]
+  async fn a_landed_browse_page_reaches_the_browse_view() {
+    let (app, _io_rx) = app_with_a_session_and_channel();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    network.rate_gate = requests::RateLimitGate::default();
+    let _spotify = requests::fake::use_scripted_spotify(|method, path| {
+      assert_eq!(
+        (method.as_str(), path),
+        ("GET", "browse/pages/0JQ5DAqbMKFz6FAsUtgAab")
+      );
+      Ok(serde_json::json!({
+        "uri": BROWSE_PAGE,
+        "title": "New Releases",
+        "color": "#006450",
+        "shelves": [{ "title": "Hand-picked new releases", "items": [{
+          "uri": "spotify:album:7x7rZk8fM299wJZSD7yy3n",
+          "name": "NITROUS",
+          "subtitle": "Don Toliver",
+          "image_url": null,
+        }]}],
+      }))
+    });
+    app.lock().await.open_browse_page(BROWSE_PAGE.to_string());
+
+    network
+      .handle_network_event(IoEvent::GetBrowsePage(BROWSE_PAGE.to_string(), 1))
+      .await;
+
+    let app = app.lock().await;
+    let view = app.browse_view();
+    assert_eq!(view.page_loading, None);
+    let page = view.page.as_ref().expect("the page landed");
+    assert_eq!(page.uri, BROWSE_PAGE);
+    assert_eq!(page.shelves[0].items[0].name, "NITROUS");
+  }
+
+  #[tokio::test]
+  async fn a_failed_browse_page_shows_its_error_only_while_it_is_the_open_page() {
+    let (app, io_rx) = app_with_a_session_and_channel();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    network.rate_gate = requests::RateLimitGate::default();
+    let _spotify = requests::fake::use_scripted_spotify(|_, _| Err(anyhow!("no page")));
+    {
+      let mut app = app.lock().await;
+      app.open_browse_page(BROWSE_PAGE.to_string());
+      app.open_browse_page("spotify:page:later".to_string());
+    }
+    let mut fetches = io_rx.try_iter();
+
+    network
+      .handle_network_event(fetches.next().expect("the first fetch"))
+      .await;
+    {
+      let app = app.lock().await;
+      assert!(app.api_error().is_empty());
+      assert_eq!(
+        app.browse_view().page_loading.as_deref(),
+        Some("spotify:page:later")
+      );
+    }
+
+    network
+      .handle_network_event(fetches.next().expect("the second fetch"))
+      .await;
+    let app = app.lock().await;
+    assert!(!app.api_error().is_empty());
+    assert_eq!(app.browse_view().page_loading, None);
   }
 
   #[tokio::test]

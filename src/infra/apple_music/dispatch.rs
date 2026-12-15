@@ -4,7 +4,7 @@ use super::{
   parse_playlists, parse_snapshot, parse_tracks, parse_uri, Browse, Command, MusicUri,
   PlaylistsPage,
 };
-use crate::{core::app::App, infra::network::IoEvent};
+use crate::{core::app::App, core::i18n::LocalizedMessage, infra::network::IoEvent};
 use anyhow::{bail, ensure, Result};
 use std::{
   future::Future,
@@ -277,11 +277,18 @@ async fn confirm_paused<C: Client>(client: &C, first: super::Snapshot) -> Result
     tokio::time::sleep(Duration::from_millis(250)).await;
     snapshot = parse_snapshot(&client.execute(Command::Snapshot).await?)?;
   }
-  ensure!(
-    !snapshot.playing,
-    "Music did not acknowledge pause; the other source was not started"
-  );
+  if snapshot.playing {
+    return Err(pause_not_acknowledged().into());
+  }
   Ok(snapshot)
+}
+
+fn pause_not_acknowledged() -> LocalizedMessage {
+  LocalizedMessage::new(|s| s.status.infra.music_pause_not_acknowledged.to_string())
+}
+
+fn library_changed() -> LocalizedMessage {
+  LocalizedMessage::new(|s| s.status.infra.music_library_changed.to_string())
 }
 
 /// After a failed status read, polling continues at a growing interval
@@ -444,10 +451,9 @@ async fn worker<C: Client>(weak: Weak<Mutex<App>>, mut rx: mpsc::Receiver<Work>,
               uncounted,
               library,
             } = parse_playlists(&json)?;
-            ensure!(
-              page.offset == offset,
-              "Music library changed during loading; reload it"
-            );
+            if page.offset != offset {
+              return Err(library_changed().into());
+            }
             let end = page.next;
             app.append_apple_music_playlists(page.items, uncounted);
             if let Some(count) = library {
@@ -456,10 +462,9 @@ async fn worker<C: Client>(weak: Weak<Mutex<App>>, mut rx: mpsc::Receiver<Work>,
             Ok((end, page.total))
           } else {
             let page = parse_tracks(&json)?;
-            ensure!(
-              page.offset == offset,
-              "Music library changed during loading; reload it"
-            );
+            if page.offset != offset {
+              return Err(library_changed().into());
+            }
             let end = page.next;
             app.append_apple_music_tracks(page.items, matches!(request, Browse::Search(_)));
             Ok((end, page.total))
@@ -512,13 +517,8 @@ async fn worker<C: Client>(weak: Weak<Mutex<App>>, mut rx: mpsc::Receiver<Work>,
             let current = app.apple_music_state().generation == generation;
             if current && backoff.take_report(now) {
               let strings = app.strings();
-              app.set_error_status_message(
-                strings
-                  .status
-                  .infra
-                  .music_status_unavailable(&error.to_string()),
-                8,
-              );
+              let text = super::error_text(&error, app.language());
+              app.set_error_status_message(strings.status.infra.music_status_unavailable(&text), 8);
             }
           }
         }
@@ -535,6 +535,7 @@ async fn owns_generation(app: &Arc<Mutex<App>>, generation: u64) -> bool {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::core::i18n::Language;
   use crate::core::user_config::UserConfig;
   use std::sync::mpsc::channel;
 
@@ -582,7 +583,7 @@ mod tests {
     async fn execute(&self, _command: Command) -> Result<String> {
       let read = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
       if read < self.failing {
-        bail!("Music timed out");
+        return Err(super::super::CommandError::AutomationDenied.into());
       }
       Ok(format!(
         r#"{{"running":true,"playing":true,"track":null,"position":0,"volume":{}}}"#,
@@ -594,7 +595,12 @@ mod tests {
   #[tokio::test]
   async fn apple_music_polling_resumes_after_a_failed_read() {
     let app = Arc::new(Mutex::new(App::default()));
-    app.lock().await.claim_apple_music();
+    {
+      let mut app = app.lock().await;
+      app.user_config.behavior.language = Language::ZhHans;
+      app.refresh_language();
+      app.claim_apple_music();
+    }
     let (_tx, rx) = mpsc::channel(4);
     let client = FlakyClient {
       reads: std::sync::atomic::AtomicUsize::new(0),
@@ -602,14 +608,14 @@ mod tests {
       volume: 77,
     };
     tokio::spawn(worker(Arc::downgrade(&app), rx, client));
-    // The first read fails at once; the retry comes 2 s later.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait_for_failure(&app).await;
     {
       let app = app.lock().await;
       assert!(app.apple_music_state().snapshot.is_none());
-      assert!(app
-        .status_message()
-        .is_some_and(|m| m.contains("Music status unavailable")));
+      assert_eq!(
+        app.status_message(),
+        Some("无法获取“音乐”的状态：没有控制“音乐”的权限。请前往“系统设置” > “隐私与安全” > “自动化”，允许你的终端或 spotatui 控制“音乐”。正在后台重试。"),
+      );
     }
     tokio::time::sleep(Duration::from_millis(3_000)).await;
     let app = app.lock().await;
@@ -652,22 +658,84 @@ mod tests {
 
   #[tokio::test]
   async fn apple_music_a_late_pause_report_still_hands_off() {
-    let stale = |n| StaleClient {
-      reads: std::sync::atomic::AtomicUsize::new(0),
-      stale: n,
-    };
     let first =
       parse_snapshot(r#"{"running":true,"playing":true,"track":null,"position":0,"volume":50}"#)
         .unwrap();
     // One more "playing" read, then paused: accepted.
-    assert!(
-      !confirm_paused(&stale(1), first.clone())
-        .await
-        .unwrap()
-        .playing
+    let client = StaleClient {
+      reads: std::sync::atomic::AtomicUsize::new(0),
+      stale: 1,
+    };
+    assert!(!confirm_paused(&client, first).await.unwrap().playing);
+  }
+
+  #[tokio::test]
+  async fn apple_music_an_unconfirmed_pause_reports_why_the_handoff_is_held() {
+    let (tx, rx) = channel();
+    let app = Arc::new(Mutex::new(App::new(tx, UserConfig::new(), None)));
+    {
+      let mut app = app.lock().await;
+      app.user_config.behavior.language = Language::ZhHant;
+      app.refresh_language();
+      app.claim_apple_music();
+    }
+    let router = Router::with_client(
+      &app,
+      StaleClient {
+        reads: std::sync::atomic::AtomicUsize::new(0),
+        stale: usize::MAX,
+      },
     );
-    // Never pauses within the window: the other source must not start.
-    assert!(confirm_paused(&stale(usize::MAX), first).await.is_err());
+    assert!(router
+      .route_apple_music_event(IoEvent::StartPlayback(
+        None,
+        Some(vec!["file:///track.flac".into()]),
+        None,
+      ))
+      .await
+      .is_none());
+    wait_for_failure(&app).await;
+    let app = app.lock().await;
+    assert!(app.apple_music_owns_playback());
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+      app.status_message(),
+      Some("Apple Music：無法確認「音樂」已暫停，因此未切換來源"),
+    );
+  }
+
+  #[cfg(all(feature = "apple-music", target_os = "macos"))]
+  #[tokio::test]
+  async fn apple_music_a_shifted_library_page_reports_the_localized_reload_hint() {
+    struct ShiftedPage;
+
+    impl Client for ShiftedPage {
+      async fn execute(&self, command: Command) -> Result<String> {
+        assert!(matches!(command, Command::Browse(_, 0)));
+        Ok(r#"{"items":[],"offset":1,"total":1}"#.into())
+      }
+    }
+
+    for request in [Browse::Playlists, Browse::Search("album".into())] {
+      let (tx, rx) = channel();
+      let app = Arc::new(Mutex::new(App::new(tx, UserConfig::new(), None)));
+      {
+        let mut app = app.lock().await;
+        app.active_source = crate::core::source::Source::AppleMusic;
+        app.user_config.behavior.language = Language::ZhHans;
+        app.refresh_language();
+        app.browse_apple_music(request);
+      }
+      let router = Router::with_client(&app, ShiftedPage);
+      let event = rx.try_recv().expect("browse must queue a page");
+      assert!(router.route_apple_music_event(event).await.is_none());
+      wait_for_failure(&app).await;
+      assert_eq!(
+        app.lock().await.status_message(),
+        Some("Apple Music：“音乐”的音乐库在加载期间发生了变化，请重新加载")
+      );
+      assert!(rx.try_recv().is_err());
+    }
   }
 
   fn apple_start() -> IoEvent {
@@ -703,9 +771,9 @@ mod tests {
   }
 
   async fn wait_for_failure(app: &Arc<Mutex<App>>) {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
       while !app.lock().await.status_message_is_error() {
-        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
       }
     })
     .await

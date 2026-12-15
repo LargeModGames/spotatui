@@ -108,7 +108,7 @@ pub const TOOLS: &[ToolSpec] = &[
   ToolSpec {
     name: "search_tracks",
     title: "Search tracks",
-    description: "Search the catalogue for tracks and return their playable URIs. Use this to check that something exists before queueing it by name. Each result is marked `owned` when the user already has it (Liked Songs, or a playlist they own or collaborate on) — prefer results marked new when they asked for something they have not heard.",
+    description: "Search for tracks and return their playable URIs. Use this to check that something exists before queueing it by name. Spotify results mark `owned` for tracks in Liked Songs or a checked playlist the user owns or collaborates on. Prefer results marked new when the user asks for something new. YouTube results have unknown Spotify library ownership.",
     read_only: true,
     needs_network: true,
     dj: true,
@@ -565,6 +565,10 @@ impl ToolOutcome {
     Self::error_localized(|strings| strings.status.tools.dropped)
   }
 
+  pub fn timed_out() -> Self {
+    Self::error_localized(|strings| strings.status.tools.timed_out)
+  }
+
   pub fn data_localized<T: Into<String>>(
     render: impl Fn(&crate::core::i18n::Strings) -> T,
     structured: Value,
@@ -609,6 +613,8 @@ pub fn parse_call(name: &str, args: &Value) -> Result<DjToolCall, ToolCallError>
     Value::Object(_) => args,
     _ => return Err(invalid("arguments must be an object")),
   };
+  let schema = spec(name).map_or(Value::Null, |tool| (tool.schema)());
+  reject_extra_properties(obj, &schema)?;
   let get = |key: &str| obj.get(key);
 
   match name {
@@ -659,6 +665,7 @@ pub fn parse_call(name: &str, args: &Value) -> Result<DjToolCall, ToolCallError>
       }
       let mut items = Vec::with_capacity(entries.len());
       for entry in entries {
+        reject_extra_properties(entry, &schema["properties"]["tracks"]["items"])?;
         let uri = entry.get("uri").and_then(Value::as_str);
         let title = entry.get("title").and_then(Value::as_str);
         let artist = entry.get("artist").and_then(Value::as_str);
@@ -793,6 +800,21 @@ pub fn parse_call(name: &str, args: &Value) -> Result<DjToolCall, ToolCallError>
   }
 }
 
+fn reject_extra_properties(args: &Value, schema: &Value) -> Result<(), ToolCallError> {
+  if schema["additionalProperties"] == false {
+    if let Some(extra) = args.as_object().and_then(|object| {
+      object
+        .keys()
+        .find(|key| schema["properties"].get(*key).is_none())
+    }) {
+      return Err(ToolCallError::InvalidArguments(format!(
+        "unexpected argument '{extra}'"
+      )));
+    }
+  }
+  Ok(())
+}
+
 /// A Spotify id from a URI or a bare id of `kind`.
 fn spotify_id<T: rspotify::prelude::Id>(
   value: Option<&Value>,
@@ -873,13 +895,18 @@ impl DjToolCall {
     }
   }
 
-  /// Whether this call is refused without a Spotify session: named queue items
-  /// can still resolve through YouTube.
+  /// Whether this call is refused without a Spotify session: a search and
+  /// named queue items can still be answered through YouTube.
   pub fn needs_spotify_session(&self) -> bool {
-    let youtube_names = cfg!(feature = "youtube")
-      && matches!(self, Self::QueueTracks { items, .. }
-        if items.iter().any(|item| matches!(item, QueueItem::Named(_))));
-    self.needs_network() && !youtube_names
+    let youtube_answers = cfg!(feature = "youtube")
+      && match self {
+        Self::SearchTracks { .. } => true,
+        Self::QueueTracks { items, .. } => {
+          items.iter().any(|item| matches!(item, QueueItem::Named(_)))
+        }
+        _ => false,
+      };
+    self.needs_network() && !youtube_answers
   }
 
   pub fn tool_name(&self) -> &'static str {
@@ -1312,6 +1339,13 @@ async fn queue_outcome(app: &Arc<Mutex<App>>) -> ToolOutcome {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn the_search_tool_describes_youtubes_unknown_library_ownership() {
+    let description = spec("search_tracks").unwrap().description;
+    assert!(description.contains("Spotify"));
+    assert!(description.contains("YouTube results have unknown Spotify library ownership"));
+  }
   use crate::infra::history::RecapPeriod;
 
   #[test]
@@ -1616,6 +1650,23 @@ mod tests {
     assert!(parse_call("queue_tracks", &json!({"tracks": too_many})).is_err());
   }
 
+  #[test]
+  fn extra_properties_are_rejected_in_empty_arguments_and_nested_tracks() {
+    for (name, args) in [
+      ("get_queue", json!({"typo": true})),
+      (
+        "queue_tracks",
+        json!({"tracks": [{"uri": "spotify:track:abc", "typo": true}]}),
+      ),
+    ] {
+      let error = parse_call(name, &args).unwrap_err();
+      assert_eq!(
+        error,
+        ToolCallError::InvalidArguments("unexpected argument 'typo'".into())
+      );
+    }
+  }
+
   #[tokio::test]
   async fn now_playing_keeps_one_payload_shape_whether_or_not_anything_plays() {
     // A default `App` has no playback context and no native track, so the
@@ -1750,6 +1801,26 @@ mod tests {
       named_queue.needs_spotify_session(),
       !cfg!(feature = "youtube")
     );
+  }
+
+  #[test]
+  fn without_a_session_only_youtube_answerable_calls_go_through() {
+    let search = parse_call("search_tracks", &json!({"query": "nude"})).unwrap();
+    assert_eq!(search.needs_spotify_session(), !cfg!(feature = "youtube"));
+
+    let spotify_only = [
+      parse_call("get_album", &json!({"album": "6dVIqQ8qmQ5GBnJ9shOYGE"})).unwrap(),
+      parse_call("list_devices", &json!({})).unwrap(),
+      parse_call("play_now", &json!({"uri": "spotify:track:abc"})).unwrap(),
+      parse_call(
+        "queue_tracks",
+        &json!({"tracks": [{"uri": "spotify:track:abc"}]}),
+      )
+      .unwrap(),
+    ];
+    for call in &spotify_only {
+      assert!(call.needs_spotify_session(), "{}", call.tool_name());
+    }
   }
 
   #[test]
@@ -1960,8 +2031,17 @@ mod tests {
         playlist_info("00000000000000000000p3", "Shared", "other", true),
       ]);
     }
-    for tool in ["add_to_playlist", "remove_from_playlist"] {
-      let args = json!({"playlist": "spotify:playlist:00000000000000000000p2", "uris": [TRACK], "uri": TRACK, "position": 0});
+    let theirs = "spotify:playlist:00000000000000000000p2";
+    for (tool, args) in [
+      (
+        "add_to_playlist",
+        json!({"playlist": theirs, "uris": [TRACK]}),
+      ),
+      (
+        "remove_from_playlist",
+        json!({"playlist": theirs, "uri": TRACK, "position": 0}),
+      ),
+    ] {
       let outcome = execute_app_only(&app, &parse_call(tool, &args).unwrap(), None)
         .await
         .unwrap();

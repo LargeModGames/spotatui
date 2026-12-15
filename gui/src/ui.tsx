@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { Glyph, type GlyphName } from "./Icon";
@@ -65,10 +66,7 @@ export function PlayButton({
       className={large ? "play-button large" : "play-button"}
       aria-label={label}
       disabled={disabled}
-      onClick={(event) => {
-        event.stopPropagation();
-        onClick();
-      }}
+      onClick={inRow(() => onClick())}
     >
       <Glyph name={playing ? "pause" : "play"} size={large ? 24 : 20} />
     </button>
@@ -211,4 +209,16 @@ export function PageHeader({
       </div>
     </header>
   );
+}
+
+/** A click handler for a button inside a row: the row never sees the click. */
+export function inRow(action: (event: MouseEvent<HTMLButtonElement>) => void) {
+  return (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    action(event);
+  };
+}
+
+export function stop(event: MouseEvent) {
+  event.stopPropagation();
 }

@@ -50,11 +50,28 @@ impl App {
       });
       return;
     }
+    // A second press before the queue starts keeps the first press's resume row.
+    #[cfg(feature = "youtube")]
+    if self.youtube_playback.is_some()
+      && matches!(
+        self.queue_suspended,
+        Some(crate::core::queue::SuspendedContext::YouTube { .. })
+      )
+    {
+      return;
+    }
     #[cfg(feature = "youtube")]
     #[allow(clippy::needless_return)]
     if let Some(s) = self.youtube_playback.as_mut() {
+      // Like Next, a skip during a download moves on from the row it downloads.
+      let from = s.pending_index.unwrap_or(s.index);
       let resume_index =
-        crate::infra::queue::resume_index_after_queue(s.index, s.tracks.len(), repeat, cause);
+        crate::infra::queue::resume_index_after_queue(from, s.tracks.len(), repeat, cause);
+      // The queue takes the sink: a download in flight must not commit onto it,
+      // and the queue's resume brings its own restore point.
+      s.cancel_fetch();
+      s.resume_at = None;
+      s.staging = None;
       s.advancing = true;
       self.queue_suspended = Some(crate::core::queue::SuspendedContext::YouTube {
         resume_index,
@@ -116,15 +133,27 @@ impl App {
       });
       return;
     }
+    // A second press before the queue starts keeps the first press's resume row.
+    #[cfg(feature = "youtube")]
+    if self.youtube_playback.is_some()
+      && matches!(
+        self.queue_suspended,
+        Some(crate::core::queue::SuspendedContext::YouTube { .. })
+      )
+    {
+      return;
+    }
     #[cfg(feature = "youtube")]
     #[allow(clippy::needless_return)]
     if let Some(s) = self.youtube_playback.as_mut() {
-      let position_ms = s.player.position().as_millis() as u64;
-      let index = s.index;
+      let (index, point) = s.restore_point();
+      s.cancel_fetch();
+      s.resume_at = None;
+      s.staging = None;
       s.advancing = true;
       self.queue_suspended = Some(crate::core::queue::SuspendedContext::YouTube {
         resume_index: Some(index),
-        resume_position_ms: position_ms,
+        resume_position_ms: point.position_ms,
       });
       return;
     }
@@ -480,6 +509,7 @@ mod tests {
       generation: 42,
       pending_reload: None,
       pending_manual_skip: None,
+      start: ShuffleStart::Confirmed,
     };
 
     // Auto advance under repeat-one replays the current index in place.
@@ -541,6 +571,7 @@ mod tests {
       generation: 7,
       pending_reload: None,
       pending_manual_skip: None,
+      start: ShuffleStart::Confirmed,
     });
 
     let playing_uri = "spotify:track:c".to_string();
@@ -576,6 +607,7 @@ mod tests {
       generation: 1,
       pending_reload: None,
       pending_manual_skip: None,
+      start: ShuffleStart::Confirmed,
     });
 
     app.suspend_native_spotify_context_for_queue(crate::infra::queue::SuspendCause::AutoAdvance);
@@ -607,6 +639,7 @@ mod tests {
       generation: 2,
       pending_reload: None,
       pending_manual_skip: None,
+      start: ShuffleStart::Confirmed,
     });
 
     app.suspend_native_spotify_context_for_queue(crate::infra::queue::SuspendCause::AutoAdvance);
@@ -640,6 +673,7 @@ mod tests {
       generation: 5,
       pending_reload: None,
       pending_manual_skip: None,
+      start: ShuffleStart::Confirmed,
     });
     // The suspension carries the context captured when it was created; by
     // disconnect time the live context may describe the queued track instead.

@@ -978,6 +978,87 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "Dani-Google",
+      "name": "Danish Dev",
+      "avatar_url": "https://avatars.githubusercontent.com/u/112775035?v=4",
+      "profile": "https://dani-google.github.io/",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "jseiden12",
+      "name": "John Sides",
+      "avatar_url": "https://avatars.githubusercontent.com/u/101155957?v=4",
+      "profile": "https://github.com/jseiden12",
+      "contributions": [
+        "test"
+      ]
+    },
+    {
+      "login": "hieuvu0611",
+      "name": "watermelon",
+      "avatar_url": "https://avatars.githubusercontent.com/u/162115380?v=4",
+      "profile": "https://github.com/hieuvu0611",
+      "contributions": [
+        "test"
+      ]
+    },
+    {
+      "login": "GGGODLIN",
+      "name": "GGGODLIN",
+      "avatar_url": "https://avatars.githubusercontent.com/u/26342074?v=4",
+      "profile": "https://github.com/GGGODLIN",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "lawnninja",
+      "name": "Radu Pavel",
+      "avatar_url": "https://avatars.githubusercontent.com/u/83971726?v=4",
+      "profile": "https://github.com/lawnninja",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "MooseLoveti",
+      "name": "Takihana Shota",
+      "avatar_url": "https://avatars.githubusercontent.com/u/174096809?v=4",
+      "profile": "https://github.com/MooseLoveti",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "keanodiemeer",
+      "name": "keanodiemeer",
+      "avatar_url": "https://avatars.githubusercontent.com/u/278745050?v=4",
+      "profile": "https://github.com/keanodiemeer",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "flaviomartil",
+      "name": "Flávio Martil",
+      "avatar_url": "https://avatars.githubusercontent.com/u/60192455?v=4",
+      "profile": "https://flaviomartil.com",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "ktwu1997",
+      "name": "ktwu1997",
+      "avatar_url": "https://avatars.githubusercontent.com/u/136313490?v=4",
+      "profile": "https://github.com/ktwu1997",
+      "contributions": [
+        "code"
+      ]
     }
   ],
   "contributorsPerLine": 7,

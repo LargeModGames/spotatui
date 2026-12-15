@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { ClientMessage } from "../src/bindings/ClientMessage";
 import { openScreen, openWith, openWithVisualizer, shot } from "./bridge";
 import { STYLES } from "../src/screenModel";
 import {
@@ -294,6 +295,56 @@ test("queue panel", async ({ page }) => {
   await page.keyboard.press("Shift+Q");
   await page.getByRole("region", { name: "Queue" }).waitFor();
   await shot(page, "queue-panel");
+});
+
+test("clearing the queue leaves the current song in place", async ({
+  page,
+}) => {
+  const queued = playing.find((message) => message.kind === "queue");
+  if (!queued) throw new Error("Missing queue fixture");
+  const queueFrame = {
+    ...queued,
+    payload: { ...queued.payload, native: queued.payload.native.slice(0, 2) },
+  };
+  const actions: ClientMessage[] = [];
+  await page.routeWebSocket("**/ws", (ws) => {
+    ws.onMessage((text) => {
+      const message = JSON.parse(String(text)) as ClientMessage;
+      if (message.type !== "action") return;
+      actions.push(message);
+      if (message.action === "ClearQueue") {
+        ws.send(
+          JSON.stringify({
+            ...queued,
+            rev: queued.rev + 1,
+            payload: { ...queued.payload, native: [] },
+          }),
+        );
+      }
+    });
+    for (const message of [...playing, ...library])
+      ws.send(JSON.stringify(message.kind === "queue" ? queueFrame : message));
+  });
+  await page.goto("/#code=shot");
+  await page.getByText("Set Fire to the Rain").first().waitFor();
+  await page.keyboard.press("Shift+Q");
+  const panel = page.getByRole("region", { name: "Queue" });
+  const clear = panel.getByRole("button", { name: "Clear", exact: true });
+  const list = panel.getByRole("listbox", { name: "Next in queue" });
+  await expect(list.getByRole("option", { name: /He Won't Go/ })).toBeVisible();
+  await expect(list.getByRole("option", { name: /Take It All/ })).toBeVisible();
+  await expect(panel.getByText("Set Fire to the Rain")).toBeVisible();
+  await expect(clear).toBeVisible();
+
+  await clear.press("Enter");
+  await expect(panel.getByText("Nothing is queued.")).toBeVisible();
+  await expect(clear).toHaveCount(0);
+  await expect(panel.getByText("Set Fire to the Rain")).toBeVisible();
+  expect(actions).toEqual([{ type: "action", action: "ClearQueue" }]);
+  await shot(page, "queue-cleared");
+
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
 });
 
 test("search", async ({ page }) => {

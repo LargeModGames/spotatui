@@ -102,10 +102,10 @@ pub fn instructions() -> &'static str {
    confirm a track exists, then queue_tracks. queue_tracks reports anything it \
    could not find, so read the result rather than assuming every track was \
    queued. Prefer queue_tracks over play_now unless the user asked to hear \
-   something immediately. search_tracks marks each result as owned when the user \
-   already has it (Liked Songs, or a playlist they own or collaborate on): when \
-   they asked for something new, pick the ones marked new, or pass exclude_owned \
-   to queue_tracks to have it skip the rest for you."
+   something immediately. Spotify results report ownership from Liked Songs and \
+   checked playlists. When the user asks for something new, prefer results marked \
+   new. The exclude_owned option on queue_tracks filters Spotify library tracks. \
+   YouTube results have unknown Spotify library ownership."
 }
 
 /// A JSON-RPC id. Kept as a `Value` because the spec allows string or number and
@@ -290,6 +290,12 @@ pub fn tool_result_body(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn mcp_search_guidance_says_youtube_ownership_is_unknown() {
+    assert!(instructions().contains("Spotify results"));
+    assert!(instructions().contains("YouTube results have unknown Spotify library ownership"));
+  }
 
   #[test]
   fn modern_results_carry_result_type_and_server_info() {

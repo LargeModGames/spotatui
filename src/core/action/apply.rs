@@ -85,9 +85,12 @@ impl App {
       Action::ClearQueue => self.clear_native_queue(),
       Action::RefreshQueue => self.dispatch_without_spinner(IoEvent::GetQueue),
       Action::RefreshDevices => self.dispatch_without_spinner(IoEvent::GetDevicesSilent),
+      Action::ReconnectNativeStreaming => self.reconnect_native_streaming(),
       Action::Search(query) => {
         let country = self.get_user_country();
         let source_rev = self.source_revision();
+        // A YouTube search writes the same results, so it must not publish after this one.
+        self.begin_youtube_search();
         self.dispatch(IoEvent::GetSearchResults(query, country, source_rev));
       }
       Action::SearchActiveSource(query) => {
@@ -100,7 +103,11 @@ impl App {
             self.dispatch(IoEvent::GetRadioSearchResults(query, source_rev));
           }
           crate::core::source::Source::YouTube => {
-            self.dispatch(IoEvent::GetYouTubeSearchResults(query, source_rev));
+            // The older search must not publish while this one waits for the pump.
+            let generation = self.begin_youtube_search();
+            self.dispatch(IoEvent::GetYouTubeSearchResults(
+              query, source_rev, generation,
+            ));
           }
           crate::core::source::Source::Qobuz => {
             self.dispatch(IoEvent::GetQobuzSearchResults(query, source_rev));
@@ -234,6 +241,13 @@ impl App {
         self.dispatch(IoEvent::GetShowEpisodes(Box::new(show)));
       }
       Action::OpenLibrary(target) => self.open_library_section(target),
+      Action::FetchBrowseCategories => self.fetch_browse_categories(),
+      Action::OpenBrowsePage { uri } => {
+        let id = uri.strip_prefix("spotify:page:");
+        if id.is_some_and(|id| !id.is_empty() && !id.contains('/')) {
+          self.open_browse_page(uri);
+        }
+      }
       Action::SelectSource(source) => {
         self.set_active_source(source);
         self.load_source_sidebar(source);

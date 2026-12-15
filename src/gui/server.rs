@@ -1084,7 +1084,7 @@ mod tests {
     .unwrap();
 
     let mut values = Vec::new();
-    for _ in 0..29 {
+    for _ in 0..30 {
       values.push(next_json(&mut socket).await);
     }
     let kinds: Vec<_> = values.iter().map(|value| value["kind"].clone()).collect();
@@ -1111,6 +1111,7 @@ mod tests {
         "album",
         "session",
         "discover",
+        "browse",
         "playlist_sync",
         "track_table",
         "recently_played",
@@ -1262,7 +1263,7 @@ mod tests {
     boot.send_replace(Some(Arc::new(tokio::sync::Mutex::new(app))));
 
     let mut kinds = Vec::new();
-    for _ in 0..27 {
+    for _ in 0..28 {
       kinds.push(next_json(&mut page).await["kind"].clone());
     }
     assert_eq!(
@@ -1286,6 +1287,7 @@ mod tests {
         "album",
         "session",
         "discover",
+        "browse",
         "playlist_sync",
         "track_table",
         "recently_played",

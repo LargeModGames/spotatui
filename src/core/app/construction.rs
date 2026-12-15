@@ -18,6 +18,12 @@ impl Default for App {
       discover_shelves: None,
       discover_loading: false,
       discover_view: DiscoverView::default(),
+      browse_categories: None,
+      browse_categories_loading: false,
+      browse_page: None,
+      browse_page_loading: None,
+      browse_page_generation: 0,
+      browse_view: BrowseView::default(),
       search_liked_view: Vec::new(),
       liked_marks_view: Vec::new(),
       #[cfg(feature = "gui")]
@@ -152,7 +158,7 @@ impl Default for App {
       native_spotify_shuffle: None,
       #[cfg(feature = "streaming")]
       native_shuffle_generation: 0,
-      #[cfg(not(target_os = "android"))]
+      #[cfg(not(any(target_os = "android", target_os = "ios")))]
       keepawake: Default::default(),
       last_device_activation: None,
       native_activation_pending: false,
@@ -229,6 +235,10 @@ impl Default for App {
       playback_requests: 0,
       #[cfg(feature = "youtube")]
       youtube_playback: None,
+      #[cfg(feature = "youtube")]
+      youtube_search: None,
+      #[cfg(feature = "youtube")]
+      youtube_search_generation: 0,
       #[cfg(any(test, feature = "audio-decode"))]
       decoded_sink_claim: None,
       #[cfg(any(feature = "local-files", feature = "internet-radio"))]
@@ -239,6 +249,10 @@ impl Default for App {
       pending_start_playback: None,
       #[cfg(feature = "streaming")]
       native_backend_pending: false,
+      #[cfg(feature = "streaming")]
+      native_recovery_generation: 0,
+      #[cfg(feature = "streaming")]
+      native_rebuild_started_at: None,
       #[cfg(feature = "streaming")]
       native_parked: false,
       #[cfg(feature = "streaming")]

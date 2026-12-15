@@ -3387,6 +3387,47 @@ mod tests {
   }
 
   #[test]
+  fn recap_period_key_round_trips_through_parse_recap_period() {
+    for period in RecapPeriod::ALL_PERIODS {
+      assert_eq!(parse_recap_period(period.key()).unwrap(), period);
+    }
+  }
+
+  #[test]
+  fn parse_recap_period_rejects_unknown_keys() {
+    for value in ["week", "7D", ""] {
+      assert!(parse_recap_period(value).is_err(), "{value} was accepted");
+    }
+  }
+
+  #[test]
+  fn seven_and_thirty_day_recap_periods_keep_a_listen_exactly_at_the_edge() {
+    let now = Utc.with_ymd_and_hms(2026, 5, 20, 12, 0, 0).unwrap();
+
+    let mut at_seven_days = record_at(1, 60_000, true);
+    at_seven_days.ended_at = now - Duration::days(7);
+    let mut older_than_seven_days = record_at(2, 60_000, true);
+    older_than_seven_days.ended_at = now - Duration::days(7) - Duration::seconds(1);
+    let filtered = filter_listens_for_period_at(
+      &[at_seven_days.clone(), older_than_seven_days.clone()],
+      RecapPeriod::SevenDays,
+      now,
+    );
+    assert_eq!(titles(&filtered), ["Track 1"]);
+
+    let mut at_thirty_days = record_at(1, 60_000, true);
+    at_thirty_days.ended_at = now - Duration::days(30);
+    let mut older_than_thirty_days = record_at(2, 60_000, true);
+    older_than_thirty_days.ended_at = now - Duration::days(30) - Duration::seconds(1);
+    let filtered = filter_listens_for_period_at(
+      &[at_thirty_days, older_than_thirty_days],
+      RecapPeriod::ThirtyDays,
+      now,
+    );
+    assert_eq!(titles(&filtered), ["Track 1"]);
+  }
+
+  #[test]
   fn month_period_uses_the_local_month_east_of_utc() {
     let mut kept = record_at(1, 60_000, true);
     kept.ended_at = Utc.with_ymd_and_hms(2026, 9, 30, 22, 30, 0).unwrap();

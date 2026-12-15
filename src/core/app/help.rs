@@ -1,7 +1,7 @@
 use super::*;
 
 /// Formatted Help-menu rows, static between terminal-width, keybinding, or
-/// filter changes. Rebuilt outside the draw path (see
+/// filter changes. Rebuilt before Help renders (see
 /// `tui::ui::popups::ensure_help_menu_model`) so Help rendering reads immutable
 /// `App` state instead of rebuilding ~80 owned Strings on every redraw.
 pub struct HelpMenuModel {

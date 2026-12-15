@@ -1,6 +1,5 @@
 <h1 align="center">
-  <img src=".github/spotatui-logo.png" alt="spotatui logo" width="200"><br>
-  spotatui
+  <img src=".github/spotatui-banner.png" alt="spotatui">
 </h1>
 <p align="center">
   一個適用於終端機和桌面的快速音樂播放器，以 Rust 撰寫。<br>

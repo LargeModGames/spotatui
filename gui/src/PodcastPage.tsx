@@ -8,7 +8,6 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
-  type MouseEvent,
 } from "react";
 import type { Action } from "./bindings/Action";
 import type { EpisodeInfo } from "./bindings/EpisodeInfo";
@@ -32,7 +31,7 @@ import {
   resumeOf,
   showLink,
 } from "./showModel";
-import { Cover, PageHeader, PlayButton } from "./ui";
+import { Cover, PageHeader, PlayButton, inRow, stop } from "./ui";
 
 type Send = (action: Action) => void;
 
@@ -416,14 +415,3 @@ export const EpisodeRow = memo(function EpisodeRow({
     </div>
   );
 });
-
-function inRow(action: () => void) {
-  return (event: MouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation();
-    action();
-  };
-}
-
-function stop(event: MouseEvent) {
-  event.stopPropagation();
-}

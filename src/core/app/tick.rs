@@ -241,7 +241,7 @@ impl App {
     }
 
     self.poll_current_playback();
-    #[cfg_attr(target_os = "android", allow(unused_variables))]
+    #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(unused_variables))]
     let playing_now = self.user_config.behavior.keepawake_enabled
       && if self.apple_music_owns_playback() {
         self
@@ -256,7 +256,7 @@ impl App {
           self.current_playback_context.as_ref().map(|c| c.is_playing),
         )
       };
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     self.keepawake.request(playing_now);
 
     // Music's last reported position, advanced while it plays.
@@ -617,7 +617,7 @@ mod tests {
   fn a_decoded_owner_does_not_spend_a_native_load_watchdog_attempt() {
     let (tx, _rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), None);
-    app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None);
+    app.park_start_playback(Some("spotify:playlist:p".to_string()), None, None, None);
     app.native_load_watchdog = Some(Instant::now() - Duration::from_secs(60));
     app.claim_decoded_sink(Source::YouTube);
 

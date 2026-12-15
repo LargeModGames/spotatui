@@ -8,6 +8,14 @@ use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::{fs, path::PathBuf};
+#[cfg(feature = "soloist")]
+use std::{
+  path::Path,
+  sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+  },
+};
 
 const FILE_NAME: &str = "config.yml";
 
@@ -599,7 +607,6 @@ pub fn key_to_config_string(key: &Key) -> String {
 fn check_reserved_keys(key: Key) -> Result<()> {
   let reserved = [
     Key::Char('H'),
-    Key::Char('M'),
     Key::Char('L'),
     Key::Up,
     Key::Down,
@@ -654,6 +661,7 @@ pub struct KeyBindingsString {
   jump_to_artist_album: Option<String>,
   jump_to_context: Option<String>,
   manage_devices: Option<String>,
+  reconnect_native_streaming: Option<String>,
   decrease_volume: Option<String>,
   increase_volume: Option<String>,
   toggle_playback: Option<String>,
@@ -670,6 +678,8 @@ pub struct KeyBindingsString {
   copy_song_url: Option<String>,
   copy_album_url: Option<String>,
   audio_analysis: Option<String>,
+  #[cfg(feature = "milkdrop")]
+  milkdrop: Option<String>,
   #[serde(alias = "basic_view")]
   lyrics_view: Option<String>,
   miniplayer_view: Option<String>,
@@ -731,6 +741,7 @@ pub struct KeyBindings {
   pub jump_to_artist_album: Key,
   pub jump_to_context: Key,
   pub manage_devices: Key,
+  pub reconnect_native_streaming: Key,
   pub decrease_volume: Key,
   pub increase_volume: Key,
   pub toggle_playback: Key,
@@ -747,6 +758,8 @@ pub struct KeyBindings {
   pub copy_song_url: Key,
   pub copy_album_url: Key,
   pub audio_analysis: Key,
+  #[cfg(feature = "milkdrop")]
+  pub milkdrop: Key,
   pub lyrics_view: Key,
   pub miniplayer_view: Key,
   pub cover_art_view: Key,
@@ -1368,8 +1381,14 @@ pub struct UserConfig {
   pub cover_art_dither_color: Option<crate::core::theme::Color>,
   pub behavior: BehaviorConfig,
   pub path_to_config: Option<UserConfigPaths>,
+  #[cfg(feature = "soloist")]
+  config_save_revision: Arc<AtomicU64>,
   /// Keybindings for plugin commands: key -> command name.
   pub plugin_command_keys: HashMap<Key, String>,
+  /// Whether the config named `reconnect_native_streaming` itself. The F8
+  /// default must yield to bindings that predate it (see `load_keybindings`);
+  /// an explicitly configured key must not be moved.
+  reconnect_key_explicit: bool,
   /// Parsed format templates (Phase 4).
   pub format: FormatConfig,
   /// Resolved per-table column layouts (Phase 5).
@@ -1429,6 +1448,7 @@ impl UserConfig {
         jump_to_artist_album: Key::Char('A'),
         jump_to_context: Key::Char('o'),
         manage_devices: Key::Char('d'),
+        reconnect_native_streaming: Key::F8,
         decrease_volume: Key::Char('-'),
         increase_volume: Key::Char('+'),
         toggle_playback: Key::Char(' '),
@@ -1445,6 +1465,8 @@ impl UserConfig {
         copy_song_url: Key::Char('c'),
         copy_album_url: Key::Char('C'),
         audio_analysis: Key::Char('v'),
+        #[cfg(feature = "milkdrop")]
+        milkdrop: Key::Char('m'),
         lyrics_view: Key::Char('B'),
         miniplayer_view: Key::Char('T'),
         cover_art_view: Key::Char('G'),
@@ -1479,6 +1501,7 @@ impl UserConfig {
         reset_panes: Key::Alt('0'),
       },
       plugin_command_keys: HashMap::new(),
+      reconnect_key_explicit: false,
       behavior: BehaviorConfig {
         language: crate::core::i18n::Language::Auto,
         seek_milliseconds: 5 * 1000,
@@ -1609,6 +1632,8 @@ impl UserConfig {
         small_terminal_height: 45,
       },
       path_to_config: None,
+      #[cfg(feature = "soloist")]
+      config_save_revision: Arc::default(),
       // Phase 4 / 5: parsed templates + resolved columns default to today's
       // built-in output (empty TablesConfig == built-in default columns).
       format: FormatConfig::default_templates(),
@@ -1627,6 +1652,8 @@ impl UserConfig {
   }
 
   pub fn load_keybindings(&mut self, keybindings: KeyBindingsString) -> Result<()> {
+    // Set below, only once a reconnect value actually parses.
+    self.reconnect_key_explicit = false;
     macro_rules! to_keys {
       ($name: ident) => {
         if let Some(key_string) = keybindings.$name {
@@ -1667,6 +1694,18 @@ impl UserConfig {
     to_keys!(jump_to_artist_album);
     to_keys!(jump_to_context);
     to_keys!(manage_devices);
+    // Not `to_keys!`: explicit only once a value is applied.
+    if let Some(key_string) = keybindings.reconnect_native_streaming {
+      match parse_key(key_string) {
+        Ok(key) => {
+          self.keys.reconnect_native_streaming = key;
+          self.reconnect_key_explicit = true;
+        }
+        Err(e) => {
+          log::warn!("[config] keybindings.reconnect_native_streaming: {e}; keeping the default")
+        }
+      }
+    }
     to_keys!(decrease_volume);
     to_keys!(increase_volume);
     to_keys!(toggle_playback);
@@ -1683,6 +1722,8 @@ impl UserConfig {
     to_keys!(copy_song_url);
     to_keys!(copy_album_url);
     to_keys!(audio_analysis);
+    #[cfg(feature = "milkdrop")]
+    to_keys!(milkdrop);
     to_keys!(lyrics_view);
     to_keys!(miniplayer_view);
     to_keys!(cover_art_view);
@@ -1709,6 +1750,35 @@ impl UserConfig {
     to_keys!(grow_pane);
     to_keys!(shrink_pane);
     to_keys!(reset_panes);
+
+    // The reconnect default is F8, a key an older config may already bind
+    // (help is the obvious one). Handler order would silently shadow that
+    // binding, so a defaulted reconnect key yields to an unused function
+    // key instead; an explicitly configured reconnect key is left alone.
+    // No free function key: disable rather than shadow the older binding.
+    if !self.reconnect_key_explicit && self.keys.reconnect_native_streaming == Key::F8 {
+      let named = self.named_action_keys();
+      if named.iter().filter(|key| **key == Key::F8).count() > 1 {
+        match Self::reconnect_fallback_key(&named) {
+          Some(fallback) => {
+            log::warn!(
+              "[config] keybindings.reconnect_native_streaming: f8 is already bound; \
+               using {} for native streaming reconnect",
+              key_to_config_string(&fallback)
+            );
+            self.keys.reconnect_native_streaming = fallback;
+          }
+          None => {
+            log::warn!(
+              "[config] keybindings.reconnect_native_streaming: f8 is already bound and no \
+               function key is free; disabling native streaming reconnect \
+               (bind reconnect_native_streaming to re-enable it)"
+            );
+            self.keys.reconnect_native_streaming = Key::Unknown;
+          }
+        }
+      }
+    }
 
     Ok(())
   }
@@ -2143,7 +2213,9 @@ impl UserConfig {
       self.behavior.enable_media_keys = enable_media_keys;
     }
     if let Some(enable_streaming) = behavior_config.enable_streaming {
-      self.behavior.enable_streaming = enable_streaming;
+      // A phone always runs the player and has no row to turn it back on.
+      self.behavior.enable_streaming =
+        enable_streaming || cfg!(any(target_os = "android", target_os = "ios"));
     }
     if let Some(name) = behavior_config.streaming_device_name {
       let name = name.trim();
@@ -2425,6 +2497,25 @@ impl UserConfig {
     Ok(())
   }
 
+  /// The first function key not in `taken`, for a displaced reconnect default.
+  fn reconnect_fallback_key(taken: &[Key]) -> Option<Key> {
+    [
+      Key::F9,
+      Key::F10,
+      Key::F11,
+      Key::F12,
+      Key::F7,
+      Key::F6,
+      Key::F5,
+      Key::F4,
+      Key::F3,
+      Key::F2,
+      Key::F1,
+    ]
+    .into_iter()
+    .find(|candidate| !taken.contains(candidate))
+  }
+
   fn named_action_keys(&self) -> Vec<Key> {
     let k = &self.keys;
     vec![
@@ -2451,6 +2542,7 @@ impl UserConfig {
       k.jump_to_artist_album,
       k.jump_to_context,
       k.manage_devices,
+      k.reconnect_native_streaming,
       k.decrease_volume,
       k.increase_volume,
       k.toggle_playback,
@@ -2467,6 +2559,8 @@ impl UserConfig {
       k.copy_song_url,
       k.copy_album_url,
       k.audio_analysis,
+      #[cfg(feature = "milkdrop")]
+      k.milkdrop,
       k.lyrics_view,
       k.miniplayer_view,
       k.cover_art_view,
@@ -2497,7 +2591,7 @@ impl UserConfig {
   }
 
   pub fn load_plugin_commands(&mut self, entries: HashMap<String, String>) {
-    let named_keys = self.named_action_keys();
+    let mut named_keys = self.named_action_keys();
     let mut result: HashMap<Key, String> = HashMap::new();
     for (cmd_name, key_str) in entries {
       let key = match parse_key(key_str.clone()) {
@@ -2514,10 +2608,46 @@ impl UserConfig {
         continue;
       }
       if named_keys.contains(&key) {
-        log::warn!(
-          "[config] plugin_commands: skipping '{cmd_name}': key '{key_str}' collides with a named action"
-        );
-        continue;
+        // A plugin predating the reconnect default keeps its key: only a
+        // defaulted (never an explicitly configured) reconnect key, and
+        // only when it is the sole named holder, yields.
+        let yield_reconnect = !self.reconnect_key_explicit
+          && key == self.keys.reconnect_native_streaming
+          && named_keys.iter().filter(|k| **k == key).count() == 1;
+        let mut taken = named_keys.clone();
+        taken.extend(result.keys().copied());
+        match yield_reconnect
+          .then(|| Self::reconnect_fallback_key(&taken))
+          .flatten()
+        {
+          Some(fallback) => {
+            log::warn!(
+              "[config] plugin_commands: '{cmd_name}' keeps '{key_str}'; \
+               using {} for native streaming reconnect",
+              key_to_config_string(&fallback)
+            );
+            self.keys.reconnect_native_streaming = fallback;
+            if let Some(slot) = named_keys.iter_mut().find(|k| **k == key) {
+              *slot = fallback;
+            }
+          }
+          None if yield_reconnect => {
+            log::warn!(
+              "[config] plugin_commands: '{cmd_name}' keeps '{key_str}'; disabling native \
+               streaming reconnect (no function key is free)"
+            );
+            self.keys.reconnect_native_streaming = Key::Unknown;
+            if let Some(slot) = named_keys.iter_mut().find(|k| **k == key) {
+              *slot = Key::Unknown;
+            }
+          }
+          None => {
+            log::warn!(
+              "[config] plugin_commands: skipping '{cmd_name}': key '{key_str}' collides with a named action"
+            );
+            continue;
+          }
+        }
       }
       result.insert(key, cmd_name);
     }
@@ -2624,6 +2754,21 @@ impl UserConfig {
     self.tables.podcasts = load("podcasts", tables.podcasts);
     self.tables.episodes = load("episodes", tables.episodes);
     self.tables.recently_played = load("recently_played", tables.recently_played);
+  }
+
+  /// The path a future launch would read, which can differ after a failed save.
+  #[cfg(feature = "soloist")]
+  pub(crate) fn saved_soloist_path(path: &Path) -> Option<String> {
+    let config: UserConfigString = serde_yaml::from_reader(fs::File::open(path).ok()?).ok()?;
+    let selected_path = config.behavior?.soloist_path?;
+    let selected_path = selected_path.trim();
+    (!selected_path.is_empty()).then(|| selected_path.to_string())
+  }
+
+  /// Invalidates a Soloist cleanup that read the saved selection off the App lock.
+  #[cfg(feature = "soloist")]
+  pub(crate) fn config_save_revision(&self) -> u64 {
+    self.config_save_revision.load(Ordering::Relaxed)
   }
 
   /// Save the current configuration to the config file
@@ -2800,6 +2945,9 @@ impl UserConfig {
       jump_to_artist_album: Some(key_to_config_string(self.keys.jump_to_artist_album)),
       jump_to_context: Some(key_to_config_string(self.keys.jump_to_context)),
       manage_devices: Some(key_to_config_string(self.keys.manage_devices)),
+      // A disabled (Unknown) binding is implicit; don't persist "unknown".
+      reconnect_native_streaming: (self.keys.reconnect_native_streaming != Key::Unknown)
+        .then(|| key_to_config_string(self.keys.reconnect_native_streaming)),
       decrease_volume: Some(key_to_config_string(self.keys.decrease_volume)),
       increase_volume: Some(key_to_config_string(self.keys.increase_volume)),
       toggle_playback: Some(key_to_config_string(self.keys.toggle_playback)),
@@ -2816,6 +2964,8 @@ impl UserConfig {
       copy_song_url: Some(key_to_config_string(self.keys.copy_song_url)),
       copy_album_url: Some(key_to_config_string(self.keys.copy_album_url)),
       audio_analysis: Some(key_to_config_string(self.keys.audio_analysis)),
+      #[cfg(feature = "milkdrop")]
+      milkdrop: Some(key_to_config_string(self.keys.milkdrop)),
       lyrics_view: Some(key_to_config_string(self.keys.lyrics_view)),
       miniplayer_view: Some(key_to_config_string(self.keys.miniplayer_view)),
       cover_art_view: Some(key_to_config_string(self.keys.cover_art_view)),
@@ -2913,6 +3063,8 @@ impl UserConfig {
     }
     let content_yml = serde_yaml::to_string(&content)?;
     crate::core::auth::write_private_file_atomic(&paths.config_file_path, content_yml.as_bytes())?;
+    #[cfg(feature = "soloist")]
+    self.config_save_revision.fetch_add(1, Ordering::Relaxed);
 
     Ok(())
   }
@@ -4312,6 +4464,158 @@ dj_api_key: null
 
     assert_eq!(config.keys.move_up, Key::Char('t'));
     assert_eq!(config.keys.pin_playlist, Key::Char('t'));
+  }
+
+  #[test]
+  fn an_existing_f8_help_binding_keeps_f8_when_reconnect_is_defaulted() {
+    use super::{KeyBindingsString, UserConfig};
+    use crate::core::input::Key;
+
+    // A pre-upgrade config: help on F8, no reconnect_native_streaming key,
+    // and F9 taken too. The defaulted reconnect key yields to F10 instead
+    // of shadowing help.
+    let mut config = UserConfig::new();
+    config
+      .load_keybindings(KeyBindingsString {
+        help: Some("f8".into()),
+        audio_analysis: Some("f9".into()),
+        ..Default::default()
+      })
+      .unwrap();
+
+    assert_eq!(config.keys.help, Key::F8);
+    assert_eq!(config.keys.reconnect_native_streaming, Key::F10);
+  }
+
+  #[test]
+  fn an_explicit_f8_reconnect_binding_is_not_moved_for_an_existing_f8_binding() {
+    use super::{KeyBindingsString, UserConfig};
+    use crate::core::input::Key;
+
+    let mut config = UserConfig::new();
+    config
+      .load_keybindings(KeyBindingsString {
+        help: Some("f8".into()),
+        reconnect_native_streaming: Some("f8".into()),
+        ..Default::default()
+      })
+      .unwrap();
+
+    assert_eq!(config.keys.help, Key::F8);
+    assert_eq!(config.keys.reconnect_native_streaming, Key::F8);
+  }
+
+  #[test]
+  fn a_rejected_reconnect_binding_keeps_the_default_conflict_behavior() {
+    use super::{KeyBindingsString, UserConfig};
+    use crate::core::input::Key;
+
+    let mut config = UserConfig::new();
+    config
+      .load_keybindings(KeyBindingsString {
+        help: Some("f8".into()),
+        reconnect_native_streaming: Some("ctrl-".into()),
+        ..Default::default()
+      })
+      .unwrap();
+
+    assert_eq!(config.keys.help, Key::F8);
+    assert_eq!(config.keys.reconnect_native_streaming, Key::F9);
+  }
+
+  #[test]
+  fn a_defaulted_reconnect_key_is_disabled_when_no_function_key_is_free() {
+    use super::{KeyBindingsString, UserConfig};
+    use crate::core::input::Key;
+
+    let mut config = UserConfig::new();
+    config
+      .load_keybindings(KeyBindingsString {
+        help: Some("f8".into()),
+        audio_analysis: Some("f9".into()),
+        lyrics_view: Some("f10".into()),
+        miniplayer_view: Some("f11".into()),
+        cover_art_view: Some("f12".into()),
+        add_item_to_queue: Some("f7".into()),
+        show_queue: Some("f6".into()),
+        remove_from_queue: Some("f5".into()),
+        open_settings: Some("f4".into()),
+        save_settings: Some("f3".into()),
+        listening_party: Some("f2".into()),
+        like_track: Some("f1".into()),
+        ..Default::default()
+      })
+      .unwrap();
+
+    assert_eq!(config.keys.help, Key::F8);
+    assert_eq!(config.keys.reconnect_native_streaming, Key::Unknown);
+  }
+
+  #[test]
+  fn a_plugin_command_on_f8_moves_the_defaulted_reconnect_key() {
+    use super::UserConfig;
+    use crate::core::input::Key;
+    use std::collections::HashMap;
+
+    let mut config = UserConfig::new();
+    config.load_plugin_commands(HashMap::from([("my_cmd".to_string(), "f8".to_string())]));
+
+    assert_eq!(
+      config.plugin_command_keys.get(&Key::F8),
+      Some(&"my_cmd".to_string())
+    );
+    assert_eq!(config.keys.reconnect_native_streaming, Key::F9);
+  }
+
+  #[test]
+  fn a_plugin_command_on_f8_cannot_move_an_explicit_reconnect_key() {
+    use super::{KeyBindingsString, UserConfig};
+    use crate::core::input::Key;
+    use std::collections::HashMap;
+
+    let mut config = UserConfig::new();
+    config
+      .load_keybindings(KeyBindingsString {
+        reconnect_native_streaming: Some("f8".into()),
+        ..Default::default()
+      })
+      .unwrap();
+    config.load_plugin_commands(HashMap::from([("my_cmd".to_string(), "f8".to_string())]));
+
+    assert!(config.plugin_command_keys.is_empty());
+    assert_eq!(config.keys.reconnect_native_streaming, Key::F8);
+  }
+
+  #[test]
+  fn a_plugin_command_on_f8_is_kept_when_no_function_key_is_free() {
+    use super::{KeyBindingsString, UserConfig};
+    use crate::core::input::Key;
+    use std::collections::HashMap;
+
+    let mut config = UserConfig::new();
+    config
+      .load_keybindings(KeyBindingsString {
+        audio_analysis: Some("f9".into()),
+        lyrics_view: Some("f10".into()),
+        miniplayer_view: Some("f11".into()),
+        cover_art_view: Some("f12".into()),
+        add_item_to_queue: Some("f7".into()),
+        show_queue: Some("f6".into()),
+        remove_from_queue: Some("f5".into()),
+        open_settings: Some("f4".into()),
+        save_settings: Some("f3".into()),
+        listening_party: Some("f2".into()),
+        like_track: Some("f1".into()),
+        ..Default::default()
+      })
+      .unwrap();
+    config.load_plugin_commands(HashMap::from([("my_cmd".to_string(), "f8".to_string())]));
+
+    assert_eq!(
+      config.plugin_command_keys.get(&Key::F8),
+      Some(&"my_cmd".to_string())
+    );
+    assert_eq!(config.keys.reconnect_native_streaming, Key::Unknown);
   }
 
   #[test]
