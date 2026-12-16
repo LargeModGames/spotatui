@@ -769,6 +769,10 @@ pub const ID: HelpStrings = HelpStrings {
   milkdrop_preset: "Preset MilkDrop sebelumnya / berikutnya (dalam MilkDrop)",
   #[cfg(feature = "milkdrop")]
   milkdrop_open: "Tampilkan visual MilkDrop",
+  #[cfg(feature = "youtube-video")]
+  video_view: "Tampilkan video YouTube di panel utama",
+  #[cfg(feature = "youtube-video")]
+  video_fullscreen: "Alihkan layar penuh di tampilan video",
   lyrics_view: "Buka tampilan lirik",
   lyrics_scroll: "Gulir lirik (menjeda ikuti otomatis)",
   lyrics_follow: "Lanjutkan mengikuti baris lirik saat ini",
@@ -890,6 +894,8 @@ pub const ID: HelpStrings = HelpStrings {
   context_sidebar_playlists: "Bilah samping playlist Spotify",
   context_sortable_lists: "Daftar Trek/Album/Artis",
   context_ai_dj: "DJ AI",
+  #[cfg(feature = "youtube-video")]
+  context_youtube: "YouTube",
   library_sidebar: "Bilah samping koleksi",
   title: "Bantuan",
   column_description: "Deskripsi",

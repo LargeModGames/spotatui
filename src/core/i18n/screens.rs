@@ -1174,6 +1174,9 @@ pub const ID: ScreenStrings = ScreenStrings {
   type_help: "Ketik ?",
   radio_stations: "Stasiun Radio",
   songs: "Lagu",
+  videos: "Video",
+  no_songs_found: "Tidak ada lagu ditemukan",
+  no_videos_found: "Tidak ada video ditemukan",
   artists: "Artis",
   albums: "Album",
   playlists: "Playlist",
@@ -1427,6 +1430,16 @@ pub const ID: ScreenStrings = ScreenStrings {
   album_type_single: "single",
   album_type_compilation: "kompilasi",
   album_type_appears_on: "tampil_pada",
+  #[cfg(feature = "youtube-video")]
+  video_title: " Video YouTube ",
+  #[cfg(feature = "youtube-video")]
+  video_idle: "Putar video YouTube untuk menontonnya di sini",
+  #[cfg(feature = "youtube-video")]
+  video_loading: "Memuat video…",
+  #[cfg(feature = "youtube-video")]
+  video_no_video: "Lagu ini tidak memiliki video",
+  #[cfg(feature = "youtube-video")]
+  video_fullscreen_hint: "f: keluar dari layar penuh  ·  Esc: kembali",
   ..EN
 };
 
