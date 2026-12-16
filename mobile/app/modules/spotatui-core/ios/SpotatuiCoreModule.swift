@@ -35,7 +35,8 @@ public class SpotatuiCoreModule: Module {
   }
 }
 
-private let activateAudio: Void = {
+/// Starts the core in the app's own folders and returns its launch URL; the symbols are in mobile/core/src/ios.rs.
+private func startCore() throws -> String {
   let session = AVAudioSession.sharedInstance()
   do {
     try session.setCategory(.playback)
@@ -43,11 +44,6 @@ private let activateAudio: Void = {
   } catch {
     NSLog("spotatui: audio session: \(error)")
   }
-}()
-
-/// Starts the core in the app's own folders and returns its launch URL; the symbols are in mobile/core/src/ios.rs.
-private func startCore() throws -> String {
-  _ = activateAudio
   let manager = FileManager.default
   let files = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].path
   let cache = manager.urls(for: .cachesDirectory, in: .userDomainMask)[0].path
