@@ -260,11 +260,7 @@ pub(super) async fn start_tokio(
     if io_event.runs_on_spotify_lane() {
       if let Some(io_event) = network.hold_back_if_rate_limited(io_event).await {
         let lane = network.spotify_lane_network();
-        // Home shelves are independent of playlist pagination and profile lookups.
-        if matches!(
-          io_event,
-          IoEvent::GetMadeForYou | IoEvent::GetHomeRecentlyPlayed
-        ) {
+        if io_event.runs_unordered_on_spotify_lane() {
           tokio::spawn(run_spotify_event(io_event, lane));
         } else {
           let _ = lane_tx.send((io_event, lane));

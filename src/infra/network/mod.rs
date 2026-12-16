@@ -535,6 +535,11 @@ impl IoEvent {
     )
   }
 
+  /// A Spotify-lane read with no order against the others: it runs in its own task.
+  pub(crate) fn runs_unordered_on_spotify_lane(&self) -> bool {
+    matches!(self, Self::GetMadeForYou | Self::GetHomeRecentlyPlayed)
+  }
+
   /// A request that decides what plays next. Dispatching one discards a
   /// startup radio restore that has not taken the sink yet.
   #[cfg(feature = "internet-radio")]
