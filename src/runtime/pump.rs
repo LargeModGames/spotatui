@@ -415,7 +415,8 @@ mod tests {
     let mut app = App::new(tx, UserConfig::new(), Some(std::time::SystemTime::now()));
     // Exercise Home on desktop test hosts too.
     if !cfg!(any(target_os = "android", target_os = "ios")) {
-      app.fetch_mobile_home();
+      app.dispatch(IoEvent::GetHomeRecentlyPlayed);
+      app.fetch_discover();
     }
     Driver::new(None, None).dispatch_startup(&mut app);
     // Send only the startup Spotify reads, in the order the frontend issued them.

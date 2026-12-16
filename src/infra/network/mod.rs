@@ -1646,9 +1646,7 @@ impl Network {
       }
       app.dispatch(IoEvent::GetUser);
       app.dispatch(IoEvent::GetPlaylists);
-      if cfg!(any(target_os = "android", target_os = "ios")) {
-        app.fetch_mobile_home();
-      }
+      app.fetch_mobile_home();
       app.dispatch(IoEvent::GetCurrentPlayback);
       // An open Discover skipped its fetch without a session.
       if app.get_current_route().id == crate::core::app::RouteId::Discover {

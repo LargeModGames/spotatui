@@ -942,9 +942,7 @@ impl Driver {
       // Connect registration and the playing track's metadata.
       app.dispatch(IoEvent::GetPlaylists);
       app.dispatch(IoEvent::GetUser);
-      if cfg!(any(target_os = "android", target_os = "ios")) {
-        app.fetch_mobile_home();
-      }
+      app.fetch_mobile_home();
       app.dispatch(IoEvent::GetCurrentPlayback);
     }
     // startup_route seeds the nav stack directly (App::new), bypassing the
