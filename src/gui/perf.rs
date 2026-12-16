@@ -6,10 +6,7 @@ use crate::core::{
   test_helpers::{measure, perf_tracks},
 };
 
-#[test]
-#[ignore = "offline performance benchmark"]
-fn perf_large_library() {
-  let mut app = App::default();
+fn populate_liked(app: &mut App) {
   let rows = perf_tracks(20_000);
   for (page, chunk) in rows.chunks(50).enumerate() {
     app.saved_tracks_mut().upsert_page_by_offset(Paged {
@@ -24,11 +21,37 @@ fn perf_large_library() {
   app
     .liked_song_ids_set_mut()
     .extend(rows.iter().filter_map(|row| row.id.clone()));
+}
+
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_liked_snapshot() {
+  let mut app = App::default();
+  let sent = app.display_revisions();
+  populate_liked(&mut app);
+  app.set_saved_tracks_to_table_continuous();
+  app.note_display_changes();
+  let covers = CoverLinks::default();
+  let snapshot = || {
+    protocol::diff(&sent, &app, app.language())
+      .iter()
+      .map(|message| protocol::encode(message, &covers).len())
+      .sum::<usize>()
+  };
+  println!("liked_snapshot_20k bytes={}", snapshot());
+  measure("liked_snapshot_20k", 1, snapshot);
+}
+
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_large_library() {
+  let mut app = App::default();
+  populate_liked(&mut app);
   measure("background_page_20k", 1, || {
     app.refresh_saved_tracks_table()
   });
   assert_eq!(app.library().saved_tracks.index, 399);
-  app.set_track_table(rows, TrackTableContext::SavedTracks);
+  app.set_saved_tracks_to_table_continuous();
   app.note_display_changes();
   assert_eq!(app.liked_marks_view().len(), 20_000);
   measure("refresh_20k", 1, || app.note_display_changes());
