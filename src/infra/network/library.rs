@@ -733,17 +733,6 @@ async fn contains_batch(uris: String) -> anyhow::Result<Vec<bool>> {
   spotify_get_typed_for::<Vec<bool>>("me/library/contains", &[("uris", uris)]).await
 }
 
-fn populate_liked_song_ids_from_saved_tracks(
-  liked_song_ids_set: &mut std::collections::HashSet<String>,
-  page: &Page<SavedTrack>,
-) {
-  for item in &page.items {
-    if let Some(track_id) = &item.track.id {
-      liked_song_ids_set.insert(track_id.id().to_string());
-    }
-  }
-}
-
 fn playlist_track_search_terms(query: &str) -> Vec<String> {
   query
     .split_whitespace()
@@ -811,7 +800,6 @@ pub async fn prefetch_saved_tracks_page_task(
     // An empty window still belongs in the cache so the table can join the
     // pages on either side of it.
     let next_offset = next_page_offset(&page, offset);
-    populate_liked_song_ids_from_saved_tracks(app_guard.liked_song_ids_set_mut(), &page);
     let domain_page =
       crate::infra::network::mapping::map_page(&page, |st| TrackInfo::from(&st.track));
     app_guard.store_saved_tracks_page(domain_page);
@@ -1766,7 +1754,6 @@ impl LibraryNetwork for Network {
 
     match response {
       Ok(saved_tracks) => {
-        populate_liked_song_ids_from_saved_tracks(app.liked_song_ids_set_mut(), &saved_tracks);
         let domain_page =
           crate::infra::network::mapping::map_page(&saved_tracks, |st| TrackInfo::from(&st.track));
         let saved_tracks_index = app.store_saved_tracks_page(domain_page);
@@ -2206,7 +2193,7 @@ mod tests {
   use super::*;
   use chrono::{Duration as ChronoDuration, Utc};
   use rspotify::model::{artist::SimplifiedArtist, track::FullTrack};
-  use std::collections::{HashMap, HashSet};
+  use std::collections::HashMap;
 
   #[cfg(feature = "spotify-session")]
   async fn follow_filtered_library_pages<T>(
@@ -3245,9 +3232,11 @@ mod tests {
   #[test]
   fn populate_liked_song_ids_from_saved_tracks_uses_raw_track_ids() {
     let page = saved_tracks_page(0, 20, false);
-    let mut liked_song_ids_set = HashSet::new();
-
-    populate_liked_song_ids_from_saved_tracks(&mut liked_song_ids_set, &page);
+    let mut app = App::default();
+    app.store_saved_tracks_page(crate::infra::network::mapping::map_page(&page, |st| {
+      TrackInfo::from(&st.track)
+    }));
+    let liked_song_ids_set = app.liked_song_ids_set();
 
     assert!(liked_song_ids_set.contains("0000000000000000000001"));
     assert!(liked_song_ids_set.contains("0000000000000000000002"));

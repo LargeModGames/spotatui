@@ -26,7 +26,10 @@ impl Default for App {
       browse_page_generation: 0,
       browse_view: BrowseView::default(),
       search_liked_view: Vec::new(),
-      liked_marks_view: Vec::new(),
+      #[cfg(feature = "gui")]
+      liked_marks_view: Default::default(),
+      #[cfg(feature = "gui")]
+      liked_marks_added: Vec::new(),
       #[cfg(feature = "gui")]
       liked_marks_inputs: None,
       #[cfg(feature = "gui")]

@@ -80,6 +80,14 @@ pub enum PendingTrackSelection {
   Index(usize),
 }
 
+#[cfg(feature = "gui")]
+pub(super) struct LikedMarksInputs {
+  rows: [u64; 4],
+  table: Option<u64>,
+  series: u64,
+  pages: usize,
+}
+
 impl App {
   pub fn replace_track_table_tracks(&mut self, tracks: Vec<TrackInfo>) {
     self.track_table.tracks = tracks.into();
@@ -172,10 +180,10 @@ impl App {
     }
   }
 
-  #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+  #[cfg(feature = "gui")]
   /// The liked track ids among the track table, the album page, the artist's top
   /// tracks, recently played and Liked Songs, sorted.
-  pub(crate) fn visible_liked_ids(&self) -> Vec<String> {
+  fn visible_liked_ids(&self) -> std::collections::BTreeSet<String> {
     let album: &[TrackInfo] = match self.album_table_context {
       AlbumTableContext::Full => self
         .selected_album_full
@@ -192,7 +200,7 @@ impl App {
     } else {
       self.track_table.tracks.as_slice()
     };
-    let liked: std::collections::BTreeSet<&String> = table
+    table
       .iter()
       .chain(album)
       .chain(self.artist.iter().flat_map(|artist| &artist.top_tracks))
@@ -207,42 +215,77 @@ impl App {
       )
       .filter_map(|track| track.id.as_ref())
       .filter(|id| self.liked_song_ids_set.contains(*id))
-      .collect();
-    liked.into_iter().cloned().collect()
+      .cloned()
+      .collect()
   }
 
   /// Bump LikedMarks when the liked state of a visible row changes.
-  #[cfg_attr(not(feature = "gui"), allow(dead_code))]
   pub(super) fn note_liked_marks_changes(&mut self) {
     #[cfg(feature = "gui")]
     {
-      // Row sources in visible_liked_ids. A change to the set of liked
-      // IDs invalidates this key directly.
-      let inputs = [
-        DisplayDomain::TrackTable,
-        DisplayDomain::Album,
-        DisplayDomain::Artist,
-        DisplayDomain::RecentlyPlayed,
-        DisplayDomain::LikedSongs,
-        DisplayDomain::Library,
-      ]
-      .map(|domain| self.display_revisions.get(domain));
-      if self.liked_marks_inputs == Some(inputs) {
-        return;
-      }
+      let inputs = LikedMarksInputs {
+        rows: [
+          DisplayDomain::Album,
+          DisplayDomain::Artist,
+          DisplayDomain::RecentlyPlayed,
+          DisplayDomain::Library,
+        ]
+        .map(|domain| self.display_revisions.get(domain)),
+        // A saved prefix contributes no IDs beyond the saved pages themselves.
+        table: (!self.table_is_saved_prefix())
+          .then(|| self.display_revisions.get(DisplayDomain::TrackTable)),
+        series: self.saved_tracks_series,
+        pages: self.library.saved_tracks.pages.len(),
+      };
+      // A replacement or removal changes the series. Edits through
+      // liked_song_ids_set_mut invalidate these inputs altogether.
+      let first = self
+        .liked_marks_inputs
+        .as_ref()
+        .filter(|old| {
+          old.rows == inputs.rows && old.table == inputs.table && old.series == inputs.series
+        })
+        .map(|old| old.pages);
       self.liked_marks_inputs = Some(inputs);
-      let liked = self.visible_liked_ids();
-      if liked != self.liked_marks_view {
+      if let Some(first) = first {
+        let pages = &self.library.saved_tracks.pages[first..];
+        if pages.is_empty() {
+          return;
+        }
+        self.liked_marks_added.clear();
+        for id in pages
+          .iter()
+          .flat_map(|page| &page.items)
+          .filter_map(|row| row.id.as_ref())
+        {
+          if self.liked_marks_view.insert(id.clone()) {
+            self.liked_marks_added.push(id.clone());
+          }
+        }
+        if self.liked_marks_added.is_empty() {
+          return;
+        }
+      } else {
+        let liked = self.visible_liked_ids();
+        if liked == self.liked_marks_view {
+          return;
+        }
         self.liked_marks_view = liked;
-        self.display_revisions.bump(DisplayDomain::LikedMarks);
+        self.liked_marks_added.clear();
       }
+      self.display_revisions.bump(DisplayDomain::LikedMarks);
     }
   }
 
-  /// The liked marks the LikedMarks revision counted.
   #[cfg(feature = "gui")]
-  pub(crate) fn liked_marks_view(&self) -> &[String] {
+  pub(crate) fn liked_marks_view(&self) -> &std::collections::BTreeSet<String> {
     &self.liked_marks_view
+  }
+
+  /// A nonempty tail is valid only against the immediately preceding revision.
+  #[cfg(feature = "gui")]
+  pub(crate) fn liked_marks_added(&self) -> &[String] {
+    &self.liked_marks_added
   }
 
   /// The playlist the track table holds, once its rows landed.
@@ -462,6 +505,37 @@ mod tests {
 
   #[cfg(feature = "gui")]
   #[test]
+  fn incremental_marks_match_a_full_scan_after_sparse_pages_edits_and_replacements() {
+    let rows = crate::core::test_helpers::perf_tracks(120);
+    let mut app = App::default();
+    app.reset_saved_tracks_view();
+    for (offset, start) in [(0, 0), (40, 35), (20, 20), (60, 60), (60, 85), (80, 5)] {
+      app.store_saved_tracks_page(Paged {
+        items: rows[start..start + 20].to_vec(),
+        offset,
+        limit: 20,
+        total: 100,
+        next: (offset < 80).then(|| "next".into()),
+        previous: None,
+      });
+      app.refresh_saved_tracks_table();
+      app.note_display_changes();
+      assert_eq!(app.liked_marks_view(), &app.visible_liked_ids());
+      if offset == 20 {
+        let id = rows[1].id.as_ref().unwrap();
+        app.liked_song_ids_set_mut().remove(id);
+        app.note_display_changes();
+        assert!(!app.liked_marks_view().contains(id));
+        assert!(app.liked_marks_added().is_empty());
+      }
+    }
+    app.reset_saved_tracks_view();
+    app.note_display_changes();
+    assert_eq!(app.liked_marks_view(), &app.visible_liked_ids());
+  }
+
+  #[cfg(feature = "gui")]
+  #[test]
   fn liked_marks_follow_row_replacements_and_background_pages() {
     let mut app = App::default();
     let row = TrackInfo::from(&crate::core::test_helpers::full_track("t1", "Song"));
@@ -470,7 +544,7 @@ mod tests {
     assert!(app.liked_marks_view().is_empty());
     app.set_track_table(vec![row.clone()], TrackTableContext::SavedTracks);
     app.note_display_changes();
-    assert_eq!(app.liked_marks_view(), &["t1"]);
+    assert_eq!(app.liked_marks_view(), &["t1".to_string()].into());
     app.set_track_table(vec![], TrackTableContext::SavedTracks);
     app.note_display_changes();
     assert!(app.liked_marks_view().is_empty());
@@ -479,7 +553,7 @@ mod tests {
       ..Default::default()
     });
     app.note_display_changes();
-    assert_eq!(app.liked_marks_view(), &["t1"]);
+    assert_eq!(app.liked_marks_view(), &["t1".to_string()].into());
     let sidebar = app.display_revisions().get(DisplayDomain::Library);
     app.liked_song_ids_set_mut().clear();
     app.note_display_changes();

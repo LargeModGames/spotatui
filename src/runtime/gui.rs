@@ -498,6 +498,7 @@ async fn serve_until_quit(
           ClientMessage::Onboarding { .. }
           | ClientMessage::Visualizer { .. }
           | ClientMessage::VisualizerScreen { .. }
+          | ClientMessage::RefreshLikedMarks
           | ClientMessage::RefreshLiked
           | ClientMessage::Changelog,
         ) => {}

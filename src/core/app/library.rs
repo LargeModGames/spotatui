@@ -519,6 +519,11 @@ impl App {
   }
 
   pub(crate) fn store_saved_tracks_page(&mut self, page: Paged<TrackInfo>) -> usize {
+    // Every new ID is visible in this very page. On a strict append we can
+    // update LikedMarks from its rows alone, unlike an arbitrary like edit.
+    self
+      .liked_song_ids_set
+      .extend(page.items.iter().filter_map(|row| row.id.clone()));
     if self
       .library
       .saved_tracks

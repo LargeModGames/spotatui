@@ -162,8 +162,12 @@ pub(crate) enum ServerMessage {
   },
   /// The liked Spotify track ids among the rows the page can show: the track
   /// table, the album, the artist's top tracks, recently played and Liked Songs.
+  /// When since is present, the payload holds only additions to that revision.
   LikedMarks {
     rev: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+    since: Option<u64>,
     payload: Vec<String>,
   },
   /// The settings rows the page offers, in display order.
@@ -974,6 +978,8 @@ pub(crate) enum ClientMessage {
   Changelog,
   /// Recover a missing Liked Songs prefix without reloading the library.
   RefreshLiked,
+  /// Recover a missing revision of the liked IDs.
+  RefreshLikedMarks,
   /// The layout after a drop or a key; `null` resets it.
   PaneLayout {
     layout: Option<GuiLayout>,
@@ -1145,6 +1151,7 @@ pub(super) fn encode(message: &ServerMessage, covers: &CoverLinks) -> String {
   // public track lists. All other messages still pass through cover rewriting.
   let direct = match message {
     ServerMessage::Tick { .. }
+    | ServerMessage::LikedMarks { .. }
     | ServerMessage::Visualizer { .. }
     | ServerMessage::VisualizerScreen { .. } => true,
     ServerMessage::TrackTable { rev, payload } => {
@@ -1380,10 +1387,7 @@ fn channel_update(
       rev,
       payload: recently_played(app),
     },
-    DisplayDomain::LikedMarks => ServerMessage::LikedMarks {
-      rev,
-      payload: app.liked_marks_view().to_vec(),
-    },
+    DisplayDomain::LikedMarks => liked_marks(app, cursor),
     DisplayDomain::Settings => ServerMessage::Settings {
       rev,
       payload: SettingsPayload {
@@ -1754,6 +1758,26 @@ pub(super) struct LikedCursor {
   series: u64,
   pages: usize,
   all_spotify: bool,
+  marks_rev: Option<u64>,
+}
+
+pub(super) fn liked_marks(app: &App, cursor: &mut LikedCursor) -> ServerMessage {
+  let rev = app.display_revisions().get(DisplayDomain::LikedMarks);
+  let added = app.liked_marks_added();
+  let since = cursor
+    .marks_rev
+    .replace(rev)
+    .filter(|base| !added.is_empty() && base.wrapping_add(1) == rev);
+  let payload = if since.is_some() {
+    added.to_vec()
+  } else {
+    app.liked_marks_view().iter().cloned().collect()
+  };
+  ServerMessage::LikedMarks {
+    rev,
+    since,
+    payload,
+  }
 }
 
 pub(super) fn liked_snapshot(app: &App) -> ServerMessage {

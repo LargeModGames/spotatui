@@ -317,6 +317,16 @@ export class Connection {
       }
       default: {
         const incoming = this.withServerCover(message, text);
+        if (incoming.kind === "liked_marks" && incoming.since !== undefined) {
+          const previous = this.state.channels.liked_marks;
+          if (previous && incoming.rev <= previous.rev) return;
+          if (previous?.rev !== incoming.since) {
+            this.send({ type: "refresh_liked_marks" });
+            return;
+          }
+          incoming.payload = previous.payload.concat(incoming.payload);
+          delete incoming.since;
+        }
         if (
           incoming.kind === "liked" &&
           incoming.payload.prefix_len !== undefined

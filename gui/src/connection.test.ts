@@ -590,6 +590,32 @@ describe("watchVisualizer", () => {
 });
 
 describe("paged Liked Songs", () => {
+  it("applies liked IDs once and recovers after a missing revision or a removal", () => {
+    const { connection, sockets } = harness("abc");
+    const receive = sockets[0].handlers.message;
+    receive(hello("t1"));
+    const marks = (rev: number, payload: string[], since?: number) =>
+      receive(JSON.stringify({ kind: "liked_marks", rev, payload, since }));
+    const ids = () => connection.getState().channels.liked_marks!.payload;
+    marks(3, ["b"]);
+    const first = ids();
+    marks(4, ["a", "c"], 3);
+    marks(4, ["a", "c"], 3);
+    expect(first).toEqual(["b"]);
+    expect(ids()).toEqual(["b", "a", "c"]);
+    expect(connection.getState().channels.liked_marks!.since).toBeUndefined();
+    marks(6, ["e"], 5);
+    expect(ids()).toEqual(["b", "a", "c"]);
+    expect(sockets[0].sent).toEqual([
+      JSON.stringify({ type: "refresh_liked_marks" }),
+    ]);
+    marks(6, ["a", "b", "c", "d", "e"]);
+    marks(5, ["d"], 4);
+    expect(ids()).toEqual(["a", "b", "c", "d", "e"]);
+    marks(7, ["d"]);
+    expect(ids()).toEqual(["d"]);
+  });
+
   const liked = (rev: number, names: string[], prefix_len?: number) =>
     JSON.stringify({
       kind: "liked",

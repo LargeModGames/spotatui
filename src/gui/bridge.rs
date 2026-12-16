@@ -409,6 +409,12 @@ where
           }
           // Only the page that asked gets the 240 KB answer.
           Ok(ClientMessage::Changelog) => outgoing.push(protocol::changelog()),
+          Ok(ClientMessage::RefreshLikedMarks) => {
+            let app = apps.borrow().clone();
+            if let Some(app) = app {
+              outgoing.push(protocol::liked_marks(&*app.lock().await, &mut protocol::LikedCursor::default()));
+            }
+          }
           Ok(ClientMessage::RefreshLiked) => {
             let app = apps.borrow().clone();
             if let Some(app) = app {
@@ -470,9 +476,6 @@ pub(crate) mod tests {
           next: (index < 19).then(|| "next".into()),
           previous: None,
         });
-        app
-          .liked_song_ids_set_mut()
-          .extend(items.iter().filter_map(|row| row.id.clone()));
         app.set_saved_tracks_to_table_continuous();
         app.note_display_changes();
         publisher.publish(&app);
@@ -629,6 +632,56 @@ pub(crate) mod tests {
   async fn next_json(client: &mut Client) -> serde_json::Value {
     let frame = client.next().await.unwrap().unwrap();
     serde_json::from_str(frame.to_text().unwrap()).unwrap()
+  }
+
+  #[tokio::test]
+  async fn a_socket_recovers_all_liked_ids_after_an_incremental_update() {
+    let app = shared_app();
+    let (link, mut publisher, _inbox) = booted(Arc::clone(&app));
+    let mut client = connected(link).await;
+    let rows = crate::core::test_helpers::perf_tracks(2);
+    tokio::time::timeout(Duration::from_secs(3), async {
+      while next_json(&mut client).await["kind"] != "welcome" {}
+      let mut revision = None;
+      for (i, row) in rows.iter().enumerate() {
+        {
+          let mut app = app.lock().await;
+          app.store_saved_tracks_page(crate::core::pagination::Paged {
+            items: vec![row.clone()],
+            offset: i as u32,
+            limit: 1,
+            total: 2,
+            next: (i == 0).then(|| "next".into()),
+            previous: None,
+          });
+          app.note_display_changes();
+          publisher.publish(&app);
+        }
+        loop {
+          let msg = next_json(&mut client).await;
+          if msg["kind"] == "liked_marks" {
+            assert_eq!(msg["payload"], serde_json::json!([row.id]));
+            assert_eq!(msg["since"].as_u64(), revision);
+            revision = msg["rev"].as_u64();
+            break;
+          }
+        }
+      }
+      client
+        .send(WsMessage::text(r#"{"type":"refresh_liked_marks"}"#))
+        .await
+        .unwrap();
+      loop {
+        let msg = next_json(&mut client).await;
+        if msg["kind"] == "liked_marks" {
+          assert!(msg.get("since").is_none());
+          assert_eq!(msg["payload"], serde_json::json!([rows[0].id, rows[1].id]));
+          break;
+        }
+      }
+    })
+    .await
+    .unwrap();
   }
 
   #[tokio::test]

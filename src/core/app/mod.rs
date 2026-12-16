@@ -501,10 +501,12 @@ pub struct App {
   /// The liked marks the Search revision last counted.
   search_liked_view: Vec<String>,
   /// The liked marks the LikedMarks revision last counted.
-  #[cfg_attr(not(feature = "gui"), allow(dead_code))]
-  liked_marks_view: Vec<String>,
   #[cfg(feature = "gui")]
-  liked_marks_inputs: Option<[u64; 6]>,
+  liked_marks_view: std::collections::BTreeSet<String>,
+  #[cfg(feature = "gui")]
+  liked_marks_added: Vec<String>,
+  #[cfg(feature = "gui")]
+  liked_marks_inputs: Option<LikedMarksInputs>,
   /// The desktop shell's updater; `None` without one.
   #[cfg(feature = "gui")]
   update_status: Option<crate::core::update::UpdateStatus>,
