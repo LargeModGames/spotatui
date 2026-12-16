@@ -22,6 +22,7 @@ import {
 import { type QueueCursor, queueKey, queueRow } from "./queueModel";
 import { Cover } from "./ui";
 import { ElapsedTime } from "./Transport";
+import { useListWindow } from "./useRowWindow";
 
 /** The listening party: host or join, then the room with the listeners and the host's queue. */
 export function Party({
@@ -192,6 +193,11 @@ function Room({
         )
       : [];
   const cursor = queueRow(native, want);
+  const upcoming = useListWindow(
+    room.host ? native.length : 0,
+    cursor,
+    ".party",
+  );
 
   const copy = () => {
     if (!room.code) return;
@@ -336,6 +342,7 @@ function Room({
               </div>
               {native.length > 0 && (
                 <ol
+                  {...upcoming.list}
                   role="listbox"
                   aria-label={s.your_queue}
                   aria-activedescendant={`party-q-${cursor}`}
@@ -349,24 +356,28 @@ function Room({
                     if (press.action) send(press.action);
                   }}
                 >
-                  {native.map((track, index) => (
-                    <li
-                      key={`${index}-${track.uri ?? track.name}`}
-                      id={`party-q-${index}`}
-                      role="option"
-                      aria-selected={index === cursor}
-                      className="qrow"
-                      onClick={() => setWant({ index, uri: track.uri })}
-                    >
-                      <span className="n">{index + 1}</span>
-                      <Cover src={track.image_url} size={40} />
-                      <span className="name">
-                        <b>{track.name}</b>
-                        <span>{track.artists.join(", ")}</span>
-                      </span>
-                      <span className="only">{s.only_you}</span>
-                    </li>
-                  ))}
+                  {upcoming.indices.map((index) => {
+                    const track = native[index];
+                    return (
+                      <li
+                        {...upcoming.row(index)}
+                        key={`${index}-${track.uri ?? track.name}`}
+                        id={`party-q-${index}`}
+                        role="option"
+                        aria-selected={index === cursor}
+                        className="qrow"
+                        onClick={() => setWant({ index, uri: track.uri })}
+                      >
+                        <span className="n">{index + 1}</span>
+                        <Cover src={track.image_url} size={40} />
+                        <span className="name">
+                          <b>{track.name}</b>
+                          <span>{track.artists.join(", ")}</span>
+                        </span>
+                        <span className="only">{s.only_you}</span>
+                      </li>
+                    );
+                  })}
                 </ol>
               )}
               <ol className="mirror">

@@ -1,14 +1,15 @@
-import { type RefObject, useLayoutEffect, useState } from "react";
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 export const ROW_HEIGHT = 56;
 const BLOCK = 8;
+type ListPage = ".panel-body" | ".session" | ".party";
 
 /** The page scrolls, including its header. Keep an extra block at each edge. */
 export function useRowWindow(
   list: RefObject<HTMLElement | null>,
   count: number,
   cursor: number,
-  container: ".screen" | ".panel-body",
+  container: ".screen" | ListPage,
 ) {
   const [range, setRange] = useState({ start: 0, end: 32 });
   const windowed = count > 64;
@@ -47,4 +48,26 @@ export function useRowWindow(
     else if (cursor >= end) indices.push(cursor);
   }
   return { windowed, indices };
+}
+
+/** Queue and history listboxes share the same fixed row height and ARIA positions. */
+export function useListWindow(count: number, cursor: number, page: ListPage) {
+  const ref = useRef<HTMLOListElement>(null);
+  const { indices, windowed } = useRowWindow(ref, count, cursor, page);
+  return {
+    indices,
+    list: {
+      ref,
+      className: windowed ? "windowed" : undefined,
+      style: windowed ? { height: count * ROW_HEIGHT } : undefined,
+    },
+    row: (index: number) =>
+      windowed
+        ? {
+            style: { top: index * ROW_HEIGHT },
+            "aria-posinset": index + 1,
+            "aria-setsize": count,
+          }
+        : undefined,
+  };
 }

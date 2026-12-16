@@ -23,6 +23,7 @@ import {
 import { SourceBadge } from "./SourceBadge";
 import { Cover } from "./ui";
 import { ElapsedTime } from "./Transport";
+import { useListWindow } from "./useRowWindow";
 
 const PAST_COVERS = 5;
 const NEXT_COVERS = 5;
@@ -93,6 +94,8 @@ export function Session({
     if (play) setEarlierAt(play.started_at_ms);
   };
   const next = queueRow(native, nextWant);
+  const past = useListWindow(newestFirst.length, earlier, ".session");
+  const upcoming = useListWindow(native.length, next, ".session");
 
   const onEarlierKey = (event: KeyboardEvent<HTMLOListElement>) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -230,6 +233,7 @@ export function Session({
             <p className="empty">{s.nothing_finished}</p>
           ) : (
             <ol
+              {...past.list}
               role="listbox"
               aria-label={s.earlier}
               aria-activedescendant={`earlier-${earlier}`}
@@ -237,10 +241,12 @@ export function Session({
               data-focus
               onKeyDown={onEarlierKey}
             >
-              {newestFirst.map((entry, index) => {
+              {past.indices.map((index) => {
+                const entry = newestFirst[index];
                 const source = sourceOf(entry.uri);
                 return (
                   <li
+                    {...past.row(index)}
                     key={`${index}-${entry.started_at_ms}`}
                     id={`earlier-${index}`}
                     role="option"
@@ -275,6 +281,7 @@ export function Session({
             <>
               {native.length > 0 && (
                 <ol
+                  {...upcoming.list}
                   role="listbox"
                   aria-label={s.your_queue}
                   aria-activedescendant={`session-q-${next}`}
@@ -289,18 +296,22 @@ export function Session({
                     if (press.action) send(press.action);
                   }}
                 >
-                  {native.map((track, index) => (
-                    <NextRow
-                      s={s}
-                      key={`${index}-${track.uri ?? track.name}`}
-                      id={`session-q-${index}`}
-                      track={track}
-                      start={starts[index] ?? null}
-                      selected={index === next}
-                      movable
-                      onPick={() => setNextWant({ index, uri: track.uri })}
-                    />
-                  ))}
+                  {upcoming.indices.map((index) => {
+                    const track = native[index];
+                    return (
+                      <NextRow
+                        placement={upcoming.row(index)}
+                        s={s}
+                        key={`${index}-${track.uri ?? track.name}`}
+                        id={`session-q-${index}`}
+                        track={track}
+                        start={starts[index] ?? null}
+                        selected={index === next}
+                        movable
+                        onPick={() => setNextWant({ index, uri: track.uri })}
+                      />
+                    );
+                  })}
                 </ol>
               )}
               <ol className="mirror">
@@ -348,6 +359,7 @@ function CoverCard({
 
 function NextRow({
   s = EN,
+  placement,
   id,
   track,
   start,
@@ -357,6 +369,7 @@ function NextRow({
 }: {
   s?: GuiStrings;
   id?: string;
+  placement?: React.ComponentProps<"li">;
   track: TrackInfo;
   start: number | null;
   selected: boolean;
@@ -366,6 +379,7 @@ function NextRow({
   const source = sourceOf(track.uri);
   return (
     <li
+      {...placement}
       id={id}
       role={movable ? "option" : undefined}
       aria-selected={movable ? selected : undefined}

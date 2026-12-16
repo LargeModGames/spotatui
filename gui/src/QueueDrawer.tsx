@@ -16,7 +16,7 @@ import {
 } from "./queueModel";
 import { SourceBadge } from "./SourceBadge";
 import { Cover } from "./ui";
-import { ROW_HEIGHT, useRowWindow } from "./useRowWindow";
+import { useListWindow } from "./useRowWindow";
 
 /** The docked queue panel: the native queue can be played, moved and removed; Spotify's is read-only. */
 export function QueueDrawer({
@@ -48,13 +48,12 @@ export function QueueDrawer({
   const [want, setWant] = useState<QueueCursor>({ index: 0, uri: null });
   const cursor = queueRow(native, want);
 
-  const list = useRef<HTMLOListElement>(null);
-  const { windowed, indices } = useRowWindow(
-    list,
-    native.length,
-    cursor,
-    ".panel-body",
-  );
+  const {
+    list: listProps,
+    indices,
+    row,
+  } = useListWindow(native.length, cursor, ".panel-body");
+  const list = listProps.ref;
   const panel = useRef<HTMLElement>(null);
   // The panel takes the keyboard when it opens, and hands it to the list once the queue arrives,
   // but never pulls it away from another part of the page.
@@ -64,12 +63,12 @@ export function QueueDrawer({
     if (!opened.current || document.activeElement === panel.current)
       (list.current ?? panel.current)?.focus();
     opened.current = true;
-  }, [hasList]);
+  }, [hasList, list]);
   useLayoutEffect(() => {
     list.current
       ?.querySelector('[aria-selected="true"]')
       ?.scrollIntoView({ block: "nearest" });
-  }, [cursor]);
+  }, [cursor, list]);
 
   const now = queue?.now ?? null;
   return (
@@ -133,11 +132,7 @@ export function QueueDrawer({
           <p className="panel-empty">{s.nothing_queued}</p>
         ) : (
           <ol
-            ref={list}
-            className={windowed ? "windowed" : undefined}
-            style={
-              windowed ? { height: native.length * ROW_HEIGHT } : undefined
-            }
+            {...listProps}
             role="listbox"
             aria-label={s.next_in_queue}
             aria-activedescendant={`${ids}queue-${cursor}`}
@@ -159,9 +154,7 @@ export function QueueDrawer({
                   key={`${index}-${track.uri ?? track.name}`}
                   id={`${ids}queue-${index}`}
                   role="option"
-                  style={windowed ? { top: index * ROW_HEIGHT } : undefined}
-                  aria-setsize={windowed ? native.length : undefined}
-                  aria-posinset={windowed ? index + 1 : undefined}
+                  {...row(index)}
                   aria-selected={index === cursor}
                   onClick={() => setWant({ index, uri: track.uri })}
                   onDoubleClick={() => {

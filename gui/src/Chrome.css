@@ -834,12 +834,12 @@
   border-radius: 4px;
 }
 
-.queue-panel ol.windowed {
+ol.windowed {
   position: relative;
   overflow-anchor: none;
 }
 
-.queue-panel ol.windowed > li {
+ol.windowed > li {
   position: absolute;
   inset-inline: 0;
 }

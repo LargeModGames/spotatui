@@ -1,7 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { ServerMessage } from "../src/bindings/ServerMessage";
 import type { TrackInfo } from "../src/bindings/TrackInfo";
-import { hello, library, libraryFolders, playing } from "./fixtures";
+import {
+  hello,
+  library,
+  libraryFolders,
+  partyHosting,
+  playing,
+} from "./fixtures";
 
 /** Opens the page and keeps the socket, so a test can deliver messages later. */
 async function openLive(
@@ -67,21 +73,24 @@ const likedArrived: ServerMessage = {
   },
 };
 
+function queue(rev: number, native: TrackInfo[]): ServerMessage {
+  return {
+    kind: "queue",
+    rev,
+    payload: {
+      now: null,
+      spotify: { currently_playing: null, items: [] },
+      native,
+    },
+  };
+}
+
 test("the queue keeps the selected item mounted across a long scroll and a removal", async ({
   page,
 }) => {
   const native = Array.from({ length: 20_000 }, (_, i) =>
     lateTrack(`Queued ${i}`, String(i), "Artist"),
   );
-  const queue = (rev: number, rows: TrackInfo[]): ServerMessage => ({
-    kind: "queue",
-    rev,
-    payload: {
-      now: null,
-      spotify: { currently_playing: null, items: [] },
-      native: rows,
-    },
-  });
   const send = await openLive(page, [...playing, ...library, queue(2, native)]);
   await page.locator(".playerbar .progress").waitFor();
   await page.keyboard.press("Shift+Q");
@@ -106,6 +115,43 @@ test("the queue keeps the selected item mounted across a long scroll and a remov
   await expect(current).toBeInViewport();
   await expect(list.getByRole("option")).toHaveCount(2);
 });
+
+for (const [view, key] of [
+  ["session", "4"],
+  ["party", "6"],
+]) {
+  test(`the ${view} queue keeps its cursor across scrolls and live edits`, async ({
+    page,
+  }) => {
+    const native = Array.from({ length: 1_000 }, (_, i) =>
+      lateTrack(`Queued ${i}`, String(i), "Artist"),
+    );
+    const send = await openLive(page, [
+      ...playing,
+      ...library,
+      ...partyHosting,
+      queue(2, native),
+    ]);
+    await page.locator(".playerbar .progress").waitFor();
+    await page.keyboard.press(key);
+    const screen = page.locator(`.${view}`);
+    const list = screen.locator(`ol[aria-activedescendant^="${view}-q-"]`);
+    const current = list.locator('[aria-selected="true"]');
+    await expect(current).toContainText("Queued 0");
+    await screen.evaluate((node) => (node.scrollTop = node.scrollHeight));
+    const last = list.locator('[aria-posinset="1000"]');
+    await expect(last).toBeInViewport();
+    await expect(current).toContainText("Queued 0");
+    expect(await list.getByRole("option").count()).toBeLessThan(80);
+    await last.click();
+    await list.press("ArrowUp");
+    await expect(current).toContainText("Queued 998");
+    send([queue(3, [native[998], native[999]])]);
+    await expect(list.getByRole("option")).toHaveCount(2);
+    await expect(current).toContainText("Queued 998");
+    await expect(current).toBeInViewport();
+  });
+}
 
 test("large lists mount a bounded set of rows and keep the keyboard cursor", async ({
   page,
