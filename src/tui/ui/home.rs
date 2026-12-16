@@ -284,6 +284,10 @@ fn build_banner_gradient_lines(
         .char_indices()
         .enumerate()
         .map(|(col, (byte_idx, ch))| {
+          // A changing foreground on a blank cell still costs a terminal write.
+          if ch == ' ' {
+            return Span::raw(" ");
+          }
           // Diagonal gradient: combine column position and row offset
           let t = ((col as f64 / line_len as f64) + (row as f64 * 0.08) + phase) % 1.0;
           let [r, g, b, _] = grad.at(t as f32).to_rgba8();
@@ -515,6 +519,25 @@ mod tests {
         y + 3
       );
     }
+  }
+
+  #[test]
+  fn banner_spaces_stay_stable_while_the_glyphs_animate() {
+    let app = App::default();
+    let first = build_banner_gradient_lines(&app.user_config.theme, 0);
+    let next = build_banner_gradient_lines(&app.user_config.theme, 50);
+    let mut changed = false;
+    for (a, b) in first.iter().zip(&next) {
+      for (a, b) in a.spans.iter().zip(&b.spans) {
+        assert_eq!(a.content, b.content);
+        if a.content == " " {
+          assert_eq!(a.style, b.style);
+        } else {
+          changed |= a.style != b.style;
+        }
+      }
+    }
+    assert!(changed);
   }
 
   #[test]
