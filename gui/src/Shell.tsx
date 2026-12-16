@@ -846,9 +846,34 @@ export function Shell({
     };
   }, [send, open, playlists, likedMarks]);
 
-  const mounted = (Object.keys(views) as Page[]).filter(
-    (kind) => pages[kind] != null,
-  );
+  // Keep the page elements outside callbacks that outlive this render.
+  // Their props can hold an entire superseded library.
+  const screens: ReactNode[] = [];
+  for (const kind of Object.keys(views) as Page[]) {
+    const content = pages[kind];
+    if (content == null) continue;
+    screens.push(
+      <div
+        key={kind}
+        className="screen"
+        data-area={kind}
+        hidden={kind !== page}
+      >
+        {content}
+        {wide && (kind === "lyrics" || kind === "visualizer") && (
+          <button
+            type="button"
+            className="panel-close pane-detach"
+            aria-label={s.detach_pane}
+            title={s.detach_pane}
+            onClick={() => detachPage(kind)}
+          >
+            <Glyph name="panel" />
+          </button>
+        )}
+      </div>,
+    );
+  }
 
   // Below the wide width the bars go back to their default edges; the saved ones stay.
   const bars = wide ? layout.bars : DEFAULT_BARS;
@@ -1001,29 +1026,7 @@ export function Shell({
         send={send}
       />
       <div className="main-view">
-        <div className="screens">
-          {mounted.map((kind) => (
-            <div
-              key={kind}
-              className="screen"
-              data-area={kind}
-              hidden={kind !== page}
-            >
-              {pages[kind]}
-              {wide && (kind === "lyrics" || kind === "visualizer") && (
-                <button
-                  type="button"
-                  className="panel-close pane-detach"
-                  aria-label={s.detach_pane}
-                  title={s.detach_pane}
-                  onClick={() => detachPage(kind)}
-                >
-                  <Glyph name="panel" />
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
+        <div className="screens">{screens}</div>
       </div>
     </>
   );
