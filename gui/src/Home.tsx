@@ -1,6 +1,7 @@
 import { EN, type GuiStrings } from "./i18n";
 import {
   Fragment,
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -44,7 +45,7 @@ function useReducedMotion(): boolean {
 }
 
 /** Home: the spotatui banner, the streak and counter lines, and the changelog of the running app. */
-export function Home({
+export const Home = memo(function Home({
   s = EN,
   welcome,
   announcements,
@@ -105,7 +106,7 @@ export function Home({
       />
     </section>
   );
-}
+});
 
 /** The page body without state, so a test can walk it. */
 export function WelcomeView({
