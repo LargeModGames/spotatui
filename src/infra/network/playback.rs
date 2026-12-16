@@ -1208,6 +1208,10 @@ impl PlaybackNetwork for Network {
 
     let mut app = self.app.lock().await;
 
+    // Even an unexpected response consumes this poll. Otherwise a persistent
+    // error is retried every UI tick, bypassing the configured poll interval.
+    app.instant_since_last_current_playback_poll = Instant::now();
+
     // Cover-art download (network + synchronous image decode) must NOT happen
     // in this handler: art is fetched by the shared track-change detector
     // (see `core/driver/`), which dispatches `IoEvent::FetchCoverArt` off the
@@ -1215,7 +1219,6 @@ impl PlaybackNetwork for Network {
     match context {
       #[allow(unused_mut)]
       Ok(Some(mut c)) => {
-        app.instant_since_last_current_playback_poll = Instant::now();
         self.consecutive_playback_auth_failures = 0;
 
         // Detect whether the native spotatui streaming device is the active Spotify device.
@@ -1407,7 +1410,6 @@ impl PlaybackNetwork for Network {
             &mut self.native_idle_recovery,
           );
         }
-        app.instant_since_last_current_playback_poll = Instant::now();
         // Idle is still a poll the API answered: the session is fine.
         self.consecutive_playback_auth_failures = 0;
       }
@@ -1420,14 +1422,12 @@ impl PlaybackNetwork for Network {
         {
           let strings = app.strings();
           app.set_status_message(strings.status.infra.spotify_rate_retry, 6);
-          app.instant_since_last_current_playback_poll = Instant::now();
           return Err(err);
         }
 
         if current_playback_poll_is_transient(&err) {
           let strings = app.strings();
           app.set_status_message(strings.status.infra.spotify_poll_retry, 5);
-          app.instant_since_last_current_playback_poll = Instant::now();
           return Err(err);
         }
 
@@ -1440,7 +1440,6 @@ impl PlaybackNetwork for Network {
         {
           let strings = app.strings();
           app.set_status_message(strings.status.infra.spotify_server_retry, 10);
-          app.instant_since_last_current_playback_poll = Instant::now();
           return Err(err);
         }
 
@@ -1470,7 +1469,6 @@ impl PlaybackNetwork for Network {
               let strings = app.strings();
               app.set_status_message(strings.status.infra.spotify_poll_rejected.to_string(), 5);
             }
-            app.instant_since_last_current_playback_poll = Instant::now();
             return Err(err);
           }
 
@@ -1493,7 +1491,6 @@ impl PlaybackNetwork for Network {
               &mut self.native_idle_recovery,
             );
           }
-          app.instant_since_last_current_playback_poll = Instant::now();
           app.is_fetching_current_playback = false;
           return Ok(());
         }
@@ -3404,10 +3401,12 @@ mod tests {
       )
     });
 
+    let started = Instant::now();
     let error = network.get_current_playback().await.unwrap_err();
 
     assert!(is_not_found_error(&error), "{error}");
     let app = app.lock().await;
+    assert!(app.instant_since_last_current_playback_poll >= started);
     assert!(current_playback_snapshot(&app).is_some());
     assert!(app.api_error().contains("Playback metadata not found"));
   }

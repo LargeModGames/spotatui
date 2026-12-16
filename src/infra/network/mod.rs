@@ -818,6 +818,7 @@ impl Network {
         }
         if is_playback_poll {
           app.is_fetching_current_playback = false;
+          app.instant_since_last_current_playback_poll = std::time::Instant::now();
         }
         if matches!(io_event, IoEvent::GetMadeForYou) {
           app.end_discover_fetch(None);
@@ -2395,6 +2396,13 @@ mod tests {
 
     let mut app = app.lock().await;
     assert!(!app.is_fetching_current_playback);
+    app.update_on_tick(Duration::from_millis(250));
+    assert!(
+      !io_rx
+        .try_iter()
+        .any(|event| matches!(event, IoEvent::GetCurrentPlayback)),
+      "the next tick should wait for the configured interval"
+    );
     assert!(tick_polls(&mut app), "the tick polls again after the drop");
   }
 
