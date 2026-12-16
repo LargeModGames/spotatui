@@ -95,6 +95,7 @@ pub const ZH_HANT: RuntimeStatusStrings = RuntimeStatusStrings {
   ..EN
 };
 
+#[allow(clippy::needless_update)]
 pub const ID: RuntimeStatusStrings = RuntimeStatusStrings {
   local_file_missing: "Tidak dapat menemukan berkas lokal: {path}",
   mcp_listening: "Server MCP mendengarkan di 127.0.0.1:{port}",

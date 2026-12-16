@@ -554,6 +554,7 @@ pub const ZH_HANT: AppStatusStrings = AppStatusStrings {
   ..EN
 };
 
+#[allow(clippy::needless_update)]
 pub const ID: AppStatusStrings = AppStatusStrings {
   music_error: "Apple Music: {error}",
   audio_backend_failed: "Backend audio gagal: {error}",

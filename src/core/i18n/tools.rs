@@ -287,6 +287,7 @@ pub const ZH_HANT: ToolStrings = ToolStrings {
   timed_out: "spotatui 未及時回應，可能正在忙碌。請稍後重試。",
   ..EN
 };
+#[allow(clippy::needless_update)]
 pub const ID: ToolStrings = ToolStrings {
   brief_artists: "Artis teratas",
   brief_tracks: "Lagu teratas",

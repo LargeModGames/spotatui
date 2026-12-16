@@ -728,6 +728,7 @@ pub const ZH_HANT: HelpStrings = HelpStrings {
   ..EN
 };
 
+#[allow(clippy::needless_update)]
 pub const ID: HelpStrings = HelpStrings {
   arrow_key_template: "Tombol Panah {key}",
   key_alternative_template: "{first} atau {second}",

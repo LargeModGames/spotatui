@@ -1,5 +1,6 @@
 use super::{GuiStrings, EN};
 
+#[allow(clippy::needless_update)]
 pub const ID: GuiStrings = GuiStrings {
   explicit: "Eksplisit",
   secret_not_set: "Belum diatur",

@@ -1,5 +1,6 @@
 use super::{SettingsStrings, EN};
 
+#[allow(clippy::needless_update)]
 pub const ID: SettingsStrings = SettingsStrings {
   behavior_ytdlp_path_description: "Program yt-dlp yang dijalankan YouTube; jika kosong akan dicari di PATH",
   behavior_ytdlp_path_name: "Jalur yt-dlp",

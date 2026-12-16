@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 #[test]
 fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
   let mut covered = BTreeSet::new();
-  for strings in [&EN, &ZH_HANS, &ZH_HANT] {
+  for strings in [&EN, &ID, &ZH_HANS, &ZH_HANT] {
     macro_rules! check {
       ($name:literal, $message:expr, [$($sentinel:literal),*]) => {{
         covered.insert($name.to_string());

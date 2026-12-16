@@ -1155,6 +1155,7 @@ pub const ZH_HANT: ScreenStrings = ScreenStrings {
   ..EN
 };
 
+#[allow(clippy::needless_update)]
 pub const ID: ScreenStrings = ScreenStrings {
   stats_total: "  {plays} pemutaran · {duration} didengarkan",
   folder_track: "{name} ({count} lagu)",

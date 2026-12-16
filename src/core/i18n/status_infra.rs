@@ -1945,6 +1945,7 @@ pub const ZH_HANT: InfraStatusStrings = InfraStatusStrings {
   soloist_wrong_cpu: "此 Soloist 版本無法在這個 CPU 上執行。請在設定的「Soloist 路徑」中選擇「從 Spotify 下載」。",
   ..EN
 };
+#[allow(clippy::needless_update)]
 pub const ID: InfraStatusStrings = InfraStatusStrings {
   sync_spotify_not_connected: "Spotify tidak terhubung",
   sync_qobuz_not_logged_in: "Qobuz belum login",

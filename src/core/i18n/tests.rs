@@ -122,7 +122,7 @@ fn english_ui_strings_use_the_ellipsis_character() {
 fn reports_entries_still_in_english() {
   let english = entries(&EN);
   let simplified = entries(&ZH_HANS);
-  for (language, table) in [("zh-Hans", &ZH_HANS), ("zh-Hant", &ZH_HANT)] {
+  for (language, table) in [("id", &ID), ("zh-Hans", &ZH_HANS), ("zh-Hant", &ZH_HANT)] {
     let translated = entries(table);
     let mut counts: std::collections::BTreeMap<String, (usize, usize)> =
       std::collections::BTreeMap::new();
