@@ -1,19 +1,22 @@
 //! Pushes from the tick loop to every page socket, and page messages back.
 
-use crate::core::app::{App, DisplayRevisions};
+use crate::core::app::{App, DisplayDomain, DisplayRevisions};
 use crate::core::i18n::Language;
 use crate::gui::covers::{CoverLinks, COVER_PREFIX};
 use crate::gui::onboarding::BrowserOnboarding;
 use crate::gui::protocol::mobile_home::{self, Home, Startup, TrackWriter};
 use crate::gui::protocol::{self, ClientMessage, ServerMessage};
 use futures::{SinkExt, StreamExt};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, mpsc, watch, Mutex};
-use tokio_tungstenite::{tungstenite::Message as WsMessage, WebSocketStream};
+use tokio_tungstenite::{
+  tungstenite::{Message as WsMessage, Utf8Bytes},
+  WebSocketStream,
+};
 
 const TICK_EVERY: Duration = Duration::from_millis(250);
 /// Timer jitter: a 250 ms tick loop may arrive a few ms early.
@@ -29,13 +32,14 @@ pub(crate) struct Link {
   app: SharedApp,
   startup: Option<Arc<Startup>>,
   onboarding: Arc<BrowserOnboarding>,
-  pushes: broadcast::Sender<String>,
+  pushes: broadcast::Sender<Utf8Bytes>,
+  request_tick: Arc<AtomicBool>,
   inbox: mpsc::UnboundedSender<ClientMessage>,
   /// A desktop shell can resize its window.
   window: bool,
-  frames: watch::Receiver<Option<Arc<str>>>,
+  frames: watch::Receiver<Option<Utf8Bytes>>,
   watchers: Arc<AtomicUsize>,
-  screen_frames: watch::Receiver<Option<Arc<str>>>,
+  screen_frames: watch::Receiver<Option<Utf8Bytes>>,
   screen_watchers: Arc<AtomicUsize>,
   screen_bars: Arc<AtomicUsize>,
   covers: Arc<CoverLinks>,
@@ -87,19 +91,21 @@ pub(crate) struct Publisher {
   startup: Option<Arc<Startup>>,
   save_home: bool,
   track_writer: TrackWriter,
-  pushes: broadcast::Sender<String>,
+  pushes: broadcast::Sender<Utf8Bytes>,
+  request_tick: Arc<AtomicBool>,
   sent: DisplayRevisions,
   language: Language,
   last_tick: Instant,
+  paused_tick: Option<(u64, Option<u64>)>,
   /// When the last page went away; unset while one is connected or before the first check.
   alone_since: Option<Instant>,
   /// The newest visualizer frame. Kept off `pushes`: a page that falls behind
   /// skips frames instead of filling the backlog and resyncing every channel.
-  frames: watch::Sender<Option<Arc<str>>>,
+  frames: watch::Sender<Option<Utf8Bytes>>,
   /// The sockets that show the visualizer.
   watchers: Arc<AtomicUsize>,
   /// The visualizer screen's frames, its watchers, and the bands the newest ask wants.
-  screen_frames: watch::Sender<Option<Arc<str>>>,
+  screen_frames: watch::Sender<Option<Utf8Bytes>>,
   screen_watchers: Arc<AtomicUsize>,
   screen_bars: Arc<AtomicUsize>,
   /// The Home page's lines as last pushed: they have no revision of their own.
@@ -129,6 +135,7 @@ pub(crate) fn channel(
   window: bool,
 ) -> (Link, Publisher, mpsc::UnboundedReceiver<ClientMessage>) {
   let (pushes, _) = broadcast::channel(64);
+  let request_tick = Arc::new(AtomicBool::new(true));
   let (inbox, messages) = mpsc::unbounded_channel();
   let (frames, frame) = watch::channel(None);
   let watchers = Arc::new(AtomicUsize::new(0));
@@ -143,6 +150,8 @@ pub(crate) fn channel(
     track_writer: TrackWriter::default(),
     save_home: mobile_home::enabled(),
     pushes: pushes.clone(),
+    request_tick: request_tick.clone(),
+    paused_tick: None,
     sent: DisplayRevisions::default(),
     language: onboarding.language(),
     last_tick: now,
@@ -161,6 +170,7 @@ pub(crate) fn channel(
       startup,
       onboarding,
       pushes,
+      request_tick,
       inbox,
       window,
       frames: frame,
@@ -195,16 +205,17 @@ impl Publisher {
       if let Some(cache) = &self.startup {
         cache.fill(app, &mut message);
       }
-      let _ = self.pushes.send(protocol::encode(&message, &self.covers));
+      let _ = self
+        .pushes
+        .send(protocol::encode(&message, &self.covers).into());
     }
     self.sent = app.display_revisions();
     self.language = app.language();
     let welcome = protocol::welcome_payload(app);
     if self.welcome.as_ref() != Some(&welcome) {
-      let _ = self.pushes.send(protocol::encode(
-        &protocol::welcome(welcome.clone()),
-        &self.covers,
-      ));
+      let _ = self
+        .pushes
+        .send(protocol::encode(&protocol::welcome(welcome.clone()), &self.covers).into());
       self.welcome = Some(welcome);
     }
   }
@@ -213,9 +224,27 @@ impl Publisher {
   pub(crate) fn tick(&mut self, app: &App, now: Instant) {
     if now.saturating_duration_since(self.last_tick) + TICK_SLACK >= TICK_EVERY {
       self.last_tick = now;
+      let tick = protocol::tick(app);
+      let playing = app
+        .playback_view()
+        .0
+        .as_ref()
+        .is_some_and(|item| item.is_playing);
+      let paused = match &tick {
+        ServerMessage::Tick { payload } if !playing => Some((
+          app.display_revisions().get(DisplayDomain::Playback),
+          *payload,
+        )),
+        _ => None,
+      };
+      let requested = self.request_tick.swap(false, Ordering::Relaxed);
+      if !requested && paused.is_some() && self.paused_tick == paused {
+        return;
+      }
+      self.paused_tick = paused;
       let _ = self
         .pushes
-        .send(protocol::encode(&protocol::tick(app), &self.covers));
+        .send(protocol::encode(&tick, &self.covers).into());
     }
   }
 
@@ -302,6 +331,10 @@ where
   ];
   outgoing.extend(resync(&apps, link.startup.as_deref(), Some(language)).await);
   loop {
+    // A new or resynced page needs an anchor even if playback stays paused.
+    if !outgoing.is_empty() {
+      link.request_tick.store(true, Ordering::Relaxed);
+    }
     for message in outgoing.drain(..) {
       if sink
         .send(WsMessage::text(protocol::encode(&message, &link.covers)))
@@ -335,7 +368,7 @@ where
       Ok(()) = frames.changed(), if watching.is_some() => {
         let frame = frames.borrow_and_update().clone();
         if let Some(frame) = frame {
-          if sink.send(WsMessage::text(frame.to_string())).await.is_err() {
+          if sink.send(WsMessage::text(frame)).await.is_err() {
             return;
           }
         }
@@ -343,7 +376,7 @@ where
       Ok(()) = screen_frames.changed(), if screen_watching.is_some() => {
         let frame = screen_frames.borrow_and_update().clone();
         if let Some(frame) = frame {
-          if sink.send(WsMessage::text(frame.to_string())).await.is_err() {
+          if sink.send(WsMessage::text(frame)).await.is_err() {
             return;
           }
         }
@@ -410,12 +443,45 @@ pub(crate) mod tests {
   }
 
   #[tokio::test]
-  async fn a_tick_push_waits_a_quarter_second_whatever_the_tick_rate() {
+  #[ignore = "offline performance benchmark"]
+  async fn perf_bridge_fanout() {
+    let app = shared_app();
+    let (link, mut publisher, _inbox) = booted(Arc::clone(&app));
+    let mut rx = link.pushes.subscribe();
+    let app = app.lock().await;
+    let mut times = [0; 31];
+    for time in &mut times {
+      link
+        .pushes
+        .send("x".repeat(8 * 1024 * 1024).into())
+        .unwrap();
+      let start = Instant::now();
+      let message = WsMessage::text(rx.try_recv().unwrap());
+      *time = start.elapsed().as_nanos();
+      assert_eq!(message.len(), 8 * 1024 * 1024);
+    }
+    let mut pushes = 0;
+    let mut now = publisher.last_tick;
+    for _ in 0..240 {
+      now += TICK_EVERY;
+      publisher.tick(&app, now);
+      pushes += usize::from(rx.try_recv().is_ok());
+    }
+    println!("perf bridge_delivery_8m batch=1 ns={times:?}");
+    times.sort_unstable();
+    println!(
+      "perf bridge_delivery_8m median={} p95={} ns idle_pushes={pushes}",
+      times[15], times[29]
+    );
+  }
+
+  #[tokio::test]
+  async fn ticks_are_paced_and_repeat_a_paused_position_only_for_a_new_snapshot() {
     let app = shared_app();
     let (link, mut publisher, _inbox) = booted(Arc::clone(&app));
     let t0 = publisher.last_tick;
     let mut rx = link.pushes.subscribe();
-    let app = app.lock().await;
+    let mut app = app.lock().await;
 
     publisher.tick(&app, t0 + Duration::from_millis(100));
     assert!(rx.try_recv().is_err());
@@ -423,7 +489,28 @@ pub(crate) mod tests {
     assert!(rx.try_recv().unwrap().contains("\"kind\":\"tick\""));
     assert!(rx.try_recv().is_err());
     publisher.tick(&app, t0 + Duration::from_millis(498));
+    assert!(rx.try_recv().is_err());
+    link.request_tick.store(true, Ordering::Relaxed);
+    publisher.tick(&app, t0 + Duration::from_millis(750));
     assert!(rx.try_recv().is_ok());
+    app.song_progress_ms = 42;
+    publisher.tick(&app, t0 + Duration::from_millis(1000));
+    assert!(rx.try_recv().unwrap().contains("\"payload\":42"));
+    app.bump_display(DisplayDomain::Playback);
+    publisher.tick(&app, t0 + Duration::from_millis(1250));
+    assert!(rx.try_recv().is_ok());
+  }
+
+  #[tokio::test]
+  async fn a_new_socket_requests_a_fresh_tick_after_an_idle_period() {
+    let app = shared_app();
+    let (link, mut publisher, _inbox) = booted(Arc::clone(&app));
+    let t0 = publisher.last_tick;
+    publisher.tick(&*app.lock().await, t0 + TICK_EVERY);
+    let mut rx = link.pushes.subscribe();
+    let _client = connected(link).await;
+    publisher.tick(&*app.lock().await, t0 + TICK_EVERY * 2);
+    assert!(rx.try_recv().unwrap().contains("\"kind\":\"tick\""));
   }
 
   #[test]
@@ -464,7 +551,7 @@ pub(crate) mod tests {
     let first = client.next().await.unwrap().unwrap();
     assert!(first.to_text().unwrap().contains("\"kind\":\"hello\""));
     for _ in 0..70 {
-      link.pushes.send("stale".to_string()).unwrap();
+      link.pushes.send("stale".into()).unwrap();
     }
 
     let mut frames = Vec::new();
