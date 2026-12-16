@@ -178,26 +178,26 @@ fn play_random_song(app: &mut App) {
       }
       TrackTableContext::RecommendedTracks => {}
       TrackTableContext::SavedTracks => {
-        let playable_ids: Vec<String> = app
+        let playable = app
           .track_table
           .tracks
           .iter()
-          .filter_map(|track| track.uri.clone())
-          .collect();
-        if !playable_ids.is_empty() {
-          let rand_idx = rand::random_range(0..playable_ids.len());
-          let selected = &playable_ids[rand_idx];
-          if let (Some(context), true) = (
-            saved_tracks_collection_context(app),
-            selected.starts_with("spotify:"),
-          ) {
+          .filter_map(|track| track.uri.as_ref());
+        let count = playable.clone().count();
+        if count != 0 {
+          let rand_idx = rand::random_range(0..count);
+          let selected = playable
+            .clone()
+            .nth(rand_idx)
+            .expect("counted playable URI");
+          if let Some(context) = saved_tracks_collection_context(app, selected) {
             app.apply(Action::PlayTrackInContext {
               context,
               track: selected.clone(),
             });
           } else {
             app.apply(Action::PlayUris {
-              uris: playable_ids,
+              uris: playable.cloned().collect(),
               offset: Some(rand_idx),
             });
           }
@@ -313,22 +313,19 @@ fn on_enter(app: &mut App) {
         }
       }
       TrackTableContext::SavedTracks => {
-        if let Some((all_playable_ids, absolute_offset)) = saved_tracks_playback_request(app) {
-          let selected = &all_playable_ids[absolute_offset];
-          if let (Some(context), true) = (
-            saved_tracks_collection_context(app),
-            selected.starts_with("spotify:"),
-          ) {
-            app.apply(Action::PlayTrackInContext {
-              context,
-              track: selected.clone(),
-            });
-          } else {
-            app.apply(Action::PlayUris {
-              uris: all_playable_ids,
-              offset: Some(absolute_offset),
-            });
-          }
+        let Some(selected) = tracks.get(*selected_index).and_then(|row| row.uri.as_ref()) else {
+          return;
+        };
+        if let Some(context) = saved_tracks_collection_context(app, selected) {
+          app.apply(Action::PlayTrackInContext {
+            context,
+            track: selected.clone(),
+          });
+        } else if let Some((uris, offset)) = saved_tracks_playback_request(app) {
+          app.apply(Action::PlayUris {
+            uris,
+            offset: Some(offset),
+          });
         }
       }
       TrackTableContext::AlbumSearch => {}
@@ -394,8 +391,8 @@ fn current_playlist_total_tracks(app: &App) -> Option<u32> {
   app.current_playlist_track_total()
 }
 
-fn saved_tracks_collection_context(app: &App) -> Option<String> {
-  if app.is_saved_track_filter_active() {
+fn saved_tracks_collection_context(app: &App, selected: &str) -> Option<String> {
+  if app.is_saved_track_filter_active() || !selected.starts_with("spotify:") {
     return None;
   }
   app
@@ -505,6 +502,26 @@ mod tests {
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
     app.track_table.context = Some(TrackTableContext::SavedTracks);
     (app, rx)
+  }
+
+  #[test]
+  #[ignore = "offline performance benchmark"]
+  fn perf_saved_transport() {
+    use crate::core::test_helpers::{measure, perf_tracks, recv_start_playback, set_test_user};
+    let (mut app, rx) = app_with_saved_tracks();
+    set_test_user(&mut app, "listener");
+    app.set_track_table(perf_tracks(20_000), TrackTableContext::SavedTracks);
+    app.view.track_table_index = 17_000;
+    for (name, select) in [
+      ("saved_enter_20k", on_enter as fn(&mut App)),
+      ("saved_random_20k", play_random_song),
+    ] {
+      measure(name, 10, || {
+        select(&mut app);
+        let (context, tracks, offset) = recv_start_playback(&rx);
+        assert!(context.is_some() && tracks.unwrap().len() == 1 && offset == Some(0));
+      });
+    }
   }
 
   #[test]
@@ -837,6 +854,24 @@ mod tests {
       }
       other => panic!("unexpected event: {:?}", event_name(&other)),
     }
+  }
+
+  #[test]
+  fn random_saved_play_ignores_rows_without_uris_and_uses_the_collection() {
+    let (mut app, rx) = app_with_saved_tracks();
+    crate::core::test_helpers::set_test_user(&mut app, "alice");
+    let mut tracks = crate::core::test_helpers::perf_tracks(3);
+    tracks[0].uri = None;
+    tracks[2].uri = None;
+    let selected = tracks[1].uri.clone().unwrap();
+    app.set_track_table(tracks, TrackTableContext::SavedTracks);
+    on_enter(&mut app);
+    assert!(rx.try_recv().is_err());
+    play_random_song(&mut app);
+    let (context, uris, offset) = crate::core::test_helpers::recv_start_playback(&rx);
+    assert_eq!(context.as_deref(), Some("spotify:user:alice:collection"));
+    assert_eq!(uris, Some(vec![selected]));
+    assert_eq!(offset, Some(0));
   }
 
   #[test]
