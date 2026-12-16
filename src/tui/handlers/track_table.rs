@@ -621,9 +621,9 @@ mod tests {
 
     // With no external Spotify device active, the track lands in the native
     // queue and no Web-API AddItemToQueue is dispatched.
-    assert_eq!(app.native_queue.len(), 1);
+    assert_eq!(app.native_queue().len(), 1);
     assert_eq!(
-      app.native_queue[0].uri.as_deref(),
+      app.native_queue()[0].uri.as_deref(),
       Some("spotify:track:0000000000000000000004")
     );
     assert!(rx.try_recv().is_err());
@@ -657,7 +657,7 @@ mod tests {
       }
       other => panic!("unexpected event: {:?}", event_name(&other)),
     }
-    assert!(app.native_queue.is_empty());
+    assert!(app.native_queue().is_empty());
   }
 
   #[test]

@@ -665,7 +665,7 @@ pub(super) async fn prepare_frontend(boot: Boot) -> FrontendHandles {
     // Restore the persisted native queue into app state before the runner
     // starts, independent of whether a source playback is resumed.
     if !restore_queue.is_empty() {
-      network.app.lock().await.native_queue = restore_queue;
+      network.app.lock().await.restore_native_queue(restore_queue);
     }
     let radio_restore = RadioRestore::new();
     #[cfg(feature = "internet-radio")]

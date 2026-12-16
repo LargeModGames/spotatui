@@ -1050,15 +1050,8 @@ impl App {
       self.display_revisions.bump(DisplayDomain::Playback);
     }
 
-    if self.queue_view.0 != self.queue
-      || self.queue_view.1 != self.native_queue
-      || self.queue_view.2.as_ref() != self.queue_now_track()
-    {
-      self.queue_view = (
-        self.queue.clone(),
-        self.native_queue.clone(),
-        self.queue_now_track().cloned(),
-      );
+    if self.queue_view.0 != self.queue || self.queue_view.1.as_ref() != self.queue_now_track() {
+      self.queue_view = (self.queue.clone(), self.queue_now_track().cloned());
       self.display_revisions.bump(DisplayDomain::Queue);
     }
     self.note_discover_changes();
@@ -1631,7 +1624,7 @@ mod tests {
     app.note_display_changes();
     let rev = app.display_revisions().get(DisplayDomain::Queue);
 
-    app.native_queue.push(TrackInfo::from(&full_track(
+    app.push_test_native_queue_track(TrackInfo::from(&full_track(
       "0000000000000000000001",
       "Queued",
     )));

@@ -243,16 +243,16 @@ mod tests {
     handle_app(Key::Char('Y'), &mut app);
     assert_eq!(app.get_current_route().id, RouteId::Video);
     assert!(!App::took_advance_native_queue(&rx));
-    assert_eq!(app.native_queue.len(), 2);
+    assert_eq!(app.native_queue().len(), 2);
 
     // Row 2 jumps to queue item 1 (dropping item 0 and advancing the native queue).
     handle_app(Key::Esc, &mut app);
     app.view.queue_selected_index = 2;
     handle_app(Key::Char('Y'), &mut app);
     assert!(App::took_advance_native_queue(&rx));
-    assert_eq!(app.native_queue.len(), 1);
+    assert_eq!(app.native_queue().len(), 1);
     assert_eq!(
-      app.native_queue[0].uri.as_deref(),
+      app.native_queue()[0].uri.as_deref(),
       Some("youtube:queuedB1234")
     );
   }

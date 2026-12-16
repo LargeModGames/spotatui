@@ -188,7 +188,7 @@ impl Network {
     // intentionally request repeats, so only DJ turns build this set.
     let mut seen = turn.map(|_| {
       let mut uris: HashSet<_> = app
-        .native_queue
+        .native_queue()
         .iter()
         .filter_map(|t| t.uri.clone())
         .collect();
@@ -215,7 +215,7 @@ impl Network {
       return Some(Vec::new());
     }
     let labels: Vec<_> = report.resolved.iter().map(track_label).collect();
-    let queue_len = app.native_queue.len();
+    let queue_len = app.native_queue().len();
     let ActionOutcome::Queued { accepted } =
       app.apply(Action::QueueTracks(std::mem::take(&mut report.resolved)))
     else {
@@ -230,7 +230,7 @@ impl Network {
       }
     }
     if turn.is_some() && app.dj.turn_kind == TurnKind::Refill {
-      if app.native_queue.len() > queue_len {
+      if app.native_queue().len() > queue_len {
         app.dj.refill_progress = RefillProgress::Queued;
       }
     } else if !queued_labels.is_empty() {
@@ -1371,7 +1371,7 @@ mod tests {
     assert!(matches!(events.try_recv(), Ok(IoEvent::AddItemToQueue(uri)) if uri == spotify));
     {
       let app = network.app.lock().await;
-      assert!(app.native_queue.is_empty() && app.dj.queued_uris.is_empty());
+      assert!(app.native_queue().is_empty() && app.dj.queued_uris.is_empty());
       assert_eq!(app.status_message(), Some("DJ: queued 1"));
     }
 
@@ -1781,7 +1781,7 @@ mod tests {
     );
     let app = app.lock().await;
     assert!(app.dj.library.is_none() && !app.dj.library_indexing);
-    assert_eq!(app.native_queue.len(), 1);
+    assert_eq!(app.native_queue().len(), 1);
   }
 
   #[cfg(feature = "local-files")]
@@ -1795,7 +1795,7 @@ mod tests {
       .run_dj_tool_call(ToolRequest::new(local_batch(), tx, None))
       .await;
 
-    assert_eq!(network.app.lock().await.native_queue.len(), 0);
+    assert_eq!(network.app.lock().await.native_queue().len(), 0);
   }
 
   #[tokio::test]
@@ -2245,7 +2245,7 @@ mod in_tui {
 
         assert_eq!(publish.await, None);
         let app = network.app.lock().await;
-        assert!(app.native_queue.is_empty());
+        assert!(app.native_queue().is_empty());
         assert_eq!(app.dj.refill_progress, RefillProgress::Waiting);
         assert!(app.status_message().is_none());
       }
@@ -2575,7 +2575,7 @@ mod in_tui {
         let app = app.lock().await;
         let message = &app.dj.transcript.last().unwrap().text;
         assert!(message.contains(reason), "{message}");
-        assert!(app.native_queue.is_empty() && app.status_message().is_none());
+        assert!(app.native_queue().is_empty() && app.status_message().is_none());
         assert!(!app.dj.library_indexing);
         assert_eq!(app.dj.refill_failures, 1);
         assert_eq!(window.is_some(), status.starts_with("429"));
@@ -2617,7 +2617,7 @@ mod in_tui {
         let calls = std::fs::read_to_string(stub.path().join("calls")).unwrap();
         assert_eq!(calls.lines().count(), expected_calls * usize::from(attempt));
         let mut app = app.lock().await;
-        assert!(app.native_queue.is_empty());
+        assert!(app.native_queue().is_empty());
         assert!(!app.dj.thinking);
         assert_eq!(app.dj.refill_failures, attempt);
         assert!(app
@@ -2817,7 +2817,7 @@ mod in_tui {
           ));
         }
         let app = app.lock().await;
-        assert_eq!(app.native_queue.len(), usize::from(!play_now));
+        assert_eq!(app.native_queue().len(), usize::from(!play_now));
         assert_eq!(app.dj.refill_failures, if already_queued { 2 } else { 0 });
         assert_eq!(app.dj.refill_retry_at.is_some(), already_queued);
         assert!(app.dj.auto_queue);

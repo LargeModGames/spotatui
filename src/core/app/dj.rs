@@ -80,7 +80,11 @@ impl App {
     self
       .native_queue
       .retain(|track| !track.uri.as_ref().is_some_and(|uri| dj_uris.contains(uri)));
-    before - self.native_queue.len()
+    let removed = before - self.native_queue.len();
+    if removed > 0 {
+      self.display_revisions.bump(DisplayDomain::Queue);
+    }
+    removed
   }
 
   /// Open the DJ screen, warming the library index if the filter is already

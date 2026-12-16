@@ -172,6 +172,12 @@ pub(super) fn parked_native_app() -> (
   (app, rx, recovery_rx)
 }
 
+impl App {
+  pub(crate) fn push_test_native_queue_track(&mut self, track: crate::core::plugin_api::TrackInfo) {
+    self.native_queue_mut().push(track);
+  }
+}
+
 #[cfg(feature = "youtube-video")]
 impl App {
   pub(crate) fn set_test_state_path(&mut self, path: std::path::PathBuf) {
@@ -218,10 +224,6 @@ impl App {
       staging: None,
       replay_waits: false,
     });
-  }
-
-  pub(crate) fn push_test_native_queue_track(&mut self, track: crate::core::plugin_api::TrackInfo) {
-    self.native_queue.push(track);
   }
 
   /// The URIs and offset of the first `StartPlayback` event in `rx`.

@@ -461,7 +461,7 @@ fn context_preview_lines(app: &App, max: usize) -> Vec<String> {
 
   // 2. Queued items pending over a still-playing context: preview what resumes
   //    after them (the context's upcoming tracks, from the next index on).
-  if !app.native_queue.is_empty() {
+  if !app.native_queue().is_empty() {
     #[cfg(feature = "local-files")]
     if let Some(s) = app.local_playback.as_ref() {
       return local_rows(&s.queue, s.index + 1, max);
@@ -523,7 +523,7 @@ pub fn draw_queue_in(f: &mut Frame<'_>, app: &App, area: Rect) {
   );
 
   // The native queue is the selectable list.
-  if app.native_queue.is_empty() {
+  if app.native_queue().is_empty() {
     // With an empty native queue, fall back to displaying the legacy Spotify
     // mirror only when controlling an external Connect device (the queue there
     // lives Spotify-side). Otherwise show a hint.
@@ -547,7 +547,7 @@ pub fn draw_queue_in(f: &mut Frame<'_>, app: &App, area: Rect) {
       );
     }
   } else {
-    for track in &app.native_queue {
+    for track in app.native_queue() {
       let source = crate::core::queue::queue_item_source(track.uri.as_deref().unwrap_or(""));
       let label = if source == crate::core::queue::QueueItemSource::LocalFile {
         app.strings().popups.source_local

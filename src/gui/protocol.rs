@@ -2301,7 +2301,7 @@ mod tests {
     generated.generated_name = Some(GeneratedTrackName::LocalUnknown);
     let user = crate::core::test_helpers::queued_track("file:///user.mp3", "Unknown Track");
     app.track_table.tracks = vec![generated.clone(), user.clone()].into();
-    app.native_queue = vec![generated, user];
+    app.restore_native_queue(vec![generated, user]);
     app.note_display_changes();
     for language in [Language::En, Language::ZhHans, Language::ZhHant] {
       let before = app.display_revisions();

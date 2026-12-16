@@ -9,6 +9,26 @@ pub struct QueueState {
 }
 
 impl App {
+  pub(crate) fn native_queue(&self) -> &[TrackInfo] {
+    &self.native_queue
+  }
+
+  // The application owns this queue. Publish edits as they happen so each
+  // display tick can skip comparing an independent copy of every track.
+  pub(super) fn native_queue_mut(&mut self) -> &mut Vec<TrackInfo> {
+    self.display_revisions.bump(DisplayDomain::Queue);
+    &mut self.native_queue
+  }
+
+  #[cfg(any(test, feature = "tui", feature = "gui"))]
+  pub(crate) fn restore_native_queue(&mut self, queue: Vec<TrackInfo>) {
+    *self.native_queue_mut() = queue;
+  }
+
+  pub(crate) fn pop_native_queue(&mut self) -> Option<TrackInfo> {
+    (!self.native_queue.is_empty()).then(|| self.native_queue_mut().remove(0))
+  }
+
   /// Add an item to the Spotify Web API queue of the active device.
   pub(crate) fn add_to_spotify_queue(&mut self, uri: String) {
     if self.apple_music_owns_playback() || uri.starts_with("applemusic:") {
@@ -63,7 +83,7 @@ impl App {
       return false;
     }
     let name = track.display_name(self.strings()).to_owned();
-    self.native_queue.push(track);
+    self.native_queue_mut().push(track);
     #[cfg(feature = "ai-dj")]
     self.dj.reset_refill_backoff();
     info!(
@@ -109,7 +129,9 @@ impl App {
       return;
     };
     // Drop the items before the selected one so it becomes the queue head.
-    self.native_queue.drain(..skip);
+    if skip > 0 {
+      self.native_queue_mut().drain(..skip);
+    }
     #[cfg(feature = "ai-dj")]
     self.dj.reset_refill_backoff();
     if !self.queue_owns_playback() {
@@ -127,7 +149,7 @@ impl App {
   /// Remove one native-queue item; a no-op when it is not in the queue.
   pub(crate) fn remove_queue_item(&mut self, uri: &str, position: usize) {
     if let Some(idx) = self.queue_position_for(uri, position) {
-      self.native_queue.remove(idx);
+      self.native_queue_mut().remove(idx);
       #[cfg(feature = "ai-dj")]
       self.dj.reset_refill_backoff();
     }
@@ -141,15 +163,21 @@ impl App {
     if from == to || to >= self.native_queue.len() {
       return;
     }
-    let item = self.native_queue.remove(from);
-    self.native_queue.insert(to, item);
+    let queue = self.native_queue_mut();
+    if from < to {
+      queue[from..=to].rotate_left(1);
+    } else {
+      queue[to..=from].rotate_right(1);
+    }
     #[cfg(feature = "ai-dj")]
     self.dj.reset_refill_backoff();
   }
 
   /// Empty the native queue; the playing slot and a suspended context stay.
   pub(crate) fn clear_native_queue(&mut self) {
-    self.native_queue.clear();
+    if !self.native_queue.is_empty() {
+      self.native_queue_mut().clear();
+    }
     #[cfg(feature = "ai-dj")]
     self.dj.reset_refill_backoff();
   }
@@ -354,6 +382,35 @@ impl App {
 mod tests {
   use super::*;
   use crate::core::app::test_support::*;
+
+  #[test]
+  fn queue_mutations_publish_once_and_no_ops_do_not_advance_the_revision() {
+    let mut app = App::default();
+    app.note_display_changes();
+    let revision = |app: &App| app.display_revisions().get(DisplayDomain::Queue);
+    let start = revision(&app);
+    app.restore_native_queue(vec![
+      queue_track(Some("spotify:track:a"), "First"),
+      queue_track(Some("spotify:track:b"), "Second"),
+      queue_track(Some("spotify:track:a"), "Third"),
+    ]);
+    app.move_queue_item("spotify:track:a", 0, 0);
+    app.remove_queue_item("spotify:track:missing", 0);
+    app.note_display_changes();
+    assert_eq!(revision(&app), start + 1);
+    app.move_queue_item("spotify:track:a", 2, 0);
+    assert_eq!(app.native_queue()[0].name, "Third");
+    app.move_queue_item("spotify:track:a", 0, 2);
+    assert_eq!(app.native_queue()[1].name, "Second");
+    assert_eq!(app.pop_native_queue().unwrap().name, "First");
+    app.remove_queue_item("spotify:track:b", 0);
+    assert_eq!(app.native_queue()[0].name, "Third");
+    app.clear_native_queue();
+    app.clear_native_queue();
+    assert!(app.pop_native_queue().is_none());
+    app.note_display_changes();
+    assert_eq!(revision(&app), start + 6);
+  }
 
   #[test]
   fn add_track_to_native_queue_pushes_normal_track() {
@@ -606,5 +663,30 @@ mod tests {
     // The queued track being confirmed playing again resets the budget.
     assert_eq!(app.spotify_queue_guard_reload_uri("queued"), None);
     assert_eq!(app.spotify_queue_guard_reloads, 0);
+  }
+}
+
+#[cfg(all(test, any(feature = "gui", feature = "tui")))]
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_native_queue() {
+  use crate::core::test_helpers::{measure, perf_tracks};
+  for size in [500, 20_000] {
+    let mut app = App::default();
+    app.restore_native_queue(perf_tracks(size));
+    app.note_display_changes();
+    measure(&format!("queue_idle_{size}"), 20, || {
+      app.note_display_changes()
+    });
+    let first = app.native_queue[0].uri.clone().unwrap();
+    let mut from = 0;
+    measure(&format!("queue_reorder_{size}"), 1, || {
+      let rev = app.display_revisions().get(DisplayDomain::Queue);
+      app.move_queue_item(&first, from, 1 - from);
+      from = 1 - from;
+      app.note_display_changes();
+      assert_eq!(app.native_queue[from].uri.as_ref(), Some(&first));
+      assert_ne!(app.display_revisions().get(DisplayDomain::Queue), rev);
+    });
   }
 }

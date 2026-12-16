@@ -2747,7 +2747,7 @@ mod tests {
       app.native_backend_pending = true;
       let handoff = app.begin_apple_music_handoff();
       assert!(app.finish_apple_music_handoff(handoff));
-      app.native_queue = vec![queued_track("spotify:track:queued", "Queued")];
+      app.restore_native_queue(vec![queued_track("spotify:track:queued", "Queued")]);
       let app = Arc::new(tokio::sync::Mutex::new(app));
       let (ctx, recovery_tx) = recovery_context(Arc::clone(&app));
       {

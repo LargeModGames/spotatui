@@ -661,7 +661,7 @@ impl Driver {
     #[cfg(feature = "ai-dj")]
     {
       if crate::infra::network::dj::wants_top_up(
-        app.native_queue.len(),
+        app.native_queue().len(),
         &app.dj,
         app.dj_refill_paused(),
         crate::infra::network::requests::shared_rate_gate().rate_limit_deadline(),
@@ -693,7 +693,7 @@ impl Driver {
       ($app:ident, $playback:ident, $queue:ident) => {
         if !$app.queue_owns_playback() {
           use crate::infra::queue::next_index;
-          let queue_len = $app.native_queue.len();
+          let queue_len = $app.native_queue().len();
           let repeat = $app.decoded_repeat;
           let advance = $app.$playback.as_ref().map(|s| {
             plan::decoded_advance(

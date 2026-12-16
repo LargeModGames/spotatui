@@ -1150,7 +1150,7 @@ mod dj_actions {
         accepted: vec![true, true]
       }
     );
-    assert_eq!(app.native_queue.len(), 2);
+    assert_eq!(app.native_queue().len(), 2);
     assert!(app.dj.queued_uris.contains("subsonic:track:a"));
   }
 
@@ -1169,7 +1169,7 @@ mod dj_actions {
         accepted: vec![true, false]
       }
     );
-    assert_eq!(app.native_queue.len(), 1);
+    assert_eq!(app.native_queue().len(), 1);
   }
 
   #[test]
@@ -3164,8 +3164,8 @@ fn queue_track_pushes_onto_the_native_queue() {
 
   app.apply(Action::QueueTrack(track("0000000000000000000001", "One")));
 
-  assert_eq!(app.native_queue.len(), 1);
-  assert_eq!(app.native_queue[0].name, "One");
+  assert_eq!(app.native_queue().len(), 1);
+  assert_eq!(app.native_queue()[0].name, "One");
   assert!(rx.try_recv().is_err(), "nothing goes to the Web API queue");
 }
 
@@ -3177,7 +3177,7 @@ fn queue_track_on_an_external_spotify_device_falls_back_to_the_web_api() {
 
   app.apply(Action::QueueTrack(track("0000000000000000000001", "One")));
 
-  assert!(app.native_queue.is_empty());
+  assert!(app.native_queue().is_empty());
   match rx.try_recv() {
     Ok(IoEvent::AddItemToQueue(uri)) => {
       assert_eq!(uri, "spotify:track:0000000000000000000001");
@@ -3194,7 +3194,7 @@ fn queue_track_without_a_uri_reports_it() {
 
   app.apply(Action::QueueTrack(uri_less));
 
-  assert!(app.native_queue.is_empty());
+  assert!(app.native_queue().is_empty());
   assert_eq!(app.status_message(), Some("Cannot queue: track has no URI"));
   assert!(rx.try_recv().is_err(), "expected no IoEvent dispatched");
 }
@@ -3208,7 +3208,7 @@ fn queue_track_rejects_a_radio_stream() {
     "https://ice1.somafm.com/groovesalad-128-mp3",
   )));
 
-  assert!(app.native_queue.is_empty());
+  assert!(app.native_queue().is_empty());
   assert_eq!(app.status_message(), Some("Radio stations can't be queued"));
   assert!(rx.try_recv().is_err(), "expected no IoEvent dispatched");
 }
@@ -3765,16 +3765,16 @@ fn queued(uri: &str, name: &str) -> TrackInfo {
 }
 
 fn queue_names(app: &App) -> Vec<&str> {
-  app.native_queue.iter().map(|t| t.name.as_str()).collect()
+  app.native_queue().iter().map(|t| t.name.as_str()).collect()
 }
 
 fn app_with_three_queued() -> (App, Receiver<IoEvent>) {
   let (mut app, rx) = app_with_channel();
-  app.native_queue = vec![
+  app.restore_native_queue(vec![
     queued("spotify:track:a", "A"),
     queued("spotify:track:b", "B"),
     queued("spotify:track:c", "C"),
-  ];
+  ]);
   (app, rx)
 }
 

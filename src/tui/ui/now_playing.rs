@@ -93,7 +93,7 @@ impl NowPlayingView {
 /// lists them: spotatui's own queue first, then Spotify's.
 fn queued_after(app: &App, playing_uri: Option<&str>) -> Vec<String> {
   let native = app
-    .native_queue
+    .native_queue()
     .iter()
     .map(|track| track.display_name(app.strings()).to_owned());
   native
@@ -462,7 +462,7 @@ mod tests {
       release_date: None,
     };
     let mut app = App::default();
-    app.native_queue = vec![queued_track("spotify:track:mine", "Mine")];
+    app.restore_native_queue(vec![queued_track("spotify:track:mine", "Mine")]);
     let spotify = |uri: &str, name: &str| PlayableInfo::Track(queued_track(uri, name));
     app.queue = Some(QueueState {
       currently_playing: Some(spotify("spotify:track:now", "Now")),
