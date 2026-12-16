@@ -164,6 +164,15 @@ impl App {
         .is_some_and(|published| Arc::ptr_eq(published, player))
   }
 
+  /// Whether startup may still restore playback: no handoff and no start owns the device.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn native_startup_is_idle(&self) -> bool {
+    self.native_context_should_drive()
+      && !self.native_handed_off()
+      && !self.is_streaming_active
+      && self.pending_start_playback.is_none()
+  }
+
   /// Start a new rebuild identity and return it.
   #[cfg(feature = "streaming")]
   pub(crate) fn begin_native_recovery(&mut self) -> u64 {

@@ -785,20 +785,15 @@ async fn handle_player_events(
   const UNAVAILABLE_ESCALATION_THRESHOLD: u32 = 3;
   let mut loading_track: Option<String> = None;
   #[cfg(target_os = "ios")]
-  let preload = player.resume().and_then(|saved| {
+  if let Some(uri) = player.resume().and_then(|saved| {
     saved
       .preload_uri(chrono::Utc::now().timestamp_millis())
       .map(str::to_owned)
-  });
-  #[cfg(target_os = "ios")]
-  if let Some(uri) = preload {
+  }) {
     let app = app.lock().await;
     let device = player.device_id();
     if app.user_config.behavior.streaming_audio_cache
-      && app.native_context_should_drive()
-      && !app.native_handed_off()
-      && !app.is_streaming_active
-      && app.pending_start_playback.is_none()
+      && app.native_startup_is_idle()
       && app
         .streaming_player
         .as_ref()

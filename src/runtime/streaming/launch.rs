@@ -139,14 +139,10 @@ pub(crate) fn deferred_streaming_startup(ctx: DeferredStreamingContext) {
   });
 }
 
-/// The first playback read captures its player before waiting on Connect. If
-/// it saw no player, let the normal idle check run as soon as one is ready.
+/// Run the idle check now, as the first playback read can predate the player.
 fn refresh_idle_playback(app: &mut App, behavior: Option<StartupBehavior>, device_id: &str) {
   if behavior == Some(StartupBehavior::Continue)
-    && app.native_context_should_drive()
-    && !app.native_handed_off()
-    && !app.is_streaming_active
-    && app.pending_start_playback.is_none()
+    && app.native_startup_is_idle()
     && app
       .cached_playback_device_id()
       .is_none_or(|id| id == device_id)
@@ -164,11 +160,7 @@ fn resume_on_transfer(app: &App, event: &StartupDeviceEvent, native_id: &str) ->
     StartupDeviceEvent::AutoSelectStreaming { .. } => true,
     StartupDeviceEvent::Transfer { device_id, .. } => device_id == native_id,
   };
-  local
-    && app.native_context_should_drive()
-    && app.pending_start_playback.is_none()
-    && !app.is_streaming_active
-    && !app.native_handed_off()
+  local && app.native_startup_is_idle()
 }
 
 /// Return the startup behavior that still needs to run after device selection.
