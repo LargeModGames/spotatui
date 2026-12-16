@@ -22,7 +22,7 @@ import {
 } from "./sessionModel";
 import { SourceBadge } from "./SourceBadge";
 import { Cover } from "./ui";
-import { usePosition } from "./usePosition";
+import { ElapsedTime } from "./Transport";
 
 const PAST_COVERS = 5;
 const NEXT_COVERS = 5;
@@ -48,8 +48,6 @@ export function Session({
   send: (action: Action) => void;
 }) {
   const running = item?.is_playing ?? false;
-  // A hidden Session keeps no animation frame running.
-  const ms = usePosition(position, running && active);
   const [inspect, setInspect] = useState<Marker | null>(null);
   // The Earlier cursor names its play, so a new finished play does not move it to another.
   const [earlierAt, setEarlierAt] = useState<number | null>(null);
@@ -180,8 +178,8 @@ export function Session({
               <b>{item.title}</b>
               <span>
                 {item.artists.join(", ")} ·{" "}
-                {clock(Math.min(ms, item.duration_ms || ms))} /{" "}
-                {item.is_live ? s.live : clock(item.duration_ms)}
+                <ElapsedTime position={position} active={active} item={item} />{" "}
+                / {item.is_live ? s.live : clock(item.duration_ms)}
               </span>
             </div>
           ) : (

@@ -21,7 +21,7 @@ import {
 } from "./partyModel";
 import { type QueueCursor, queueKey, queueRow } from "./queueModel";
 import { Cover } from "./ui";
-import { usePosition } from "./usePosition";
+import { ElapsedTime } from "./Transport";
 
 /** The listening party: host or join, then the room with the listeners and the host's queue. */
 export function Party({
@@ -192,7 +192,6 @@ function Room({
         )
       : [];
   const cursor = queueRow(native, want);
-  const elapsed = usePosition(position, (item?.is_playing ?? false) && active);
 
   const copy = () => {
     if (!room.code) return;
@@ -277,8 +276,13 @@ function Room({
                   {[item.artists.join(", "), item.album]
                     .filter(Boolean)
                     .join(" · ")}{" "}
-                  · {clock(Math.min(elapsed, item.duration_ms || elapsed))} /{" "}
-                  {clock(item.duration_ms)}
+                  ·{" "}
+                  <ElapsedTime
+                    position={position}
+                    active={active}
+                    item={item}
+                  />{" "}
+                  / {clock(item.duration_ms)}
                 </span>
               )}
             </div>

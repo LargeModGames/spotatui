@@ -2,8 +2,10 @@ import type { PointerEvent, WheelEvent } from "react";
 import { EN, type GuiStrings, fmt } from "./i18n";
 import type { Action } from "./bindings/Action";
 import type { NowPlaying } from "./bindings/NowPlaying";
+import type { Position } from "./connection";
 import { clock } from "./format";
 import { Glyph } from "./Icon";
+import { usePosition } from "./usePosition";
 
 /** Shuffle, previous, play or pause, next and repeat for the playing item. */
 export function Transport({
@@ -76,6 +78,20 @@ export function Transport({
       </button>
     </div>
   );
+}
+
+/** Keep clock updates local to the text, even beside a large queue. */
+export function ElapsedTime({
+  position,
+  active,
+  item,
+}: {
+  position: Position | null;
+  active: boolean;
+  item: NowPlaying;
+}) {
+  const ms = usePosition(position, active && item.is_playing);
+  return clock(Math.min(ms, item.duration_ms || ms));
 }
 
 /** The elapsed time, the seek slider and the length of the playing item. */
