@@ -1,0 +1,1 @@
+- **Faster Spotify startup on desktop and mobile**. The player prepares its connection during login and checks for paused playback as soon as it is ready. On mobile, Home, playlists and the mini-player can show saved details while fresh data loads. Selecting a track also starts buffering it while Spotify Connect prepares playback.

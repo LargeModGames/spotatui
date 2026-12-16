@@ -23,6 +23,7 @@ import { TrackRow } from '@/components/TrackRow';
 import { useChannel, useSend } from '@/core-context';
 import { usePlayback } from '@/playback';
 import { colors, fonts, gridTileWidth, type } from '@/theme';
+import { useVisitedTab } from '@/useVisitedTab';
 
 /** Songs shown under All; the Songs chip shows every hit. */
 const ALL_SONGS = 4;
@@ -35,7 +36,11 @@ const ARTISTS_FIRST = 4;
 /** Category tiles shown before "Show all". */
 const START_TILES = 8;
 
-export default function SearchScreen() {
+export default function SearchTab() {
+  return useVisitedTab() ? <SearchScreen /> : null;
+}
+
+function SearchScreen() {
   const send = useSend();
   const { item } = usePlayback();
   const insets = useSafeAreaInsets();

@@ -1,4 +1,4 @@
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 
 /** The tokens of the Glass Deck design: the cover gives the color, these give the rest. */
 export const colors = {
@@ -23,7 +23,16 @@ export const colors = {
   onLight: '#141a33',
 };
 
-export const fonts = {
+// iOS resolves embedded fonts by PostScript name, Android by file name.
+export const fonts = Platform.OS === 'ios' ? {
+  regular: 'Geist-Regular',
+  medium: 'Geist-Medium',
+  semibold: 'Geist-SemiBold',
+  bold: 'Geist-Bold',
+  extrabold: 'Geist-ExtraBold',
+  mono: 'JetBrainsMono-Regular',
+  monoMedium: 'JetBrainsMono-Medium',
+} : {
   regular: 'Geist_400Regular',
   medium: 'Geist_500Medium',
   semibold: 'Geist_600SemiBold',
@@ -31,17 +40,6 @@ export const fonts = {
   extrabold: 'Geist_800ExtraBold',
   mono: 'JetBrainsMono_400Regular',
   monoMedium: 'JetBrainsMono_500Medium',
-};
-
-/** Loaded at start; each weight is its own family, so no style sets a fontWeight. */
-export const fontFiles = {
-  [fonts.regular]: require('@/assets/fonts/Geist_400Regular.ttf'),
-  [fonts.medium]: require('@/assets/fonts/Geist_500Medium.ttf'),
-  [fonts.semibold]: require('@/assets/fonts/Geist_600SemiBold.ttf'),
-  [fonts.bold]: require('@/assets/fonts/Geist_700Bold.ttf'),
-  [fonts.extrabold]: require('@/assets/fonts/Geist_800ExtraBold.ttf'),
-  [fonts.mono]: require('@/assets/fonts/JetBrainsMono_400Regular.ttf'),
-  [fonts.monoMedium]: require('@/assets/fonts/JetBrainsMono_500Medium.ttf'),
 };
 
 export const type = StyleSheet.create({
