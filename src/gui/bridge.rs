@@ -495,6 +495,12 @@ pub(crate) mod tests {
   }
 
   #[cfg(feature = "streaming")]
+  async fn next_json(client: &mut Client) -> serde_json::Value {
+    let frame = client.next().await.unwrap().unwrap();
+    serde_json::from_str(frame.to_text().unwrap()).unwrap()
+  }
+
+  #[cfg(feature = "streaming")]
   #[tokio::test]
   async fn a_mobile_socket_shows_the_last_track_before_live_playback_without_faking_play_state() {
     let app = shared_app();
@@ -520,8 +526,7 @@ pub(crate) mod tests {
     publisher.startup = link.startup.clone();
     let mut socket = connected(link).await;
     let playback = async |socket: &mut Client| loop {
-      let frame = socket.next().await.unwrap().unwrap();
-      let message = serde_json::from_str::<serde_json::Value>(frame.to_text().unwrap()).unwrap();
+      let message = next_json(socket).await;
       if message["kind"] == "playback" {
         break message["payload"].clone();
       }
@@ -587,14 +592,10 @@ pub(crate) mod tests {
     link.startup = Some(Arc::new(Startup::read(dir.path(), "listener")));
     publisher.startup = link.startup.clone();
     let mut socket = connected(link).await;
-    let next = async |socket: &mut Client| {
-      let frame = socket.next().await.unwrap().unwrap();
-      serde_json::from_str::<serde_json::Value>(frame.to_text().unwrap()).unwrap()
-    };
     tokio::time::timeout(Duration::from_secs(2), async {
       let mut initial = serde_json::json!({});
       loop {
-        let message = next(&mut socket).await;
+        let message = next_json(&mut socket).await;
         let kind = message["kind"].as_str().unwrap();
         if kind == "welcome" {
           break;
@@ -615,7 +616,7 @@ pub(crate) mod tests {
         publisher.publish(&app);
       }
       loop {
-        let message = next(&mut socket).await;
+        let message = next_json(&mut socket).await;
         if message["kind"] == "library" {
           assert_eq!(message["payload"]["spotify"], serde_json::json!([]));
           break;
