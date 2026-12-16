@@ -834,6 +834,16 @@
   border-radius: 4px;
 }
 
+.queue-panel ol.windowed {
+  position: relative;
+  overflow-anchor: none;
+}
+
+.queue-panel ol.windowed > li {
+  position: absolute;
+  inset-inline: 0;
+}
+
 .queue-panel li:hover .queue-row {
   background: var(--hover);
 }

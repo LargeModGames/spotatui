@@ -67,6 +67,46 @@ const likedArrived: ServerMessage = {
   },
 };
 
+test("the queue keeps the selected item mounted across a long scroll and a removal", async ({
+  page,
+}) => {
+  const native = Array.from({ length: 20_000 }, (_, i) =>
+    lateTrack(`Queued ${i}`, String(i), "Artist"),
+  );
+  const queue = (rev: number, rows: TrackInfo[]): ServerMessage => ({
+    kind: "queue",
+    rev,
+    payload: {
+      now: null,
+      spotify: { currently_playing: null, items: [] },
+      native: rows,
+    },
+  });
+  const send = await openLive(page, [...playing, ...library, queue(2, native)]);
+  await page.locator(".playerbar .progress").waitFor();
+  await page.keyboard.press("Shift+Q");
+  const list = page.locator(".queue-panel").getByRole("listbox");
+  const current = list.locator('[aria-selected="true"]');
+  await expect(current).toContainText("Queued 0");
+  await expect(current).toHaveAttribute("aria-setsize", "20000");
+  await page.locator(".queue-panel .panel-body").evaluate((body) => {
+    body.scrollTop = body.scrollHeight;
+  });
+  const last = list.locator('[aria-posinset="20000"]');
+  await expect(last).toBeInViewport();
+  await expect(current).toContainText("Queued 0");
+  expect(await list.getByRole("option").count()).toBeLessThan(80);
+  await last.click();
+  await list.press("ArrowUp");
+  await expect(current).toContainText("Queued 19998");
+  await expect(current).toBeInViewport();
+  await list.press("x");
+  send([queue(3, [native[0], native[19999]])]);
+  await expect(current).toContainText("Queued 19999");
+  await expect(current).toBeInViewport();
+  await expect(list.getByRole("option")).toHaveCount(2);
+});
+
 test("large lists mount a bounded set of rows and keep the keyboard cursor", async ({
   page,
 }) => {

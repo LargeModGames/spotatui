@@ -16,6 +16,7 @@ import {
 } from "./queueModel";
 import { SourceBadge } from "./SourceBadge";
 import { Cover } from "./ui";
+import { ROW_HEIGHT, useRowWindow } from "./useRowWindow";
 
 /** The docked queue panel: the native queue can be played, moved and removed; Spotify's is read-only. */
 export function QueueDrawer({
@@ -48,6 +49,12 @@ export function QueueDrawer({
   const cursor = queueRow(native, want);
 
   const list = useRef<HTMLOListElement>(null);
+  const { windowed, indices } = useRowWindow(
+    list,
+    native.length,
+    cursor,
+    ".panel-body",
+  );
   const panel = useRef<HTMLElement>(null);
   // The panel takes the keyboard when it opens, and hands it to the list once the queue arrives,
   // but never pulls it away from another part of the page.
@@ -127,6 +134,10 @@ export function QueueDrawer({
         ) : (
           <ol
             ref={list}
+            className={windowed ? "windowed" : undefined}
+            style={
+              windowed ? { height: native.length * ROW_HEIGHT } : undefined
+            }
             role="listbox"
             aria-label={s.next_in_queue}
             aria-activedescendant={`${ids}queue-${cursor}`}
@@ -141,23 +152,29 @@ export function QueueDrawer({
               if (press.action) send(press.action);
             }}
           >
-            {native.map((track, index) => (
-              <li
-                key={`${index}-${track.uri ?? track.name}`}
-                id={`${ids}queue-${index}`}
-                role="option"
-                aria-selected={index === cursor}
-                onClick={() => setWant({ index, uri: track.uri })}
-                onDoubleClick={() => {
-                  if (track.uri)
-                    send({
-                      PlayQueueItem: { uri: track.uri, position: index },
-                    });
-                }}
-              >
-                <Row s={s} line={trackLine(track)} />
-              </li>
-            ))}
+            {indices.map((index) => {
+              const track = native[index];
+              return (
+                <li
+                  key={`${index}-${track.uri ?? track.name}`}
+                  id={`${ids}queue-${index}`}
+                  role="option"
+                  style={windowed ? { top: index * ROW_HEIGHT } : undefined}
+                  aria-setsize={windowed ? native.length : undefined}
+                  aria-posinset={windowed ? index + 1 : undefined}
+                  aria-selected={index === cursor}
+                  onClick={() => setWant({ index, uri: track.uri })}
+                  onDoubleClick={() => {
+                    if (track.uri)
+                      send({
+                        PlayQueueItem: { uri: track.uri, position: index },
+                      });
+                  }}
+                >
+                  <Row s={s} line={trackLine(track)} />
+                </li>
+              );
+            })}
           </ol>
         )}
         {mirrored.length > 0 && (
