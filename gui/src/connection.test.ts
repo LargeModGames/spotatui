@@ -52,6 +52,46 @@ const hello = (token: string | null) =>
   });
 
 describe("Connection", () => {
+  it.runIf(import.meta.env.VITE_PERF)(
+    "benchmarks incoming bridge messages",
+    () => {
+      const { connection, sockets } = harness("abc");
+      const receive = sockets[0].handlers.message;
+      receive(hello("t1"));
+      let updates = 0;
+      connection.subscribe(() => updates++);
+      const tick = JSON.stringify({ kind: "tick", payload: 12000 });
+      for (let i = 0; i < 240; i++) receive(tick);
+      console.log("paused updates", updates);
+      const tracks = Array.from({ length: 20000 }, (_, i) => ({
+        uri: `spotify:track:${i}`,
+        name: `Track ${i}`,
+        artists: ["Test artist"],
+        artist_refs: [{ name: "Test artist", id: "artist" }],
+        album: "Album",
+        image_url: `https://i.scdn.co/image/${i}`,
+        duration_ms: 180000,
+      }));
+      const table = JSON.stringify({
+        kind: "track_table",
+        rev: 1,
+        payload: { tracks },
+      });
+      for (let i = 0; i < 3; i++) receive(table);
+      const times = Array.from({ length: 31 }, () => {
+        const start = performance.now();
+        receive(table);
+        return performance.now() - start;
+      });
+      console.log("receive ms", JSON.stringify(times));
+      times.sort((a, b) => a - b);
+      console.log("receive median", times[15], "p95", times[29]);
+      expect(
+        connection.getState().channels.track_table?.payload.tracks,
+      ).toHaveLength(20000);
+    },
+  );
+
   it("drops an action sent before the hello", () => {
     const { connection, sockets } = harness("abc");
     connection.send({ type: "quit" });
@@ -222,6 +262,46 @@ describe("Connection", () => {
       JSON.stringify({ kind: "tick", payload: 1234 }),
     );
     expect(connection.getState().position).toEqual({ ms: 1234, at: 42 });
+  });
+
+  it("only wakes a paused reader for a new position, including a stale clock", () => {
+    const { connection, sockets } = harness("abc");
+    const receive = sockets[0].handlers.message;
+    receive(hello("t1"));
+    const rendered = vi.fn();
+    connection.subscribe(rendered);
+    const tick = (payload: number | null) =>
+      receive(JSON.stringify({ kind: "tick", payload }));
+    tick(1000);
+    tick(1000);
+    expect(rendered).toHaveBeenCalledTimes(1);
+    tick(999);
+    expect(connection.getState().position?.ms).toBe(999);
+    tick(null);
+    tick(null);
+    expect(rendered).toHaveBeenCalledTimes(3);
+    receive(
+      JSON.stringify({
+        kind: "playback",
+        rev: 1,
+        payload: { item: { uri: "spotify:track:x", is_playing: true } },
+      }),
+    );
+    tick(999);
+    tick(999);
+    expect(rendered).toHaveBeenCalledTimes(6);
+  });
+
+  it("still resolves escaped private cover references", () => {
+    const { connection, sockets } = harness("abc");
+    const receive = sockets[0].handlers.message;
+    receive(hello("t1"));
+    receive(
+      '{"kind":"track_table","rev":1,"payload":{"tracks":[{"image_url":"subsonic-\\u0063over:42"}]}}',
+    );
+    expect(
+      connection.getState().channels.track_table?.payload.tracks[0].image_url,
+    ).toBe("/cover?uri=subsonic-cover%3A42&t=t1");
   });
 
   it("a new item after a blank playback update starts at zero", () => {

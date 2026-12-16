@@ -286,15 +286,19 @@ export class Connection {
         return this.update({ changelog: message.payload });
       case "onboarding":
         return this.update({ onboarding: message.payload });
-      case "tick":
+      case "tick": {
+        const playing = playingOf(this.state.channels).playing;
+        // A paused clock needs no new anchor until a seek or a stale tick.
+        if (!playing && this.state.position?.ms === message.payload) return;
         return this.update({
           position: positionAfterTick(
             this.state.position,
             message.payload,
-            playingOf(this.state.channels).playing,
+            playing,
             this.now(),
           ),
         });
+      }
       case "settings": {
         const channels = applyChannel(this.state.channels, message);
         const strings = message.payload.strings;
@@ -308,7 +312,7 @@ export class Connection {
       default: {
         const channels = applyChannel(
           this.state.channels,
-          this.withServerCover(message),
+          this.withServerCover(message, text),
         );
         const before = {
           uri: this.lastUri,
@@ -331,7 +335,10 @@ export class Connection {
   }
 
   /** Attach the session token to private cover references, including nested list rows. */
-  private withServerCover(message: ChannelMessage): ChannelMessage {
+  private withServerCover(
+    message: ChannelMessage,
+    text: string,
+  ): ChannelMessage {
     const replace = (value: unknown): void => {
       if (Array.isArray(value)) {
         value.forEach(replace);
@@ -345,7 +352,10 @@ export class Connection {
         Object.values(fields).forEach(replace);
       }
     };
-    replace(message);
+    // Avoid walking every property of a large public playlist. Escaped JSON
+    // can spell a reference without its literal prefix.
+    if (text.includes("subsonic-cover:") || text.includes("\\u"))
+      replace(message);
     if (message.kind !== "playback") return message;
     const item = message.payload.item;
     if (!item?.uri || item.image_url || sourceOf(item.uri) !== "Subsonic")
