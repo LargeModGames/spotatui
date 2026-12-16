@@ -166,6 +166,9 @@ pub(super) async fn start_tokio(
   let apple_music = crate::infra::apple_music::dispatch::Router::new(&network.app);
   let (lane_tx, lane_rx) = tokio::sync::mpsc::unbounded_channel();
   tokio::spawn(run_spotify_lane(lane_rx));
+  let mut lyrics_request = None;
+  #[cfg(feature = "art-decode")]
+  let mut cover_request = None;
 
   loop {
     let deferred_deadline = network.deferred_deadline();
@@ -242,11 +245,22 @@ pub(super) async fn start_tokio(
     let use_service_lane = use_service_lane
       || matches!(&io_event, IoEvent::DjToolCall(request) if network.uses_youtube_tool_search(&request.call));
     if use_service_lane {
+      // Only the latest track needs these reads. Keep their independent
+      // identity checks too, since an older task may already be finishing.
+      let latest = match &io_event {
+        IoEvent::GetLyrics(..) => Some(&mut lyrics_request),
+        #[cfg(feature = "art-decode")]
+        IoEvent::FetchCoverArt(_) => Some(&mut cover_request),
+        _ => None,
+      };
       let mut service_network = Network::new(None, &network.app);
-      tokio::spawn(async move {
+      let task = tokio::spawn(async move {
         service_network.handle_network_event(io_event).await;
         events_handled().notify_one();
       });
+      if let Some(previous) = latest.and_then(|slot| slot.replace(task)) {
+        previous.abort();
+      }
       continue;
     }
 
@@ -396,6 +410,136 @@ pub(super) async fn start_tokio(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(feature = "art-decode")]
+  mod covers {
+    use super::*;
+    use crate::core::{app::App, art::CoverArtRequest};
+    use std::{sync::Arc, time::Duration};
+    use tokio::{
+      io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+      net::{TcpListener, TcpStream},
+      sync::Mutex,
+    };
+
+    // Wait for each GET before switching tracks, so all requests reach the server.
+    async fn request(
+      app: &Mutex<App>,
+      listener: &TcpListener,
+      tx: &std::sync::mpsc::Sender<IoEvent>,
+      id: usize,
+    ) -> (String, TcpStream) {
+      let url = format!("http://{}/{id}", listener.local_addr().unwrap());
+      app.lock().await.desired_cover_art_key = Some(url.clone());
+      tx.send(IoEvent::FetchCoverArt(CoverArtRequest::Url(url.clone())))
+        .unwrap();
+      let (mut socket, _) = listener.accept().await.unwrap();
+      let mut reader = BufReader::new(&mut socket);
+      let mut line = String::new();
+      loop {
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+        if line == "\r\n" {
+          break;
+        }
+      }
+      (url, socket)
+    }
+
+    fn png_response() -> Vec<u8> {
+      let mut png = std::io::Cursor::new(Vec::new());
+      image::DynamicImage::new_rgb8(640, 640)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+      let mut body = png.into_inner();
+      body.resize(256 * 1024, 0);
+      let mut reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: image/png\r\nConnection: close\r\n\r\n",
+        body.len()
+      )
+      .into_bytes();
+      reply.extend(body);
+      reply
+    }
+
+    #[tokio::test]
+    async fn a_new_cover_cancels_the_old_download_and_still_displays() {
+      let app = Arc::new(Mutex::new(App::default()));
+      let mut network = Network::new(None, &app);
+      let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let (tx, rx) = std::sync::mpsc::channel();
+      let pump = tokio::spawn(async move {
+        start_tokio(rx, &mut network, RadioRestore::new()).await;
+      });
+      tokio::time::timeout(Duration::from_secs(5), async {
+        let (_, mut first) = request(&app, &listener, &tx, 1).await;
+        let (key, mut second) = request(&app, &listener, &tx, 2).await;
+        // The slow server has sent no headers yet.
+        assert!(!matches!(first.read(&mut [0]).await, Ok(n) if n != 0));
+        second.write_all(&png_response()).await.unwrap();
+        while app.lock().await.cover_art.key() != Some(&key) {
+          tokio::task::yield_now().await;
+        }
+      })
+      .await
+      .unwrap();
+      drop(tx);
+      pump.await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "offline performance benchmark"]
+    async fn perf_rapid_covers() {
+      let app = Arc::new(Mutex::new(App::default()));
+      let mut network = Network::new(None, &app);
+      let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let (tx, rx) = std::sync::mpsc::channel();
+      let pump = tokio::spawn(async move {
+        start_tokio(rx, &mut network, RadioRestore::new()).await;
+      });
+      let reply = png_response();
+      let mut sent = Vec::new();
+      let mut times = Vec::new();
+      let mut stalls = Vec::new();
+      for round in 0..34 {
+        let mut sockets = Vec::new();
+        for index in 0..8 {
+          sockets.push(request(&app, &listener, &tx, round * 8 + index).await);
+        }
+        let current = sockets.last().unwrap().0.clone();
+        tokio::time::sleep(Duration::from_millis(32)).await;
+        let start = std::time::Instant::now();
+        let mut written = 0;
+        for (_, mut socket) in sockets {
+          if matches!(socket.try_read(&mut [0]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+            && socket.write_all(&reply).await.is_ok()
+          {
+            written += 1;
+          }
+        }
+        let mut stall = Duration::ZERO;
+        tokio::time::timeout(Duration::from_secs(5), async {
+          while app.lock().await.cover_art.key() != Some(&current) {
+            let at = std::time::Instant::now();
+            tokio::task::yield_now().await;
+            stall = stall.max(at.elapsed());
+          }
+        })
+        .await
+        .unwrap();
+        if round >= 3 {
+          times.push(start.elapsed().as_nanos());
+          stalls.push(stall.as_nanos());
+          sent.push(written);
+        }
+      }
+      drop(tx);
+      pump.await.unwrap();
+      println!("perf cover_dispatch batch=1 ns={times:?}");
+      println!("perf cover_longest_yield batch=1 ns={stalls:?}");
+      println!("cover responses={sent:?}");
+    }
+  }
 
   #[tokio::test]
   #[ignore = "offline performance benchmark"]
