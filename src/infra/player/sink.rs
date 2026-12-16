@@ -293,7 +293,7 @@ impl Sink for SpotatuiSink {
     let samples = packet
       .samples()
       .map_err(|e| SinkError::OnWrite(e.to_string()))?;
-    let samples_f32 = convert_packet(converter, samples);
+    let samples_f32 = converter.f64_to_f32(samples);
     let (Some(channels), Some(rate)) = (
       ChannelCount::new(u16::from(NUM_CHANNELS)),
       std::num::NonZero::new(SAMPLE_RATE),
@@ -317,10 +317,6 @@ impl Sink for SpotatuiSink {
   }
 }
 
-fn convert_packet(converter: &mut Converter, samples: &[f64]) -> Vec<f32> {
-  converter.f64_to_f32(samples).to_vec()
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -331,7 +327,7 @@ mod tests {
     let mut converter = Converter::new(None);
     let samples = std::hint::black_box([0.3; 2048]);
     crate::core::test_helpers::measure("convert_stereo_1024", 1000, || {
-      convert_packet(&mut converter, &samples)
+      converter.f64_to_f32(&samples)
     });
   }
 

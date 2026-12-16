@@ -262,6 +262,9 @@ mod tests {
   #[test]
   #[ignore = "offline performance benchmark"]
   fn perf_spectrum() {
+    crate::core::test_helpers::measure("analyzer_setup_48k", 20, || {
+      AudioAnalyzer::new(48_000, 150)
+    });
     let mut analyzer = AudioAnalyzer::new(48_000, 150);
     let packet: Vec<_> = (0..1600).map(|i| (i as f32 * 0.04).sin()).collect();
     crate::core::test_helpers::measure("spectrum_48k", 20, || {
