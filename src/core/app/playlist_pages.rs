@@ -433,8 +433,7 @@ impl App {
       .iter()
       .filter_map(|(track, _)| track.id.clone())
       .collect();
-    let tracks: Vec<TrackInfo> = matches.iter().map(|(track, _)| track.clone()).collect();
-    let positions: Vec<usize> = matches.into_iter().map(|(_, position)| position).collect();
+    let (tracks, positions): (Vec<_>, Vec<_>) = matches.into_iter().unzip();
 
     self.active_playlist_track_filter = Some(query);
     self.pending_playlist_track_search = None;

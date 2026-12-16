@@ -649,6 +649,7 @@ impl App {
 
     let terms: Vec<String> = query.split_whitespace().map(|s| s.to_lowercase()).collect();
 
+    let mut matches_row = playlist_track_matcher(&terms);
     let mut matches = Vec::new();
     for page in &self.library.saved_tracks.pages {
       for track in &page.items {
@@ -659,7 +660,7 @@ impl App {
           }
         }
 
-        if playlist_track_info_matches_terms(track, &terms) {
+        if matches_row(track) {
           matches.push(track.clone());
         }
       }

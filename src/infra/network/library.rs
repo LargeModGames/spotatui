@@ -6,8 +6,8 @@ use super::requests::{
 };
 use super::{IoEvent, Network};
 use crate::core::app::{
-  ActiveBlock, App, PlaylistFolder, PlaylistFolderItem, PlaylistFolderNode, PlaylistFolderNodeType,
-  RouteId,
+  playlist_track_matcher, ActiveBlock, App, PlaylistFolder, PlaylistFolderItem, PlaylistFolderNode,
+  PlaylistFolderNodeType, RouteId,
 };
 use crate::core::pagination::Paged;
 use crate::core::plugin_api::{PlayableInfo, PlaylistInfo, ShowInfo, TrackInfo};
@@ -752,12 +752,6 @@ fn playlist_track_search_terms(query: &str) -> Vec<String> {
     .collect()
 }
 
-fn playlist_track_info_matches_terms(track: &TrackInfo, terms: &[String]) -> bool {
-  let haystack =
-    format!("{} {} {}", track.name, track.album, track.artists.join(" "),).to_lowercase();
-  terms.iter().all(|term| haystack.contains(term))
-}
-
 #[cfg(test)]
 fn domain_track_page(
   offset: u32,
@@ -1176,6 +1170,7 @@ async fn search_playlist_tracks_task(search: PlaylistTrackSearch, terms: Vec<Str
     query,
   } = search;
   let mut offset = 0u32;
+  let mut matches_row = playlist_track_matcher(&terms);
   let mut matches: Vec<(TrackInfo, usize)> = Vec::new();
   let mut capped = false;
 
@@ -1233,7 +1228,7 @@ async fn search_playlist_tracks_task(search: PlaylistTrackSearch, terms: Vec<Str
     let next_offset = playlist_page_next_offset(&page, offset);
     for (position, item) in page.items {
       if let PlayableInfo::Track(track) = item {
-        if playlist_track_info_matches_terms(&track, &terms) {
+        if matches_row(&track) {
           matches.push((track, position as usize));
         }
       }
@@ -3268,22 +3263,18 @@ mod tests {
     track.artists = vec!["M83".to_string()];
     track.album = "Hurry Up".to_string();
 
-    assert!(playlist_track_info_matches_terms(
-      &track,
-      &playlist_track_search_terms("midnight")
+    assert!(playlist_track_matcher(&playlist_track_search_terms(
+      "midnight"
+    ))(&track));
+    assert!(playlist_track_matcher(&playlist_track_search_terms("m83"))(
+      &track
     ));
-    assert!(playlist_track_info_matches_terms(
-      &track,
-      &playlist_track_search_terms("m83")
-    ));
-    assert!(playlist_track_info_matches_terms(
-      &track,
-      &playlist_track_search_terms("hurry")
-    ));
-    assert!(playlist_track_info_matches_terms(
-      &track,
-      &playlist_track_search_terms("MIDNIGHT m83")
-    ));
+    assert!(playlist_track_matcher(&playlist_track_search_terms(
+      "hurry"
+    ))(&track));
+    assert!(playlist_track_matcher(&playlist_track_search_terms(
+      "MIDNIGHT m83"
+    ))(&track));
   }
 
   #[test]
@@ -3293,14 +3284,12 @@ mod tests {
     track.artists = vec!["M83".to_string()];
     track.album = "Hurry Up".to_string();
 
-    assert!(playlist_track_info_matches_terms(
-      &track,
-      &playlist_track_search_terms("city hurry")
-    ));
-    assert!(!playlist_track_info_matches_terms(
-      &track,
-      &playlist_track_search_terms("city missing")
-    ));
+    assert!(playlist_track_matcher(&playlist_track_search_terms(
+      "city hurry"
+    ))(&track));
+    assert!(!playlist_track_matcher(&playlist_track_search_terms(
+      "city missing"
+    ))(&track));
   }
 
   #[test]

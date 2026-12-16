@@ -579,11 +579,12 @@ impl App {
 
     let terms: Vec<String> = query.split_whitespace().map(|s| s.to_lowercase()).collect();
 
+    let mut matches_row = playlist_track_matcher(&terms);
     let mut matches = Vec::new();
     for page in &self.playlist_track_pages.pages {
       for (position, item) in &page.items {
         if let PlayableInfo::Track(track) = item {
-          if playlist_track_info_matches_terms(track, &terms) {
+          if matches_row(track) {
             matches.push((track.clone(), *position as usize));
           }
         }
@@ -618,10 +619,26 @@ impl App {
   }
 }
 
-pub fn playlist_track_info_matches_terms(track: &TrackInfo, terms: &[String]) -> bool {
-  let haystack =
-    format!("{} {} {}", track.name, track.album, track.artists.join(" "),).to_lowercase();
-  terms.iter().all(|term| haystack.contains(term))
+/// Reuse one search buffer across a page walk. Keep Unicode lowercasing on
+/// the whole string so context-sensitive mappings still match.
+pub(crate) fn playlist_track_matcher(terms: &[String]) -> impl FnMut(&TrackInfo) -> bool + '_ {
+  let mut fields = String::new();
+  move |track| {
+    fields.clear();
+    fields.push_str(&track.name);
+    fields.push(' ');
+    fields.push_str(&track.album);
+    for artist in &track.artists {
+      fields.push(' ');
+      fields.push_str(artist);
+    }
+    if fields.is_ascii() {
+      fields.make_ascii_lowercase();
+    } else {
+      fields = fields.to_lowercase();
+    }
+    terms.iter().all(|term| fields.contains(term))
+  }
 }
 
 #[cfg(test)]
@@ -784,6 +801,17 @@ mod tests {
   }
 
   #[test]
+  fn reused_search_buffer_preserves_unicode_and_clears_previous_artists() {
+    let terms = ["ος".to_owned(), "björk".to_owned()];
+    let mut matches = playlist_track_matcher(&terms);
+    let mut track = TrackInfo::from(&crate::core::test_helpers::full_track("t1", "ΟΣ"));
+    track.artists = vec!["Guest".into(), "BJÖRK".into()];
+    assert!(matches(&track));
+    track.artists.clear();
+    assert!(!matches(&track));
+  }
+
+  #[test]
   fn playlist_track_matcher_matches_case_insensitively_across_fields() {
     let track = TrackInfo {
       generated_name: None,
@@ -805,15 +833,15 @@ mod tests {
 
     // Match on track title
     let terms = vec!["never".to_string(), "gonna".to_string()];
-    assert!(playlist_track_info_matches_terms(&track, &terms));
+    assert!(playlist_track_matcher(&terms)(&track));
 
     // Match across artist and album
     let terms = vec!["astley".to_string(), "whenever".to_string()];
-    assert!(playlist_track_info_matches_terms(&track, &terms));
+    assert!(playlist_track_matcher(&terms)(&track));
 
     // Miss on nonexistent term
     let terms = vec!["astley".to_string(), "metallica".to_string()];
-    assert!(!playlist_track_info_matches_terms(&track, &terms));
+    assert!(!playlist_track_matcher(&terms)(&track));
   }
 
   #[test]
