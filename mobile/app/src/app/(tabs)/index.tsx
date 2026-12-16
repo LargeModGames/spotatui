@@ -57,10 +57,10 @@ export default function HomeScreen() {
   const featurePlaying = featureHere && !!item?.is_playing;
   const openAlbum = (track: TrackInfo) =>
     router.push({ pathname: '/album/[id]', params: { id: track.album_id!, name: track.album, image: track.image_url ?? '' } });
-  const openFeature = (shown: Feature) =>
-    shown.track
-      ? openAlbum(shown.track)
-      : router.push({ pathname: '/playlist/[id]', params: { id: shown.uri, name: shown.name, image: shown.image ?? '' } });
+  const openFeature = (target: Feature) =>
+    target.track
+      ? openAlbum(target.track)
+      : router.push({ pathname: '/playlist/[id]', params: { id: target.uri, name: target.name, image: target.image ?? '' } });
   return (
     <View style={styles.screen}>
       <Backdrop uri={shown?.image_url ?? feature?.image} dark />
