@@ -538,6 +538,34 @@ pub(crate) struct SourcePayload {
   compiled: Vec<Source>,
 }
 
+/// For an all-Spotify track list, PlayUris can send just the window the player keeps.
+#[derive(Serialize)]
+#[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
+pub(crate) struct PlaybackWindow {
+  size: usize,
+  history: usize,
+}
+
+fn playback_window(len: usize, all_spotify: bool) -> Option<PlaybackWindow> {
+  use crate::infra::network::playback::{API_PLAYBACK_HISTORY, MAX_API_PLAYBACK_URIS};
+  (all_spotify && len > MAX_API_PLAYBACK_URIS).then_some(PlaybackWindow {
+    size: MAX_API_PLAYBACK_URIS,
+    history: API_PLAYBACK_HISTORY,
+  })
+}
+
+// Require one canonical URI per row. Filtering missing or malformed IDs, or
+// routing to a different source, could change which rows the player receives.
+fn spotify_tracks(tracks: &[TrackInfo]) -> bool {
+  tracks.iter().all(|track| {
+    track
+      .uri
+      .as_deref()
+      .and_then(|uri| uri.strip_prefix("spotify:track:"))
+      .is_some_and(|id| id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+  })
+}
+
 /// Liked Songs cached from the top with no gap; `LoadMore(SavedTracks)` fetches the next page.
 /// A live append keeps `prefix_len` rows from the beginning of the previous list.
 #[derive(Serialize)]
@@ -554,6 +582,9 @@ pub(crate) struct LikedSongs {
   #[serde(skip_serializing_if = "Option::is_none")]
   #[cfg_attr(all(test, feature = "gui"), ts(optional))]
   prefix_len: Option<usize>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  playback_window: Option<PlaybackWindow>,
 }
 
 /// The track table rows; `uri` names the playlist they belong to, and is `null` while it loads.
@@ -568,6 +599,9 @@ pub(crate) struct TrackTablePayload {
   positions: Option<Vec<usize>>,
   /// The seed track id when the rows are that track's radio.
   radio: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  playback_window: Option<PlaybackWindow>,
 }
 
 /// A playlist folder of the Spotify rootlist, or a playlist inside one.
@@ -1317,6 +1351,10 @@ fn channel_update(
         rev,
         payload: Box::new(TrackTablePayload {
           uri: view.uri.clone(),
+          playback_window: playback_window(
+            view.tracks.len(),
+            !view.saved_tracks && spotify_tracks(&view.tracks),
+          ),
           // Both clients use LikedSongs for this list. Clear the last
           // playlist without sending a second copy of the entire library.
           tracks: if view.saved_tracks {
@@ -1715,6 +1753,7 @@ fn search(app: &App) -> SearchPayload {
 pub(super) struct LikedCursor {
   series: u64,
   pages: usize,
+  all_spotify: bool,
 }
 
 pub(super) fn liked_snapshot(app: &App) -> ServerMessage {
@@ -1743,6 +1782,7 @@ fn liked(app: &App, cursor: &mut LikedCursor) -> LikedSongs {
   // Every private image must stay registered for the whole revision.
   // Only public prefixes can safely be omitted from the next update.
   cursor.series = series;
+  cursor.all_spotify = (skip == 0 || cursor.all_spotify) && spotify_tracks(&tracks);
   cursor.pages = if CoverLinks::all_public(&tracks) {
     prefix.len()
   } else {
@@ -1751,6 +1791,7 @@ fn liked(app: &App, cursor: &mut LikedCursor) -> LikedSongs {
   let pages = &app.library().saved_tracks.pages;
   LikedSongs {
     prefix_len: (keep > 0).then_some(keep),
+    playback_window: playback_window(keep + tracks.len(), cursor.all_spotify),
     tracks,
     total: pages.first().map_or(0, |page| page.total),
     has_more: prefix.last().is_some_and(|page| page.next.is_some()),
@@ -2347,6 +2388,7 @@ mod tests {
           rev,
           payload: Box::new(LikedSongs {
             prefix_len: None,
+            playback_window: None,
             tracks: vec![row],
             total: 1,
             has_more: false,
@@ -2923,6 +2965,43 @@ mod tests {
     assert!(messages
       .iter()
       .all(|message| serde_json::to_value(message).unwrap()["kind"] != "library"));
+  }
+
+  #[test]
+  fn playback_window_requires_a_valid_spotify_uri_for_every_row_including_the_prefix() {
+    let (mut app, _rx) = app();
+    let mut cursor = LikedCursor::default();
+    let page = |offset| {
+      let mut page = liked_page(offset, 100, 200, offset == 0);
+      page.items = crate::core::test_helpers::perf_tracks(100);
+      page
+    };
+    for missing in [
+      None,
+      Some("local:file"),
+      Some("spotify:track:short"),
+      Some("spotify:track:000000000000000000000!"),
+    ] {
+      app.reset_saved_tracks_view();
+      let mut first = page(0);
+      first.items[5].uri = missing.map(str::to_string);
+      app.store_saved_tracks_page(first);
+      assert!(liked(&app, &mut cursor).playback_window.is_none());
+      app.store_saved_tracks_page(page(100));
+      let append = liked(&app, &mut cursor);
+      assert_eq!(append.prefix_len, Some(100));
+      assert!(append.playback_window.is_none());
+      app.store_saved_tracks_page(page(0));
+      let replacement = liked(&app, &mut cursor);
+      assert_eq!(replacement.prefix_len, None);
+      let window = replacement.playback_window.unwrap();
+      assert_eq!((window.size, window.history), (100, 20));
+    }
+    app.reset_saved_tracks_view();
+    app.store_saved_tracks_page(page(0));
+    assert!(liked(&app, &mut cursor).playback_window.is_none());
+    app.store_saved_tracks_page(page(100));
+    assert!(liked(&app, &mut cursor).playback_window.is_some());
   }
 
   #[test]

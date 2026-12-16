@@ -125,6 +125,9 @@ export function ListPage({
       ? table.tracks
       : NO_TRACKS
     : (liked?.tracks ?? NO_TRACKS);
+  const playbackWindow = playlist
+    ? table?.playback_window
+    : liked?.playback_window;
   const hasMore = playlist
     ? landed && table.has_more
     : (liked?.has_more ?? false);
@@ -151,10 +154,16 @@ export function ListPage({
 
   const play = useCallback(
     (index: number) => {
-      const action = shownPlayRequest(playlist, reordered, shownTracks, index);
+      const action = shownPlayRequest(
+        playlist,
+        reordered,
+        shownTracks,
+        index,
+        playbackWindow,
+      );
       if (action) send(action);
     },
-    [playlist, reordered, shownTracks, send],
+    [playlist, reordered, shownTracks, playbackWindow, send],
   );
 
   const editable = playlists?.editable ?? NO_URIS;
@@ -257,7 +266,11 @@ export function ListPage({
           aria-label={fmt(s.shuffle_named, { name: title })}
           disabled={first < 0}
           onClick={() => {
-            const action = shufflePlayRequest(shownTracks);
+            const action = shufflePlayRequest(
+              shownTracks,
+              Math.random,
+              playbackWindow,
+            );
             if (action) send(action);
           }}
         >

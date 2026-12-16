@@ -27,7 +27,8 @@ use librespot_connect::{
 };
 use std::sync::Arc;
 
-const MAX_API_PLAYBACK_URIS: usize = 100;
+pub(crate) const MAX_API_PLAYBACK_URIS: usize = 100;
+pub(crate) const API_PLAYBACK_HISTORY: usize = MAX_API_PLAYBACK_URIS / 5;
 
 /// Playback polls that must fail 401 back-to-back before the full-screen error
 /// route is shown. Below the threshold the poll simply tries again on its next
@@ -105,8 +106,7 @@ fn trim_api_playback_uris(
   }
 
   let selected_index = offset.unwrap_or(0).min(track_uris.len().saturating_sub(1));
-  let preferred_history = MAX_API_PLAYBACK_URIS / 5;
-  let mut start = selected_index.saturating_sub(preferred_history);
+  let mut start = selected_index.saturating_sub(API_PLAYBACK_HISTORY);
   let end = (start + MAX_API_PLAYBACK_URIS).min(track_uris.len());
 
   if end - start < MAX_API_PLAYBACK_URIS {

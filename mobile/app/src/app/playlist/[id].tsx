@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
-import { playRequest, songCount } from '@gui/libraryModel';
+import { songCount } from '@gui/libraryModel';
 import { lengthLine } from '@gui/pagesModel';
 import {
   createTrackFilter,
@@ -70,8 +70,9 @@ export default function PlaylistScreen() {
   }, [reordered, hasMore, tracks.length, liked, send]);
   const editable = (library?.spotify ?? []).filter((playlist) => library?.editable.includes(playlist.uri));
   const playAt = (index: number) => {
-    const shown = rows.map((row) => row.track);
-    const action = liked ? playRequest(shown, index) : shownPlayRequest(list, reordered, shown, index);
+    const shown = reordered ? rows.map((row) => row.track) : tracks;
+    const window = liked ? likedSongs?.playback_window : table?.playback_window;
+    const action = shownPlayRequest(list, reordered, shown, index, window);
     if (action) send(action);
   };
   const playAll = () => {

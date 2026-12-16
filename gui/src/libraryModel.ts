@@ -4,6 +4,7 @@ import type { AlbumInfo } from "./bindings/AlbumInfo";
 import type { ArtistInfo } from "./bindings/ArtistInfo";
 import type { LibraryNode } from "./bindings/LibraryNode";
 import type { ListTarget } from "./bindings/ListTarget";
+import type { PlaybackWindow } from "./bindings/PlaybackWindow";
 import type { PlaylistInfo } from "./bindings/PlaylistInfo";
 import type { QueuePayload } from "./bindings/QueuePayload";
 import type { Source } from "./bindings/Source";
@@ -137,10 +138,22 @@ export function listPlayRequest(
 export function playRequest(
   tracks: TrackInfo[],
   cursor: number,
+  window?: PlaybackWindow,
 ): Action | null {
   if (!tracks[cursor]?.uri) return null;
-  const uris = tracks.flatMap((track) => (track.uri ? [track.uri] : []));
-  const offset = tracks.slice(0, cursor).filter((track) => track.uri).length;
+  // Mirror trim_api_playback_uris only for lists the server has validated.
+  const size = Math.min(window?.size ?? tracks.length, tracks.length);
+  const start = Math.min(
+    tracks.length - size,
+    Math.max(0, cursor - (window?.history ?? 0)),
+  );
+  const uris: string[] = [];
+  let offset = 0;
+  for (let i = start; i < start + size; i++) {
+    if (i === cursor) offset = uris.length;
+    const uri = tracks[i].uri;
+    if (uri) uris.push(uri);
+  }
   return { PlayUris: { uris, offset } };
 }
 

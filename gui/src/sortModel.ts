@@ -1,5 +1,6 @@
 import { EN, type GuiStrings } from "./i18n";
 import type { Action } from "./bindings/Action";
+import type { PlaybackWindow } from "./bindings/PlaybackWindow";
 import type { Source } from "./bindings/Source";
 import type { TrackInfo } from "./bindings/TrackInfo";
 import { listPlayRequest, playRequest } from "./libraryModel";
@@ -160,16 +161,18 @@ export function shownPlayRequest(
   reordered: boolean,
   shown: TrackInfo[],
   index: number,
+  window?: PlaybackWindow,
 ): Action | null {
   return list && !reordered
     ? listPlayRequest(list.source, list.uri, shown, index)
-    : playRequest(shown, index);
+    : playRequest(shown, index, window);
 }
 
 /** Play the shown rows that have a URI, in a random order; null when none has one. */
 export function shufflePlayRequest(
   shown: TrackInfo[],
   random: () => number = Math.random,
+  window?: PlaybackWindow,
 ): Action | null {
   const uris = shown.flatMap((track) => (track.uri ? [track.uri] : []));
   if (uris.length === 0) return null;
@@ -177,5 +180,6 @@ export function shufflePlayRequest(
     const j = Math.floor(random() * (i + 1));
     [uris[i], uris[j]] = [uris[j], uris[i]];
   }
+  if (window && uris.length > window.size) uris.length = window.size;
   return { PlayUris: { uris, offset: 0 } };
 }

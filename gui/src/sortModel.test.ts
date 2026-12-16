@@ -245,6 +245,44 @@ describe("shownPlayRequest", () => {
     });
   });
 
+  it("uses the player window in shown order including duplicates, except for a playlist context", () => {
+    const rows = Array.from({ length: 20_000 }, (_, i) => ({
+      ...tracks[0],
+      uri: `spotify:track:${String(i % 82).padStart(22, "0")}`,
+    })).reverse();
+    const window = { size: 100, history: 20 };
+    for (const [cursor, start] of [
+      [0, 0],
+      [20, 0],
+      [21, 1],
+      [978, 958],
+      [19_999, 19_900],
+    ]) {
+      const expected = {
+        PlayUris: {
+          uris: rows.slice(start, start + 100).map(({ uri }) => uri),
+          offset: cursor - start,
+        },
+      };
+      expect(shownPlayRequest(null, false, rows, cursor, window)).toEqual(
+        expected,
+      );
+      expect(shownPlayRequest(mix, true, rows, cursor, window)).toEqual(
+        expected,
+      );
+    }
+    expect(shownPlayRequest(mix, false, rows, 987, window)).toEqual({
+      PlayTrackInContext: { context: mix.uri, track: rows[987].uri },
+    });
+    const filtered = rows.slice(123, 130);
+    expect(shownPlayRequest(mix, true, filtered, 6, window)).toEqual({
+      PlayUris: { uris: filtered.map(({ uri }) => uri), offset: 6 },
+    });
+    expect(shufflePlayRequest(rows, () => 0, window)).toEqual({
+      PlayUris: { uris: rows.slice(1, 101).map(({ uri }) => uri), offset: 0 },
+    });
+  });
+
   it("plays the shown URIs once sorted or filtered, skipping rows without one", () => {
     expect(shownPlayRequest(mix, true, shown, 2)).toEqual({
       PlayUris: {
