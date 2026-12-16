@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
 
 import type { NowPlaying } from '@gui/bindings/NowPlaying';
 import type { State } from '@gui/connection';
@@ -56,13 +57,27 @@ export function usePositionSelect<T extends number | string | boolean | null>(se
   const [value, setValue] = useState(() => select(elapsedAt(connection.getState(), performance.now())));
   useEffect(() => {
     const read = () => setValue(select(elapsedAt(connection.getState(), performance.now())));
-    read();
-    const unsubscribe = connection.subscribe(read);
-    if (!playing) return unsubscribe;
-    const stop = onTick(read);
+    // The native media session keeps running. Only the visible UI needs
+    // interpolation, and its first foreground read uses the latest anchor.
+    let unsubscribe: (() => void) | undefined;
+    let stop: (() => void) | undefined;
+    const sync = (state: AppStateStatus) => {
+      if (state === 'background') {
+        unsubscribe?.();
+        stop?.();
+        unsubscribe = stop = undefined;
+      } else if (!unsubscribe) {
+        read();
+        unsubscribe = connection.subscribe(read);
+        if (playing) stop = onTick(read);
+      }
+    };
+    const subscription = AppState.addEventListener('change', sync);
+    sync(AppState.currentState);
     return () => {
-      unsubscribe();
-      stop();
+      subscription.remove();
+      unsubscribe?.();
+      stop?.();
     };
   }, [connection, select, playing]);
   return value;
