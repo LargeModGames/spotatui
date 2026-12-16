@@ -158,11 +158,6 @@ pub(super) async fn start_tokio(
     }
   });
 
-  // Party relay messages used to piggyback on the 5ms poll loop; with the pump
-  // parked on recv(), drain them on an interval instead.
-  let mut party_poll = tokio::time::interval(std::time::Duration::from_millis(25));
-  party_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
   // Spotify-bound events that meet a rate limit are held back on the
   // `Network` and flushed here when the window ends, so the pump never sleeps.
   network.defers_rate_limited = true;
@@ -179,8 +174,9 @@ pub(super) async fn start_tokio(
         Some(io_event) => io_event,
         None => break,
       },
-      _ = party_poll.tick(), if network.party_incoming_rx.is_some() => {
-        network.process_party_messages().await;
+      message = network.next_party_message(), if network.party_incoming_rx.is_some() => {
+        network.process_party_messages(Some(message)).await;
+        events_handled().notify_one();
         continue;
       }
       _ = tokio::time::sleep_until(tokio::time::Instant::from_std(
@@ -392,7 +388,7 @@ pub(super) async fn start_tokio(
         app.note_display_changes();
       }
     }
-    network.process_party_messages().await;
+    network.process_party_messages(None).await;
     events_handled().notify_one();
   }
 }
@@ -400,6 +396,52 @@ pub(super) async fn start_tokio(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  #[ignore = "offline performance benchmark"]
+  async fn perf_party_delivery() {
+    use crate::core::{app::App, auth::SpotifyLogin};
+    use crate::infra::network::sync::{ControlMode, PartyRole, PartySession, SyncMessage};
+    use std::{sync::Arc, time::Instant};
+
+    let app = Arc::new(tokio::sync::Mutex::new(App::default()));
+    app.lock().await.set_party_session(Some(PartySession {
+      role: PartyRole::Host,
+      code: String::new(),
+      guests: vec![],
+      control_mode: ControlMode::HostOnly,
+      host_name: String::new(),
+      host_state_at: None,
+    }));
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    let (party, incoming) = tokio::sync::mpsc::unbounded_channel();
+    network.party_incoming_rx = Some(incoming);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pump = tokio::spawn(async move {
+      start_tokio(rx, &mut network, RadioRestore::new()).await;
+    });
+    let mut times = [0; 31];
+    for (i, time) in times.iter_mut().enumerate() {
+      let msg = SyncMessage::GuestJoined {
+        name: i.to_string(),
+      };
+      let start = Instant::now();
+      party.send(msg).unwrap();
+      while app.lock().await.party_session().unwrap().guests.len() <= i {
+        assert!(start.elapsed().as_secs() < 2);
+        tokio::task::yield_now().await;
+      }
+      *time = start.elapsed().as_nanos();
+    }
+    drop(tx);
+    pump.await.unwrap();
+    println!("perf party_delivery batch=1 ns={times:?}");
+    times.sort_unstable();
+    println!(
+      "perf party_delivery median={} p95={} ns",
+      times[15], times[29]
+    );
+  }
 
   #[tokio::test]
   async fn home_and_the_sidebar_load_while_connect_is_still_starting() {
