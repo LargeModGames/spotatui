@@ -66,6 +66,8 @@ pub struct TrackTableView {
   /// The list the rows belong to; `None` while it loads, or for a table that is not a playlist.
   pub uri: Option<String>,
   pub tracks: Arc<[TrackInfo]>,
+  /// The GUI receives these rows on the LikedSongs channel.
+  pub saved_tracks: bool,
   pub has_more: bool,
   /// Each row's position in its Spotify playlist, for a remove; `None` for any other table.
   pub positions: Option<Vec<usize>>,
@@ -243,6 +245,7 @@ impl App {
   /// Bump TrackTable when its rows or their list change; many producers write the table.
   pub(super) fn note_track_table_changes(&mut self) {
     let uri = self.track_table_uri();
+    let saved_tracks = self.track_table.context == Some(TrackTableContext::SavedTracks);
     let has_more = self.track_table_has_more_rows();
     let positions = match self.track_table.context {
       Some(TrackTableContext::MyPlaylists | TrackTableContext::PlaylistSearch) if uri.is_some() => {
@@ -256,6 +259,7 @@ impl App {
     };
     let view = &mut self.track_table_view;
     if view.uri == uri
+      && view.saved_tracks == saved_tracks
       && view.has_more == has_more
       && view.positions.as_ref() == positions
       && view.radio == radio
@@ -273,6 +277,7 @@ impl App {
     self.track_table_view = TrackTableView {
       uri,
       tracks: self.track_table.tracks.clone(),
+      saved_tracks,
       has_more,
       positions: positions.cloned(),
       radio,

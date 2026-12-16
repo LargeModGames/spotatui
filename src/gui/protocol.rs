@@ -1291,11 +1291,17 @@ fn channel_message(
         rev,
         payload: Box::new(TrackTablePayload {
           uri: view.uri.clone(),
-          tracks: view
-            .tracks
-            .iter()
-            .map(|track| track.displayed(app.strings()))
-            .collect(),
+          // Both clients use LikedSongs for this list. Clear the last
+          // playlist without sending a second copy of the entire library.
+          tracks: if view.saved_tracks {
+            Vec::new()
+          } else {
+            view
+              .tracks
+              .iter()
+              .map(|track| track.displayed(app.strings()))
+              .collect()
+          },
           has_more: view.has_more,
           positions: view.positions.clone(),
           radio: view.radio.clone(),
@@ -2854,6 +2860,39 @@ mod tests {
     assert!(messages
       .iter()
       .all(|message| serde_json::to_value(message).unwrap()["kind"] != "library"));
+  }
+
+  #[test]
+  fn liked_rows_travel_once_and_replace_the_previous_playlist_on_every_connection() {
+    use crate::core::app::TrackTableContext;
+    let (mut app, _rx) = app();
+    let page = liked_page(0, 2, 3, true);
+    app.set_track_table(page.items.clone(), TrackTableContext::LocalPlaylist);
+    app.note_display_changes();
+    let before = app.display_revisions();
+    app.saved_tracks_mut().upsert_page_by_offset(page.clone());
+    app.set_saved_tracks_to_table_continuous();
+    app.note_display_changes();
+
+    for messages in [diff(&before, &app, app.language()), resync(&app, None)] {
+      let liked = pushed(&messages, "liked");
+      assert_eq!(liked["payload"]["tracks"].as_array().unwrap().len(), 2);
+      assert_eq!(liked["payload"]["has_more"], true);
+      let table = pushed(&messages, "track_table");
+      assert_eq!(table["payload"]["tracks"], serde_json::json!([]));
+      assert!(table["payload"]["uri"].is_null());
+      assert!(table["payload"]["radio"].is_null());
+    }
+    assert_eq!(app.track_table.tracks.len(), 2);
+
+    let before = app.display_revisions();
+    app.set_track_table(page.items, TrackTableContext::LocalPlaylist);
+    app.note_display_changes();
+    let messages = diff(&before, &app, app.language());
+    assert_eq!(
+      pushed(&messages, "track_table")["payload"]["tracks"][0]["name"],
+      "Track 0"
+    );
   }
 
   #[test]
