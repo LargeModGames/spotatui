@@ -1,5 +1,23 @@
 #![cfg(test)]
 
+/// Run explicitly with --ignored --nocapture --test-threads=1 in an optimized build.
+pub(crate) fn measure<T>(name: &str, batch: usize, mut run: impl FnMut() -> T) {
+  for _ in 0..3 {
+    std::hint::black_box(run());
+  }
+  let mut times = [0u128; 31];
+  for time in &mut times {
+    let start = std::time::Instant::now();
+    for _ in 0..batch {
+      std::hint::black_box(run());
+    }
+    *time = start.elapsed().as_nanos() / batch as u128;
+  }
+  println!("perf {name} batch={batch} ns={times:?}");
+  times.sort_unstable();
+  println!("perf {name} median={} p95={} ns", times[15], times[29]);
+}
+
 #[cfg(feature = "tui")]
 use crate::core::app::App;
 use crate::core::app::{DiscoverPlaylist, DiscoverShelf, UserInfo};

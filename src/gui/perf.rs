@@ -1,0 +1,82 @@
+//! Offline workloads shared by the desktop and mobile bridges.
+use super::{covers::CoverLinks, protocol};
+use crate::core::{
+  app::{App, TrackTableContext},
+  pagination::Paged,
+  plugin_api::TrackInfo,
+  test_helpers::{full_track, measure},
+};
+
+fn tracks(n: usize) -> Vec<TrackInfo> {
+  (0..n)
+    .map(|i| {
+      let mut track = TrackInfo::from(&full_track(&format!("{i:022}"), &format!("Song {i}")));
+      track.image_url = Some(format!("https://i.scdn.co/image/{i:040}"));
+      track
+    })
+    .collect()
+}
+
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_large_library() {
+  let mut app = App::default();
+  let rows = tracks(20_000);
+  for (page, chunk) in rows.chunks(50).enumerate() {
+    app.saved_tracks_mut().upsert_page_by_offset(Paged {
+      items: chunk.to_vec(),
+      offset: page as u32 * 50,
+      limit: 50,
+      total: rows.len() as u32,
+      next: (page < 399).then(|| "next".into()),
+      previous: None,
+    });
+  }
+  app
+    .liked_song_ids_set_mut()
+    .extend(rows.iter().filter_map(|row| row.id.clone()));
+  measure("background_page_20k", 1, || {
+    app.refresh_saved_tracks_table()
+  });
+  assert_eq!(app.library().saved_tracks.index, 399);
+  app.set_track_table(rows, TrackTableContext::SavedTracks);
+  app.note_display_changes();
+  assert_eq!(app.liked_marks_view().len(), 20_000);
+  measure("refresh_20k", 1, || app.note_display_changes());
+  #[cfg(feature = "tui")]
+  {
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    measure("scroll_20k", 1, || {
+      app.view.track_table_index += 1;
+      term
+        .draw(|f| crate::tui::ui::tables::draw_song_table(f, &app, f.area()))
+        .unwrap();
+    });
+  }
+  measure("search_20k", 1, || {
+    assert!(app.try_search_saved_tracks_from_cached_pages("artist song 1999"));
+    assert_eq!(app.track_table.tracks.len(), 12);
+  });
+}
+
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_bridge() {
+  let mut app = App::default();
+  let covers = CoverLinks::default();
+  let sent = app.display_revisions();
+  app.set_track_table(tracks(2_000), TrackTableContext::SubsonicPlaylist);
+  app.note_display_changes();
+  let messages = protocol::diff(&sent, &app, app.language());
+  let table = messages
+    .iter()
+    .find(|m| matches!(m, protocol::ServerMessage::TrackTable { .. }))
+    .unwrap();
+  assert!(protocol::encode(table, &covers).contains("Song 1999"));
+  measure("table_json_2k", 1, || protocol::encode(table, &covers));
+  let screen = protocol::visualizer_screen(&[0.4; 150], &[0.2; 2205]);
+  measure("screen_json", 100, || protocol::encode(&screen, &covers));
+  measure("tick_json", 1000, || {
+    protocol::encode(&protocol::tick(&app), &covers)
+  });
+}

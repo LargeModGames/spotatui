@@ -260,6 +260,17 @@ mod tests {
   use super::*;
 
   #[test]
+  #[ignore = "offline performance benchmark"]
+  fn perf_spectrum() {
+    let mut analyzer = AudioAnalyzer::new(48_000, 150);
+    let packet: Vec<_> = (0..1600).map(|i| (i as f32 * 0.04).sin()).collect();
+    crate::core::test_helpers::measure("spectrum_48k", 20, || {
+      analyzer.push_frames(&packet, 2);
+      analyzer.process()
+    });
+  }
+
+  #[test]
   fn push_scales_samples_to_16_bit_range() {
     let mut analyzer = AudioAnalyzer::new(48_000, 12);
     analyzer.push_frames(&[1.0, -0.5], 2);
