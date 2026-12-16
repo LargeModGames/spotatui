@@ -199,6 +199,8 @@ impl Default for App {
       current_playlist_folder_id: 0,
       playlist_refresh_generation: 0,
       saved_tracks_prefetch_generation: 0,
+      #[cfg(feature = "gui")]
+      saved_tracks_series: 0,
       saved_tracks_prefetch_in_flight: HashSet::new(),
       playlist_tracks_prefetch_generation: 0,
       pending_playlist_open: None,

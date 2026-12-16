@@ -316,10 +316,25 @@ export class Connection {
         });
       }
       default: {
-        const channels = applyChannel(
-          this.state.channels,
-          this.withServerCover(message, text),
-        );
+        const incoming = this.withServerCover(message, text);
+        if (
+          incoming.kind === "liked" &&
+          incoming.payload.prefix_len !== undefined
+        ) {
+          const previous = this.state.channels.liked;
+          // A full snapshot can overtake a live append on connect or resync.
+          if (previous && incoming.rev <= previous.rev) return;
+          const keep = incoming.payload.prefix_len;
+          const rows = previous?.payload.tracks;
+          if (!rows || rows.length < keep) {
+            this.send({ type: "refresh_liked" });
+            return;
+          }
+          const prefix = rows.length === keep ? rows : rows.slice(0, keep);
+          incoming.payload.tracks = prefix.concat(incoming.payload.tracks);
+          delete incoming.payload.prefix_len;
+        }
+        const channels = applyChannel(this.state.channels, incoming);
         const before = {
           uri: this.lastUri,
           playing: playingOf(this.state.channels).playing,

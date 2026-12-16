@@ -3,6 +3,7 @@ import type { TrackInfo } from "./TrackInfo";
 
 /**
  * Liked Songs cached from the top with no gap; `LoadMore(SavedTracks)` fetches the next page.
+ * A live append keeps `prefix_len` rows from the beginning of the previous list.
  */
 export type LikedSongs = { tracks: Array<TrackInfo>, 
 /**
@@ -16,4 +17,4 @@ available: boolean,
 /**
  * False until the first page landed; an empty list before that is still loading.
  */
-loaded: boolean, };
+loaded: boolean, prefix_len?: number, };

@@ -589,6 +589,59 @@ describe("watchVisualizer", () => {
   });
 });
 
+describe("paged Liked Songs", () => {
+  const liked = (rev: number, names: string[], prefix_len?: number) =>
+    JSON.stringify({
+      kind: "liked",
+      rev,
+      payload: {
+        tracks: names.map((name) => ({ name })),
+        prefix_len,
+        loaded: true,
+      },
+    });
+
+  it("appends once, handles a newer snapshot and accepts a full replacement", () => {
+    const { connection, sockets } = harness("abc");
+    const receive = sockets[0].handlers.message;
+    receive(hello("t1"));
+    receive(liked(1, ["A"]));
+    const first = connection.getState().channels.liked!.payload.tracks;
+    receive(liked(2, ["B"], 1));
+    const payload = connection.getState().channels.liked!.payload;
+    expect(payload.tracks[0]).toBe(first[0]);
+    expect(first).toHaveLength(1);
+    expect(payload.tracks.map((row) => row.name)).toEqual(["A", "B"]);
+    expect(payload.prefix_len).toBeUndefined();
+    receive(liked(3, ["A", "B", "C"]));
+    receive(liked(2, ["B"], 1));
+    receive(liked(3, ["C"], 2));
+    receive(liked(4, ["C", "D"], 2));
+    const names = () =>
+      connection
+        .getState()
+        .channels.liked!.payload.tracks.map((row) => row.name);
+    expect(names()).toEqual(["A", "B", "C", "D"]);
+    receive(liked(5, ["replacement"]));
+    expect(names()).toEqual(["replacement"]);
+  });
+
+  it("asks the socket for a full list instead of applying an orphaned tail", () => {
+    const { connection, sockets } = harness("abc");
+    const receive = sockets[0].handlers.message;
+    receive(hello("t1"));
+    receive(liked(3, ["C"], 2));
+    expect(connection.getState().channels.liked).toBeUndefined();
+    expect(sockets[0].sent).toEqual([
+      JSON.stringify({ type: "refresh_liked" }),
+    ]);
+    receive(liked(3, ["A", "B", "C"]));
+    expect(connection.getState().channels.liked!.payload.tracks).toHaveLength(
+      3,
+    );
+  });
+});
+
 describe("the Home page messages", () => {
   it("shares the changelog request across mounts and retries after a disconnect", () => {
     const { connection, sockets, retries } = harness("abc");

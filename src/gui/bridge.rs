@@ -94,6 +94,7 @@ pub(crate) struct Publisher {
   pushes: broadcast::Sender<Utf8Bytes>,
   request_tick: Arc<AtomicBool>,
   sent: DisplayRevisions,
+  liked: protocol::LikedCursor,
   language: Language,
   last_tick: Instant,
   paused_tick: Option<(u64, Option<u64>)>,
@@ -153,6 +154,7 @@ pub(crate) fn channel(
     request_tick: request_tick.clone(),
     paused_tick: None,
     sent: DisplayRevisions::default(),
+    liked: protocol::LikedCursor::default(),
     language: onboarding.language(),
     last_tick: now,
     alone_since: None,
@@ -199,7 +201,7 @@ impl Publisher {
       .startup
       .as_ref()
       .and_then(|cache| cache.expire(app, Instant::now()));
-    let mut messages = protocol::diff(&self.sent, app, self.language);
+    let mut messages = protocol::updates(&self.sent, app, self.language, &mut self.liked);
     messages.extend(expired);
     for mut message in messages {
       if let Some(cache) = &self.startup {
@@ -407,6 +409,12 @@ where
           }
           // Only the page that asked gets the 240 KB answer.
           Ok(ClientMessage::Changelog) => outgoing.push(protocol::changelog()),
+          Ok(ClientMessage::RefreshLiked) => {
+            let app = apps.borrow().clone();
+            if let Some(app) = app {
+              outgoing.push(protocol::liked_snapshot(&*app.lock().await));
+            }
+          }
           Ok(message) => {
             let _ = link.inbox.send(message);
           }
@@ -454,7 +462,7 @@ pub(crate) mod tests {
       let mut app = state.try_lock().unwrap();
       let mut bytes = 0;
       for (index, items) in rows.chunks(50).enumerate() {
-        app.saved_tracks_mut().upsert_page_by_offset(Paged {
+        app.store_saved_tracks_page(Paged {
           items: items.to_vec(),
           offset: (index * 50) as u32,
           limit: 50,
@@ -618,10 +626,60 @@ pub(crate) mod tests {
     client
   }
 
-  #[cfg(feature = "streaming")]
   async fn next_json(client: &mut Client) -> serde_json::Value {
     let frame = client.next().await.unwrap().unwrap();
     serde_json::from_str(frame.to_text().unwrap()).unwrap()
+  }
+
+  #[tokio::test]
+  async fn a_socket_can_recover_the_full_liked_list_after_an_append() {
+    let app = shared_app();
+    let (link, mut publisher, _inbox) = booted(app.clone());
+    let mut client = connected(link.clone()).await;
+    let rows = crate::core::test_helpers::perf_tracks(2);
+    tokio::time::timeout(Duration::from_secs(3), async {
+      while next_json(&mut client).await["kind"] != "welcome" {}
+      for (i, row) in rows.into_iter().enumerate() {
+        {
+          let mut app = app.lock().await;
+          app.store_saved_tracks_page(crate::core::pagination::Paged {
+            items: vec![row],
+            offset: i as u32,
+            limit: 1,
+            total: 2,
+            next: (i == 0).then(|| "next".into()),
+            previous: None,
+          });
+          publisher.publish(&app);
+        }
+        loop {
+          let message = next_json(&mut client).await;
+          if message["kind"] == "liked" {
+            let payload = &message["payload"];
+            assert_eq!(payload["tracks"].as_array().unwrap().len(), 1);
+            assert_eq!(payload["prefix_len"].as_u64(), (i == 1).then_some(1));
+            break;
+          }
+        }
+      }
+      client
+        .send(WsMessage::text(r#"{"type":"refresh_liked"}"#))
+        .await
+        .unwrap();
+      for mut page in [client, connected(link).await] {
+        loop {
+          let message = next_json(&mut page).await;
+          if message["kind"] == "liked" {
+            let payload = &message["payload"];
+            assert_eq!(payload["tracks"].as_array().unwrap().len(), 2);
+            assert!(payload.get("prefix_len").is_none());
+            break;
+          }
+        }
+      }
+    })
+    .await
+    .unwrap();
   }
 
   #[cfg(feature = "streaming")]

@@ -73,7 +73,7 @@ test("large lists mount a bounded set of rows and keep the keyboard cursor", asy
   const tracks = Array.from({ length: 20_000 }, (_, i) =>
     lateTrack(`Song ${i}`, String(i), "Artist"),
   );
-  await openLive(page, [
+  const send = await openLive(page, [
     hello,
     ...playing,
     ...library,
@@ -81,9 +81,9 @@ test("large lists mount a bounded set of rows and keep the keyboard cursor", asy
       kind: "liked",
       rev: 2,
       payload: {
-        tracks,
+        tracks: tracks.slice(0, -50),
         total: tracks.length,
-        has_more: false,
+        has_more: true,
         available: true,
         loaded: true,
       },
@@ -92,6 +92,28 @@ test("large lists mount a bounded set of rows and keep the keyboard cursor", asy
   await page.locator("button.library-row", { hasText: "Liked Songs" }).click();
   const list = page.getByRole("listbox");
   await expect(list.locator("#liked-0")).toBeInViewport();
+  await expect(list.locator("#liked-0")).toHaveAttribute(
+    "aria-setsize",
+    "19950",
+  );
+  send([
+    {
+      kind: "liked",
+      rev: 3,
+      payload: {
+        tracks: tracks.slice(-50),
+        prefix_len: 19_950,
+        total: tracks.length,
+        has_more: false,
+        available: true,
+        loaded: true,
+      },
+    },
+  ]);
+  await expect(list.locator("#liked-0")).toHaveAttribute(
+    "aria-setsize",
+    "20000",
+  );
   expect(await list.getByRole("option").count()).toBeLessThan(80);
   await list.press("End");
   const last = list.locator("#liked-19999");

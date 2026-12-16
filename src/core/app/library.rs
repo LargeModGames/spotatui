@@ -39,6 +39,10 @@ impl App {
   }
 
   pub(crate) fn library_mut(&mut self) -> &mut Library {
+    #[cfg(feature = "gui")]
+    {
+      self.saved_tracks_series = self.saved_tracks_series.wrapping_add(1);
+    }
     self.display_revisions.bump(DisplayDomain::Library);
     &mut self.library
   }
@@ -504,8 +508,32 @@ impl App {
 
   /// The Liked Songs page cache; a write bumps `LikedSongs`, not `Library`.
   pub(crate) fn saved_tracks_mut(&mut self) -> &mut ScrollableResultPages<Paged<TrackInfo>> {
+    #[cfg(feature = "gui")]
+    {
+      self.saved_tracks_series = self.saved_tracks_series.wrapping_add(1);
+    }
     self.display_revisions.bump(DisplayDomain::LikedSongs);
     &mut self.library.saved_tracks
+  }
+
+  pub(crate) fn store_saved_tracks_page(&mut self, page: Paged<TrackInfo>) -> usize {
+    if self
+      .library
+      .saved_tracks
+      .pages
+      .last()
+      .is_some_and(|last| page.offset > last.offset)
+    {
+      self.display_revisions.bump(DisplayDomain::LikedSongs);
+      self.library.saved_tracks.upsert_page_by_offset(page)
+    } else {
+      self.saved_tracks_mut().upsert_page_by_offset(page)
+    }
+  }
+
+  #[cfg(feature = "gui")]
+  pub(crate) fn saved_pages_for_display(&self) -> (u64, &[Paged<TrackInfo>]) {
+    (self.saved_tracks_series, self.saved_prefix_pages())
   }
 
   pub fn set_saved_tracks_to_table_continuous(&mut self) {

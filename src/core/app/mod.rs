@@ -575,6 +575,9 @@ pub struct App {
   pub playlist_refresh_generation: u64,
   /// Incremented every time the saved tracks view is reloaded to guard stale prefetch tasks
   pub saved_tracks_prefetch_generation: u64,
+  /// Unchanged while the saved pages are only growing at the tail.
+  #[cfg(feature = "gui")]
+  saved_tracks_series: u64,
   pub saved_tracks_prefetch_in_flight: HashSet<u32>,
   /// Incremented every time the playlist track table is reloaded to guard stale prefetch tasks
   pub playlist_tracks_prefetch_generation: u64,

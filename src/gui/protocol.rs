@@ -1,6 +1,6 @@
-//! The JSON the server and the page exchange over the socket. A channel message
-//! carries that channel's whole state; a page applies it when its `rev` is at
-//! least the last one it applied for that channel. Hello's revisions are informational.
+//! The JSON the server and the page exchange over the socket. A page ignores
+//! older revisions. Only Liked Songs can reuse an unchanged prefix, and only
+//! on live updates. Connecting or falling behind always sends full snapshots.
 
 pub(crate) mod mobile_home;
 
@@ -539,6 +539,7 @@ pub(crate) struct SourcePayload {
 }
 
 /// Liked Songs cached from the top with no gap; `LoadMore(SavedTracks)` fetches the next page.
+/// A live append keeps `prefix_len` rows from the beginning of the previous list.
 #[derive(Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct LikedSongs {
@@ -550,6 +551,9 @@ pub(crate) struct LikedSongs {
   available: bool,
   /// False until the first page landed; an empty list before that is still loading.
   loaded: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  prefix_len: Option<usize>,
 }
 
 /// The track table rows; `uri` names the playlist they belong to, and is `null` while it loads.
@@ -934,6 +938,8 @@ pub(crate) enum ClientMessage {
   },
   /// The Home page asks for the changelog once it shows.
   Changelog,
+  /// Recover a missing Liked Songs prefix without reloading the library.
+  RefreshLiked,
   /// The layout after a drop or a key; `null` resets it.
   PaneLayout {
     layout: Option<GuiLayout>,
@@ -1070,13 +1076,23 @@ pub(crate) fn tick(app: &App) -> ServerMessage {
   }
 }
 
-/// Every channel whose revision moved since `sent`.
+#[cfg(test)]
 pub(crate) fn diff(sent: &DisplayRevisions, app: &App, language: Language) -> Vec<ServerMessage> {
+  updates(sent, app, language, &mut LikedCursor::default())
+}
+
+/// Every channel whose revision moved since `sent`.
+pub(super) fn updates(
+  sent: &DisplayRevisions,
+  app: &App,
+  language: Language,
+  liked: &mut LikedCursor,
+) -> Vec<ServerMessage> {
   let now = app.display_revisions();
   DisplayDomain::ALL
     .into_iter()
     .filter(|domain| now.get(*domain) != sent.get(*domain))
-    .filter_map(|domain| channel_message(app, domain, now.get(domain), Some(language)))
+    .filter_map(|domain| channel_update(app, domain, now.get(domain), Some(language), liked))
     .collect()
 }
 
@@ -1122,6 +1138,16 @@ fn channel_message(
   domain: DisplayDomain,
   rev: u64,
   language: Option<Language>,
+) -> Option<ServerMessage> {
+  channel_update(app, domain, rev, language, &mut LikedCursor::default())
+}
+
+fn channel_update(
+  app: &App,
+  domain: DisplayDomain,
+  rev: u64,
+  language: Option<Language>,
+  cursor: &mut LikedCursor,
 ) -> Option<ServerMessage> {
   Some(match domain {
     DisplayDomain::Route => ServerMessage::Route {
@@ -1230,7 +1256,7 @@ fn channel_message(
     },
     DisplayDomain::LikedSongs => ServerMessage::Liked {
       rev,
-      payload: Box::new(liked(app)),
+      payload: Box::new(liked(app, cursor)),
     },
     DisplayDomain::Search => ServerMessage::Search {
       rev,
@@ -1685,13 +1711,49 @@ fn search(app: &App) -> SearchPayload {
   }
 }
 
-fn liked(app: &App) -> LikedSongs {
-  let (tracks, _, has_more) = app.saved_tracks_prefix();
+#[derive(Default)]
+pub(super) struct LikedCursor {
+  series: u64,
+  pages: usize,
+}
+
+pub(super) fn liked_snapshot(app: &App) -> ServerMessage {
+  ServerMessage::Liked {
+    rev: app.display_revisions().get(DisplayDomain::LikedSongs),
+    payload: Box::new(liked(app, &mut LikedCursor::default())),
+  }
+}
+
+fn liked(app: &App, cursor: &mut LikedCursor) -> LikedSongs {
+  let (series, prefix) = app.saved_pages_for_display();
+  let skip = if series == cursor.series && cursor.pages <= prefix.len() {
+    cursor.pages
+  } else {
+    0
+  };
+  let keep = prefix[..skip]
+    .iter()
+    .map(|page| page.items.len())
+    .sum::<usize>();
+  let tracks: Vec<_> = prefix[skip..]
+    .iter()
+    .flat_map(|page| &page.items)
+    .cloned()
+    .collect();
+  // Every private image must stay registered for the whole revision.
+  // Only public prefixes can safely be omitted from the next update.
+  cursor.series = series;
+  cursor.pages = if CoverLinks::all_public(&tracks) {
+    prefix.len()
+  } else {
+    0
+  };
   let pages = &app.library().saved_tracks.pages;
   LikedSongs {
+    prefix_len: (keep > 0).then_some(keep),
     tracks,
     total: pages.first().map_or(0, |page| page.total),
-    has_more,
+    has_more: prefix.last().is_some_and(|page| page.next.is_some()),
     available: app.spotify_connected,
     loaded: !pages.is_empty(),
   }
@@ -2284,6 +2346,7 @@ mod tests {
         &ServerMessage::Liked {
           rev,
           payload: Box::new(LikedSongs {
+            prefix_len: None,
             tracks: vec![row],
             total: 1,
             has_more: false,
@@ -2860,6 +2923,57 @@ mod tests {
     assert!(messages
       .iter()
       .all(|message| serde_json::to_value(message).unwrap()["kind"] != "library"));
+  }
+
+  #[test]
+  fn liked_appends_only_the_new_public_tail_and_resync_always_sends_the_prefix() {
+    let (mut app, _rx) = app();
+    let mut cursor = LikedCursor::default();
+    app.store_saved_tracks_page(liked_page(0, 2, 8, true));
+    let first = liked(&app, &mut cursor);
+    assert_eq!(first.prefix_len, None);
+    assert_eq!(first.tracks.len(), 2);
+
+    app.store_saved_tracks_page(liked_page(2, 2, 8, true));
+    app.store_saved_tracks_page(liked_page(4, 2, 8, true));
+    let next = liked(&app, &mut cursor);
+    assert_eq!(next.prefix_len, Some(2));
+    assert_eq!(next.tracks.len(), 4);
+    assert_eq!(next.tracks[0].name, "Track 2");
+    let full = pushed(&resync(&app, None), "liked");
+    assert!(full["payload"].get("prefix_len").is_none());
+    assert_eq!(full["payload"]["tracks"].as_array().unwrap().len(), 6);
+
+    let mut replacement = liked_page(2, 2, 8, true);
+    replacement.items[0].name = "Edited".into();
+    app.store_saved_tracks_page(replacement);
+    let refreshed = liked(&app, &mut cursor);
+    assert_eq!(refreshed.prefix_len, None);
+    assert_eq!(refreshed.tracks[2].name, "Edited");
+    app.reset_saved_tracks_view();
+    app.store_saved_tracks_page(liked_page(0, 2, 2, false));
+    assert_eq!(liked(&app, &mut cursor).prefix_len, None);
+  }
+
+  #[test]
+  fn a_gap_or_private_cover_does_not_leak_into_a_reused_prefix() {
+    let (mut app, _rx) = app();
+    let mut cursor = LikedCursor::default();
+    app.store_saved_tracks_page(liked_page(0, 1, 4, true));
+    let _ = liked(&app, &mut cursor);
+    app.store_saved_tracks_page(liked_page(2, 1, 4, true));
+    assert!(liked(&app, &mut cursor).tracks.is_empty());
+    let mut gap = liked_page(1, 1, 4, true);
+    gap.items[0].image_url = Some("https://example.com/cover?u=test".into());
+    app.store_saved_tracks_page(gap);
+    let filled = liked(&app, &mut cursor);
+    assert_eq!(filled.prefix_len, None);
+    assert_eq!(filled.tracks.len(), 3);
+    app.store_saved_tracks_page(liked_page(3, 1, 4, false));
+    let last = liked(&app, &mut cursor);
+    assert_eq!(last.prefix_len, None);
+    assert_eq!(last.tracks.len(), 4);
+    assert!(!last.has_more);
   }
 
   #[test]

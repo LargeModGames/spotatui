@@ -814,9 +814,7 @@ pub async fn prefetch_saved_tracks_page_task(
     populate_liked_song_ids_from_saved_tracks(app_guard.liked_song_ids_set_mut(), &page);
     let domain_page =
       crate::infra::network::mapping::map_page(&page, |st| TrackInfo::from(&st.track));
-    app_guard
-      .saved_tracks_mut()
-      .upsert_page_by_offset(domain_page);
+    app_guard.store_saved_tracks_page(domain_page);
     app_guard.refresh_saved_tracks_table();
     let Some(candidate_next_offset) = next_offset else {
       return;
@@ -1771,7 +1769,7 @@ impl LibraryNetwork for Network {
         populate_liked_song_ids_from_saved_tracks(app.liked_song_ids_set_mut(), &saved_tracks);
         let domain_page =
           crate::infra::network::mapping::map_page(&saved_tracks, |st| TrackInfo::from(&st.track));
-        let saved_tracks_index = app.saved_tracks_mut().upsert_page_by_offset(domain_page);
+        let saved_tracks_index = app.store_saved_tracks_page(domain_page);
         app.refresh_saved_tracks_table();
         app
           .plugin_data_generations

@@ -498,6 +498,7 @@ async fn serve_until_quit(
           ClientMessage::Onboarding { .. }
           | ClientMessage::Visualizer { .. }
           | ClientMessage::VisualizerScreen { .. }
+          | ClientMessage::RefreshLiked
           | ClientMessage::Changelog,
         ) => {}
         Some(ClientMessage::Update { ask }) => match ask {
