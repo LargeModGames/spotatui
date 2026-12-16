@@ -794,10 +794,7 @@ async fn handle_player_events(
     let device = player.device_id();
     if app.user_config.behavior.streaming_audio_cache
       && app.native_startup_is_idle()
-      && app
-        .streaming_player
-        .as_ref()
-        .is_some_and(|active| Arc::ptr_eq(active, &player))
+      && owns_published_player(app.streaming_player.as_ref(), &player)
       && app
         .saved_spotify_device_id()
         .is_none_or(|saved| saved == device)

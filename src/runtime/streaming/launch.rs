@@ -141,13 +141,13 @@ pub(crate) fn deferred_streaming_startup(ctx: DeferredStreamingContext) {
 
 /// Run the idle check now, as the first playback read can predate the player.
 fn refresh_idle_playback(app: &mut App, behavior: Option<StartupBehavior>, device_id: &str) {
+  let cached = app.cached_playback_device_id();
+  let unknown = cached.is_none();
   if behavior == Some(StartupBehavior::Continue)
     && app.native_startup_is_idle()
-    && app
-      .cached_playback_device_id()
-      .is_none_or(|id| id == device_id)
+    && cached.is_none_or(|id| id == device_id)
   {
-    if app.cached_playback_device_id().is_none() {
+    if unknown {
       app.dispatch(IoEvent::GetCurrentPlayback);
     }
     // Either read may still see our old connection until registration settles.
