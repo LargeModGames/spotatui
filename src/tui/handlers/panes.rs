@@ -134,7 +134,7 @@ pub(super) fn handle_pane_key(key: Key, app: &mut App) -> bool {
     return false;
   };
   let from = focused_detached_pane(app).unwrap_or(Pane::Main);
-  if !arrow_leaves_pane(app, from, arrow) {
+  if !arrow_leaves_pane(app, from, key, arrow) {
     return false;
   }
   if let Some(neighbor) = neighbor_pane(&layout, from, arrow) {
@@ -154,48 +154,52 @@ fn plain_arrow(key: Key) -> Option<Arrow> {
   }
 }
 
-/// Whether `arrow` has no in-view action in `pane` and should move focus to
+/// Whether `key` has no in-view action in `pane` and should move focus to
 /// the neighboring pane instead.
-fn arrow_leaves_pane(app: &App, pane: Pane, arrow: Arrow) -> bool {
+fn arrow_leaves_pane(app: &App, pane: Pane, key: Key, arrow: Arrow) -> bool {
+  let keys = &app.user_config.keys;
   match pane {
-    Pane::Main => arrow_leaves_main(app, arrow),
+    Pane::Main => arrow_leaves_main(app, key),
     // Lyrics keeps all four arrows: Up/Down scroll and Left/Right nudge timing.
     // Leave with Esc/back or an Alt+arrow.
     Pane::Lyrics => false,
-    // Queue uses Up/Down to pick rows; Left/Right leave.
-    Pane::Queue => matches!(arrow, Arrow::Left | Arrow::Right),
+    // Queue uses Up/Down to pick rows; Left/Right leave unless one is bound to
+    // a queue action such as move_up/move_down.
+    Pane::Queue => {
+      matches!(arrow, Arrow::Left | Arrow::Right)
+        && !common_key_events::up_event(key, keys)
+        && !common_key_events::down_event(key, keys)
+        && key != keys.remove_from_queue
+    }
     Pane::Visualizer | Pane::CoverArt | Pane::MiniPlayer | Pane::NowPlaying => true,
   }
 }
 
-fn arrow_leaves_main(app: &App, arrow: Arrow) -> bool {
+fn arrow_leaves_main(app: &App, key: Key) -> bool {
   let route = app.get_current_route();
   let target = if route.active_block == ActiveBlock::Empty {
     route.hovered_block
   } else {
     route.active_block
   };
-  let sidebar_on_right = common_key_events::sidebar_on_right(&app.user_config);
-  match arrow {
-    Arrow::Left | Arrow::Right => match target {
-      ActiveBlock::Library | ActiveBlock::MyPlaylists => {
-        (arrow == Arrow::Right) == sidebar_on_right
-      }
-      // These views move a column cursor with both horizontal arrows.
-      ActiveBlock::ArtistBlock | ActiveBlock::SearchResultBlock => false,
-      ActiveBlock::PlayBar => true,
-      // Content consumes the arrow toward the sidebar; the outer arrow leaves.
-      _ => (arrow == Arrow::Left) == sidebar_on_right,
-    },
-    Arrow::Up | Arrow::Down => {
-      target == ActiveBlock::PlayBar
-        && arrow
-          == if common_key_events::playbar_on_top(&app.user_config) {
-            Arrow::Up
-          } else {
-            Arrow::Down
-          }
+  let keys = &app.user_config.keys;
+  // A physical arrow always triggers its own direction, and configured move
+  // bindings can also make it trigger another direction. If the focused view
+  // handles any of them, it keeps the key.
+  let vertical = common_key_events::up_event(key, keys) || common_key_events::down_event(key, keys);
+  match target {
+    // The sidebar consumes movement and the key toward the content area; the
+    // outer arrow leaves.
+    ActiveBlock::Library | ActiveBlock::MyPlaylists => {
+      !(common_key_events::toward_content_event(key, &app.user_config) || vertical)
     }
+    // These views move a column cursor with both horizontal arrows.
+    ActiveBlock::ArtistBlock | ActiveBlock::SearchResultBlock => false,
+    // The playbar consumes the direction that leaves it; the other three leave.
+    ActiveBlock::PlayBar => !common_key_events::away_from_playbar_event(key, &app.user_config),
+    // Content consumes vertical movement and the arrow toward the sidebar; the
+    // outer arrow leaves.
+    _ => !(common_key_events::toward_sidebar_event(key, &app.user_config) || vertical),
   }
 }
 
@@ -345,6 +349,8 @@ fn detach_current_view(app: &mut App) {
 mod tests {
   use super::*;
   use crate::core::app::RouteId;
+  use crate::core::plugin_api::TrackInfo;
+  use crate::core::test_helpers::full_track;
   use crate::core::user_config::VisualizerStyle;
   use crate::tui::handlers::handle_app;
   use crate::tui::layout::app_with_panes;
@@ -644,6 +650,68 @@ mod tests {
       app.get_current_route().active_block,
       ActiveBlock::TrackTable
     );
+  }
+
+  #[test]
+  fn an_arrow_bound_to_move_down_stays_in_the_track_table() {
+    let mut fixture = app_with_panes_on_track_table();
+    fixture.track_table.tracks = vec![
+      TrackInfo::from(&full_track("0000000000000000000001", "Track 1")),
+      TrackInfo::from(&full_track("0000000000000000000002", "Track 2")),
+    ];
+    fixture.view.track_table_index = 0;
+    fixture.user_config.keys.move_down = Key::Right;
+
+    handle_app(Key::Right, &mut fixture);
+
+    assert_eq!(fixture.view.focused_pane, Pane::Main);
+    assert_eq!(fixture.view.track_table_index, 1);
+  }
+
+  fn app_with_focused_queue() -> App {
+    let mut app = App::default();
+    app.view.size = crate::core::geometry::Viewport {
+      width: 160,
+      height: 50,
+    };
+    app.change_pane_layout(|tree| {
+      tree.detach(
+        Pane::Main,
+        Pane::Queue,
+        crate::core::pane::SplitAxis::Horizontal,
+      )
+    });
+    app.view.focused_pane = Pane::Queue;
+    app.add_track_to_native_queue(TrackInfo::from(&full_track(
+      "0000000000000000000001",
+      "Track 1",
+    )));
+    app.add_track_to_native_queue(TrackInfo::from(&full_track(
+      "0000000000000000000002",
+      "Track 2",
+    )));
+    app
+  }
+
+  #[test]
+  fn plain_left_from_a_focused_queue_returns_to_main() {
+    let mut app = app_with_focused_queue();
+
+    handle_app(Key::Left, &mut app);
+
+    assert_eq!(app.view.focused_pane, Pane::Main);
+  }
+
+  #[test]
+  fn an_arrow_bound_to_move_down_stays_in_the_queue() {
+    let mut fixture = app_with_focused_queue();
+    fixture.view.queue_selected_index = 1;
+    fixture.user_config.keys.move_down = Key::Left;
+
+    handle_app(Key::Left, &mut fixture);
+
+    assert_eq!(fixture.view.focused_pane, Pane::Queue);
+    assert_eq!(fixture.view.queue_selected_index, 2);
   }
 
   #[test]
