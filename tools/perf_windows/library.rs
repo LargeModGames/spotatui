@@ -10,6 +10,8 @@
       }
       let mut app = state.lock().await;
       app.spotify_connected = true;
+      // Enable the library view without scheduling polls against a missing session.
+      app.is_fetching_current_playback = true;
       app.saved_tracks_mut().clear();
       app.liked_song_ids_set_mut().clear();
       for offset in (0..size).step_by(50) {
