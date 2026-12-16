@@ -665,9 +665,11 @@ export const PlaylistRows = memo(function PlaylistRows({
           new Set(playlists.pinned),
         )
       : null;
-  const rows = (
-    playlists && source ? playlistsFor(playlists, source) : []
-  ).filter((row) => matchesFilter(needle, row.name));
+  const all =
+    !tree && playlists && source ? playlistsFor(playlists, source) : [];
+  const rows = filtering
+    ? all.filter((row) => matchesFilter(needle, row.name))
+    : all;
 
   const showLiked = matchesFilter(needle, s.liked_songs);
   const showRecent =
@@ -704,19 +706,27 @@ export const PlaylistRows = memo(function PlaylistRows({
     }
     open({ page: "playlist", uri: row.uri, name: row.name, source });
   };
+  const removable =
+    playlists && (source === "YouTube" || (source === "Spotify" && !loggedOut));
   const playlistRow = (row: SidebarRow, key: string, depth = 0) => {
-    const removal =
-      playlists && !(source === "Spotify" && loggedOut)
-        ? playlistRemoval(source, row, playlists, s)
-        : null;
     const pinsEditable =
       source === "Spotify" && row.uri.startsWith("spotify:playlist:");
-    const target: PlaylistMenuTarget = {
-      uri: row.uri,
-      name: row.name,
-      pinned: row.pinned,
-      pinsEditable,
-      removal: removal ? removalTarget(removal) : null,
+    const showMenu = (at: Point, opener: HTMLElement) => {
+      // Ownership checks scan the library. Only the opened row needs them.
+      const removal = removable
+        ? playlistRemoval(source, row, playlists, s)
+        : null;
+      onMenu(
+        {
+          uri: row.uri,
+          name: row.name,
+          pinned: row.pinned,
+          pinsEditable,
+          removal: removal ? removalTarget(removal) : null,
+        },
+        at,
+        opener,
+      );
     };
     return (
       <Row
@@ -737,11 +747,7 @@ export const PlaylistRows = memo(function PlaylistRows({
         pinned={row.pinned}
         depth={depth}
         onClick={() => pick(row)}
-        onMenu={
-          removal || pinsEditable
-            ? (at, opener) => onMenu(target, at, opener)
-            : undefined
-        }
+        onMenu={removable || pinsEditable ? showMenu : undefined}
       />
     );
   };

@@ -240,6 +240,43 @@ test("a list that lands after focus moved elsewhere never steals the keyboard", 
   await expect(page.getByRole("listbox")).not.toBeFocused();
 });
 
+test("offscreen playlists retain tab order and open the correct ownership menu", async ({
+  page,
+}) => {
+  const source = library.find((message) => message.kind === "library");
+  if (!source || source.kind !== "library") throw new Error("library fixture");
+  const spotify = Array.from({ length: 500 }, (_, i) => ({
+    ...source.payload.spotify[0],
+    uri: `spotify:playlist:${i}`,
+    name: `Playlist ${i}`,
+  }));
+  const send = await openLive(page, [...playing, ...library]);
+  send([
+    {
+      ...source,
+      rev: 2,
+      payload: { ...source.payload, spotify, editable: [spotify[499].uri] },
+    },
+  ]);
+  const rows = page.locator(".library-rows [data-playlist-uri]");
+  await expect(rows).toHaveCount(500);
+  await rows.nth(498).focus();
+  await page.keyboard.press("Tab");
+  const last = rows.last();
+  await expect(last).toBeFocused();
+  await expect(last).toBeInViewport();
+  await last.press("Shift+F10");
+  await expect(page.getByRole("menu")).toContainText("Delete");
+  await page.keyboard.press("Escape");
+  await expect(last).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(rows.nth(498)).toBeFocused();
+  await page.keyboard.press("Shift+F10");
+  await expect(page.getByRole("menu")).toContainText(
+    "Remove from Your Library",
+  );
+});
+
 test("sidebar playlist sorting keeps keyboard focus on the same playlist", async ({
   page,
 }) => {
