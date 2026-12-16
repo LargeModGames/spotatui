@@ -533,6 +533,8 @@ pub struct App {
   album_sort: SortState,
   pub artist_sort: SortState,
   recently_played_sort: SortState,
+  /// The identity of the newest listening-history read.
+  recently_played_reads: u64,
   /// Last time the listening party host broadcast playback state.
   last_party_sync_at: Instant,
   /// Ephemeral status message shown in the playbar. Read through

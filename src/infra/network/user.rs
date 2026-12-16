@@ -253,6 +253,7 @@ impl UserNetwork for Network {
 
   async fn get_recently_played(&mut self, navigate: bool) {
     let limit = self.large_search_limit;
+    let read = self.app.lock().await.begin_recently_played_read();
     match self
       .spotify_get_typed::<CursorBasedPage<PlayHistory>>(
         "me/player/recently-played",
@@ -263,6 +264,13 @@ impl UserNetwork for Network {
       Ok(recently_played) => {
         let domain_page = map_cursor_page(&recently_played, |ph| TrackInfo::from(&ph.track));
         let mut app = self.app.lock().await;
+        // The newer read writes the history; an opened page still opens.
+        if !app.recently_played_read_is_current(read) {
+          if navigate {
+            app.push_navigation_stack(RouteId::RecentlyPlayed, ActiveBlock::RecentlyPlayed);
+          }
+          return;
+        }
         // Check if these tracks are liked.
         let track_check =
           ids::track_check_ids(recently_played.items.iter().map(|ph| ph.track.id.as_ref()));

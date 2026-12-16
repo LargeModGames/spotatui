@@ -176,6 +176,7 @@ impl Default for App {
       album_sort: SortState::new(),
       artist_sort: SortState::new(),
       recently_played_sort: SortState::new(),
+      recently_played_reads: 0,
       last_party_sync_at: Instant::now(),
       status_message: None,
       status_message_expires_at: None,

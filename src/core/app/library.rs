@@ -244,6 +244,17 @@ impl App {
     self.last_played_album = uri;
   }
 
+  /// Start a listening-history read and return its identity.
+  pub(crate) fn begin_recently_played_read(&mut self) -> u64 {
+    self.recently_played_reads = self.recently_played_reads.wrapping_add(1);
+    self.recently_played_reads
+  }
+
+  /// Whether no history read started after `read`, so its answer may land.
+  pub(crate) fn recently_played_read_is_current(&self, read: u64) -> bool {
+    self.recently_played_reads == read
+  }
+
   /// Sort the recently-played track list in place per `recently_played_sort`.
   /// `Default` keeps the API's play order (a re-fetch restores it).
   pub fn sort_recently_played_items(&mut self) {
@@ -1059,6 +1070,15 @@ impl App {
 mod tests {
   use super::*;
   use crate::core::app::test_support::*;
+
+  #[test]
+  fn an_older_history_read_cannot_land_after_a_newer_one_started() {
+    let mut app = App::default();
+    let home = app.begin_recently_played_read();
+    let opened = app.begin_recently_played_read();
+    assert!(!app.recently_played_read_is_current(home));
+    assert!(app.recently_played_read_is_current(opened));
+  }
 
   #[test]
   fn default_sort_recently_played_seeds_state_and_sorts_items() {
