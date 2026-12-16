@@ -1,0 +1,318 @@
+"""Run from the repo root on Windows with Python, psutil and pywin32.
+
+Builds trusted local revisions in isolated copies. Prints JSON lines to stdout.
+The two frontends use the same in-memory 20,000-track data and fresh XDG homes.
+"""
+
+import argparse
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+import psutil
+import win32con
+import win32event
+import win32process
+import win32service
+
+HERE = Path(__file__).resolve().parent
+FEATURES = "all-sources,mcp-server,audio-viz,apple-music"
+
+
+def inject(path, anchor, code):
+    source = path.read_text(encoding="utf-8")
+    if source.count(anchor) != 1:
+        raise ValueError(f"{path} expected one occurrence of {anchor!r}")
+    path.write_text(source.replace(anchor, code + "\n" + anchor), encoding="utf-8")
+
+
+def build(ref, dest, kind):
+    rev = subprocess.check_output(
+        ["git", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
+        text=True,
+    ).strip()
+    archive = subprocess.check_output(
+        [
+            "git",
+            "archive",
+            "--format=zip",
+            rev,
+            "Cargo.toml",
+            "Cargo.lock",
+            "src",
+            "build.rs",
+            "assets",
+            "gui",
+            "desktop",
+            "CHANGELOG.md",
+            "announcements.json",
+            "README.md",
+        ]
+    )
+    with zipfile.ZipFile(io.BytesIO(archive)) as files:
+        files.extractall(dest)
+    fixture = (HERE / "library.rs").read_text(encoding="utf-8")
+    cargo = ["cargo", "build", "--release", "--locked"]
+    if kind == "desktop":
+        inject(
+            dest / "src/runtime/gui.rs",
+            "  boot_done.send_replace(Some(Arc::clone(&app)));",
+            fixture,
+        )
+        inject(
+            dest / "desktop/src/main.rs",
+            "    .inner_size(1280.0, 800.0)",
+            """
+    .focused(false)
+    .skip_taskbar(true)
+    .data_directory(std::env::current_dir()?.join("view"))
+    .initialization_script(std::fs::read_to_string("probe.js")?)
+    .on_document_title_changed(|_, title| {
+      if title.starts_with("bench-") && title.len() < 150 {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open("markers").unwrap();
+        writeln!(f, "{title}").unwrap();
+      }
+    })""",
+        )
+        config = dest / "desktop/tauri.conf.json"
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["identifier"] = f"com.largemodgames.spotatuiperf{os.getpid()}"
+        config.write_text(json.dumps(data), encoding="utf-8")
+        for command in [["ci"], ["run", "build"]]:
+            subprocess.run(
+                [shutil.which("npm.cmd"), *command],
+                cwd=dest / "gui",
+                stdout=sys.stderr,
+                check=True,
+            )
+        cargo += ["--manifest-path", "desktop/Cargo.toml"]
+        binary = "spotatui-desktop.exe"
+    else:
+        inject(
+            dest / "src/runtime/startup.rs",
+            '  // The UI must run in the "main" thread',
+            fixture,
+        )
+        runner = dest / "src/tui/runner.rs"
+        inject(
+            runner,
+            "  let mut is_first_render = true;",
+            "  let mut measured_table = false;",
+        )
+        inject(
+            runner,
+            "      draw_and_flush?;",
+            """
+      if is_first_render {
+        assert_eq!(app.get_current_route().id, RouteId::Home);
+        std::fs::write("home", "")?;
+      }
+      if !measured_table && active_block == ActiveBlock::TrackTable && app.track_table.tracks.len() == 20_000 {
+        std::fs::write("list", "")?;
+        measured_table = true;
+      }""",
+        )
+        inject(
+            runner,
+            "    match events.next()? {",
+            """
+    if std::path::Path::new("stop").exists() {
+      app.lock().await.close_io_channel();
+      break;
+    }""",
+        )
+        cargo += ["--bin", "spotatui", "--features", FEATURES]
+        binary = "spotatui.exe"
+    target = HERE.parents[1] / "target/windows-performance"
+    env = dict(
+        os.environ,
+        CARGO_TARGET_DIR=str(target),
+        CARGO_PROFILE_RELEASE_LTO="false",
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS="32",
+    )
+    subprocess.run(cargo, cwd=dest, env=env, stdout=sys.stderr, check=True)
+    exe = dest / binary
+    shutil.copyfile(target / "release" / binary, exe)
+    return rev, exe
+
+
+def prepare(profile, source):
+    env = dict(
+        os.environ,
+        SPOTATUI_SKIP_UPDATE="1",
+        WEBVIEW2_USER_DATA_FOLDER=str(profile / "view"),
+    )
+    for name in ("CONFIG", "STATE", "CACHE", "DATA"):
+        (profile / name / "spotatui").mkdir(parents=True)
+        env[f"XDG_{name}_HOME"] = str(profile / name)
+    state = profile / "STATE/spotatui"
+    env["SPOTATUI_LAST_SESSION_PATH"] = str(state / "last_session.yml")
+    announcements = json.loads(
+        (source / "announcements.json").read_text(encoding="utf-8")
+    )
+    seen = [item["id"] for item in announcements["announcements"]]
+    (state / "state.yml").write_text(
+        "first_run_complete: true\nvolume_percent: 36\nseen_announcement_ids: "
+        + json.dumps(seen)
+        + "\n"
+    )
+    (profile / "CONFIG/spotatui/config.yml").write_text(
+        "behavior:\n  enable_media_keys: false\n  enable_discord_rpc: false\n"
+        "  disable_auto_update: true\n  enable_global_song_count: false\n  language: en\n"
+    )
+    shutil.copyfile(HERE / "window.js", profile / "probe.js")
+    return env
+
+
+def usage(host):
+    result = []
+    for proc in [host, *host.children(recursive=True)]:
+        try:
+            with proc.oneshot():
+                role = (
+                    "host"
+                    if proc == host
+                    else next(
+                        (
+                            arg[7:]
+                            for arg in proc.cmdline()
+                            if arg.startswith("--type=")
+                        ),
+                        proc.name(),
+                    )
+                )
+                mem = proc.memory_full_info()
+                cpu = proc.cpu_times()
+                result.append(
+                    {
+                        "group": role,
+                        "uss": mem.uss,
+                        "private": mem.private,
+                        "rss": mem.rss,
+                        "peak": mem.peak_wset,
+                        "cpu": cpu.user + cpu.system,
+                    }
+                )
+        except psutil.NoSuchProcess:
+            continue
+    return result
+
+
+def measure(kind, label, ix, rev, exe, desktop):
+    profile = exe.parent / f"profile-{ix}"
+    env = prepare(profile, exe.parent)
+    startup = win32process.STARTUPINFO()
+    startup.lpDesktop = "WinSta0\\" + desktop
+    startup.dwFlags = win32con.STARTF_USESHOWWINDOW
+    startup.wShowWindow = win32con.SW_HIDE
+    flags = win32con.CREATE_NEW_CONSOLE if kind == "tui" else 0
+    start = time.perf_counter()
+    handle, thread, pid, _ = win32process.CreateProcess(
+        str(exe), None, None, None, False, flags, env, str(profile), startup
+    )
+    host = psutil.Process(pid)
+    markers = profile / "markers"
+
+    def marks():
+        return markers.read_text().splitlines() if markers.exists() else []
+
+    def wait(key):
+        def ready():
+            if kind == "tui" or key.endswith(".done"):
+                return (profile / key).exists()
+            return any(m.startswith(f"bench-{key}-") for m in marks())
+
+        end = time.perf_counter() + 40
+        while not ready():
+            if (
+                time.perf_counter() > end
+                or win32event.WaitForSingleObject(handle, 0) != win32con.WAIT_TIMEOUT
+            ):
+                raise RuntimeError(f"{label} failed waiting for {key}")
+            time.sleep(0.005)
+
+    def sample(point):
+        elapsed = time.perf_counter() - start
+        print(
+            json.dumps(
+                {
+                    "mode": kind,
+                    "label": label,
+                    "ix": ix,
+                    "revision": rev,
+                    "point": point,
+                    "sec": elapsed,
+                    "rows": usage(host),
+                    "marks": marks(),
+                }
+            ),
+            flush=True,
+        )
+
+    try:
+        wait("home")
+        sample("first")
+        time.sleep(2)
+        sample("idle")
+        time.sleep(5)
+        sample("settled")
+        (profile / "populate").touch()
+        wait("populate.done")
+        wait("list")
+        time.sleep(1.5)
+        sample("list")
+        if kind == "desktop":
+            wait("back")
+            time.sleep(2)
+            sample("back")
+        for command in ("replace", "release"):
+            (profile / command).touch()
+            wait(command + ".done")
+            if kind == "desktop":
+                wait(command)
+            time.sleep(2)
+            sample(command)
+    finally:
+        (profile / "stop").touch()
+        if win32event.WaitForSingleObject(handle, 12000) == win32con.WAIT_TIMEOUT:
+            win32process.TerminateProcess(handle, 1)
+            win32event.WaitForSingleObject(handle, 5000)
+        handle.Close()
+        thread.Close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("frontend", choices=["desktop", "tui"])
+    parser.add_argument("baseline")
+    parser.add_argument("candidate", nargs="?", default="HEAD")
+    parser.add_argument("--pairs", type=int, default=5)
+    args = parser.parse_args()
+    target = HERE.parents[1] / "target"
+    target.mkdir(exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="comparison-", dir=target))
+    print(f"Isolated sources and profiles under {work}", file=sys.stderr)
+    builds = {
+        label: build(ref, work / label, args.frontend)
+        for label, ref in [("base", args.baseline), ("after", args.candidate)]
+    }
+    desktop = f"spotatui-perf-{os.getpid()}"
+    desk = win32service.CreateDesktop(desktop, 0, 0x1FF, None)
+    try:
+        for i in range(args.pairs):
+            for label in builds if i % 2 == 0 else reversed(builds):
+                measure(args.frontend, label, i, *builds[label], desktop)
+    finally:
+        desk.CloseDesktop()
+
+
+if __name__ == "__main__":
+    main()
