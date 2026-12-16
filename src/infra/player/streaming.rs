@@ -147,6 +147,13 @@ impl PlayAfterTransfer {
     self.0 = None;
   }
 
+  /// Count an armed window from the send, not from a transfer queued behind slow work.
+  fn restart(&mut self, now: Instant) {
+    if self.0.is_some() {
+      self.0 = Some(now);
+    }
+  }
+
   fn take(&mut self, now: Instant) -> bool {
     self
       .0
@@ -1418,6 +1425,7 @@ impl StreamingPlayer {
   pub fn transfer(&self, request: Option<TransferRequest>) -> Result<()> {
     #[cfg(target_os = "ios")]
     self.cancel_startup_resume();
+    self.play_after_transfer_slot().restart(Instant::now());
     self.route_command(DeferredPlayerCommand::Transfer(request))
   }
 
@@ -2121,6 +2129,19 @@ mod tests {
 
     pending.arm(armed_at);
     assert!(!pending.take(armed_at + PLAY_AFTER_TRANSFER_WINDOW));
+  }
+
+  #[test]
+  fn a_transfer_queued_behind_slow_work_still_plays_after_it_is_sent() {
+    let mut pending = PlayAfterTransfer::default();
+    let armed_at = std::time::Instant::now();
+    let sent_at = armed_at + Duration::from_secs(20);
+
+    pending.restart(sent_at);
+    assert!(!pending.take(sent_at));
+    pending.arm(armed_at);
+    pending.restart(sent_at);
+    assert!(pending.take(sent_at + Duration::from_secs(1)));
   }
 
   #[test]
