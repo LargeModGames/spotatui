@@ -4,7 +4,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -66,13 +65,8 @@ export function Home({
   askChangelog: () => void;
   send: (action: Action) => void;
 }) {
-  const asked = useRef(false);
   useEffect(() => {
-    // A drop can swallow the ask, so a reconnect may ask once more.
-    if (!connected) asked.current = false;
-    if (!active || !connected || asked.current || changelog !== null) return;
-    asked.current = true;
-    askChangelog();
+    if (active && connected && changelog === null) askChangelog();
   }, [active, connected, changelog, askChangelog]);
   const [shown, setShown] = useState(RELEASES_SHOWN);
   const [shownAnnouncements, setShownAnnouncements] =

@@ -590,6 +590,20 @@ describe("watchVisualizer", () => {
 });
 
 describe("the Home page messages", () => {
+  it("shares the changelog request across mounts and retries after a disconnect", () => {
+    const { connection, sockets, retries } = harness("abc");
+    connection.askChangelog();
+    sockets[0].handlers.message(hello("t1"));
+    connection.askChangelog();
+    connection.askChangelog();
+    expect(sockets[0].sent).toHaveLength(1);
+    sockets[0].handlers.close();
+    retries[0]();
+    sockets[1].handlers.message(hello("t1"));
+    connection.askChangelog();
+    expect(sockets[1].sent).toEqual([JSON.stringify({ type: "changelog" })]);
+  });
+
   it("asks for the changelog and keeps the welcome lines and the answer", () => {
     const { connection, sockets } = harness("abc");
     sockets[0].handlers.message(hello("t1"));

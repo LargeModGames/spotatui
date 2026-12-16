@@ -139,6 +139,7 @@ export class Connection {
     changelog: null,
   };
   private socket: Socket | null = null;
+  private changelogRequested = false;
   private unsentLayout: ClientMessage | null = null;
   /** The last item the playback channel named, kept across a blank update. */
   private lastUri: string | null = null;
@@ -244,7 +245,12 @@ export class Connection {
   }
 
   /** Asks the server for the changelog; the answer lands in `changelog`. */
-  askChangelog = (): void => this.send({ type: "changelog" });
+  askChangelog = (): void => {
+    // Home can remount while the first reply is still in flight.
+    if (!this.state.connected || this.changelogRequested) return;
+    this.changelogRequested = true;
+    this.send({ type: "changelog" });
+  };
 
   private receive(text: string): void {
     const message = JSON.parse(text) as ServerMessage;
@@ -370,6 +376,7 @@ export class Connection {
   /** A drop after hello retries; a close before hello (refused, or spotatui has exited) ends the page. */
   private closed(): void {
     this.socket = null;
+    this.changelogRequested = false;
     if (!this.state.connected) return this.update({ expired: true });
     this.update({ connected: false });
     this.schedule(() => this.start(), RECONNECT_MS);
