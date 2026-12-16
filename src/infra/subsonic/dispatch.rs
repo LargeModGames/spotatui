@@ -921,7 +921,7 @@ mod tests {
       app.track_table.context,
       Some(TrackTableContext::SavedTracks)
     );
-    assert_eq!(app.track_table.tracks, liked_rows());
+    assert_eq!(app.track_table.tracks.as_ref(), liked_rows());
   }
 
   #[tokio::test]

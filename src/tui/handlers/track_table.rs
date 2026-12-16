@@ -520,7 +520,7 @@ mod tests {
       false,
     );
     app.view.track_table_index = 1;
-    app.track_table.tracks = page.items.to_vec();
+    app.track_table.tracks = page.items.as_slice().into();
     app.library_mut().saved_tracks.upsert_page_by_offset(page);
     app.library_mut().saved_tracks.index = 0;
 
@@ -624,7 +624,7 @@ mod tests {
       .upsert_page_by_offset(page.clone());
     app.library_mut().saved_tracks.index = 0;
     app.view.track_table_index = 1;
-    app.track_table.tracks = page.items.to_vec();
+    app.track_table.tracks = page.items.as_slice().into();
     // Simulate controlling an external Spotify Connect device: any Spotify
     // context with no native streaming device counts as external in the slim
     // build, so `z` keeps today's Web-API queue behavior.
@@ -720,7 +720,8 @@ mod tests {
     app.track_table.tracks = vec![
       TrackInfo::from(&full_track("0000000000000000000001", "Track 1")),
       TrackInfo::from(&full_track("0000000000000000000002", "Track 2")),
-    ];
+    ]
+    .into();
     app.view.track_table_index = 1;
 
     handler(Key::Down, &mut app);
@@ -756,7 +757,8 @@ mod tests {
       app.track_table.tracks = vec![TrackInfo::from(&full_track(
         "0000000000000000000002",
         "Track 2",
-      ))];
+      ))]
+      .into();
       app.playlist_track_positions = Some(vec![1]);
 
       // `Key::Esc` never reaches this block handler: `handle_app` gives it to
@@ -820,7 +822,7 @@ mod tests {
       false,
     );
     app.view.track_table_index = 1;
-    app.track_table.tracks = page.items.to_vec();
+    app.track_table.tracks = page.items.as_slice().into();
     app.library_mut().saved_tracks.upsert_page_by_offset(page);
     app.library_mut().saved_tracks.index = 0;
 
@@ -892,7 +894,7 @@ mod tests {
   #[test]
   fn empty_track_table_down_event_does_not_panic() {
     let (mut app, _rx) = app_with_saved_tracks();
-    app.track_table.tracks.clear();
+    app.replace_track_table_tracks(Vec::new());
     app.view.track_table_index = 0;
 
     handler(Key::Down, &mut app);
@@ -909,7 +911,7 @@ mod tests {
       true,
     );
     app.view.track_table_index = 1;
-    app.track_table.tracks = page.items.to_vec();
+    app.track_table.tracks = page.items.as_slice().into();
     app.library_mut().saved_tracks.upsert_page_by_offset(page);
     app.library_mut().saved_tracks.index = 0;
 
@@ -1122,7 +1124,7 @@ mod tests {
       2,
     );
     app.view.track_table_index = 1;
-    app.track_table.tracks = page.items.to_vec();
+    app.track_table.tracks = page.items.as_slice().into();
     app.library_mut().saved_tracks.upsert_page_by_offset(page);
     app.library_mut().saved_tracks.index = 0;
 
@@ -1141,7 +1143,7 @@ mod tests {
       true,
     );
     app.view.track_table_index = 0;
-    app.track_table.tracks = page.items.to_vec();
+    app.track_table.tracks = page.items.as_slice().into();
     app.library_mut().saved_tracks.upsert_page_by_offset(page);
     app.library_mut().saved_tracks.index = 0;
 
@@ -1158,7 +1160,8 @@ mod tests {
     app.track_table.tracks = vec![
       TrackInfo::from(&full_track("0000000000000000000001", "Track 1")),
       TrackInfo::from(&full_track("0000000000000000000002", "Track 2")),
-    ];
+    ]
+    .into();
     app.view.track_table_index = 0;
     app.playlist_offset = 0;
 
@@ -1179,7 +1182,7 @@ mod tests {
     app.library_mut().saved_tracks.add_pages(page);
     app.library_mut().saved_tracks.index = 0;
     app.view.track_table_index = 1;
-    app.track_table.tracks = app.library().saved_tracks.pages[0].items.to_vec();
+    app.track_table.tracks = app.library().saved_tracks.pages[0].items.as_slice().into();
 
     let (uris, offset) = saved_tracks_playback_request(&app).unwrap();
 

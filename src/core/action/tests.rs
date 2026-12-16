@@ -1934,7 +1934,7 @@ fn open_add_track_dialog_stages_the_selected_row_for_the_picker() {
     uri: "youtube:playlist:y1".to_string(),
     ..playlist_info("y1", "Local List", "owner", false)
   }];
-  app.track_table.tracks = vec![track("0000000000000000000001", "Track 1")];
+  app.track_table.tracks = vec![track("0000000000000000000001", "Track 1")].into();
   app.select_track_row(0);
 
   app.apply(Action::OpenAddTrackDialog);
@@ -1958,7 +1958,7 @@ fn open_add_track_dialog_stages_the_selected_row_for_the_picker() {
 fn open_add_track_dialog_without_destinations_requests_them() {
   let (mut app, rx) = app_with_channel();
   app.active_source = Source::Spotify;
-  app.track_table.tracks = vec![track("0000000000000000000001", "Track 1")];
+  app.track_table.tracks = vec![track("0000000000000000000001", "Track 1")].into();
   app.select_track_row(0);
 
   app.apply(Action::OpenAddTrackDialog);
@@ -2041,7 +2041,7 @@ fn open_remove_track_dialog_stages_the_spotify_removal_with_position() {
     "owner",
     false,
   )];
-  app.track_table.tracks = vec![track("0000000000000000000001", "Track 1")];
+  app.track_table.tracks = vec![track("0000000000000000000001", "Track 1")].into();
   app.select_track_row(0);
   app.playlist_track_positions = Some(vec![7]);
 
@@ -2076,7 +2076,7 @@ fn open_remove_track_dialog_without_a_position_reports_an_error() {
     "owner",
     false,
   )];
-  app.track_table.tracks = vec![track("0000000000000000000001", "Track 1")];
+  app.track_table.tracks = vec![track("0000000000000000000001", "Track 1")].into();
   app.select_track_row(0);
 
   app.apply(Action::OpenRemoveTrackDialog);
@@ -2098,7 +2098,7 @@ fn open_remove_track_dialog_youtube_routes_the_local_edit() {
     uri: "youtube:playlist:y1".to_string(),
     ..playlist_info("y1", "Local List", "owner", false)
   }];
-  app.track_table.tracks = vec![track("0000000000000000000001", "Track 1")];
+  app.track_table.tracks = vec![track("0000000000000000000001", "Track 1")].into();
   app.select_track_row(0);
 
   app.apply(Action::OpenRemoveTrackDialog);
@@ -2657,7 +2657,7 @@ fn radio_station_row(name: &str, url: &str) -> TrackInfo {
 #[test]
 fn open_source_playlist_local_clears_the_table_and_fetches() {
   let (mut app, rx) = app_with_channel();
-  app.track_table.tracks = vec![track("0000000000000000000002", "Stale")];
+  app.track_table.tracks = vec![track("0000000000000000000002", "Stale")].into();
   app.select_track_row(1);
   app.playlist_track_positions = Some(vec![7]);
 

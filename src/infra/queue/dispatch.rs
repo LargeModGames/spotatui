@@ -2054,7 +2054,7 @@ mod tests {
       guard.status_message(),
       Some(guard.strings().status.infra.radio_uri_invalid)
     );
-    assert_eq!(guard.track_table.tracks, vec![browsed]);
+    assert_eq!(guard.track_table.tracks.as_ref(), &[browsed]);
     assert!(!guard.decoded_sink_claimed());
   }
 
@@ -2476,7 +2476,7 @@ mod tests {
       .clone();
     app.lock().await.open_source_playlist_tracks(playlist_uri);
     assert!(route_subsonic_event(&app, &rx.try_recv().unwrap()).await);
-    let tracks: Vec<TrackInfo> = app.lock().await.track_table.tracks.clone();
+    let tracks = app.lock().await.track_table.tracks.clone();
     assert!(tracks.len() >= 3, "need a multi-track playlist");
     let uris: Vec<String> = tracks.iter().filter_map(|t| t.uri.clone()).collect();
 

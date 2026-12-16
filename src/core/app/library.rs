@@ -75,7 +75,12 @@ impl App {
   }
 
   pub(crate) fn liked_song_ids_set_mut(&mut self) -> &mut HashSet<String> {
-    self.display_revisions.bump(DisplayDomain::Library);
+    // Liked IDs appear in Playback, Search and LikedMarks, not in the
+    // sidebar payload. Let note_display_changes publish only affected rows.
+    #[cfg(feature = "gui")]
+    {
+      self.liked_marks_inputs = None;
+    }
     &mut self.liked_song_ids_set
   }
 
@@ -533,7 +538,7 @@ impl App {
     self.saved_tracks_mut().clear();
     self.pending_track_table_selection = None;
     self.view.track_table_index = 0;
-    self.track_table.tracks.clear();
+    self.track_table.tracks = Default::default();
     self.track_table.context = Some(TrackTableContext::SavedTracks);
   }
 
@@ -621,7 +626,7 @@ impl App {
     }
 
     if self.library.saved_tracks.pages.is_empty() {
-      self.track_table.tracks.clear();
+      self.track_table.tracks = Default::default();
       self.view.track_table_index = 0;
       return;
     }
@@ -632,7 +637,7 @@ impl App {
     self.active_saved_track_filter = Some(query);
     self.forget_pending_row_selection();
     self.view.track_table_index = 0;
-    self.track_table.tracks = matches;
+    self.track_table.tracks = matches.into();
   }
 
   pub(crate) fn try_search_saved_tracks_from_cached_pages(&mut self, query: &str) -> bool {
@@ -1166,7 +1171,8 @@ mod tests {
     app.track_table.tracks = vec![
       TrackInfo::from(&full_track("0000000000000000000001", "Track 1")),
       TrackInfo::from(&full_track("0000000000000000000002", "Track 2")),
-    ];
+    ]
+    .into();
     app.view.track_table_index = 1;
 
     app.reset_saved_tracks_view();
@@ -1779,7 +1785,8 @@ mod tests {
     app.track_table.tracks = vec![TrackInfo::from(&full_track(
       "0000000000000000000002",
       "Track 0-1",
-    ))];
+    ))]
+    .into();
 
     app.open_library_section(LibraryTarget::LikedSongs);
 

@@ -1169,7 +1169,7 @@ exec sleep 30"#,
       use crate::infra::radio::dispatch::{finish_radio, prepare_radio};
 
       let mut app = App::default();
-      app.track_table.tracks = vec![queued_track("file:///browsed.wav", "Browsed")];
+      app.track_table.tracks = vec![queued_track("file:///browsed.wav", "Browsed")].into();
       let requests = app.playback_requests();
       let app = Arc::new(Mutex::new(app));
       let tune_in = prepare_radio(

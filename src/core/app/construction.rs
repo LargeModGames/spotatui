@@ -28,6 +28,8 @@ impl Default for App {
       search_liked_view: Vec::new(),
       liked_marks_view: Vec::new(),
       #[cfg(feature = "gui")]
+      liked_marks_inputs: None,
+      #[cfg(feature = "gui")]
       update_status: None,
       #[cfg(feature = "gui")]
       visualizer_look: Default::default(),

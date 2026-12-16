@@ -55,7 +55,8 @@ pub struct SearchResult {
 /// `App.view.track_table_index`, its scroll offset `view.track_table_scroll_offset`.
 #[derive(Default)]
 pub struct TrackTable {
-  pub tracks: Vec<TrackInfo>,
+  /// Immutable rows shared with the last published display snapshot.
+  pub tracks: Arc<[TrackInfo]>,
   pub context: Option<TrackTableContext>,
 }
 
@@ -64,7 +65,7 @@ pub struct TrackTable {
 pub struct TrackTableView {
   /// The list the rows belong to; `None` while it loads, or for a table that is not a playlist.
   pub uri: Option<String>,
-  pub tracks: Vec<TrackInfo>,
+  pub tracks: Arc<[TrackInfo]>,
   pub has_more: bool,
   /// Each row's position in its Spotify playlist, for a remove; `None` for any other table.
   pub positions: Option<Vec<usize>>,
@@ -83,7 +84,7 @@ impl App {
     self.playlist_track_positions = None;
 
     let track_count = tracks.len();
-    self.track_table.tracks = tracks;
+    self.track_table.tracks = tracks.into();
     if track_count > 0 {
       if let Some(pending) = self.pending_track_table_selection.take() {
         self.view.track_table_index = match pending {
@@ -111,7 +112,7 @@ impl App {
       self.cancel_apple_music_browse();
     }
     self.track_table_epoch = self.track_table_epoch.wrapping_add(1);
-    self.track_table.tracks = tracks;
+    self.track_table.tracks = tracks.into();
     self.track_table.context = Some(context);
     self.view.track_table_index = 0;
   }
@@ -191,6 +192,21 @@ impl App {
   pub(super) fn note_liked_marks_changes(&mut self) {
     #[cfg(feature = "gui")]
     {
+      // Row sources in visible_liked_ids. A change to the set of liked
+      // IDs invalidates this key directly.
+      let inputs = [
+        DisplayDomain::TrackTable,
+        DisplayDomain::Album,
+        DisplayDomain::Artist,
+        DisplayDomain::RecentlyPlayed,
+        DisplayDomain::LikedSongs,
+        DisplayDomain::Library,
+      ]
+      .map(|domain| self.display_revisions.get(domain));
+      if self.liked_marks_inputs == Some(inputs) {
+        return;
+      }
+      self.liked_marks_inputs = Some(inputs);
       let liked = self.visible_liked_ids();
       if liked != self.liked_marks_view {
         self.liked_marks_view = liked;
@@ -230,7 +246,7 @@ impl App {
     let has_more = self.track_table_has_more_rows();
     let positions = match self.track_table.context {
       Some(TrackTableContext::MyPlaylists | TrackTableContext::PlaylistSearch) if uri.is_some() => {
-        self.playlist_track_positions.clone()
+        self.playlist_track_positions.as_ref()
       }
       _ => None,
     };
@@ -238,20 +254,27 @@ impl App {
       Some(TrackTableContext::RecommendedTracks) => self.radio_seed_id.clone(),
       _ => None,
     };
-    let view = &self.track_table_view;
+    let view = &mut self.track_table_view;
     if view.uri == uri
       && view.has_more == has_more
-      && view.positions == positions
+      && view.positions.as_ref() == positions
       && view.radio == radio
-      && view.tracks == self.track_table.tracks
     {
-      return;
+      if Arc::ptr_eq(&view.tracks, &self.track_table.tracks) {
+        return;
+      }
+      if view.tracks == self.track_table.tracks {
+        // A refresh replaced the rows with equal ones. Share the allocation
+        // again without asking clients to redraw the same table.
+        view.tracks = self.track_table.tracks.clone();
+        return;
+      }
     }
     self.track_table_view = TrackTableView {
       uri,
       tracks: self.track_table.tracks.clone(),
       has_more,
-      positions,
+      positions: positions.cloned(),
       radio,
     };
     self.display_revisions.bump(DisplayDomain::TrackTable);
@@ -382,6 +405,60 @@ fn clamp_cursor(index: &mut Option<usize>, len: usize) {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn equal_table_replacements_share_rows_without_publishing_a_new_revision() {
+    let mut app = App::default();
+    let mut track = TrackInfo::from(&crate::core::test_helpers::full_track("t1", "Song"));
+    app.set_track_table(vec![track.clone()], TrackTableContext::SavedTracks);
+    app.note_display_changes();
+    let first = app.display_revisions().get(DisplayDomain::TrackTable);
+    app.set_track_table(vec![track.clone()], TrackTableContext::SavedTracks);
+    app.note_display_changes();
+    assert_eq!(
+      app.display_revisions().get(DisplayDomain::TrackTable),
+      first
+    );
+    assert!(Arc::ptr_eq(
+      &app.track_table_view.tracks,
+      &app.track_table.tracks
+    ));
+    track.name.push('!');
+    app.set_track_table(vec![track], TrackTableContext::SavedTracks);
+    app.note_display_changes();
+    assert_eq!(
+      app.display_revisions().get(DisplayDomain::TrackTable),
+      first + 1
+    );
+    assert_eq!(app.track_table_view.tracks[0].name, "Song!");
+  }
+
+  #[cfg(feature = "gui")]
+  #[test]
+  fn liked_marks_follow_row_replacements_and_background_pages() {
+    let mut app = App::default();
+    let row = TrackInfo::from(&crate::core::test_helpers::full_track("t1", "Song"));
+    app.liked_song_ids_set_mut().insert("t1".into());
+    app.note_display_changes();
+    assert!(app.liked_marks_view().is_empty());
+    app.set_track_table(vec![row.clone()], TrackTableContext::SavedTracks);
+    app.note_display_changes();
+    assert_eq!(app.liked_marks_view(), &["t1"]);
+    app.set_track_table(vec![], TrackTableContext::SavedTracks);
+    app.note_display_changes();
+    assert!(app.liked_marks_view().is_empty());
+    app.saved_tracks_mut().upsert_page_by_offset(Paged {
+      items: vec![row],
+      ..Default::default()
+    });
+    app.note_display_changes();
+    assert_eq!(app.liked_marks_view(), &["t1"]);
+    let sidebar = app.display_revisions().get(DisplayDomain::Library);
+    app.liked_song_ids_set_mut().clear();
+    app.note_display_changes();
+    assert!(app.liked_marks_view().is_empty());
+    assert_eq!(app.display_revisions().get(DisplayDomain::Library), sidebar);
+  }
 
   fn page_of(len: usize) -> Option<Paged<u32>> {
     Some(Paged {

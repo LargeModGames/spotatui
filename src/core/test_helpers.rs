@@ -1,5 +1,16 @@
 #![cfg(test)]
 
+#[cfg(any(feature = "tui", feature = "gui"))]
+pub(crate) fn perf_tracks(n: usize) -> Vec<TrackInfo> {
+  (0..n)
+    .map(|i| {
+      let mut track = TrackInfo::from(&full_track(&format!("{i:022}"), &format!("Song {i}")));
+      track.image_url = Some(format!("https://i.scdn.co/image/{i:040}"));
+      track
+    })
+    .collect()
+}
+
 /// Run explicitly with --ignored --nocapture --test-threads=1 in an optimized build.
 pub(crate) fn measure<T>(name: &str, batch: usize, mut run: impl FnMut() -> T) {
   for _ in 0..3 {
@@ -23,6 +34,8 @@ use crate::core::app::App;
 use crate::core::app::{DiscoverPlaylist, DiscoverShelf, UserInfo};
 use crate::core::plugin_api::PlaylistInfo;
 #[cfg(any(
+  feature = "tui",
+  feature = "gui",
   feature = "streaming",
   all(feature = "local-files", feature = "internet-radio")
 ))]

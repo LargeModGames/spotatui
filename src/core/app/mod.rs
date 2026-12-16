@@ -38,10 +38,6 @@ use rspotify::{
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-// Bare `Arc` here is only ever named by the streaming player, the MPRIS manager,
-// and the decoded queue-slot accessors below (whose gate is the queueable
-// sources, not `audio-decode` — a radio-only build has no queue slot).
-#[cfg(any(feature = "queue", all(feature = "mpris", target_os = "linux")))]
 use std::sync::Arc;
 use std::{
   cmp::{max, min},
@@ -507,6 +503,8 @@ pub struct App {
   /// The liked marks the LikedMarks revision last counted.
   #[cfg_attr(not(feature = "gui"), allow(dead_code))]
   liked_marks_view: Vec<String>,
+  #[cfg(feature = "gui")]
+  liked_marks_inputs: Option<[u64; 6]>,
   /// The desktop shell's updater; `None` without one.
   #[cfg(feature = "gui")]
   update_status: Option<crate::core::update::UpdateStatus>,

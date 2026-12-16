@@ -2128,7 +2128,7 @@ mod tests {
       crate::core::test_helpers::queued_track("file:///generated.mp3", "Unknown Track");
     generated.generated_name = Some(GeneratedTrackName::LocalUnknown);
     let user = crate::core::test_helpers::queued_track("file:///user.mp3", "Unknown Track");
-    app.track_table.tracks = vec![generated.clone(), user.clone()];
+    app.track_table.tracks = vec![generated.clone(), user.clone()].into();
     app.native_queue = vec![generated, user];
     app.note_display_changes();
     for language in [Language::En, Language::ZhHans, Language::ZhHant] {
@@ -3455,7 +3455,7 @@ mod tests {
     let (mut app, _rx) = app();
     app.playlist_track_table_id = Some(PlaylistId::from_id("p1").unwrap().into_static());
     app.track_table.context = Some(TrackTableContext::MyPlaylists);
-    app.track_table.tracks = liked_page(0, 2, 2, false).items;
+    app.track_table.tracks = liked_page(0, 2, 2, false).items.into();
     app.playlist_track_positions = Some(vec![4, 9]);
     app.note_display_changes();
     let table = &pushed(&resync(&app, None), "track_table")["payload"];

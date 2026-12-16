@@ -335,7 +335,7 @@ impl App {
     self.playlist_offset = 0;
     self.pending_track_table_selection = None;
     self.view.track_table_index = 0;
-    self.track_table.tracks.clear();
+    self.track_table.tracks = Default::default();
     self.track_table.context = Some(context);
     self.playlist_track_positions = None;
   }
@@ -386,7 +386,7 @@ impl App {
     self.pending_playlist_track_search = None;
     self.view.input_context = InputContext::GlobalSearch;
     if self.playlist_track_pages.pages.is_empty() {
-      self.track_table.tracks.clear();
+      self.track_table.tracks = Default::default();
       self.view.track_table_index = 0;
       self.playlist_track_positions = None;
       return;
@@ -441,7 +441,7 @@ impl App {
     // A row parked for an unfiltered page would land when the filter clears.
     self.forget_pending_row_selection();
     self.view.track_table_index = 0;
-    self.track_table.tracks = tracks;
+    self.track_table.tracks = tracks.into();
     self.playlist_track_positions = Some(positions);
     self.dispatch(IoEvent::CurrentUserSavedTracksContains(track_ids));
     true
@@ -780,7 +780,8 @@ mod tests {
     app.track_table.tracks = vec![
       TrackInfo::from(&full_track("0000000000000000000001", "Track 1")),
       TrackInfo::from(&full_track("0000000000000000000002", "Track 2")),
-    ];
+    ]
+    .into();
 
     app.reset_playlist_tracks_view(playlist_id.clone(), TrackTableContext::MyPlaylists);
 
@@ -923,7 +924,8 @@ mod tests {
     app.track_table.tracks = vec![
       TrackInfo::from(&full_track("0000000000000000000001", "Track 1")),
       TrackInfo::from(&full_track("0000000000000000000002", "Track 2")),
-    ];
+    ]
+    .into();
     app.view.track_table_index = 1;
     app.pending_track_table_selection = Some(PendingTrackSelection::Index(2));
 
@@ -1174,7 +1176,8 @@ mod tests {
     app.track_table.tracks = vec![TrackInfo::from(&full_track(
       "0000000000000000000002",
       "Second",
-    ))];
+    ))]
+    .into();
     app.playlist_track_positions = Some(vec![1]);
 
     app.clear_playlist_track_filter();
@@ -1203,7 +1206,7 @@ mod tests {
     // them, so restoring the cache would bring it back.
     app.playlist_track_pages.mark_stale();
     app.active_playlist_track_filter = Some("second".to_string());
-    app.track_table.tracks = vec![track_info("0000000000000000000002", "Second")];
+    app.track_table.tracks = vec![track_info("0000000000000000000002", "Second")].into();
     app.playlist_track_positions = Some(vec![1]);
 
     app.clear_playlist_track_filter();
@@ -1231,7 +1234,7 @@ mod tests {
     let active_playlist_id = playlist_id("37i9dQZF1DX4WYpdgoIcn6");
     let original_track = track_info("0000000000000000000001", "Original");
 
-    app.track_table.tracks = vec![original_track.clone()];
+    app.track_table.tracks = vec![original_track.clone()].into();
     app.track_table.context = Some(TrackTableContext::PlaylistSearch);
     app.playlist_track_table_id = Some(active_playlist_id.clone());
 

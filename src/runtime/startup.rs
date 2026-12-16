@@ -1001,7 +1001,7 @@ async fn restore_playback_session(
         return;
       }
       // Seed the browse table so the start path's snapshot resolves metadata.
-      app.lock().await.track_table.tracks = tracks;
+      app.lock().await.track_table.tracks = tracks.into();
       crate::infra::subsonic::dispatch::route_subsonic_event(
         app,
         &IoEvent::StartPlayback(None, Some(uris), Some(index)),
@@ -1037,7 +1037,7 @@ async fn restore_playback_session(
         return;
       }
       // Seed the browse table so the start path's snapshot resolves metadata.
-      app.lock().await.track_table.tracks = tracks;
+      app.lock().await.track_table.tracks = tracks.into();
       // The download runs off the pump; the seek and pause apply when it plays.
       let resume = crate::infra::qobuz::ResumePoint {
         position_ms,
@@ -1067,7 +1067,7 @@ async fn restore_playback_session(
       if uris.is_empty() {
         return;
       }
-      app.lock().await.track_table.tracks = tracks;
+      app.lock().await.track_table.tracks = tracks.into();
       crate::infra::youtube::dispatch::route_youtube_event(
         app,
         &IoEvent::StartPlayback(None, Some(uris), Some(index)),
