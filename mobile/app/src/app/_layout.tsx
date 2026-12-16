@@ -7,7 +7,7 @@ import type { Connection } from '@gui/connection';
 import { showsOnboarding } from '@gui/connection';
 
 import { Onboarding } from '@/components/Onboarding';
-import { connect } from '@/core';
+import { connect, initialConnection } from '@/core';
 import { CoreProvider, useConnectionSend, useCoreSelect } from '@/core-context';
 import { colors, TOUCH, type } from '@/theme';
 
@@ -17,11 +17,13 @@ const navTheme = {
 };
 
 export default function RootLayout() {
-  const [connection, setConnection] = useState<Connection | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
+  const [attempt, setAttempt] = useState(initialConnection);
+  const [{ connection, error }, setResult] = useState<{ connection: Connection | null; error: string | null }>({
+    connection: null,
+    error: null,
+  });
   useEffect(() => {
-    connect().then(setConnection, (e) => setError(String(e)));
+    void attempt.then(setResult);
   }, [attempt]);
   return (
     <ThemeProvider value={navTheme}>
@@ -31,8 +33,8 @@ export default function RootLayout() {
         <Message
           text={error}
           onRetry={() => {
-            setError(null);
-            setAttempt((n) => n + 1);
+            setResult({ connection: null, error: null });
+            setAttempt(connect());
           }}
         />
       ) : !connection ? (
