@@ -90,9 +90,13 @@ impl App {
   /// The mobile Home screen shows both shelves without opening either route.
   pub(crate) fn fetch_mobile_home(&mut self) {
     if cfg!(any(target_os = "android", target_os = "ios")) {
-      self.dispatch(IoEvent::GetHomeRecentlyPlayed);
-      self.fetch_discover();
+      self.fetch_home_shelves();
     }
+  }
+
+  pub(crate) fn fetch_home_shelves(&mut self) {
+    self.dispatch(IoEvent::GetHomeRecentlyPlayed);
+    self.fetch_discover();
   }
 
   /// Fetch the Made For You page; the shelves already shown stay until it lands.
