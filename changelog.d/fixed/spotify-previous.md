@@ -1,0 +1,1 @@
+- **Pressing Previous twice goes back a song**: after the first three seconds of a Spotify track, one press restarts it, and a quick second press now goes to the previous track instead of restarting it again.
