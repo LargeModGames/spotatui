@@ -51,19 +51,26 @@ fn save_config_or_warn(user_config: &UserConfig, onboarding: &dyn Onboarding) ->
 /// Explicit completion wins. Only an absent marker uses the upgrade rule: a
 /// state file, its recovery backup or an old `client.yml` means setup is done.
 /// A state file written before the picker carries an explicit `false` instead.
-pub(crate) fn is_first_run(state_path: &Path, legacy_client_path: Option<&Path>) -> bool {
-  let Ok(state) = crate::core::state::load(state_path) else {
-    return false;
-  };
-  !state.first_run_complete.unwrap_or_else(|| {
+pub(crate) fn load_startup_state(
+  state_path: &Path,
+  legacy_client_path: Option<&Path>,
+) -> Result<(PersistedRuntimeState, bool)> {
+  let state = crate::core::state::load(state_path)?;
+  let first = !state.first_run_complete.unwrap_or_else(|| {
     state_path.exists()
       || state_path.with_extension("yml.bak").exists()
       || legacy_client_path.is_some_and(Path::exists)
-  })
+  });
+  Ok((state, first))
+}
+
+#[cfg(test)]
+pub(crate) fn is_first_run(state_path: &Path, legacy_client_path: Option<&Path>) -> bool {
+  load_startup_state(state_path, legacy_client_path).is_ok_and(|(_, first)| first)
 }
 
 /// Run the interactive first-run source picker; the caller checks
-/// [`is_first_run`] first. `true` when the user picked Spotify, so boot logs
+/// [`load_startup_state`] first. `true` when the user picked Spotify, so boot logs
 /// in now.
 pub async fn run_first_run_picker(
   user_config: &mut UserConfig,
@@ -373,6 +380,29 @@ fn prompt_required(onboarding: &dyn Onboarding, label: &str, masked: bool) -> Re
 mod tests {
   use super::*;
   use crate::core::test_helpers::ScriptedOnboarding;
+
+  #[test]
+  #[ignore = "offline performance benchmark"]
+  fn perf_startup_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.yml");
+    for count in [0, 100] {
+      let state = PersistedRuntimeState {
+        first_run_complete: Some(true),
+        volume_percent: Some(53),
+        shuffle_enabled: Some(true),
+        seen_announcement_ids: Some((0..count).map(|i| format!("announcement-{i}")).collect()),
+        ..Default::default()
+      };
+      std::fs::write(&path, serde_yaml::to_string(&state).unwrap()).unwrap();
+      crate::core::test_helpers::measure(&format!("startup_state_{count}"), 10, || {
+        let (loaded, first) = load_startup_state(&path, None).unwrap();
+        assert!(!first);
+        assert_eq!(loaded.volume_percent, Some(53));
+        loaded
+      });
+    }
+  }
 
   #[test]
   fn the_first_run_picker_offers_the_same_sources_as_the_d_picker() {

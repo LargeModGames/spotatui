@@ -477,9 +477,9 @@ pub(super) async fn boot(
   match crate::core::state::default_state_path() {
     Ok(path) => {
       let state_file_exists = path.exists();
-      first_run = crate::core::first_run::is_first_run(&path, legacy_client_path.as_deref());
-      match crate::core::state::load(&path) {
-        Ok(state) => {
+      match crate::core::first_run::load_startup_state(&path, legacy_client_path.as_deref()) {
+        Ok((state, first)) => {
+          first_run = first;
           persisted_state = state;
           runtime_state.apply_persisted(&persisted_state);
           if !state_file_exists {
