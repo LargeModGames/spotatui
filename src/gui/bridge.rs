@@ -580,7 +580,7 @@ pub(crate) mod tests {
     let (mut link, mut publisher, _inbox) = booted(Arc::clone(&app));
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
-      dir.path().join("mobile-home.json"),
+      dir.path().join(mobile_home::HOME_FILE),
       serde_json::to_vec(&Home::capture(&previous).unwrap()).unwrap(),
     )
     .unwrap();

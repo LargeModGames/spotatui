@@ -1293,11 +1293,7 @@ fn channel_message(
     },
     DisplayDomain::RecentlyPlayed => ServerMessage::RecentlyPlayed {
       rev,
-      payload: RecentlyPlayedPayload {
-        tracks: recently_played_snapshot(app),
-        last_context: app.last_played_context().map(str::to_string),
-        newest_album: app.last_played_album().map(str::to_string),
-      },
+      payload: recently_played(app),
     },
     DisplayDomain::LikedMarks => ServerMessage::LikedMarks {
       rev,
@@ -1677,6 +1673,14 @@ fn liked(app: &App) -> LikedSongs {
     has_more,
     available: app.spotify_connected,
     loaded: !pages.is_empty(),
+  }
+}
+
+fn recently_played(app: &App) -> RecentlyPlayedPayload {
+  RecentlyPlayedPayload {
+    tracks: recently_played_snapshot(app),
+    last_context: app.last_played_context().map(str::to_string),
+    newest_album: app.last_played_album().map(str::to_string),
   }
 }
 

@@ -1,5 +1,4 @@
-//! Last launch's mobile shelves are display data only. They never populate the
-//! player's library, editing permissions, pagination or fetch state.
+//! Last launch's mobile Home and song, shown as display data and never as app state.
 use super::*;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +26,25 @@ fn cache_dir() -> Option<std::path::PathBuf> {
   None
 }
 
+pub(crate) const HOME_FILE: &str = "mobile-home.json";
+const TRACK_FILE: &str = "mobile-track.json";
+
+#[cfg(any(test, feature = "spotify-session"))]
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+  serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+fn write_json(path: &Path, value: &impl Serialize) {
+  if let Ok(bytes) = serde_json::to_vec(value) {
+    let _ = crate::core::auth::write_private_file_atomic(path, &bytes);
+  }
+}
+
+/// A connected app whose profile is not loaded yet or belongs to `account`.
+fn same_account(app: &App, account: &str) -> bool {
+  app.spotify_connected && app.user().as_ref().is_none_or(|user| user.id == account)
+}
+
 /// Display-only metadata, never a playback state, action target or clock.
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
@@ -41,8 +59,6 @@ pub(crate) struct SavedTrack {
   account: String,
   preview: TrackPreview,
 }
-
-const TRACK_FILE: &str = "mobile-track.json";
 
 impl SavedTrack {
   pub(crate) fn capture(app: &App) -> Option<Self> {
@@ -67,14 +83,11 @@ impl SavedTrack {
   }
 
   pub(crate) fn save(self, dir: &Path) {
-    if let Ok(bytes) = serde_json::to_vec(&self) {
-      let _ = crate::core::auth::write_private_file_atomic(&dir.join(TRACK_FILE), &bytes);
-    }
+    write_json(&dir.join(TRACK_FILE), &self);
   }
 }
 
-/// Save the most recent song separately, so a skip never rewrites the library.
-/// Check again on the next tick if a previous write is still in flight.
+/// Saves the latest song apart from Home, so a skip never rewrites the library.
 #[derive(Default)]
 pub(crate) struct TrackWriter {
   last: Option<(String, String)>,
@@ -119,10 +132,7 @@ impl Startup {
   pub(crate) fn load() -> Option<Self> {
     #[cfg(feature = "spotify-session")]
     if enabled() {
-      use crate::infra::spotify::credentials::get_default_cache_path;
-      let cache =
-        librespot_core::cache::Cache::new(get_default_cache_path(), None, None, None).ok()?;
-      let account = cache.credentials()?.username?;
+      let account = crate::infra::spotify::credentials::cached_streaming_username()?;
       return Some(Self::read(&cache_dir()?, &account));
     }
     None
@@ -130,12 +140,10 @@ impl Startup {
 
   #[cfg(any(test, feature = "spotify-session"))]
   pub(crate) fn read(dir: &Path, account: &str) -> Self {
-    let track = std::fs::read(dir.join(TRACK_FILE))
-      .ok()
-      .and_then(|bytes| serde_json::from_slice::<SavedTrack>(&bytes).ok())
+    let track = read_json::<SavedTrack>(&dir.join(TRACK_FILE))
       .filter(|saved| !account.is_empty() && saved.account == account);
     Self {
-      home: Home::read(&dir.join("mobile-home.json"), account),
+      home: Home::read(&dir.join(HOME_FILE), account),
       track,
       started: Instant::now(),
       finished: AtomicBool::new(false),
@@ -143,13 +151,10 @@ impl Startup {
   }
 
   fn matches(&self, app: &App) -> bool {
-    app.spotify_connected
-      && self.track.as_ref().is_some_and(|track| {
-        app
-          .user()
-          .as_ref()
-          .is_none_or(|user| user.id == track.account)
-      })
+    self
+      .track
+      .as_ref()
+      .is_some_and(|track| same_account(app, &track.account))
   }
 
   pub(crate) fn fill(&self, app: &App, message: &mut ServerMessage) {
@@ -200,43 +205,37 @@ impl Startup {
 
 impl Home {
   #[cfg(any(test, feature = "spotify-session"))]
-  fn read(path: &std::path::Path, account: &str) -> Option<Self> {
-    let saved: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+  fn read(path: &Path, account: &str) -> Option<Self> {
+    let saved: Self = read_json(path)?;
     (!account.is_empty() && saved.account == account).then_some(saved)
   }
 
   pub(crate) fn capture(app: &App) -> Option<Self> {
     let account = &app.user().as_ref()?.id;
-    if !app.spotify_connected || account.is_empty() || app.playlists().is_none() {
+    if !app.spotify_connected
+      || account.is_empty()
+      || app.playlists().is_none()
+      || app.recently_played.is_none()
+    {
       return None;
     }
-    let recent = app.recently_played.as_ref()?;
     let shelves = app.discover_view().shelves.as_ref()?;
     Some(Self {
       account: account.clone(),
       playlists: playlists(app).spotify,
-      recent: RecentlyPlayedPayload {
-        tracks: recent.items.clone(),
-        last_context: app.last_played_context().map(str::to_owned),
-        newest_album: app.last_played_album().map(str::to_owned),
-      },
+      recent: recently_played(app),
       shelves: shelves.clone(),
     })
   }
 
   pub(crate) fn save(self) {
-    if let (Some(dir), Ok(bytes)) = (cache_dir(), serde_json::to_vec(&self)) {
-      let _ = crate::core::auth::write_private_file_atomic(&dir.join("mobile-home.json"), &bytes);
+    if let Some(dir) = cache_dir() {
+      write_json(&dir.join(HOME_FILE), &self);
     }
   }
 
   pub(crate) fn fill(&self, app: &App, message: &mut ServerMessage) {
-    if !app.spotify_connected
-      || app
-        .user()
-        .as_ref()
-        .is_some_and(|user| user.id != self.account)
-    {
+    if !same_account(app, &self.account) {
       return;
     }
     match message {
