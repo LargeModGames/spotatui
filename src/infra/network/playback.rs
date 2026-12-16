@@ -1539,7 +1539,7 @@ impl PlaybackNetwork for Network {
       CoverArtRequest::LocalFile { path, .. } => {
         // Tag read + image decode are blocking; keep them off the async runtime.
         match tokio::task::spawn_blocking(move || {
-          crate::infra::local::extract_embedded_cover(&path)
+          crate::infra::local::extract_embedded_cover(&path).map(crate::core::art::with_palette)
         })
         .await
         {
@@ -1549,19 +1549,12 @@ impl PlaybackNetwork for Network {
       }
     };
 
-    // Dominant-color extraction for the adaptive theme: one pass over a 64x64
-    // thumbnail, but still done here, off the App lock, like the decode above.
-    let palette = result
-      .as_ref()
-      .ok()
-      .and_then(crate::core::cover_theme::extract_palette);
-
     let mut app = self.app.lock().await;
     if app.desired_cover_art_key.as_deref() != Some(key.as_str()) {
       return;
     }
     match result {
-      Ok(img) => {
+      Ok((img, palette)) => {
         app.store_cover_art(key, img, palette);
         app.cover_art.status = CoverArtStatus::Loaded;
       }
