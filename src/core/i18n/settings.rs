@@ -85,6 +85,8 @@ pub struct SettingsStrings {
   pub behavior_streaming_autoplay_description: &'static str,
   pub behavior_startup_behavior_name: &'static str,
   pub behavior_startup_behavior_description: &'static str,
+  pub behavior_minimal_visualizer_name: &'static str,
+  pub behavior_minimal_visualizer_description: &'static str,
   pub behavior_player_bar_visualizer_name: &'static str,
   pub behavior_player_bar_visualizer_description: &'static str,
   pub behavior_startup_route_name: &'static str,
@@ -546,6 +548,10 @@ impl SettingsStrings {
       "behavior.startup_behavior" => (
         self.behavior_startup_behavior_name,
         self.behavior_startup_behavior_description,
+      ),
+      "behavior.minimal_visualizer" => (
+        self.behavior_minimal_visualizer_name,
+        self.behavior_minimal_visualizer_description,
       ),
       "behavior.player_bar_visualizer" => (
         self.behavior_player_bar_visualizer_name,
