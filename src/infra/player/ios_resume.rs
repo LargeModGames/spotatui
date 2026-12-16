@@ -67,7 +67,7 @@ fn playback_context(cluster: &Cluster, uri: &str) -> (Option<String>, Vec<String
 
 pub(super) struct Resume {
   path: PathBuf,
-  writer: Option<File>,
+  writer: Option<(File, usize)>,
   account: String,
   previous: Option<Position>,
   requested: Option<(String, u32)>,
@@ -208,14 +208,16 @@ impl Resume {
 
   fn save(&mut self, position: &Position) -> anyhow::Result<()> {
     // Reuse the same page while playing instead of renaming a file every second.
-    let bytes = serde_json::to_vec(position)?;
-    if let Some(writer) = &mut self.writer {
+    let mut bytes = serde_json::to_vec(position)?;
+    if let Some((writer, len)) = &mut self.writer {
+      // One padded write: a force quit right after it still leaves valid JSON.
+      bytes.resize(bytes.len().max(*len), b' ');
+      *len = bytes.len();
       writer.rewind()?;
       writer.write_all(&bytes)?;
-      writer.set_len(bytes.len() as u64)?;
     } else {
       crate::core::auth::write_private_file_atomic(&self.path, &bytes)?;
-      self.writer = Some(File::options().write(true).open(&self.path)?);
+      self.writer = Some((File::options().write(true).open(&self.path)?, bytes.len()));
     }
     Ok(())
   }
@@ -246,6 +248,8 @@ mod tests {
     playing.observe(&sample(36000), false, 1000);
     playing.observe(&sample(5000), false, 2000);
     drop(playing);
+    let saved: Position = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved.position_ms, 5000);
     let mut relaunched = open();
     assert_eq!(
       relaunched.preload_uri(23000),
