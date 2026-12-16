@@ -17,7 +17,9 @@ use librespot_playback::{
 };
 use log::{debug, info, warn};
 use rodio::cpal::traits::HostTrait;
-use rodio::cpal::{Device, DeviceDescription, SampleFormat, StreamError, SupportedStreamConfig};
+use rodio::cpal::{
+  Device, DeviceDescription, SampleFormat, StreamConfig, StreamError, SupportedStreamConfig,
+};
 use rodio::{ChannelCount, DeviceSinkBuilder, DeviceTrait, Player};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -119,7 +121,17 @@ fn sample_format(format: AudioFormat) -> SampleFormat {
   }
 }
 
-/// Picks the output device and the config to open it with. Called on the audio
+/// Try the source rate only for stereo devices that mix at a different rate.
+fn native_stereo_config(default: &StreamConfig) -> Option<StreamConfig> {
+  (default.channels == u16::from(NUM_CHANNELS) && default.sample_rate != SAMPLE_RATE).then_some(
+    StreamConfig {
+      sample_rate: SAMPLE_RATE,
+      ..*default
+    },
+  )
+}
+
+/// Picks the output device and its mix configuration. Called on the audio
 /// thread so the lookups are bounded by `OPEN_TIMEOUT` too.
 fn select_device_and_config(
   requested: Option<&str>,
@@ -141,20 +153,9 @@ fn select_device_and_config(
     description.as_ref().map_or("[unknown name]", |d| d.name())
   );
 
-  // Native stereo 44.1 kHz first, then the device's default rate (rodio
-  // resamples), then whatever the default config is.
-  let default_config = device
+  let config = device
     .default_output_config()
     .map_err(|e| format!("no default output config: {e}"))?;
-  let config = device
-    .supported_output_configs()
-    .map_err(|e| format!("cannot read output configs: {e}"))?
-    .find(|c| c.channels() == u16::from(NUM_CHANNELS))
-    .and_then(|c| {
-      c.try_with_sample_rate(SAMPLE_RATE)
-        .or_else(|| c.try_with_sample_rate(default_config.sample_rate()))
-    })
-    .unwrap_or(default_config);
   Ok((device, config, description))
 }
 
@@ -191,13 +192,25 @@ impl SpotatuiSink {
             return;
           }
         };
-        let opened = DeviceSinkBuilder::from_device(device)
-          .map(|b| {
-            b.with_config(&config.config())
-              .with_sample_format(sample_format(format))
-              .with_error_callback(on_error)
-          })
-          .and_then(|b| b.open_sink_or_fallback());
+        // CPAL enumerates WASAPI formats by probing many combinations of
+        // sample rate and sample type. Try native stereo directly, then the
+        // device mix rate. Keep Rodio's full fallback if those fail.
+        let build = || {
+          DeviceSinkBuilder::default()
+            .with_device(device.clone())
+            .with_sample_format(sample_format(format))
+            .with_error_callback(on_error.clone())
+        };
+        let default = config.config();
+        let fallback = || build().with_config(&default).open_sink_or_fallback();
+        let opened = if let Some(native) = native_stereo_config(&default) {
+          build()
+            .with_config(&native)
+            .open_stream()
+            .or_else(|_| fallback())
+        } else {
+          fallback()
+        };
         match opened {
           Ok(mut stream) => {
             // Its drop warning goes to stderr by default.
@@ -322,6 +335,24 @@ mod tests {
   use super::*;
 
   #[test]
+  fn only_stereo_at_a_different_mix_rate_needs_a_native_rate_attempt() {
+    let mut mix = StreamConfig {
+      channels: 2,
+      sample_rate: 48_000,
+      buffer_size: rodio::cpal::BufferSize::Default,
+    };
+    let native = native_stereo_config(&mix).unwrap();
+    assert_eq!(native.sample_rate, 44_100);
+    assert_eq!(native.channels, mix.channels);
+    assert_eq!(native.buffer_size, mix.buffer_size);
+    assert!(native_stereo_config(&native).is_none());
+    for channels in [1, 6, 8] {
+      mix.channels = channels;
+      assert!(native_stereo_config(&mix).is_none());
+    }
+  }
+
+  #[test]
   #[ignore = "offline performance benchmark"]
   fn perf_windows_packet() {
     let mut converter = Converter::new(None);
@@ -335,6 +366,46 @@ mod tests {
   fn an_unopenable_device_sink_fails_start_instead_of_panicking() {
     let mut sink = UnavailableSink("gone".into());
     assert!(sink.start().is_err());
+  }
+
+  #[test]
+  #[ignore = "opens the default Windows output and sends only silence"]
+  fn measure_windows_output_open_and_first_mixer_pull() {
+    use rodio::Source;
+    use std::sync::atomic::AtomicU64;
+
+    let mut opens = Vec::new();
+    let mut pulls = Vec::new();
+    for i in 0..34 {
+      let start = Instant::now();
+      let mut sink = SpotatuiSink::open(None, AudioFormat::default()).unwrap();
+      let opened = start.elapsed().as_nanos();
+      sink.start().unwrap();
+      let first = Arc::new(AtomicU64::new(0));
+      let stamp = Arc::clone(&first);
+      let silence = rodio::buffer::SamplesBuffer::new(
+        ChannelCount::new(2).unwrap(),
+        std::num::NonZero::new(SAMPLE_RATE).unwrap(),
+        vec![0.0f32; 2048],
+      );
+      // The period exceeds the entire buffer, so only its first read is timed.
+      sink
+        .player
+        .append(silence.periodic_access(Duration::from_secs(2), move |_| {
+          stamp.store(start.elapsed().as_nanos() as u64, Ordering::Release);
+        }));
+      sink.stop().unwrap();
+      let pulled = first.load(Ordering::Acquire);
+      assert!(u128::from(pulled) >= opened);
+      if i >= 3 {
+        opens.push(opened);
+        pulls.push(pulled);
+      }
+      drop(sink);
+      std::thread::sleep(Duration::from_millis(100));
+    }
+    println!("perf windows_output_open batch=1 ns={opens:?}");
+    println!("perf windows_first_mixer_pull batch=1 ns={pulls:?}");
   }
 
   #[test]
