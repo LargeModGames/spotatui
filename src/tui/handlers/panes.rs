@@ -197,6 +197,9 @@ fn arrow_leaves_main(app: &App, key: Key) -> bool {
     ActiveBlock::ArtistBlock | ActiveBlock::SearchResultBlock => false,
     // The playbar consumes the direction that leaves it; the other three leave.
     ActiveBlock::PlayBar => !common_key_events::away_from_playbar_event(key, &app.user_config),
+    // The video view only handles the arrow toward the sidebar; every other
+    // arrow, including vertical movement, leaves for an adjacent pane.
+    ActiveBlock::Video => !common_key_events::toward_sidebar_event(key, &app.user_config),
     // Content consumes vertical movement and the arrow toward the sidebar; the
     // outer arrow leaves.
     _ => !(common_key_events::toward_sidebar_event(key, &app.user_config) || vertical),
@@ -712,6 +715,44 @@ mod tests {
 
     assert_eq!(fixture.view.focused_pane, Pane::Queue);
     assert_eq!(fixture.view.queue_selected_index, 2);
+  }
+
+  fn app_with_video_above_lyrics() -> App {
+    let mut app = App::default();
+    app.view.size = crate::core::geometry::Viewport {
+      width: 160,
+      height: 50,
+    };
+    app.change_pane_layout(|tree| {
+      tree.detach(
+        Pane::Main,
+        Pane::Lyrics,
+        crate::core::pane::SplitAxis::Vertical,
+      )
+    });
+    app.push_navigation_stack(RouteId::Video, ActiveBlock::Video);
+    app.set_current_route_state(Some(ActiveBlock::Video), Some(ActiveBlock::Video));
+    app
+  }
+
+  #[test]
+  fn video_leaves_its_unused_down_arrow_to_the_adjacent_pane() {
+    let mut app = app_with_video_above_lyrics();
+
+    handle_app(Key::Down, &mut app);
+
+    assert_eq!(app.view.focused_pane, Pane::Lyrics);
+  }
+
+  #[cfg(feature = "youtube-video")]
+  #[test]
+  fn video_keeps_the_arrow_toward_the_sidebar() {
+    let mut app = app_with_video_above_lyrics();
+
+    handle_app(Key::Left, &mut app);
+
+    assert_eq!(app.view.focused_pane, Pane::Main);
+    assert_eq!(app.get_current_route().active_block, ActiveBlock::Empty);
   }
 
   #[test]
