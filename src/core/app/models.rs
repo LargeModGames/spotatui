@@ -56,7 +56,7 @@ pub struct SearchResult {
 #[derive(Default)]
 pub struct TrackTable {
   /// Immutable rows shared with the last published display snapshot.
-  pub tracks: Arc<[TrackInfo]>,
+  pub tracks: Arc<Vec<TrackInfo>>,
   pub context: Option<TrackTableContext>,
 }
 
@@ -65,7 +65,7 @@ pub struct TrackTable {
 pub struct TrackTableView {
   /// The list the rows belong to; `None` while it loads, or for a table that is not a playlist.
   pub uri: Option<String>,
-  pub tracks: Arc<[TrackInfo]>,
+  pub tracks: Arc<Vec<TrackInfo>>,
   /// The GUI receives these rows on the LikedSongs channel.
   pub saved_tracks: bool,
   pub has_more: bool,
@@ -82,11 +82,29 @@ pub enum PendingTrackSelection {
 
 impl App {
   pub fn replace_track_table_tracks(&mut self, tracks: Vec<TrackInfo>) {
+    self.track_table.tracks = tracks.into();
+    self.track_rows_replaced();
+  }
+
+  /// A growing saved list no longer needs its old, private display snapshot.
+  /// Other consumers can retain their own snapshots across this update.
+  pub(super) fn append_saved_rows(&mut self, tail: Vec<TrackInfo>) {
+    debug_assert!(!tail.is_empty());
+    let published = Arc::ptr_eq(&self.track_table_view.tracks, &self.track_table.tracks);
+    if published {
+      self.track_table_view.tracks = Arc::default();
+    }
+    Arc::make_mut(&mut self.track_table.tracks).extend(tail);
+    self.track_rows_replaced();
+    if published {
+      self.note_track_table_changes();
+    }
+  }
+
+  fn track_rows_replaced(&mut self) {
     self.track_table_epoch = self.track_table_epoch.wrapping_add(1);
     self.playlist_track_positions = None;
-
-    let track_count = tracks.len();
-    self.track_table.tracks = tracks.into();
+    let track_count = self.track_table.tracks.len();
     if track_count > 0 {
       if let Some(pending) = self.pending_track_table_selection.take() {
         self.view.track_table_index = match pending {

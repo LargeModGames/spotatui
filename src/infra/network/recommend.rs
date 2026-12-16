@@ -125,7 +125,8 @@ impl RecommendationNetwork for Network {
         app.track_table.tracks = (*first_track)
           .into_iter()
           .chain(full_tracks.iter().map(TrackInfo::from))
-          .collect();
+          .collect::<Vec<_>>()
+          .into();
         app.track_table.context = Some(TrackTableContext::RecommendedTracks);
         app.set_radio_seed_id(match (&seed_artists, &seed_tracks) {
           (None, Some(tracks)) => tracks.first().map(|id| id.id().to_string()),

@@ -25,6 +25,29 @@ fn populate_liked(app: &mut App) {
 
 #[test]
 #[ignore = "offline performance benchmark"]
+fn perf_growing_table() {
+  let rows = perf_tracks(5_000);
+  measure("saved_growth_5k", 1, || {
+    let mut app = App::default();
+    app.reset_saved_tracks_view();
+    for (index, items) in rows.chunks(50).enumerate() {
+      app.store_saved_tracks_page(Paged {
+        items: items.to_vec(),
+        offset: index as u32 * 50,
+        limit: 50,
+        total: rows.len() as u32,
+        next: (index < 99).then(|| "next".into()),
+        previous: None,
+      });
+      app.refresh_saved_tracks_table();
+      app.note_display_changes();
+    }
+    assert_eq!(&app.track_table.tracks[..], &rows);
+  });
+}
+
+#[test]
+#[ignore = "offline performance benchmark"]
 fn perf_liked_snapshot() {
   let mut app = App::default();
   let sent = app.display_revisions();

@@ -541,10 +541,27 @@ impl App {
       return;
     }
 
-    let (tracks, active_index, _) = self.saved_tracks_prefix();
-    self.library.saved_tracks.index = active_index;
-    self.replace_track_table_tracks(tracks);
-    self.track_table.context = Some(TrackTableContext::SavedTracks);
+    let prefix = self.saved_prefix_pages();
+    let active_index = prefix.len().saturating_sub(1);
+    let current = &self.track_table.tracks;
+    let count = prefix.iter().map(|page| page.items.len()).sum::<usize>();
+    let mut rows = prefix.iter().flat_map(|page| &page.items);
+    // Pages can be replaced, arrive out of order or contain unavailable
+    // songs. Reuse rows only when the entire old prefix still matches.
+    if self.track_table.context == Some(TrackTableContext::SavedTracks)
+      && !current.is_empty()
+      && count > current.len()
+      && current.iter().all(|row| rows.next() == Some(row))
+    {
+      let tail = rows.cloned().collect();
+      self.library.saved_tracks.index = active_index;
+      self.append_saved_rows(tail);
+    } else {
+      let (tracks, _, _) = self.saved_tracks_prefix();
+      self.library.saved_tracks.index = active_index;
+      self.replace_track_table_tracks(tracks);
+      self.track_table.context = Some(TrackTableContext::SavedTracks);
+    }
   }
 
   /// Refresh the table from the Liked Songs cache only while the table still shows Liked Songs.
@@ -1657,6 +1674,44 @@ mod tests {
       .iter()
       .map(|track| track.name.clone())
       .collect()
+  }
+
+  #[test]
+  fn joining_a_gap_keeps_the_published_snapshot_and_resolves_the_parked_cursor() {
+    let mut app = saved_track_search_app(&[
+      (0, &["0000000000000000000001"], true),
+      (2, &["0000000000000000000003"], false),
+    ]);
+    app.note_display_changes();
+    let first = app.track_table_view.tracks.clone();
+    app.select_row_when_next_page_lands(2);
+    app.store_saved_tracks_page(saved_track_page(1, &["0000000000000000000002"], true));
+    app.refresh_saved_tracks_table();
+    app.note_display_changes();
+
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+      cached_track_names(&app),
+      ["Track 0-0", "Track 1-0", "Track 2-0"]
+    );
+    assert_eq!(app.view.track_table_index, 2);
+    assert_eq!(app.library.saved_tracks.index, 2);
+    assert!(Arc::ptr_eq(
+      &app.track_table.tracks,
+      &app.track_table_view.tracks
+    ));
+  }
+
+  #[test]
+  fn growing_a_replaced_saved_page_refreshes_existing_row_metadata() {
+    let mut app = saved_track_search_app(&[(0, &["0000000000000000000001"], true)]);
+    app.note_display_changes();
+    let mut first = saved_track_page(0, &["0000000000000000000001"], true);
+    first.items[0].name = "Corrected".into();
+    app.store_saved_tracks_page(first);
+    app.store_saved_tracks_page(saved_track_page(1, &["0000000000000000000002"], false));
+    app.refresh_saved_tracks_table();
+    assert_eq!(cached_track_names(&app), ["Corrected", "Track 1-0"]);
   }
 
   #[test]

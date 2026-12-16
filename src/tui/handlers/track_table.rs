@@ -520,7 +520,7 @@ mod tests {
       false,
     );
     app.view.track_table_index = 1;
-    app.track_table.tracks = page.items.as_slice().into();
+    app.track_table.tracks = page.items.clone().into();
     app.library_mut().saved_tracks.upsert_page_by_offset(page);
     app.library_mut().saved_tracks.index = 0;
 
@@ -559,7 +559,8 @@ mod tests {
       .iter()
       .chain(second_page.items.iter())
       .cloned()
-      .collect();
+      .collect::<Vec<_>>()
+      .into();
 
     let (uris, offset) = saved_tracks_playback_request(&app).unwrap();
 
@@ -596,7 +597,8 @@ mod tests {
       .iter()
       .chain(second_page.items.iter())
       .cloned()
-      .collect();
+      .collect::<Vec<_>>()
+      .into();
 
     on_queue(&mut app);
 
@@ -624,7 +626,7 @@ mod tests {
       .upsert_page_by_offset(page.clone());
     app.library_mut().saved_tracks.index = 0;
     app.view.track_table_index = 1;
-    app.track_table.tracks = page.items.as_slice().into();
+    app.track_table.tracks = page.items.clone().into();
     // Simulate controlling an external Spotify Connect device: any Spotify
     // context with no native streaming device counts as external in the slim
     // build, so `z` keeps today's Web-API queue behavior.
@@ -822,7 +824,7 @@ mod tests {
       false,
     );
     app.view.track_table_index = 1;
-    app.track_table.tracks = page.items.as_slice().into();
+    app.track_table.tracks = page.items.clone().into();
     app.library_mut().saved_tracks.upsert_page_by_offset(page);
     app.library_mut().saved_tracks.index = 0;
 
@@ -911,7 +913,7 @@ mod tests {
       true,
     );
     app.view.track_table_index = 1;
-    app.track_table.tracks = page.items.as_slice().into();
+    app.track_table.tracks = page.items.clone().into();
     app.library_mut().saved_tracks.upsert_page_by_offset(page);
     app.library_mut().saved_tracks.index = 0;
 
@@ -1124,7 +1126,7 @@ mod tests {
       2,
     );
     app.view.track_table_index = 1;
-    app.track_table.tracks = page.items.as_slice().into();
+    app.track_table.tracks = page.items.clone().into();
     app.library_mut().saved_tracks.upsert_page_by_offset(page);
     app.library_mut().saved_tracks.index = 0;
 
@@ -1143,7 +1145,7 @@ mod tests {
       true,
     );
     app.view.track_table_index = 0;
-    app.track_table.tracks = page.items.as_slice().into();
+    app.track_table.tracks = page.items.clone().into();
     app.library_mut().saved_tracks.upsert_page_by_offset(page);
     app.library_mut().saved_tracks.index = 0;
 
@@ -1182,7 +1184,7 @@ mod tests {
     app.library_mut().saved_tracks.add_pages(page);
     app.library_mut().saved_tracks.index = 0;
     app.view.track_table_index = 1;
-    app.track_table.tracks = app.library().saved_tracks.pages[0].items.as_slice().into();
+    app.track_table.tracks = app.library().saved_tracks.pages[0].items.clone().into();
 
     let (uris, offset) = saved_tracks_playback_request(&app).unwrap();
 
