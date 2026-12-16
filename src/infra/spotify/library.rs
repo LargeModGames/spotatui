@@ -13,7 +13,7 @@ use librespot_protocol::collection2v2::CollectionItem;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
@@ -40,28 +40,43 @@ struct Entry {
 }
 
 struct CachedSet {
-  entries: Vec<Entry>,
+  entries: Arc<Vec<Entry>>,
   fetched: Instant,
 }
 
-fn cache() -> &'static Mutex<HashMap<&'static str, CachedSet>> {
-  static CACHE: OnceLock<Mutex<HashMap<&'static str, CachedSet>>> = OnceLock::new();
-  CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+type Slot = Arc<Mutex<Option<CachedSet>>>;
+
+/// One lock per set, scoped to this login. A large Liked Songs fetch shares
+/// its result with Albums without blocking the artist or show requests.
+#[derive(Default)]
+pub(super) struct Collections(std::sync::Mutex<HashMap<&'static str, Slot>>);
+
+impl Collections {
+  fn slot(&self, set: &'static str) -> Slot {
+    self
+      .0
+      .lock()
+      .unwrap_or_else(|e| e.into_inner())
+      .entry(set)
+      .or_default()
+      .clone()
+  }
 }
 
 /// The set's items, newest first.
-async fn entries(session: &SpotifySession, set: &'static str) -> anyhow::Result<Vec<Entry>> {
+async fn entries(session: &SpotifySession, set: &'static str) -> anyhow::Result<Arc<Vec<Entry>>> {
   #[cfg(test)]
   if let Some(uris) = super::paging_tests::collection(set) {
-    return Ok(
+    return Ok(Arc::new(
       uris
         .into_iter()
         .map(|uri| Entry { uri, added_at: 0 })
         .collect(),
-    );
+    ));
   }
-  let mut cache = cache().lock().await;
-  if let Some(cached) = cache.get(set) {
+  let slot = session.collections.slot(set);
+  let mut cache = slot.lock().await;
+  if let Some(cached) = cache.as_ref() {
     if cached.fetched.elapsed() < CACHE_TTL {
       return Ok(cached.entries.clone());
     }
@@ -89,38 +104,42 @@ async fn entries(session: &SpotifySession, set: &'static str) -> anyhow::Result<
     token = page.next_page_token;
   }
   entries.sort_by_key(|entry| std::cmp::Reverse(entry.added_at));
-  cache.insert(
-    set,
-    CachedSet {
-      entries: entries.clone(),
-      fetched: Instant::now(),
-    },
-  );
+  let entries = Arc::new(entries);
+  *cache = Some(CachedSet {
+    entries: entries.clone(),
+    fetched: Instant::now(),
+  });
   Ok(entries)
 }
 
-async fn apply_to_cache(set: &'static str, uris: &[String], removed: bool, now: i64) {
-  let mut cache = cache().lock().await;
-  let Some(cached) = cache.get_mut(set) else {
+async fn apply_to_cache(
+  session: &SpotifySession,
+  set: &'static str,
+  uris: &[String],
+  removed: bool,
+  now: i64,
+) {
+  let slot = session.collections.slot(set);
+  let mut cache = slot.lock().await;
+  let Some(cached) = cache.as_mut() else {
     return;
   };
-  cached.entries.retain(|entry| !uris.contains(&entry.uri));
+  let entries = Arc::make_mut(&mut cached.entries);
+  entries.retain(|entry| !uris.contains(&entry.uri));
   if !removed {
-    for uri in uris.iter().rev() {
-      cached.entries.insert(
-        0,
-        Entry {
-          uri: uri.clone(),
-          added_at: now,
-        },
-      );
-    }
+    entries.splice(
+      ..0,
+      uris.iter().map(|uri| Entry {
+        uri: uri.clone(),
+        added_at: now,
+      }),
+    );
   }
 }
 
-fn with_prefix(entries: Vec<Entry>, prefix: &str) -> Vec<Entry> {
+fn with_prefix<'a>(entries: &'a [Entry], prefix: &str) -> Vec<&'a Entry> {
   entries
-    .into_iter()
+    .iter()
     .filter(|entry| entry.uri.starts_with(prefix))
     .collect()
 }
@@ -132,7 +151,8 @@ fn added_at(seconds: i64) -> String {
 }
 
 pub async fn saved_tracks(session: &SpotifySession, paging: Paging) -> anyhow::Result<Value> {
-  let tracks = with_prefix(entries(session, "collection").await?, "spotify:track:");
+  let collection = entries(session, "collection").await?;
+  let tracks = with_prefix(&collection, "spotify:track:");
   let window = paging.window(&tracks);
   let uris: Vec<String> = window.iter().map(|entry| entry.uri.clone()).collect();
   let items = window
@@ -151,7 +171,8 @@ pub async fn saved_tracks(session: &SpotifySession, paging: Paging) -> anyhow::R
 }
 
 pub async fn saved_albums(session: &SpotifySession, paging: Paging) -> anyhow::Result<Value> {
-  let albums = with_prefix(entries(session, "collection").await?, "spotify:album:");
+  let collection = entries(session, "collection").await?;
+  let albums = with_prefix(&collection, "spotify:album:");
   let window = paging.window(&albums);
   let uris: Vec<String> = window.iter().map(|entry| entry.uri.clone()).collect();
   let metadata = get_many::<Album>(session, &uris).await?;
@@ -216,9 +237,8 @@ pub async fn followed_artists(
   let limit = Paging::from_query(query, 20).limit;
   let start = query_value(query, "after")
     .and_then(|after| {
-      artists
-        .iter()
-        .position(|entry| entry.uri == format!("spotify:artist:{after}"))
+      let uri = format!("spotify:artist:{after}");
+      artists.iter().position(|entry| entry.uri == uri)
     })
     .map_or(0, |index| index + 1);
   let window: Vec<String> = artists
@@ -334,7 +354,7 @@ pub async fn write(
       .write_collection(set, items)
       .await
       .map_err(upstream_error)?;
-    apply_to_cache(set, &set_uris, removed, now).await;
+    apply_to_cache(session, set, &set_uris, removed, now).await;
   }
   for uri in playlist_uris {
     if removed {
@@ -349,6 +369,46 @@ pub async fn write(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  async fn collection_windows_share_rows_and_writes_preserve_in_flight_reads() {
+    let session = SpotifySession::disconnected_for_test();
+    let slot = session.collections.slot("collection");
+    *slot.lock().await = Some(CachedSet {
+      entries: Arc::new(vec![Entry {
+        uri: "spotify:track:old".into(),
+        added_at: 1,
+      }]),
+      fetched: Instant::now(),
+    });
+    let before = entries(&session, "collection").await.unwrap();
+    assert!(Arc::ptr_eq(
+      &before,
+      &entries(&session, "collection").await.unwrap()
+    ));
+    let added = ["spotify:track:new".into(), "spotify:album:a".into()];
+    apply_to_cache(&session, "collection", &added, false, 2).await;
+    let current = entries(&session, "collection").await.unwrap();
+    assert_eq!(current[0].uri, added[0]);
+    assert_eq!(current[1].uri, added[1]);
+    assert_eq!(with_prefix(&current, "spotify:track:").len(), 2);
+    apply_to_cache(&session, "collection", &added, true, 3).await;
+    assert_eq!(entries(&session, "collection").await.unwrap().len(), 1);
+    assert_eq!(current.len(), 3);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].uri, "spotify:track:old");
+  }
+
+  #[test]
+  fn an_in_flight_fetch_blocks_only_its_set_and_login() {
+    let first = Collections::default();
+    let other = Collections::default();
+    let slot = first.slot("collection");
+    let _fetching = slot.try_lock().unwrap();
+    assert!(first.slot("collection").try_lock().is_err());
+    assert!(first.slot("artist").try_lock().is_ok());
+    assert!(other.slot("collection").try_lock().is_ok());
+  }
 
   #[test]
   #[ignore = "offline performance benchmark"]
@@ -365,22 +425,17 @@ mod tests {
         added_at: 20_000 - i,
       })
       .collect();
-    cache().blocking_lock().insert(
-      "collection",
-      CachedSet {
-        entries: rows,
-        fetched: Instant::now(),
-      },
-    );
+    *session.collections.slot("collection").blocking_lock() = Some(CachedSet {
+      entries: Arc::new(rows),
+      fetched: Instant::now(),
+    });
     let paging = Paging {
       offset: 12_000,
       limit: 50,
     };
     crate::core::test_helpers::measure("collection_window_20k", 1, || {
-      let tracks = with_prefix(
-        runtime.block_on(entries(&session, "collection")).unwrap(),
-        "spotify:track:",
-      );
+      let collection = runtime.block_on(entries(&session, "collection")).unwrap();
+      let tracks = with_prefix(&collection, "spotify:track:");
       let uris: Vec<_> = paging
         .window(&tracks)
         .iter()
