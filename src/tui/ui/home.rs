@@ -76,29 +76,29 @@ pub fn draw_home(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   // Banner gradient is recomputed each frame for animation. When disabled,
   // the banner uses the theme's banner color directly so ANSI palettes
   // (e.g. pywal with the Terminal preset) restyle it live (#336).
-  let banner_text = if app.user_config.behavior.banner_gradient {
-    Text::from(build_banner_gradient_lines(
+  if app.user_config.behavior.banner_gradient {
+    draw_banner_gradient(
+      f.buffer_mut(),
+      banner_area,
       &app.user_config.theme,
       app.view.animation_tick,
-    ))
+    );
   } else {
-    Text::styled(
+    let banner = Text::styled(
       BANNER,
       Style::default().fg(app.user_config.theme.banner.into()),
-    )
-  };
+    );
+    f.render_widget(
+      Paragraph::new(banner).style(app.user_config.theme.base_style()),
+      banner_area,
+    );
+  }
   let base_changelog_lines = get_changelog_cache(
     &app.user_config.theme,
     changelog_area.width,
     &app.log_path,
     &app.strings().screens,
   );
-
-  // Contains the banner
-  let top_text = Paragraph::new(banner_text)
-    .style(app.user_config.theme.base_style())
-    .block(Block::default());
-  f.render_widget(top_text, banner_area);
 
   // Prepend global counter status to the changelog view
   let mut changelog_lines = Vec::with_capacity(4);
@@ -252,10 +252,12 @@ fn build_banner_gradient(theme: &crate::core::user_config::Theme) -> colorgrad::
     .unwrap()
 }
 
-fn build_banner_gradient_lines(
+fn draw_banner_gradient(
+  buffer: &mut ratatui::buffer::Buffer,
+  area: Rect,
   theme: &crate::core::user_config::Theme,
   animation_tick: u64,
-) -> Vec<Line<'static>> {
+) {
   // Only the phase changes per frame; the gradient itself depends solely on
   // the three theme colors, so rebuild it only when those change.
   let key = (theme.banner, theme.hovered, theme.active);
@@ -275,32 +277,22 @@ fn build_banner_gradient_lines(
   // Phase offset scrolls the gradient over time (~4 seconds per full cycle at 62 FPS)
   let phase = animation_tick as f64 * 0.004;
 
-  BANNER
-    .lines()
-    .enumerate()
-    .map(|(row, line)| {
-      let line_len = line.chars().count().max(1);
-      let spans: Vec<Span<'static>> = line
-        .char_indices()
-        .enumerate()
-        .map(|(col, (byte_idx, ch))| {
-          // A changing foreground on a blank cell still costs a terminal write.
-          if ch == ' ' {
-            return Span::raw(" ");
-          }
-          // Diagonal gradient: combine column position and row offset
-          let t = ((col as f64 / line_len as f64) + (row as f64 * 0.08) + phase) % 1.0;
-          let [r, g, b, _] = grad.at(t as f32).to_rgba8();
-          Span::styled(
-            // Slice of the static banner text: no String allocation per glyph
-            &line[byte_idx..byte_idx + ch.len_utf8()],
-            Style::default().fg(ratatui::style::Color::Rgb(r, g, b)),
-          )
-        })
-        .collect();
-      Line::from(spans)
-    })
-    .collect()
+  // Every banner glyph occupies one cell. Write only the visible cells,
+  // leaving the foreground of spaces stable across animation frames.
+  for (row, line) in BANNER.lines().take(area.height.into()).enumerate() {
+    let line_len = line.chars().count();
+    for (col, ch) in line.chars().take(area.width.into()).enumerate() {
+      let Some(cell) = buffer.cell_mut((area.x + col as u16, area.y + row as u16)) else {
+        continue;
+      };
+      cell.set_char(ch);
+      if ch != ' ' {
+        let t = ((col as f64 / line_len as f64) + (row as f64 * 0.08) + phase) % 1.0;
+        let [r, g, b, _] = grad.at(t as f32).to_rgba8();
+        cell.set_fg(Color::Rgb(r, g, b));
+      }
+    }
+  }
 }
 
 #[derive(Clone)]
@@ -522,19 +514,42 @@ mod tests {
   }
 
   #[test]
+  fn the_animated_banner_uses_one_cell_per_glyph_and_clips_at_the_margin() {
+    let app = App::default();
+    let area = Rect::new(1, 1, 9, 3);
+    let mut buffer = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 12, 6));
+    draw_banner_gradient(&mut buffer, area, &app.user_config.theme, 3);
+    for (row, line) in BANNER.lines().enumerate() {
+      assert_eq!(line.width(), line.chars().count());
+      if row < area.height as usize {
+        let visible = (0..area.width)
+          .map(|x| buffer[(x + 1, row as u16 + 1)].symbol())
+          .collect::<String>();
+        assert_eq!(
+          visible.trim_end(),
+          line.chars().take(9).collect::<String>().trim_end()
+        );
+      }
+    }
+    assert_eq!(buffer[(10, 2)].symbol(), " ");
+    assert_eq!(buffer[(3, 4)].symbol(), " ");
+  }
+
+  #[test]
   fn banner_spaces_stay_stable_while_the_glyphs_animate() {
     let app = App::default();
-    let first = build_banner_gradient_lines(&app.user_config.theme, 0);
-    let next = build_banner_gradient_lines(&app.user_config.theme, 50);
+    let area = Rect::new(0, 0, 68, 7);
+    let mut first = ratatui::buffer::Buffer::empty(area);
+    let mut next = first.clone();
+    draw_banner_gradient(&mut first, area, &app.user_config.theme, 0);
+    draw_banner_gradient(&mut next, area, &app.user_config.theme, 50);
     let mut changed = false;
-    for (a, b) in first.iter().zip(&next) {
-      for (a, b) in a.spans.iter().zip(&b.spans) {
-        assert_eq!(a.content, b.content);
-        if a.content == " " {
-          assert_eq!(a.style, b.style);
-        } else {
-          changed |= a.style != b.style;
-        }
+    for (a, b) in first.content.iter().zip(&next.content) {
+      assert_eq!(a.symbol(), b.symbol());
+      if a.symbol() == " " {
+        assert_eq!(a.style(), b.style());
+      } else {
+        changed |= a.style() != b.style();
       }
     }
     assert!(changed);
