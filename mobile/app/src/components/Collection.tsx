@@ -1,6 +1,17 @@
 import { router } from 'expo-router';
-import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
-import { Animated, FlatList, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type ListRenderItem } from 'react-native';
+import { useEffect, useState, type ReactElement, type ReactNode, type Ref } from 'react';
+import {
+  Animated,
+  FlatList,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+  type FlatListProps,
+  type ListRenderItem,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Backdrop, CoverHero } from '@/components/Backdrop';
@@ -11,8 +22,13 @@ import { Icon } from '@/components/Icon';
 import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
 import { colors, fonts, TOUCH } from '@/theme';
 
-/** `Animated.FlatList` loses the row type of a generic caller. */
-const AnimatedList = Animated.FlatList as unknown as typeof FlatList;
+// Animated inspects arrays and nested objects for animated values. Let the
+// FlatList read the rows after that pass, forwarding its native scroll ref.
+type RowsProps<T> = Omit<FlatListProps<T>, 'data'> & { getRows: () => T[]; ref?: Ref<FlatList<T>> };
+function Rows<T>({ getRows, ...props }: RowsProps<T>) {
+  return <FlatList {...props} data={getRows()} />;
+}
+const AnimatedList = Animated.createAnimatedComponent(Rows) as typeof Rows;
 
 /** The gap between the glass sheet and the screen edges before a scroll. */
 const INSET = 10;
@@ -97,7 +113,7 @@ export function Collection<T>({
         <Glass style={styles.glass} />
       </Animated.View>
       <AnimatedList
-        data={data}
+        getRows={() => data}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
         onEndReached={onEndReached}
