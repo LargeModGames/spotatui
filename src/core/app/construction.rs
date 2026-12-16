@@ -201,6 +201,7 @@ impl Default for App {
       saved_tracks_prefetch_generation: 0,
       #[cfg(feature = "gui")]
       saved_tracks_series: 0,
+      saved_table_rows: std::sync::Weak::new(),
       saved_tracks_prefetch_in_flight: HashSet::new(),
       playlist_tracks_prefetch_generation: 0,
       pending_playlist_open: None,

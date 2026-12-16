@@ -578,6 +578,8 @@ pub struct App {
   /// Unchanged while the saved pages are only growing at the tail.
   #[cfg(feature = "gui")]
   saved_tracks_series: u64,
+  /// Identifies table rows copied from the uninterrupted saved page prefix.
+  saved_table_rows: std::sync::Weak<Vec<TrackInfo>>,
   pub saved_tracks_prefetch_in_flight: HashSet<u32>,
   /// Incremented every time the playlist track table is reloaded to guard stale prefetch tasks
   pub playlist_tracks_prefetch_generation: u64,

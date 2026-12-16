@@ -39,6 +39,7 @@ impl App {
   }
 
   pub(crate) fn library_mut(&mut self) -> &mut Library {
+    self.saved_table_rows = std::sync::Weak::new();
     #[cfg(feature = "gui")]
     {
       self.saved_tracks_series = self.saved_tracks_series.wrapping_add(1);
@@ -508,6 +509,7 @@ impl App {
 
   /// The Liked Songs page cache; a write bumps `LikedSongs`, not `Library`.
   pub(crate) fn saved_tracks_mut(&mut self) -> &mut ScrollableResultPages<Paged<TrackInfo>> {
+    self.saved_table_rows = std::sync::Weak::new();
     #[cfg(feature = "gui")]
     {
       self.saved_tracks_series = self.saved_tracks_series.wrapping_add(1);
@@ -536,6 +538,14 @@ impl App {
     (self.saved_tracks_series, self.saved_prefix_pages())
   }
 
+  pub(super) fn table_is_saved_prefix(&self) -> bool {
+    self.track_table.context == Some(TrackTableContext::SavedTracks)
+      && self
+        .saved_table_rows
+        .upgrade()
+        .is_some_and(|rows| Arc::ptr_eq(&rows, &self.track_table.tracks))
+  }
+
   pub fn set_saved_tracks_to_table_continuous(&mut self) {
     if self.active_saved_track_filter.is_some() {
       return;
@@ -543,17 +553,17 @@ impl App {
 
     let prefix = self.saved_prefix_pages();
     let active_index = prefix.len().saturating_sub(1);
-    let current = &self.track_table.tracks;
     let count = prefix.iter().map(|page| page.items.len()).sum::<usize>();
-    let mut rows = prefix.iter().flat_map(|page| &page.items);
-    // Pages can be replaced, arrive out of order or contain unavailable
-    // songs. Reuse rows only when the entire old prefix still matches.
-    if self.track_table.context == Some(TrackTableContext::SavedTracks)
-      && !current.is_empty()
-      && count > current.len()
-      && current.iter().all(|row| rows.next() == Some(row))
-    {
-      let tail = rows.cloned().collect();
+    let keep = self.track_table.tracks.len();
+    // Only tail appends preserve the marker. A replaced, filtered or
+    // edited table has a different allocation, even if its length matches.
+    if keep > 0 && count > keep && self.table_is_saved_prefix() {
+      let tail = prefix
+        .iter()
+        .flat_map(|page| &page.items)
+        .skip(keep)
+        .cloned()
+        .collect();
       self.library.saved_tracks.index = active_index;
       self.append_saved_rows(tail);
     } else {
@@ -562,6 +572,7 @@ impl App {
       self.replace_track_table_tracks(tracks);
       self.track_table.context = Some(TrackTableContext::SavedTracks);
     }
+    self.saved_table_rows = Arc::downgrade(&self.track_table.tracks);
   }
 
   /// Refresh the table from the Liked Songs cache only while the table still shows Liked Songs.
@@ -1700,6 +1711,22 @@ mod tests {
       &app.track_table.tracks,
       &app.track_table_view.tracks
     ));
+  }
+
+  #[test]
+  fn appending_saved_tracks_never_reuses_a_different_table_of_the_same_length() {
+    let mut app = saved_track_search_app(&[(0, &["0000000000000000000001"], true)]);
+    assert!(app.table_is_saved_prefix());
+    Arc::make_mut(&mut app.track_table.tracks)[0].name = "Edited table".into();
+    assert!(!app.table_is_saved_prefix());
+    app.store_saved_tracks_page(saved_track_page(1, &["0000000000000000000002"], false));
+    app.refresh_saved_tracks_table();
+    assert_eq!(cached_track_names(&app), ["Track 0-0", "Track 1-0"]);
+    assert!(app.table_is_saved_prefix());
+    app.library_mut().saved_tracks.pages[0].items[0].name = "Corrected".into();
+    assert!(!app.table_is_saved_prefix());
+    app.refresh_saved_tracks_table();
+    assert_eq!(cached_track_names(&app), ["Corrected", "Track 1-0"]);
   }
 
   #[test]

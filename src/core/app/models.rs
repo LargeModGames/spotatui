@@ -186,9 +186,13 @@ impl App {
         .as_ref()
         .map_or(&[], |selected| &selected.tracks.items),
     };
-    let liked: std::collections::BTreeSet<&String> = self
-      .track_table
-      .tracks
+    // The saved prefix is already covered by the page cache below.
+    let table = if self.table_is_saved_prefix() {
+      &[][..]
+    } else {
+      self.track_table.tracks.as_slice()
+    };
+    let liked: std::collections::BTreeSet<&String> = table
       .iter()
       .chain(album)
       .chain(self.artist.iter().flat_map(|artist| &artist.top_tracks))
