@@ -1,13 +1,11 @@
 //! Playlists from playlist/v2: the user's list, contents and edits.
 
 use super::json;
-use super::metadata::get_many;
 use super::router::{api_error, query_value, retry_read, upstream_error, Paging};
 use super::session::SpotifySession;
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use librespot_core::SpotifyId;
-use librespot_metadata::{Episode, Track};
 use librespot_protocol::playlist4_external::{
   op::Kind, Add, ChangeInfo, Delta, Item, ItemAttributes, ListAttributes,
   ListAttributesPartialState, ListChanges, MetaItem, Op, Rem, SelectedListContent,
@@ -16,7 +14,6 @@ use librespot_protocol::playlist4_external::{
 use protobuf::{Message, MessageField};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -137,14 +134,10 @@ async fn name_owners(session: &SpotifySession, playlists: &mut [Value]) {
     let known = session.owner_names.lock().await;
     missing.retain(|username| !known.contains_key(username));
   }
-  let spclient = session.session().spclient();
   let found: Vec<_> = futures::stream::iter(missing)
     .map(|username| async move {
-      let bytes = spclient
-        .get_user_profile(&username, Some(0), Some(0))
-        .await
-        .ok()?;
-      Some((username, profile_name(&bytes)?))
+      let profile = session.user_profile(&username).await?;
+      Some((username, profile_name(&profile)?))
     })
     .buffer_unordered(6)
     .take_until(tokio::time::sleep(PROFILE_WAIT))
@@ -162,8 +155,7 @@ async fn name_owners(session: &SpotifySession, playlists: &mut [Value]) {
   }
 }
 
-fn profile_name(bytes: &[u8]) -> Option<String> {
-  let profile: Value = serde_json::from_slice(bytes).ok()?;
+fn profile_name(profile: &Value) -> Option<String> {
   profile["name"]
     .as_str()
     .filter(|name| !name.is_empty())
@@ -317,33 +309,7 @@ pub async fn playlist_items(
   let content = fetch_playlist(session, id, paging.offset, paging.limit).await?;
   let items = &content.contents.items;
   let uris: Vec<String> = items.iter().map(|item| item.uri().to_string()).collect();
-  let track_uris: Vec<String> = uris
-    .iter()
-    .filter(|uri| uri.starts_with("spotify:track:"))
-    .cloned()
-    .collect();
-  let episode_uris: Vec<String> = uris
-    .iter()
-    .filter(|uri| uri.starts_with("spotify:episode:"))
-    .cloned()
-    .collect();
-  let mut objects: HashMap<String, Value> = HashMap::new();
-  for (uri, track) in track_uris
-    .iter()
-    .zip(get_many::<Track>(session, &track_uris).await?)
-  {
-    if let Some(track) = track {
-      objects.insert(uri.clone(), json::track_full(&track));
-    }
-  }
-  for (uri, episode) in episode_uris
-    .iter()
-    .zip(get_many::<Episode>(session, &episode_uris).await?)
-  {
-    if let Some(episode) = episode {
-      objects.insert(uri.clone(), json::episode_full(&episode));
-    }
-  }
+  let objects = super::metadata::playables(session, &uris).await?;
 
   let entries = items
     .iter()
@@ -822,7 +788,7 @@ mod tests {
 
   #[test]
   fn a_profile_gives_its_name_and_an_empty_name_gives_none() {
-    let name = |text: &str| profile_name(text.as_bytes());
+    let name = |text: &str| profile_name(&serde_json::from_str(text).ok()?);
     assert_eq!(
       name(r#"{"uri":"spotify:user:31x","name":"Ada"}"#).as_deref(),
       Some("Ada")

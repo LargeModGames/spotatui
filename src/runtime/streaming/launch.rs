@@ -176,16 +176,19 @@ async fn deferred_streaming_startup_inner(
   ctx: DeferredStreamingContext,
 ) -> Option<StartupBehavior> {
   let behavior = ctx.spotify_startup_behavior;
-  // Warm the playback session while the separate browse session checks Premium.
-  // A refusal cancels preparation before Spirc can register a device.
-  let prepare = async {
-    player::StreamingPlayer::prepare_cache(ctx.streaming_config)
-      .await?
-      .warm_up()
-      .await
+  // Sign in both sessions together. Only the matching Premium account can
+  // release the Connect registration. A refusal cancels the player build.
+  let started = Instant::now();
+  let (approve, verified) = tokio::sync::oneshot::channel();
+  let check_account = async {
+    session::current().await.map(|session| {
+      let _ = approve.send(session.username());
+    })
   };
-  let prepared = match tokio::try_join!(session::current(), async { Ok(prepare.await) }) {
-    Ok((_, prepared)) => prepared,
+  let prepare = player::StreamingPlayer::start_for_account(ctx.streaming_config, verified);
+  info!("initializing native streaming player");
+  let built = match tokio::try_join!(check_account, async { Ok(prepare.await) }) {
+    Ok(((), built)) => built,
     Err(reason) => {
       info!("native streaming not started: {}", reason.message());
       let mut app = ctx.app.lock().await;
@@ -196,13 +199,12 @@ async fn deferred_streaming_startup_inner(
     }
   };
 
-  info!("initializing native streaming player");
-  let built = async { player::StreamingPlayer::start_prepared(prepared?).await };
-  let streaming_player = match built.await {
+  let streaming_player = match built {
     Ok(p) => {
       info!(
-        "native streaming player initialized as '{}'",
-        p.device_name()
+        "native streaming player initialized as '{}' in {} ms",
+        p.device_name(),
+        started.elapsed().as_millis()
       );
       // Note: We don't activate() here - that's handled by AutoSelectStreamingDevice
       // which respects the user's saved device preference (e.g., spotifyd)

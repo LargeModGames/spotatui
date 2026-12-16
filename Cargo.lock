@@ -6229,9 +6229,9 @@ dependencies = [
 
 [[package]]
 name = "spotatui-librespot-audio"
-version = "0.8.11"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03b64c7a05f8b49976fe616f8ab1d97b4ae86c68fe74e942285ec0a6fb7d4ecd"
+checksum = "49b2082a1fb110fc26b3e0d9aea5dff46926d53d690ecad54c9727b6acde70e6"
 dependencies = [
  "aes",
  "bytes",
@@ -6249,9 +6249,9 @@ dependencies = [
 
 [[package]]
 name = "spotatui-librespot-connect"
-version = "0.8.11"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8417f758c6e658dcf4f735296f8ee7f4eb11d113fa800be2f8110c3b595a2c22"
+checksum = "4170390c618dd3763c51d7c1f4f6c4edb63206bfb641095dbda93f8df2e09b40"
 dependencies = [
  "futures-util",
  "log",
@@ -6269,9 +6269,9 @@ dependencies = [
 
 [[package]]
 name = "spotatui-librespot-core"
-version = "0.8.11"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e9aef86e1f50b848b7af5ed6ac25dae987176711ae22335e109eca33f4ea322"
+checksum = "c0378531da4191448fcb798bf4f547eb421ce89c222251159ccc2952737c8ccc"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -6329,9 +6329,9 @@ dependencies = [
 
 [[package]]
 name = "spotatui-librespot-metadata"
-version = "0.8.11"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ee55a4d3fb46046990546b82d3655c5bc73d46e55cf679e883708fd2178bbcb"
+checksum = "130983e1a5fae8fe4d8e36d2c1d30f0edf1368c5b2f67e54d3ec7f6db80cc988"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6347,9 +6347,9 @@ dependencies = [
 
 [[package]]
 name = "spotatui-librespot-oauth"
-version = "0.8.11"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5a4a1d0abcda150548979122e70b4a82e058e371da491ab0ca9e48f47408313"
+checksum = "46f035098f841051280dd4223d959e0bddb8fcc31cc43bf8cbf0903cd5a093ae"
 dependencies = [
  "log",
  "oauth2",
@@ -6362,9 +6362,9 @@ dependencies = [
 
 [[package]]
 name = "spotatui-librespot-playback"
-version = "0.8.11"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bec1018681a99194c7af273490d71a9670ec6f3b1ca2f648833218e0a9f8cba"
+checksum = "82a35b859f4aaf81b148ca5b008336f2ecfcdf551f677462ca0f96acd9df46f8"
 dependencies = [
  "alsa 0.10.0",
  "cpal 0.16.0",
@@ -6395,9 +6395,9 @@ dependencies = [
 
 [[package]]
 name = "spotatui-librespot-protocol"
-version = "0.8.11"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae6820e4ef8e204d85aa089cb9e97d4dd44c754c2db784fe84e8a1c55baf59cc"
+checksum = "6ee6cc2dbc06145af66b2d2bd02867636ea813ddc3fd61a645cdc9cf0b8538ca"
 dependencies = [
  "protobuf",
  "protobuf-codegen",

@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { NativeTabs } from 'expo-router/unstable-native-tabs';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Cover } from '@/components/Cover';
@@ -23,14 +23,14 @@ const IOS_TAB_BAR = 49;
  */
 export function MiniPlayer({ edge }: { edge?: boolean }) {
   const insets = useSafeAreaInsets();
-  const { item } = usePlayback();
+  const { item, playback } = usePlayback();
   // With floating tabs the tab layout shows `MiniPlayerAccessory` in place of this bar.
-  if (!item || (!edge && FLOATING_TABS)) return null;
+  if ((!item && !playback?.preview) || (!edge && FLOATING_TABS)) return null;
   const covered = edge ? insets.bottom : Platform.OS === 'ios' ? IOS_TAB_BAR + insets.bottom : 0;
   return (
     <Glass solid style={[styles.bar, { bottom: 8 + covered }]}>
       <Row />
-      <MiniProgress duration={item.duration_ms} />
+      {item && <MiniProgress duration={item.duration_ms} />}
     </Glass>
   );
 }
@@ -47,31 +47,37 @@ export function MiniPlayerAccessory() {
 
 function Row({ compact }: { compact?: boolean }) {
   const send = useSend();
-  const { item } = usePlayback();
-  if (!item) return null;
+  const { item, playback } = usePlayback();
+  const shown = item ?? playback?.preview;
+  if (!shown) return null;
   return (
     <>
       <Pressable
         style={styles.track}
+        disabled={!item}
         onPress={() => router.push('/now-playing')}
-        accessibilityRole="button"
-        accessibilityLabel={`Now playing: ${item.title}`}>
-        <Cover uri={item.image_url} size={compact ? 30 : 42} radius={compact ? 7 : 10} />
+        accessibilityRole={item ? 'button' : 'text'}
+        accessibilityLabel={item ? `Now playing: ${item.title}` : `Reconnecting, last played ${shown.title}`}>
+        <Cover uri={shown.image_url} size={compact ? 30 : 42} radius={compact ? 7 : 10} />
         <View style={styles.words}>
           <Text style={styles.title} numberOfLines={1}>
-            {item.title}
+            {shown.title}
           </Text>
-          <SecondLine artists={item.artists.join(', ')} />
+          <SecondLine artists={shown.artists.join(', ')} />
         </View>
       </Pressable>
-      <Pressable
-        style={styles.button}
-        onPress={() => send('TogglePlayback')}
-        accessibilityRole="button"
-        accessibilityLabel={item.is_playing ? 'Pause' : 'Play'}>
-        <Glyph name={item.is_playing ? 'pause' : 'play'} size={30} />
-      </Pressable>
-      {!compact && (
+      {!item ? (
+        <ActivityIndicator style={styles.button} color={colors.muted} accessibilityLabel="Reconnecting" />
+      ) : (
+        <Pressable
+          style={styles.button}
+          onPress={() => send('TogglePlayback')}
+          accessibilityRole="button"
+          accessibilityLabel={item.is_playing ? 'Pause' : 'Play'}>
+          <Glyph name={item.is_playing ? 'pause' : 'play'} size={30} />
+        </Pressable>
+      )}
+      {item && !compact && (
         <Pressable style={styles.button} onPress={() => send('NextTrack')} accessibilityRole="button" accessibilityLabel="Next">
           <Glyph name="next" size={28} />
         </Pressable>

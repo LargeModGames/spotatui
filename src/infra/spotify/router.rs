@@ -309,14 +309,7 @@ pub(crate) fn upstream_error(error: librespot_core::Error) -> anyhow::Error {
 
 async fn me(session: &SpotifySession) -> anyhow::Result<Value> {
   let username = session.username();
-  let profile = session
-    .session()
-    .spclient()
-    .get_user_profile(&username, Some(0), Some(0))
-    .await
-    .ok()
-    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-    .unwrap_or(Value::Null);
+  let profile = session.user_profile(&username).await.unwrap_or(Value::Null);
   Ok(user_json(&username, &session.country(), &profile))
 }
 

@@ -10,7 +10,7 @@ private enum SessionStorage {
 private let coreQueue = DispatchQueue(label: "spotatui.start", qos: .userInitiated)
 
 public class SpotatuiCoreSubscriber: ExpoAppDelegateSubscriber {
-  public func customizeRootView(_ rootView: UIView) {
+  public func appDelegateWillBeginInitialization() {
     // The module call reuses the running core and reports any startup failure.
     coreQueue.async { _ = try? startCore() }
   }

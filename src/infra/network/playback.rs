@@ -436,9 +436,25 @@ fn reconcile_native_idle_device_if_preferred(
       return;
     }
     IdlePollAction::Reclaim => {
-      info!("idle playback poll: transferring playback to the native device");
-      let _ = player.transfer(None);
-      player.activate();
+      #[cfg(target_os = "ios")]
+      let resumed = app.user_config.behavior.startup_behavior
+        == crate::core::user_config::StartupBehavior::Continue
+        && app.native_context_should_drive()
+        && app.pending_start_playback.is_none()
+        && app
+          .streaming_player
+          .as_ref()
+          .is_some_and(|active| std::ptr::eq(active.as_ref(), player))
+        && player.resume_interrupted_track();
+      #[cfg(not(target_os = "ios"))]
+      let resumed = false;
+      if resumed {
+        info!("idle playback poll: restoring the interrupted iOS track and position");
+      } else {
+        info!("idle playback poll: transferring playback to the native device");
+        player.transfer_idle();
+        player.activate();
+      }
       app.last_device_activation = Some(now);
     }
     IdlePollAction::Register => {}

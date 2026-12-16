@@ -1,6 +1,4 @@
-import { useFonts } from 'expo-font';
 import { DarkTheme, Stack, ThemeProvider } from 'expo-router';
-import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -11,9 +9,7 @@ import { showsOnboarding } from '@gui/connection';
 import { Onboarding } from '@/components/Onboarding';
 import { connect } from '@/core';
 import { CoreProvider, useConnectionSend, useCoreSelect } from '@/core-context';
-import { colors, fontFiles, TOUCH, type } from '@/theme';
-
-SplashScreen.preventAutoHideAsync();
+import { colors, TOUCH, type } from '@/theme';
 
 const navTheme = {
   ...DarkTheme,
@@ -21,17 +17,12 @@ const navTheme = {
 };
 
 export default function RootLayout() {
-  const [fontsLoaded] = useFonts(fontFiles);
   const [connection, setConnection] = useState<Connection | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     connect().then(setConnection, (e) => setError(String(e)));
   }, [attempt]);
-  useEffect(() => {
-    if (fontsLoaded) SplashScreen.hideAsync();
-  }, [fontsLoaded]);
-  if (!fontsLoaded) return null;
   return (
     <ThemeProvider value={navTheme}>
       <StatusBar style="light" />

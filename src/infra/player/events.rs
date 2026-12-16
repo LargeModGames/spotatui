@@ -784,6 +784,36 @@ async fn handle_player_events(
   let mut consecutive_unavailable: u32 = 0;
   const UNAVAILABLE_ESCALATION_THRESHOLD: u32 = 3;
   let mut loading_track: Option<String> = None;
+  #[cfg(target_os = "ios")]
+  let preload = player.resume().and_then(|saved| {
+    saved
+      .preload_uri(chrono::Utc::now().timestamp_millis())
+      .map(str::to_owned)
+  });
+  #[cfg(target_os = "ios")]
+  if let Some(uri) = preload {
+    let app = app.lock().await;
+    let device = player.device_id();
+    if app.user_config.behavior.streaming_audio_cache
+      && app.native_context_should_drive()
+      && !app.native_handed_off()
+      && !app.is_streaming_active
+      && app.pending_start_playback.is_none()
+      && app
+        .streaming_player
+        .as_ref()
+        .is_some_and(|active| Arc::ptr_eq(active, &player))
+      && app
+        .saved_spotify_device_id()
+        .is_none_or(|saved| saved == device)
+      && app
+        .cached_playback_device_id()
+        .is_none_or(|active| active == device)
+    {
+      info!("preloading recent iOS playback while Connect registers");
+      player.preload_uri(&uri);
+    }
+  }
 
   // The StreamingPlayer first reconnects its Session/Spirc in place, retaining
   // the Player and buffered audio. Only replace the whole backend when that
@@ -997,6 +1027,18 @@ async fn handle_player_events(
         app.lock().await.set_native_playback_intent(false);
       }
       continue;
+    }
+
+    #[cfg(target_os = "ios")]
+    {
+      let target = player.resume().and_then(|mut resume| {
+        let idle = player.idle_transfer.load(Ordering::Relaxed);
+        resume.observe(&event, idle, chrono::Utc::now().timestamp_millis())
+      });
+      if let Some(target) = target {
+        log::info!("restoring local iOS position after idle transfer");
+        player.seek(target);
+      }
     }
 
     let notes_playback = !matches!(

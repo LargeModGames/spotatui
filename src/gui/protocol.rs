@@ -2,6 +2,8 @@
 //! carries that channel's whole state; a page applies it when its `rev` is at
 //! least the last one it applied for that channel. Hello's revisions are informational.
 
+pub(crate) mod mobile_home;
+
 use crate::core::action::Action;
 use crate::core::app::{
   AnnouncementLevel, App, BrowseCategory, BrowsePage, DiscoverShelf, DisplayDomain,
@@ -432,6 +434,10 @@ pub(crate) struct HelloPayload {
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct PlaybackPayload {
   item: Option<NowPlaying>,
+  // Last song shown only in the mobile mini-player while reconnecting.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  preview: Option<mobile_home::TrackPreview>,
   volume: u32,
   device: Option<String>,
   liked: bool,
@@ -466,7 +472,7 @@ pub(crate) struct QueuePayload {
   now: Option<TrackInfo>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct RecentlyPlayedPayload {
   tracks: Vec<TrackInfo>,
@@ -1866,6 +1872,7 @@ fn saved_albums(app: &App) -> Vec<AlbumInfo> {
 fn playback(app: &App) -> PlaybackPayload {
   let (snapshot, volume, device, liked, quality, context_name) = app.playback_view();
   PlaybackPayload {
+    preview: None,
     item: snapshot.as_ref().map(|snapshot| NowPlaying {
       title: snapshot.metadata.title.clone(),
       artists: snapshot.metadata.artists.clone(),
@@ -4506,6 +4513,7 @@ mod tests {
     written::<ClientMessage>(&dir, &cfg);
     written::<HelloPayload>(&dir, &cfg);
     written::<PlaybackPayload>(&dir, &cfg);
+    written::<mobile_home::TrackPreview>(&dir, &cfg);
     written::<NowPlaying>(&dir, &cfg);
     written::<QueuePayload>(&dir, &cfg);
     written::<StatusPayload>(&dir, &cfg);

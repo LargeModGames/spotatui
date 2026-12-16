@@ -31,6 +31,7 @@
     },
     "plugins": [
       "expo-router",
+      ["expo-font", { "fonts": ["./assets/fonts"] }],
       [
         "expo-splash-screen",
         {
@@ -48,7 +49,8 @@
             "buildArchs": ["arm64-v8a", "x86_64"]
           },
           "ios": {
-            "deploymentTarget": "17.0"
+            "deploymentTarget": "17.0",
+            "enableSceneSupport": true
           }
         }
       ]
