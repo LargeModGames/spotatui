@@ -467,6 +467,20 @@ mod tests {
   use crate::core::app::App;
   use ratatui::{backend::TestBackend, Terminal};
 
+  #[test]
+  #[ignore = "offline performance benchmark"]
+  fn perf_home() {
+    let mut app = App::default();
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    for (name, gradient) in [("home_static", false), ("home_animated", true)] {
+      app.user_config.behavior.banner_gradient = gradient;
+      crate::core::test_helpers::measure(name, 20, || {
+        app.view.animation_tick += 1;
+        terminal.draw(|f| draw_home(f, &app, f.area())).unwrap();
+      });
+    }
+  }
+
   // draw_home layout at 100x40: margin 2 -> inner rows 2..38, banner rows
   // 2..9, changelog rows 9..38. Row strings exclude the outer border columns.
   fn rendered_rows(app: &App) -> Vec<String> {

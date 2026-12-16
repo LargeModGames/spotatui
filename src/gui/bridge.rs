@@ -444,6 +444,43 @@ pub(crate) mod tests {
 
   #[tokio::test]
   #[ignore = "offline performance benchmark"]
+  async fn perf_liked_paging() {
+    use crate::core::{pagination::Paged, test_helpers::perf_tracks};
+    let rows = perf_tracks(1_000);
+    let load = || {
+      let state = shared_app();
+      let (link, mut publisher, _inbox) = booted(state.clone());
+      let mut rx = link.pushes.subscribe();
+      let mut app = state.try_lock().unwrap();
+      let mut bytes = 0;
+      for (index, items) in rows.chunks(50).enumerate() {
+        app.saved_tracks_mut().upsert_page_by_offset(Paged {
+          items: items.to_vec(),
+          offset: (index * 50) as u32,
+          limit: 50,
+          total: rows.len() as u32,
+          next: (index < 19).then(|| "next".into()),
+          previous: None,
+        });
+        app
+          .liked_song_ids_set_mut()
+          .extend(items.iter().filter_map(|row| row.id.clone()));
+        app.set_saved_tracks_to_table_continuous();
+        app.note_display_changes();
+        publisher.publish(&app);
+        while let Ok(message) = rx.try_recv() {
+          bytes += message.len();
+        }
+      }
+      assert_eq!(app.track_table.tracks.len(), rows.len());
+      bytes
+    };
+    println!("liked_paging_1k bytes={}", load());
+    crate::core::test_helpers::measure("liked_paging_1k", 1, load);
+  }
+
+  #[tokio::test]
+  #[ignore = "offline performance benchmark"]
   async fn perf_bridge_fanout() {
     let app = shared_app();
     let (link, mut publisher, _inbox) = booted(Arc::clone(&app));

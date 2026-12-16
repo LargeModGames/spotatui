@@ -90,6 +90,7 @@ pub fn in_isolated_process(test_name: &str, config_home: &str) -> bool {
 
 /// A queue-slot [`TrackInfo`] with only its `uri` and `name` set.
 #[cfg(any(
+  feature = "gui",
   feature = "streaming",
   all(feature = "local-files", feature = "internet-radio")
 ))]
