@@ -23,9 +23,9 @@ const IOS_TAB_BAR = 49;
  */
 export function MiniPlayer({ edge }: { edge?: boolean }) {
   const insets = useSafeAreaInsets();
-  const { item, playback } = usePlayback();
+  const { item, shown } = usePlayback();
   // With floating tabs the tab layout shows `MiniPlayerAccessory` in place of this bar.
-  if ((!item && !playback?.preview) || (!edge && FLOATING_TABS)) return null;
+  if (!shown || (!edge && FLOATING_TABS)) return null;
   const covered = edge ? insets.bottom : Platform.OS === 'ios' ? IOS_TAB_BAR + insets.bottom : 0;
   return (
     <Glass solid style={[styles.bar, { bottom: 8 + covered }]}>
@@ -47,8 +47,7 @@ export function MiniPlayerAccessory() {
 
 function Row({ compact }: { compact?: boolean }) {
   const send = useSend();
-  const { item, playback } = usePlayback();
-  const shown = item ?? playback?.preview;
+  const { item, shown } = usePlayback();
   if (!shown) return null;
   return (
     <>

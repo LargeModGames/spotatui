@@ -29,7 +29,7 @@ export default function HomeScreen() {
   const recentlyPlayed = useChannel('recently_played');
   const connected = useCoreSelect((state) => state.connected);
   const send = useSend();
-  const { item, playback } = usePlayback();
+  const { item, shown } = usePlayback();
   const insets = useSafeAreaInsets();
   const discover = discoverPayload ?? null;
   // Made For You is asked for once; a reconnect may ask again, as on the browser's Home.
@@ -63,7 +63,7 @@ export default function HomeScreen() {
       : router.push({ pathname: '/playlist/[id]', params: { id: shown.uri, name: shown.name, image: shown.image ?? '' } });
   return (
     <View style={styles.screen}>
-      <Backdrop uri={item?.image_url ?? playback?.preview?.image_url ?? feature?.image} dark />
+      <Backdrop uri={shown?.image_url ?? feature?.image} dark />
       {/* iOS adds the space of its bars. Native tabs do that only for a scroll view that is the first child, and the backdrop is first here. */}
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"

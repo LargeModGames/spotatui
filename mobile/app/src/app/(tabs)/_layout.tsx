@@ -5,7 +5,7 @@ import { usePlayback } from '@/playback';
 import { colors, fonts } from '@/theme';
 
 export default function TabsLayout() {
-  const { item, playback } = usePlayback();
+  const { shown } = usePlayback();
   return (
     <NativeTabs
       backgroundColor={colors.tabBar}
@@ -15,7 +15,7 @@ export default function TabsLayout() {
         default: { color: colors.dim, fontFamily: fonts.semibold, fontSize: 11 },
         selected: { color: colors.text, fontFamily: fonts.bold, fontSize: 11 },
       }}>
-      {FLOATING_TABS && (item || playback?.preview) && (
+      {FLOATING_TABS && shown && (
         <NativeTabs.BottomAccessory>
           <MiniPlayerAccessory />
         </NativeTabs.BottomAccessory>
