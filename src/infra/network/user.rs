@@ -264,8 +264,8 @@ impl UserNetwork for Network {
       Ok(recently_played) => {
         let domain_page = map_cursor_page(&recently_played, |ph| TrackInfo::from(&ph.track));
         let mut app = self.app.lock().await;
-        // The newer read writes the history; an opened page still opens.
-        if !app.recently_played_read_is_current(read) {
+        // A newer read already wrote the history; an opened page still opens.
+        if !app.land_recently_played_read(read) {
           if navigate {
             app.push_navigation_stack(RouteId::RecentlyPlayed, ActiveBlock::RecentlyPlayed);
           }
@@ -302,7 +302,10 @@ impl UserNetwork for Network {
         }
       }
       Err(e) => {
-        self.handle_error(anyhow!(e)).await;
+        let mut app = self.app.lock().await;
+        if !app.recently_played_read_is_stale(read) {
+          self.handle_error_with_app(&mut app, anyhow!(e));
+        }
       }
     }
   }

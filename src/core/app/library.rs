@@ -250,9 +250,18 @@ impl App {
     self.recently_played_reads
   }
 
-  /// Whether no history read started after `read`, so its answer may land.
-  pub(crate) fn recently_played_read_is_current(&self, read: u64) -> bool {
-    self.recently_played_reads == read
+  /// Whether a read that started after `read` already wrote its answer.
+  pub(crate) fn recently_played_read_is_stale(&self, read: u64) -> bool {
+    read <= self.recently_played_landed
+  }
+
+  /// Record the answer of `read`, unless a newer read already wrote one.
+  pub(crate) fn land_recently_played_read(&mut self, read: u64) -> bool {
+    let lands = !self.recently_played_read_is_stale(read);
+    if lands {
+      self.recently_played_landed = read;
+    }
+    lands
   }
 
   /// Sort the recently-played track list in place per `recently_played_sort`.
@@ -1072,12 +1081,18 @@ mod tests {
   use crate::core::app::test_support::*;
 
   #[test]
-  fn an_older_history_read_cannot_land_after_a_newer_one_started() {
+  fn an_older_history_read_lands_only_until_a_newer_one_lands() {
     let mut app = App::default();
-    let home = app.begin_recently_played_read();
     let opened = app.begin_recently_played_read();
-    assert!(!app.recently_played_read_is_current(home));
-    assert!(app.recently_played_read_is_current(opened));
+    let home = app.begin_recently_played_read();
+    // A newer read that fails leaves the older answer free to land.
+    assert!(app.land_recently_played_read(opened));
+    assert!(app.land_recently_played_read(home));
+    let late = app.begin_recently_played_read();
+    let newest = app.begin_recently_played_read();
+    assert!(app.land_recently_played_read(newest));
+    assert!(app.recently_played_read_is_stale(late));
+    assert!(!app.land_recently_played_read(late));
   }
 
   #[test]
