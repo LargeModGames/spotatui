@@ -3,8 +3,6 @@ use super::PlayerEvent;
 use librespot_connect::{LoadRequest, LoadRequestOptions, PlayingTrack};
 use librespot_protocol::connect::Cluster;
 use serde::{Deserialize, Serialize};
-use std::fs::File;
-use std::io::{Seek, Write};
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize)]
@@ -67,7 +65,6 @@ fn playback_context(cluster: &Cluster, uri: &str) -> (Option<String>, Vec<String
 
 pub(super) struct Resume {
   path: PathBuf,
-  writer: Option<(File, usize)>,
   account: String,
   previous: Option<Position>,
   requested: Option<(String, u32)>,
@@ -84,7 +81,6 @@ impl Resume {
     };
     Self {
       path,
-      writer: None,
       account,
       previous,
       requested: None,
@@ -202,24 +198,11 @@ impl Resume {
 
   fn clear(&mut self) {
     self.previous = None;
-    self.writer = None;
     let _ = std::fs::remove_file(&self.path);
   }
 
-  fn save(&mut self, position: &Position) -> anyhow::Result<()> {
-    // Reuse the same page while playing instead of renaming a file every second.
-    let mut bytes = serde_json::to_vec(position)?;
-    if let Some((writer, len)) = &mut self.writer {
-      // One padded write: a force quit right after it still leaves valid JSON.
-      bytes.resize(bytes.len().max(*len), b' ');
-      *len = bytes.len();
-      writer.rewind()?;
-      writer.write_all(&bytes)?;
-    } else {
-      crate::core::auth::write_private_file_atomic(&self.path, &bytes)?;
-      self.writer = Some((File::options().write(true).open(&self.path)?, bytes.len()));
-    }
-    Ok(())
+  fn save(&self, position: &Position) -> anyhow::Result<()> {
+    crate::core::auth::write_private_file_atomic(&self.path, &serde_json::to_vec(position)?)
   }
 }
 
