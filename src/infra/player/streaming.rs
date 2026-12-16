@@ -854,8 +854,7 @@ impl StreamingPlayer {
     Self::build_with_timeout(Self::from_cache(prepared, None)).await
   }
 
-  /// Only the browse session refreshes the stored login. Spirc authenticates
-  /// in parallel and gets the same audio cache without a credential writer.
+  /// The audio cache and session for Spirc, with no credential writer: the browse session owns it.
   async fn prepare_cache(
     mut config: StreamingConfig,
   ) -> Result<PreparedStreaming, StreamingBuildError> {

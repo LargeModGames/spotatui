@@ -1,5 +1,4 @@
-//! Spotify can transfer the previous song or advance the clock after a force quit.
-//! Keep the last local sample for the first idle poll on the next iOS launch.
+//! The last local song and position, for the first idle poll after an iOS force quit.
 use super::PlayerEvent;
 use librespot_connect::{LoadRequest, LoadRequestOptions, PlayingTrack};
 use librespot_protocol::connect::Cluster;
@@ -34,8 +33,7 @@ impl Position {
   }
 }
 
-/// Never borrow an older song's playlist. Flat or shuffled playback keeps
-/// the upcoming play order supplied by Connect.
+/// The context of `uri` only, or Connect's upcoming order for flat or shuffled play.
 fn playback_context(cluster: &Cluster, uri: &str) -> (Option<String>, Vec<String>) {
   let state = &cluster.player_state;
   if state.track.uri != uri {
@@ -110,8 +108,7 @@ impl Resume {
     self.previous = None;
   }
 
-  /// A recent local play may be newer than Spotify's last known transfer.
-  /// Only the first idle poll may resume it, never a remote or manual start.
+  /// A recent local play newer than Spotify's state, for the first idle poll only.
   pub(super) fn take_idle_load(&mut self, cluster: &Cluster, now: i64) -> Option<LoadRequest> {
     self.preload_uri(now)?;
     let saved = self.previous.take()?;
