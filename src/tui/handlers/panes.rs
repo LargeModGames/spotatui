@@ -2,7 +2,7 @@
 
 #[cfg(feature = "cover-art")]
 use super::cover_art_view;
-use super::{analysis, is_input_mode, lyrics_view, miniplayer, queue_menu};
+use super::{analysis, common_key_events, is_input_mode, lyrics_view, miniplayer, queue_menu};
 use crate::core::action::{Action, NavTarget};
 use crate::core::app::{ActiveBlock, App};
 use crate::core::input::Arrow;
@@ -93,39 +93,110 @@ pub(super) fn handle_pane_key(key: Key, app: &mut App) -> bool {
         None
       }
     });
-  let Some(op) = op else {
-    return false;
-  };
-
-  let Some(layout) = compute_pane_layout(app) else {
-    if *app.pane_layout() != PaneNode::default() {
-      handle_hidden_panes(matches!(op, PaneOp::Close), app);
+  if let Some(op) = op {
+    let Some(layout) = compute_pane_layout(app) else {
+      if *app.pane_layout() != PaneNode::default() {
+        handle_hidden_panes(matches!(op, PaneOp::Close), app);
+      }
+      return true;
+    };
+    let focused = focused_detached_pane(app).unwrap_or(Pane::Main);
+    match op {
+      PaneOp::Focus(arrow) => {
+        if let Some(neighbor) = neighbor_pane(&layout, focused, arrow) {
+          app.view.focused_pane = neighbor;
+        }
+      }
+      PaneOp::Swap(arrow) => {
+        if let Some(neighbor) = neighbor_pane(&layout, focused, arrow) {
+          app.change_pane_layout(|tree| tree.swap(focused, neighbor));
+        }
+      }
+      PaneOp::Close => {
+        app.close_pane(focused);
+      }
+      PaneOp::Rotate => {
+        app.change_pane_layout(|tree| tree.rotate(focused));
+      }
+      PaneOp::Resize(step) => {
+        app.change_pane_layout(|tree| tree.resize(focused, step));
+      }
     }
     return true;
+  }
+
+  // Plain arrows also cross between panes, but only when the arrow has no job
+  // in the focused view (or points out of the main layout).
+  let Some(arrow) = plain_arrow(key) else {
+    return false;
   };
-  let focused = focused_detached_pane(app).unwrap_or(Pane::Main);
-  match op {
-    PaneOp::Focus(arrow) => {
-      if let Some(neighbor) = neighbor_pane(&layout, focused, arrow) {
-        app.view.focused_pane = neighbor;
+  let Some(layout) = compute_pane_layout(app) else {
+    return false;
+  };
+  let from = focused_detached_pane(app).unwrap_or(Pane::Main);
+  if !arrow_leaves_pane(app, from, arrow) {
+    return false;
+  }
+  if let Some(neighbor) = neighbor_pane(&layout, from, arrow) {
+    app.view.focused_pane = neighbor;
+    return true;
+  }
+  false
+}
+
+fn plain_arrow(key: Key) -> Option<Arrow> {
+  match key {
+    Key::Left => Some(Arrow::Left),
+    Key::Right => Some(Arrow::Right),
+    Key::Up => Some(Arrow::Up),
+    Key::Down => Some(Arrow::Down),
+    _ => None,
+  }
+}
+
+/// Whether `arrow` has no in-view action in `pane` and should move focus to
+/// the neighboring pane instead.
+fn arrow_leaves_pane(app: &App, pane: Pane, arrow: Arrow) -> bool {
+  match pane {
+    Pane::Main => arrow_leaves_main(app, arrow),
+    // Lyrics keeps all four arrows: Up/Down scroll and Left/Right nudge timing.
+    // Leave with Esc/back or an Alt+arrow.
+    Pane::Lyrics => false,
+    // Queue uses Up/Down to pick rows; Left/Right leave.
+    Pane::Queue => matches!(arrow, Arrow::Left | Arrow::Right),
+    Pane::Visualizer | Pane::CoverArt | Pane::MiniPlayer | Pane::NowPlaying => true,
+  }
+}
+
+fn arrow_leaves_main(app: &App, arrow: Arrow) -> bool {
+  let route = app.get_current_route();
+  let target = if route.active_block == ActiveBlock::Empty {
+    route.hovered_block
+  } else {
+    route.active_block
+  };
+  let sidebar_on_right = common_key_events::sidebar_on_right(&app.user_config);
+  match arrow {
+    Arrow::Left | Arrow::Right => match target {
+      ActiveBlock::Library | ActiveBlock::MyPlaylists => {
+        (arrow == Arrow::Right) == sidebar_on_right
       }
-    }
-    PaneOp::Swap(arrow) => {
-      if let Some(neighbor) = neighbor_pane(&layout, focused, arrow) {
-        app.change_pane_layout(|tree| tree.swap(focused, neighbor));
-      }
-    }
-    PaneOp::Close => {
-      app.change_pane_layout(|tree| tree.close(focused));
-    }
-    PaneOp::Rotate => {
-      app.change_pane_layout(|tree| tree.rotate(focused));
-    }
-    PaneOp::Resize(step) => {
-      app.change_pane_layout(|tree| tree.resize(focused, step));
+      // These views move a column cursor with both horizontal arrows.
+      ActiveBlock::ArtistBlock | ActiveBlock::SearchResultBlock => false,
+      ActiveBlock::PlayBar => true,
+      // Content consumes the arrow toward the sidebar; the outer arrow leaves.
+      _ => (arrow == Arrow::Left) == sidebar_on_right,
+    },
+    Arrow::Up | Arrow::Down => {
+      target == ActiveBlock::PlayBar
+        && arrow
+          == if common_key_events::playbar_on_top(&app.user_config) {
+            Arrow::Up
+          } else {
+            Arrow::Down
+          }
     }
   }
-  true
 }
 
 enum PaneOp {
@@ -146,7 +217,7 @@ fn handle_hidden_panes(close: bool, app: &mut App) {
       .into_iter()
       .rfind(|pane| *pane != Pane::Main)
     {
-      app.change_pane_layout(|tree| tree.close(last));
+      app.close_pane(last);
     }
   }
   if *app.pane_layout() != PaneNode::default() && compute_pane_layout(app).is_none() {
@@ -369,7 +440,21 @@ mod tests {
     handle_app(Key::Alt('x'), &mut app);
 
     assert_eq!(app.pane_layout().panes(), vec![Pane::Main, Pane::Lyrics]);
-    assert_eq!(app.view.focused_pane, Pane::Main);
+    assert_eq!(app.view.focused_pane, Pane::Lyrics);
+  }
+
+  #[test]
+  fn closing_focused_lyrics_focuses_its_adjacent_pane() {
+    let mut app = app_with_panes(160, 50);
+    app.view.focused_pane = Pane::Lyrics;
+
+    handle_app(Key::Alt('x'), &mut app);
+
+    assert_eq!(
+      app.pane_layout().panes(),
+      vec![Pane::Main, Pane::Visualizer]
+    );
+    assert_eq!(app.view.focused_pane, Pane::Visualizer);
   }
 
   #[test]
@@ -539,5 +624,100 @@ mod tests {
       app.pane_layout().panes(),
       vec![Pane::Main, Pane::Visualizer, Pane::Lyrics]
     );
+  }
+
+  fn app_with_panes_on_track_table() -> App {
+    let mut app = app_with_panes(160, 50);
+    app.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
+    app.set_current_route_state(Some(ActiveBlock::TrackTable), Some(ActiveBlock::TrackTable));
+    app
+  }
+
+  #[test]
+  fn plain_right_from_main_content_focuses_the_pane_on_the_right() {
+    let mut app = app_with_panes_on_track_table();
+
+    handle_app(Key::Right, &mut app);
+
+    assert_eq!(app.view.focused_pane, Pane::Lyrics);
+    assert_eq!(
+      app.get_current_route().active_block,
+      ActiveBlock::TrackTable
+    );
+  }
+
+  #[test]
+  fn plain_left_from_a_focused_pane_returns_to_main() {
+    let mut app = app_with_panes_on_track_table();
+    app.view.focused_pane = Pane::Visualizer;
+
+    handle_app(Key::Left, &mut app);
+
+    assert_eq!(app.view.focused_pane, Pane::Main);
+  }
+
+  #[test]
+  fn plain_horizontal_arrows_keep_main_navigation_working() {
+    let mut app = app_with_panes_on_track_table();
+
+    handle_app(Key::Left, &mut app);
+    assert_eq!(app.get_current_route().active_block, ActiveBlock::Empty);
+    assert_eq!(app.view.focused_pane, Pane::Main);
+
+    handle_app(Key::Right, &mut app);
+    assert_eq!(
+      app.get_current_route().active_block,
+      ActiveBlock::TrackTable
+    );
+    assert_eq!(app.view.focused_pane, Pane::Main);
+  }
+
+  #[test]
+  fn plain_left_in_lyrics_nudges_timing_and_keeps_focus() {
+    let mut app = app_with_panes(160, 50);
+    app.set_lyrics(
+      crate::core::app::LyricsStatus::Found,
+      Some(vec![(0, "Line 0".to_string())]),
+      true,
+    );
+    app.view.focused_pane = Pane::Lyrics;
+
+    handle_app(Key::Left, &mut app);
+
+    assert_eq!(app.view.focused_pane, Pane::Lyrics);
+    assert_eq!(app.view.lyrics_view.timing_offset_ms, -500);
+  }
+
+  #[test]
+  fn plain_up_down_still_scroll_a_focused_lyrics_pane() {
+    let mut app = app_with_panes(160, 50);
+    app.set_lyrics(
+      crate::core::app::LyricsStatus::Found,
+      Some(vec![
+        (0, "Line 0".to_string()),
+        (5_000, "Line 1".to_string()),
+      ]),
+      true,
+    );
+    app.view.lyrics_view.manual_index = Some(0);
+    app.view.focused_pane = Pane::Lyrics;
+
+    handle_app(Key::Down, &mut app);
+
+    assert_eq!(app.view.lyrics_view.manual_index, Some(1));
+    assert_eq!(app.view.focused_pane, Pane::Lyrics);
+  }
+
+  #[test]
+  fn plain_arrows_walk_a_pane_layout_by_its_geometry() {
+    let mut app = app_with_panes(160, 50);
+    app.view.focused_pane = Pane::Visualizer;
+
+    handle_app(Key::Up, &mut app);
+    assert_eq!(app.view.focused_pane, Pane::Lyrics);
+
+    app.view.focused_pane = Pane::Visualizer;
+    handle_app(Key::Left, &mut app);
+    assert_eq!(app.view.focused_pane, Pane::Main);
   }
 }

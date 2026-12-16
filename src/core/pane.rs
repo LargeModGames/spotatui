@@ -158,6 +158,24 @@ impl PaneNode {
     }
   }
 
+  /// The leaf that should take the focus when `pane` closes: a leaf in the
+  /// sibling subtree nearest to `pane` along their parent split.
+  pub fn adjacent_after_close(&self, pane: Pane) -> Option<Pane> {
+    let Self::Split(split) = self else {
+      return None;
+    };
+    if split.first == Self::Leaf(pane) {
+      return split.second.panes().first().copied();
+    }
+    if split.second == Self::Leaf(pane) {
+      return split.first.panes().last().copied();
+    }
+    split
+      .first
+      .adjacent_after_close(pane)
+      .or_else(|| split.second.adjacent_after_close(pane))
+  }
+
   pub fn swap(&mut self, a: Pane, b: Pane) -> bool {
     if a == b || !self.contains(a) || !self.contains(b) {
       return false;
@@ -355,6 +373,26 @@ mod tests {
     assert!(!tree.close(Pane::Queue));
     assert!(tree.close(Pane::Lyrics));
     assert_eq!(tree, PaneNode::default());
+  }
+
+  #[test]
+  fn the_adjacent_leaf_after_close_is_the_nearest_leaf_of_the_surviving_sibling() {
+    let tree = main_lyrics_visualizer();
+
+    assert_eq!(tree.adjacent_after_close(Pane::Main), Some(Pane::Lyrics));
+    assert_eq!(
+      tree.adjacent_after_close(Pane::Lyrics),
+      Some(Pane::Visualizer)
+    );
+    assert_eq!(
+      tree.adjacent_after_close(Pane::Visualizer),
+      Some(Pane::Lyrics)
+    );
+    assert_eq!(
+      PaneNode::Leaf(Pane::Lyrics).adjacent_after_close(Pane::Lyrics),
+      None
+    );
+    assert_eq!(PaneNode::default().adjacent_after_close(Pane::Main), None);
   }
 
   #[test]

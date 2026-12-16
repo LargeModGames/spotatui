@@ -243,6 +243,37 @@ mod tests {
   }
 
   #[test]
+  fn a_focused_pane_dims_the_main_layout_highlight() {
+    let (width, height) = (160, 50);
+    let mut app = crate::tui::layout::app_with_panes(width, height);
+    app.push_navigation_stack(RouteId::Home, ActiveBlock::Home);
+    app.set_current_route_state(Some(ActiveBlock::Home), Some(ActiveBlock::Home));
+    let draw = |app: &App| {
+      let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+      terminal.draw(|f| draw_main_layout(f, app)).unwrap();
+      terminal.backend().buffer().clone()
+    };
+    let content = compute_main_layout(&app).unwrap().content;
+
+    let buffer = draw(&app);
+    let main_focused_color = buffer[(content.x, content.y)].fg;
+    assert_eq!(
+      main_focused_color,
+      app.user_config.theme.selected.into(),
+      "the main content border is active while Main has focus"
+    );
+
+    app.view.focused_pane = Pane::Lyrics;
+    let buffer = draw(&app);
+    let main_dimmed_color = buffer[(content.x, content.y)].fg;
+    assert_eq!(
+      main_dimmed_color,
+      app.user_config.theme.inactive.into(),
+      "the main content border steps back while a detached pane has focus"
+    );
+  }
+
+  #[test]
   fn detached_panes_draw_beside_main_with_their_close_marks() {
     let mut app = crate::tui::layout::app_with_panes(160, 50);
     app.push_navigation_stack(RouteId::Home, ActiveBlock::Home);

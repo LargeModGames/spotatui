@@ -8,14 +8,17 @@ use ratatui::{
   Frame,
 };
 
-use super::util::{get_color, hint_span};
+use super::util::{get_color, hint_span, main_highlight_state};
 use crate::tui::theme::EmphasisExt;
 
 pub fn draw_stats(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   let current_route = app.get_current_route();
-  let highlight_state = (
-    current_route.active_block == ActiveBlock::Stats,
-    current_route.hovered_block == ActiveBlock::Stats,
+  let highlight_state = main_highlight_state(
+    app,
+    (
+      current_route.active_block == ActiveBlock::Stats,
+      current_route.hovered_block == ActiveBlock::Stats,
+    ),
   );
   let theme = app.user_config.theme;
 
