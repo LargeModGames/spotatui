@@ -455,31 +455,38 @@ impl App {
     self.set_stats_period(period);
   }
 
-  /// The saved tracks cached from offset 0 up to the first gap, the index of that
-  /// run's last page, and whether a page follows it.
-  pub(crate) fn saved_tracks_prefix(&self) -> (Vec<TrackInfo>, usize, bool) {
-    let mut tracks = Vec::new();
+  /// Follow only contiguous offsets. Background page arrivals need the index
+  /// even when another table is open and no saved rows need materializing.
+  fn saved_prefix_pages(&self) -> &[Paged<TrackInfo>] {
+    let pages = &self.library.saved_tracks.pages;
     let mut expected_offset = 0;
-    let mut seen_offsets = HashSet::new();
-    let mut active_index = 0;
-    let mut has_more = false;
-
-    for (page_index, page) in self.library.saved_tracks.pages.iter().enumerate() {
-      if page.offset != expected_offset || !seen_offsets.insert(page.offset) {
+    let mut count = 0;
+    for page in pages {
+      if page.offset != expected_offset {
         break;
       }
-
-      tracks.extend(page.items.iter().cloned());
-      expected_offset = expected_offset.saturating_add(page.limit);
-      active_index = page_index;
-      has_more = page.next.is_some();
-
-      if !has_more {
+      count += 1;
+      expected_offset = page.offset.saturating_add(page.limit);
+      if page.next.is_none() || expected_offset == page.offset {
         break;
       }
     }
+    &pages[..count]
+  }
 
-    (tracks, active_index, has_more)
+  /// The saved tracks cached from offset 0 up to the first gap, the index of that
+  /// run's last page, and whether a page follows it.
+  pub(crate) fn saved_tracks_prefix(&self) -> (Vec<TrackInfo>, usize, bool) {
+    let pages = self.saved_prefix_pages();
+    let mut tracks = Vec::with_capacity(pages.iter().map(|page| page.items.len()).sum());
+    for page in pages {
+      tracks.extend_from_slice(&page.items);
+    }
+    (
+      tracks,
+      pages.len().saturating_sub(1),
+      pages.last().is_some_and(|page| page.next.is_some()),
+    )
   }
 
   pub fn saved_artists_prefetch_generation(&self) -> usize {
@@ -512,7 +519,7 @@ impl App {
     if self.track_table.context == Some(TrackTableContext::SavedTracks) {
       self.set_saved_tracks_to_table_continuous();
     } else {
-      self.library.saved_tracks.index = self.saved_tracks_prefix().1;
+      self.library.saved_tracks.index = self.saved_prefix_pages().len().saturating_sub(1);
     }
   }
 
@@ -1514,6 +1521,22 @@ mod tests {
       .filter_map(|saved| saved.album.id.as_deref())
       .collect();
     assert_eq!(ids, ["a2", "a3"]);
+  }
+
+  #[test]
+  fn background_saved_index_stops_when_the_offset_cannot_advance() {
+    let mut app = App::default();
+    for (offset, limit) in [(0, 50), (50, 0), (100, 50)] {
+      app.saved_tracks_mut().upsert_page_by_offset(Paged {
+        offset,
+        limit,
+        next: Some("next".into()),
+        ..Default::default()
+      });
+    }
+    app.refresh_saved_tracks_table();
+    assert_eq!(app.library.saved_tracks.index, 1);
+    assert_eq!(app.saved_tracks_prefix(), (Vec::new(), 1, true));
   }
 
   #[test]
