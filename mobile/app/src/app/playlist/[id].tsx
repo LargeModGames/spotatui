@@ -6,7 +6,7 @@ import type { TrackInfo } from '@gui/bindings/TrackInfo';
 import { playRequest, songCount } from '@gui/libraryModel';
 import { lengthLine } from '@gui/pagesModel';
 import {
-  filterTracks,
+  createTrackFilter,
   isDefaultSort,
   parseSort,
   removeAction,
@@ -59,8 +59,11 @@ export default function PlaylistScreen() {
   const mine = !!uri && !!library?.editable.includes(uri) && !info?.collaborative;
   const playsHere = liked ? !!item?.context_uri?.includes(':collection') : !!uri && item?.context_uri === uri;
   const list = uri ? { source: 'Spotify' as const, uri } : null;
-  const rows = useMemo(() => filterTracks(sortTracks(tracks, sort), query), [tracks, sort, query]);
-  const reordered = !isDefaultSort(sort) || query.trim() !== '';
+  const sorted = useMemo(() => sortTracks(tracks, sort), [tracks, sort]);
+  const filtering = query.trim() !== '';
+  const match = useMemo(() => (filtering ? createTrackFilter(sorted) : null), [filtering, sorted]);
+  const rows = useMemo(() => match?.(query) ?? sorted, [match, sorted, query]);
+  const reordered = !isDefaultSort(sort) || filtering;
   // A find or a sort needs every row, so the other pages are loaded.
   useEffect(() => {
     if (reordered && hasMore) send({ LoadMore: liked ? 'SavedTracks' : 'PlaylistTracks' });
@@ -151,7 +154,7 @@ export default function PlaylistScreen() {
         />
       )}
       footer={
-        query.trim() !== '' && rows.length === 0 && !hasMore ? (
+        filtering && rows.length === 0 && !hasMore ? (
           <Text style={styles.none}>No song in this list matches “{query.trim()}”.</Text>
         ) : null
       }

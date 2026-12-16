@@ -25,7 +25,7 @@ import type { OpenView, View } from "./nav";
 import { copyLink, playlistLink } from "./pagesModel";
 import "./Pages.css";
 import {
-  filterTracks,
+  createTrackFilter,
   isDefaultSort,
   parseSort,
   removeAction,
@@ -133,11 +133,15 @@ export function ListPage({
     [tracks, sortBy],
   );
   const shownFilter = useDeferredValue(filter);
-  const rows = useMemo(
-    () => filterTracks(sorted, shownFilter),
-    [sorted, shownFilter],
-  );
   const filtering = shownFilter.trim() !== "";
+  const match = useMemo(
+    () => (filtering ? createTrackFilter(sorted) : null),
+    [filtering, sorted],
+  );
+  const rows = useMemo(
+    () => match?.(shownFilter) ?? sorted,
+    [match, sorted, shownFilter],
+  );
   const reordered = filtering || !isDefaultSort(parseSort(sortBy));
   const shownTracks = useMemo(
     () => (reordered ? rows.map((row) => row.track) : tracks),

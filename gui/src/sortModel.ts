@@ -99,15 +99,19 @@ export function sortTracks(tracks: TrackInfo[], sort: Sort): ShownRow[] {
   return rows.sort(sort.desc ? (a, b) => by(b, a) : by);
 }
 
-/** The rows whose name, album and artists hold every whitespace-separated term. */
-export function filterTracks(rows: ShownRow[], query: string): ShownRow[] {
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (terms.length === 0) return rows;
-  return rows.filter(({ track }) => {
-    const haystack =
-      `${track.name} ${track.album} ${track.artists.join(" ")}`.toLowerCase();
-    return terms.every((term) => haystack.includes(term));
-  });
+/** Index names, albums and artists once for the lifetime of a nonempty filter. */
+export function createTrackFilter(rows: ShownRow[]) {
+  const values = rows.map(({ track }) =>
+    `${track.name} ${track.album} ${track.artists.join(" ")}`.toLowerCase(),
+  );
+  return (query: string) => {
+    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return rows;
+    return rows.filter((_, index) => {
+      for (const term of terms) if (!values[index].includes(term)) return false;
+      return true;
+    });
+  };
 }
 
 /** Row keys that survive a sort or filter: the uri and its occurrence count, else the index. */

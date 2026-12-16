@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TrackInfo } from "./bindings/TrackInfo";
 import {
-  filterTracks,
+  createTrackFilter,
   isDefaultSort,
   parseSort,
   removeAction,
@@ -111,11 +111,10 @@ describe("sortTracks", () => {
   });
 });
 
-describe("filterTracks", () => {
-  const filtered = (query: string) =>
-    filterTracks(sortTracks(tracks, parseSort("default")), query).map(
-      (row) => row.index,
-    );
+describe("createTrackFilter", () => {
+  const rows = sortTracks(tracks, parseSort("default"));
+  const match = createTrackFilter(rows);
+  const filtered = (query: string) => match(query).map((row) => row.index);
 
   it("matches every term across name, album and artists, ignoring case", () => {
     expect(filtered("APPLE")).toEqual([1, 3]);
@@ -131,9 +130,42 @@ describe("filterTracks", () => {
   });
 
   it("keeps the sorted order and the loaded indexes", () => {
-    const rows = filterTracks(sortTracks(tracks, parseSort("name")), "apple");
-    expect(rows.map((row) => row.index)).toEqual([1, 3]);
+    const sorted = createTrackFilter(sortTracks(tracks, parseSort("name")));
+    expect(sorted("apple").map((row) => row.index)).toEqual([1, 3]);
   });
+
+  it("matches the full list again after a query narrows and is cleared", () => {
+    expect(filtered("apple muse")).toEqual([3]);
+    expect(filtered("apple")).toEqual([1, 3]);
+    expect(match("")).toBe(rows);
+    expect(filtered("clarity")).toEqual([0]);
+  });
+
+  it.runIf(import.meta.env.VITE_PERF)(
+    "benchmarks typing into a 20,000-track list including index construction",
+    () => {
+      const sorted = sortTracks(
+        Array.from({ length: 20_000 }, (_, i) =>
+          track(`Song ${i}`, ["Björk", "Zedd"], `Album ${i % 130}`, 180000),
+        ),
+        parseSort("name"),
+      );
+      const query = "song 19999";
+      const run = () => {
+        const start = performance.now();
+        const find = createTrackFilter(sorted);
+        let hits = 0;
+        for (let i = 1; i <= query.length; i++) {
+          hits = find(query.slice(0, i)).length;
+        }
+        const elapsed = performance.now() - start;
+        expect(hits).toBe(1);
+        return elapsed;
+      };
+      for (let i = 0; i < 3; i++) run();
+      console.log("filter ms", JSON.stringify(Array.from({ length: 31 }, run)));
+    },
+  );
 });
 
 describe("removeAction", () => {
@@ -151,7 +183,8 @@ describe("removeAction", () => {
   });
 
   it("maps a sorted and filtered row back to its position", () => {
-    const rows = filterTracks(sortTracks(tracks, parseSort("name")), "apple");
+    const sorted = createTrackFilter(sortTracks(tracks, parseSort("name")));
+    const rows = sorted("apple");
     const shown = rows[1];
     expect(
       removeAction(mix, [mix.uri], positions, shown.track, shown.index),
@@ -321,10 +354,8 @@ describe("rowKeys", () => {
     const loaded = new Map(
       tracks.map((row, index) => [row, rowKeys(tracks)[index]]),
     );
-    const shown = filterTracks(
-      sortTracks(tracks, parseSort("name:desc")),
-      "a",
-    ).map((row) => row.track);
+    const match = createTrackFilter(sortTracks(tracks, parseSort("name:desc")));
+    const shown = match("a").map((row) => row.track);
     expect(shown.length).toBeLessThan(tracks.length);
     expect(rowKeys(shown)).toEqual(shown.map((row) => loaded.get(row)));
   });
