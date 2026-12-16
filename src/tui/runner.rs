@@ -158,14 +158,14 @@ fn animation_active(app: &App) -> bool {
   // plays or its bars fall, the lyrics while they follow playback, ease,
   // or are browsed by hand.
   let pane_shows = |pane| crate::tui::layout::visible_pane_area(app, pane).is_some();
-  let lyrics_pane_moves = app.playing_as_of_last_tick()
+  let lyrics_move = app.playing_as_of_last_tick()
     || app.view.lyrics_view.is_easing()
     || app.view.lyrics_view.manual_index.is_some();
   (current_route.id == RouteId::Home && app.user_config.behavior.banner_gradient)
     || current_route.active_block == ActiveBlock::Analysis
     || (app.visualizer_moves() && pane_shows(Pane::Visualizer))
-    || ((current_route.id == RouteId::LyricsView
-      || (lyrics_pane_moves && pane_shows(Pane::Lyrics)))
+    || (lyrics_move
+      && (current_route.id == RouteId::LyricsView || pane_shows(Pane::Lyrics))
       && app.lyrics_status() == crate::core::app::LyricsStatus::Found)
     || app.view.liked_song_animation_frame.is_some()
     || app.theme_fade_active()
@@ -638,6 +638,28 @@ mod tests {
     assert!(animation_active(&app));
 
     app.spectrum_data = None;
+    app.note_analysis_clock(true, Instant::now());
+    assert!(animation_active(&app));
+  }
+
+  #[test]
+  fn full_screen_lyrics_return_to_the_idle_tick_after_a_paused_scroll() {
+    let mut app = App::default();
+    app.push_navigation_stack(RouteId::LyricsView, ActiveBlock::LyricsView);
+    app.set_lyrics(
+      app::LyricsStatus::Found,
+      Some(vec![(0, "one".into()), (5_000, "two".into())]),
+      true,
+    );
+    app.view.lyrics_view.snap_to(0.0);
+    assert!(!animation_active(&app));
+    app
+      .view
+      .lyrics_view
+      .ease_toward(1.0, std::time::Duration::from_millis(16));
+    assert!(animation_active(&app));
+    app.view.lyrics_view.snap_to(1.0);
+    assert!(!animation_active(&app));
     app.note_analysis_clock(true, Instant::now());
     assert!(animation_active(&app));
   }

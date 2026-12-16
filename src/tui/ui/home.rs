@@ -101,7 +101,7 @@ pub fn draw_home(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   f.render_widget(top_text, banner_area);
 
   // Prepend global counter status to the changelog view
-  let mut changelog_lines = Vec::with_capacity(base_changelog_lines.len() + 4);
+  let mut changelog_lines = Vec::with_capacity(4);
 
   // Listening streak strip (cache read only; populated by the history collector)
   if let Some((streak, note)) = app.welcome_streak() {
