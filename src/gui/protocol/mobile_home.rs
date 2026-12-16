@@ -40,6 +40,15 @@ fn write_json(path: &Path, value: &impl Serialize) {
   }
 }
 
+/// The connected account whose data may be saved.
+fn signed_in_account(app: &App) -> Option<&str> {
+  app
+    .user()
+    .as_ref()
+    .map(|user| user.id.as_str())
+    .filter(|id| app.spotify_connected && !id.is_empty())
+}
+
 /// A connected app whose profile is not loaded yet or belongs to `account`.
 fn same_account(app: &App, account: &str) -> bool {
   app.spotify_connected && app.user().as_ref().is_none_or(|user| user.id == account)
@@ -62,18 +71,15 @@ pub(crate) struct SavedTrack {
 
 impl SavedTrack {
   pub(crate) fn capture(app: &App) -> Option<Self> {
-    let account = &app.user().as_ref()?.id;
+    let account = signed_in_account(app)?;
     let snapshot = app.playback_view().0.as_ref()?;
     let uri = snapshot.item_uri.as_deref()?;
-    if !app.spotify_connected
-      || account.is_empty()
-      || !(uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:"))
-    {
+    if !(uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:")) {
       return None;
     }
     let metadata = &snapshot.metadata;
     Some(Self {
-      account: account.clone(),
+      account: account.to_owned(),
       preview: TrackPreview {
         title: metadata.title.clone(),
         artists: metadata.artists.clone(),
@@ -99,13 +105,12 @@ impl TrackWriter {
     if !enabled() || self.writing.as_ref().is_some_and(|job| !job.is_finished()) {
       return;
     }
-    let account = app.user().as_ref().map(|user| user.id.as_str());
     let uri = app
       .playback_view()
       .0
       .as_ref()
       .and_then(|item| item.item_uri.as_deref());
-    let key = account.zip(uri).filter(|_| app.spotify_connected);
+    let key = signed_in_account(app).zip(uri);
     if self.last.as_ref().map(|(a, u)| (a.as_str(), u.as_str())) == key {
       return;
     }
@@ -211,17 +216,13 @@ impl Home {
   }
 
   pub(crate) fn capture(app: &App) -> Option<Self> {
-    let account = &app.user().as_ref()?.id;
-    if !app.spotify_connected
-      || account.is_empty()
-      || app.playlists().is_none()
-      || app.recently_played.is_none()
-    {
+    let account = signed_in_account(app)?;
+    if app.playlists().is_none() || app.recently_played.is_none() {
       return None;
     }
     let shelves = app.discover_view().shelves.as_ref()?;
     Some(Self {
-      account: account.clone(),
+      account: account.to_owned(),
       playlists: playlists(app).spotify,
       recent: recently_played(app),
       shelves: shelves.clone(),
