@@ -246,7 +246,8 @@ impl Home {
       ServerMessage::RecentlyPlayed { payload, .. } if app.recently_played.is_none() => {
         payload.clone_from(&self.recent);
       }
-      ServerMessage::Discover { payload, .. } if payload.shelves.is_none() => {
+      // Only while a fetch runs: a failed one must leave the page free to ask again.
+      ServerMessage::Discover { payload, .. } if payload.shelves.is_none() && payload.loading => {
         payload.shelves = Some(self.shelves.clone());
       }
       _ => {}

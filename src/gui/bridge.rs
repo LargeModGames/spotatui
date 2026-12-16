@@ -591,6 +591,11 @@ pub(crate) mod tests {
     .unwrap();
     link.startup = Some(Arc::new(Startup::read(dir.path(), "listener")));
     publisher.startup = link.startup.clone();
+    {
+      let mut app = app.lock().await;
+      app.fetch_discover();
+      app.note_display_changes();
+    }
     let mut socket = connected(link).await;
     tokio::time::timeout(Duration::from_secs(2), async {
       let mut initial = serde_json::json!({});
@@ -619,6 +624,19 @@ pub(crate) mod tests {
         let message = next_json(&mut socket).await;
         if message["kind"] == "library" {
           assert_eq!(message["payload"]["spotify"], serde_json::json!([]));
+          break;
+        }
+      }
+      {
+        let mut app = app.lock().await;
+        app.end_discover_fetch(None);
+        app.note_display_changes();
+        publisher.publish(&app);
+      }
+      loop {
+        let message = next_json(&mut socket).await;
+        if message["kind"] == "discover" && message["payload"]["loading"] == false {
+          assert!(message["payload"]["shelves"].is_null());
           break;
         }
       }
