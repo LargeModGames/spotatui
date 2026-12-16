@@ -1091,6 +1091,21 @@ pub(crate) fn resync(app: &App, language: Option<Language>) -> Vec<ServerMessage
 }
 
 pub(super) fn encode(message: &ServerMessage, covers: &CoverLinks) -> String {
+  // Avoid a second tree of allocated JSON values for numeric frames and
+  // public track lists. All other messages still pass through cover rewriting.
+  let direct = match message {
+    ServerMessage::Tick { .. }
+    | ServerMessage::Visualizer { .. }
+    | ServerMessage::VisualizerScreen { .. } => true,
+    ServerMessage::TrackTable { rev, payload } => {
+      covers.public_tracks("track_table", *rev, &payload.tracks)
+    }
+    ServerMessage::Liked { rev, payload } => covers.public_tracks("liked", *rev, &payload.tracks),
+    _ => false,
+  };
+  if direct {
+    return serde_json::to_string(message).expect("a protocol message serializes");
+  }
   let mut value = serde_json::to_value(message).expect("a protocol message serializes");
   covers.rewrite(&mut value);
   serde_json::to_string(&value).expect("a protocol value serializes")
@@ -2249,6 +2264,41 @@ mod tests {
   fn app() -> (App, Receiver<IoEvent>) {
     let (tx, rx) = std::sync::mpsc::channel();
     (App::new(tx, UserConfig::new(), Some(SystemTime::now())), rx)
+  }
+
+  #[test]
+  fn public_track_lists_retire_private_links_only_at_current_revisions() {
+    let covers = CoverLinks::default();
+    let public = crate::core::test_helpers::perf_tracks(1).pop().unwrap();
+    let mut private = public.clone();
+    // Even a non-Subsonic row must hide an encoded login parameter.
+    private.image_url = Some("https://music.example/rest/getCoverArt.view?%75=secret".into());
+    let send = |rev, row| {
+      let text = encode(
+        &ServerMessage::Liked {
+          rev,
+          payload: Box::new(LikedSongs {
+            tracks: vec![row],
+            total: 1,
+            has_more: false,
+            available: true,
+            loaded: true,
+          }),
+        },
+        &covers,
+      );
+      assert!(!text.contains("secret"));
+      let message: serde_json::Value = serde_json::from_str(&text).unwrap();
+      message["payload"]["tracks"][0]["image_url"]
+        .as_str()
+        .map(str::to_owned)
+    };
+    let link = send(2, private.clone()).unwrap();
+    assert_eq!(send(1, public.clone()), public.image_url);
+    assert!(covers.resolve(&link).is_some());
+    assert_eq!(send(3, public.clone()), public.image_url);
+    assert!(covers.resolve(&link).is_none());
+    assert_eq!(send(2, private), None);
   }
 
   #[test]

@@ -24,6 +24,36 @@ struct ChannelCovers {
 }
 
 impl CoverLinks {
+  /// Track lists with no private images can serialize directly. Still retire
+  /// old references when a public list replaces a private one on this channel.
+  pub(super) fn public_tracks(
+    &self,
+    kind: &str,
+    revision: u64,
+    tracks: &[crate::core::plugin_api::TrackInfo],
+  ) -> bool {
+    if tracks.iter().any(|track| {
+      track.image_url.as_ref().is_some_and(|image| {
+        image.contains('?')
+          || track
+            .uri
+            .as_deref()
+            .is_some_and(|uri| uri.starts_with("subsonic:"))
+      })
+    }) {
+      return false;
+    }
+    let mut registry = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if registry
+      .channels
+      .get(kind)
+      .is_none_or(|old| old.revision <= revision)
+    {
+      registry.replace_channel(kind.to_owned(), revision, HashSet::new());
+    }
+    true
+  }
+
   /// Resolve references returned in actions. A page cannot enroll its own private URLs.
   pub(super) fn restore(&self, value: &mut Value) {
     match value {
