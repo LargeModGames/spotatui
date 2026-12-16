@@ -54,15 +54,29 @@ fn perf_liked_snapshot() {
   populate_liked(&mut app);
   app.set_saved_tracks_to_table_continuous();
   app.note_display_changes();
+  measure_snapshot("liked_snapshot_20k", &app, &sent);
+}
+
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_playlist_snapshot() {
+  let mut app = App::default();
+  let sent = app.display_revisions();
+  app.set_track_table(perf_tracks(20_000), TrackTableContext::SubsonicPlaylist);
+  app.note_display_changes();
+  measure_snapshot("playlist_snapshot_20k", &app, &sent);
+}
+
+fn measure_snapshot(name: &str, app: &App, sent: &crate::core::app::DisplayRevisions) {
   let covers = CoverLinks::default();
   let snapshot = || {
-    protocol::diff(&sent, &app, app.language())
+    protocol::diff(sent, app, app.language())
       .iter()
       .map(|message| protocol::encode(message, &covers).len())
       .sum::<usize>()
   };
-  println!("liked_snapshot_20k bytes={}", snapshot());
-  measure("liked_snapshot_20k", 1, snapshot);
+  println!("{name} bytes={}", snapshot());
+  measure(name, 1, snapshot);
 }
 
 #[test]

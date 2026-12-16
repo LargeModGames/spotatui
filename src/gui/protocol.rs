@@ -28,6 +28,7 @@ use crate::gui::covers::CoverLinks;
 use crate::gui::onboarding::{OnboardingReply, OnboardingView};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
@@ -542,6 +543,14 @@ pub(crate) struct SourcePayload {
   compiled: Vec<Source>,
 }
 
+// These snapshots share rows with App. Serialize the rows themselves.
+fn serialize_tracks<S: serde::Serializer>(
+  tracks: &[TrackInfo],
+  serializer: S,
+) -> Result<S::Ok, S::Error> {
+  tracks.serialize(serializer)
+}
+
 /// For an all-Spotify track list, PlayUris can send just the window the player keeps.
 #[derive(Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
@@ -575,7 +584,8 @@ fn spotify_tracks(tracks: &[TrackInfo]) -> bool {
 #[derive(Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct LikedSongs {
-  tracks: Vec<TrackInfo>,
+  #[serde(serialize_with = "serialize_tracks")]
+  tracks: Arc<Vec<TrackInfo>>,
   /// The library's total as Spotify reports it; 0 before the first page.
   total: u32,
   has_more: bool,
@@ -596,7 +606,8 @@ pub(crate) struct LikedSongs {
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct TrackTablePayload {
   uri: Option<String>,
-  tracks: Vec<TrackInfo>,
+  #[serde(serialize_with = "serialize_tracks")]
+  tracks: Arc<Vec<TrackInfo>>,
   /// `LoadMore(PlaylistTracks)` fetches the next page.
   has_more: bool,
   /// Each row's position in its Spotify playlist, for `RemoveTrackFromPlaylist`; `null` for any other table.
@@ -1365,13 +1376,17 @@ fn channel_update(
           // Both clients use LikedSongs for this list. Clear the last
           // playlist without sending a second copy of the entire library.
           tracks: if view.saved_tracks {
-            Vec::new()
+            Arc::default()
+          } else if view.tracks.iter().any(|row| row.generated_name.is_some()) {
+            Arc::new(
+              view
+                .tracks
+                .iter()
+                .map(|track| track.displayed(app.strings()))
+                .collect(),
+            )
           } else {
-            view
-              .tracks
-              .iter()
-              .map(|track| track.displayed(app.strings()))
-              .collect()
+            Arc::clone(&view.tracks)
           },
           has_more: view.has_more,
           positions: view.positions.clone(),
@@ -1798,11 +1813,20 @@ fn liked(app: &App, cursor: &mut LikedCursor) -> LikedSongs {
     .iter()
     .map(|page| page.items.len())
     .sum::<usize>();
-  let tracks: Vec<_> = prefix[skip..]
-    .iter()
-    .flat_map(|page| &page.items)
-    .cloned()
-    .collect();
+  let shared = if skip == 0 {
+    app.saved_rows_for_display()
+  } else {
+    None
+  };
+  let tracks = shared.unwrap_or_else(|| {
+    Arc::new(
+      prefix[skip..]
+        .iter()
+        .flat_map(|page| &page.items)
+        .cloned()
+        .collect(),
+    )
+  });
   // Every private image must stay registered for the whole revision.
   // Only public prefixes can safely be omitted from the next update.
   cursor.series = series;
@@ -2413,7 +2437,7 @@ mod tests {
           payload: Box::new(LikedSongs {
             prefix_len: None,
             playback_window: None,
-            tracks: vec![row],
+            tracks: Arc::new(vec![row]),
             total: 1,
             has_more: false,
             available: true,
@@ -2989,6 +3013,51 @@ mod tests {
     assert!(messages
       .iter()
       .all(|message| serde_json::to_value(message).unwrap()["kind"] != "library"));
+  }
+
+  #[test]
+  fn a_full_liked_snapshot_shares_only_a_complete_unfiltered_table() {
+    let (mut app, _rx) = app();
+    app.store_saved_tracks_page(liked_page(0, 2, 4, true));
+    app.set_saved_tracks_to_table_continuous();
+    let first = liked(&app, &mut LikedCursor::default());
+    assert!(Arc::ptr_eq(&first.tracks, &app.track_table.tracks));
+    // A resync can race a background update before the table is refreshed.
+    app.store_saved_tracks_page(liked_page(2, 2, 4, false));
+    let next = liked(&app, &mut LikedCursor::default());
+    assert_eq!(next.tracks.len(), 4);
+    app.refresh_saved_tracks_table();
+    assert_eq!(first.tracks.len(), 2);
+    assert_eq!(&*next.tracks, &*app.track_table.tracks);
+    Arc::make_mut(&mut app.track_table.tracks)[0].name = "Edited".into();
+    let full = liked(&app, &mut LikedCursor::default());
+    assert_eq!(full.tracks[0].name, "Track 0");
+  }
+
+  #[test]
+  fn sharing_a_playlist_snapshot_preserves_generated_track_translations() {
+    use crate::core::plugin_api::GeneratedTrackName;
+    let (mut app, _rx) = app();
+    app.track_table.tracks = liked_page(0, 2, 2, false).items.into();
+    app.note_display_changes();
+    let snapshot = |app: &App| {
+      let Some(ServerMessage::TrackTable { payload, .. }) =
+        channel_message(app, DisplayDomain::TrackTable, 1, None)
+      else {
+        unreachable!()
+      };
+      payload.tracks
+    };
+    let original = snapshot(&app);
+    assert!(Arc::ptr_eq(&original, &app.track_table.tracks));
+    Arc::make_mut(&mut app.track_table.tracks)[0].generated_name =
+      Some(GeneratedTrackName::LocalUnknown);
+    app.note_display_changes();
+    assert_eq!(
+      snapshot(&app)[0].name,
+      app.strings().status.infra.local_unknown_track
+    );
+    assert_eq!(original[0].name, "Track 0");
   }
 
   #[test]

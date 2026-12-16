@@ -460,34 +460,44 @@ pub(crate) mod tests {
   #[ignore = "offline performance benchmark"]
   async fn perf_liked_paging() {
     use crate::core::{pagination::Paged, test_helpers::perf_tracks};
-    let rows = perf_tracks(1_000);
-    let load = || {
-      let state = shared_app();
-      let (link, mut publisher, _inbox) = booted(state.clone());
-      let mut rx = link.pushes.subscribe();
-      let mut app = state.try_lock().unwrap();
-      let mut bytes = 0;
-      for (index, items) in rows.chunks(50).enumerate() {
-        app.store_saved_tracks_page(Paged {
-          items: items.to_vec(),
-          offset: (index * 50) as u32,
-          limit: 50,
-          total: rows.len() as u32,
-          next: (index < 19).then(|| "next".into()),
-          previous: None,
-        });
-        app.set_saved_tracks_to_table_continuous();
-        app.note_display_changes();
-        publisher.publish(&app);
-        while let Ok(message) = rx.try_recv() {
-          bytes += message.len();
+    for (name, count) in [("liked_paging_1k", 1_000), ("liked_paging_20k", 20_000)] {
+      let mut rows = perf_tracks(count);
+      if count == 20_000 {
+        // Keep unique IDs, but avoid best-case ordered inserts.
+        for (i, row) in rows.iter_mut().enumerate() {
+          let n = (i * 7919) % count;
+          row.id = Some(format!("{n:022}"));
+          row.uri = Some(format!("spotify:track:{n:022}"));
         }
       }
-      assert_eq!(app.track_table.tracks.len(), rows.len());
-      bytes
-    };
-    println!("liked_paging_1k bytes={}", load());
-    crate::core::test_helpers::measure("liked_paging_1k", 1, load);
+      let load = || {
+        let state = shared_app();
+        let (link, mut publisher, _inbox) = booted(state.clone());
+        let mut rx = link.pushes.subscribe();
+        let mut app = state.try_lock().unwrap();
+        let mut bytes = 0;
+        for (index, items) in rows.chunks(50).enumerate() {
+          app.store_saved_tracks_page(Paged {
+            items: items.to_vec(),
+            offset: (index * 50) as u32,
+            limit: 50,
+            total: rows.len() as u32,
+            next: ((index + 1) * 50 < rows.len()).then(|| "next".into()),
+            previous: None,
+          });
+          app.set_saved_tracks_to_table_continuous();
+          app.note_display_changes();
+          publisher.publish(&app);
+          while let Ok(message) = rx.try_recv() {
+            bytes += message.len();
+          }
+        }
+        assert_eq!(app.track_table.tracks.len(), rows.len());
+        bytes
+      };
+      println!("{name} bytes={}", load());
+      crate::core::test_helpers::measure(name, 1, load);
+    }
   }
 
   #[tokio::test]

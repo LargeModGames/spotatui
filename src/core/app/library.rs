@@ -543,6 +543,19 @@ impl App {
     (self.saved_tracks_series, self.saved_prefix_pages())
   }
 
+  /// A full wire snapshot can borrow the table while it covers every cached row.
+  #[cfg(feature = "gui")]
+  pub(crate) fn saved_rows_for_display(&self) -> Option<Arc<Vec<TrackInfo>>> {
+    (self.table_is_saved_prefix()
+      && self.track_table.tracks.len()
+        == self
+          .saved_prefix_pages()
+          .iter()
+          .map(|p| p.items.len())
+          .sum::<usize>())
+    .then(|| Arc::clone(&self.track_table.tracks))
+  }
+
   pub(super) fn table_is_saved_prefix(&self) -> bool {
     self.track_table.context == Some(TrackTableContext::SavedTracks)
       && self
