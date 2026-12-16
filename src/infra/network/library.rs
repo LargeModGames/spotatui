@@ -888,7 +888,7 @@ pub async fn prefetch_playlist_tracks_page_task(
     }
 
     app_guard.playlist_track_pages.upsert_page_by_offset(page);
-    app_guard.set_playlist_tracks_to_table_continuous();
+    app_guard.set_playlist_tracks_to_table_continuous_from(offset);
     let Some(candidate_next_offset) = next_offset else {
       return;
     };

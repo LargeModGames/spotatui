@@ -33,6 +33,12 @@ fn sort_playlist_track_matches(matches: &mut [(TrackInfo, usize)], sort_state: S
 
 impl App {
   pub fn set_playlist_tracks_to_table_continuous(&mut self) {
+    self.set_playlist_tracks_to_table_continuous_from(0);
+  }
+
+  /// A prefetched page only needs like checks from its offset onward.
+  /// Include cached successors that have just become contiguous across a gap.
+  pub(crate) fn set_playlist_tracks_to_table_continuous_from(&mut self, check_from: u32) {
     // A late page must not replace the filtered rows; clearing the filter
     // shows the pages again.
     if self.is_playlist_track_filter_active() {
@@ -53,7 +59,7 @@ impl App {
 
       for (position, item) in page.items.iter() {
         if let PlayableInfo::Track(track) = item {
-          if let Some(id) = track.id.as_ref() {
+          if let Some(id) = track.id.as_ref().filter(|_| page.offset >= check_from) {
             track_ids.push(id.clone());
           }
           tracks.push(track.clone());
@@ -63,7 +69,7 @@ impl App {
 
       expected_offset = expected_offset.saturating_add(page.limit);
       active_index = page_index;
-      active_page = Some(page.clone());
+      active_page = Some(page);
 
       if page.next.is_none() {
         break;
@@ -71,11 +77,13 @@ impl App {
     }
 
     self.playlist_track_pages.index = active_index;
-    self.playlist_tracks = active_page;
+    self.playlist_tracks = active_page.cloned();
     self.playlist_offset = 0;
     self.replace_track_table_tracks(tracks);
     self.playlist_track_positions = Some(positions);
-    self.dispatch(IoEvent::CurrentUserSavedTracksContains(track_ids));
+    if check_from == 0 || !track_ids.is_empty() {
+      self.dispatch(IoEvent::CurrentUserSavedTracksContains(track_ids));
+    }
   }
 
   /// Open a playlist's track table: navigate immediately (the cleared table is
@@ -601,6 +609,24 @@ impl App {
 mod tests {
 
   #[test]
+  #[ignore = "offline performance benchmark"]
+  fn perf_playlist_pages() {
+    let mut app = App::default();
+    app.track_table.context = Some(TrackTableContext::MyPlaylists);
+    for offset in (0..10_000).step_by(50) {
+      let ids: Vec<_> = (offset..offset + 50).map(|i| format!("{i:022}")).collect();
+      let refs: Vec<_> = ids.iter().map(String::as_str).collect();
+      app
+        .playlist_track_pages
+        .upsert_page_by_offset(playlist_page(offset, 10_000, &refs, offset < 9950));
+    }
+    crate::core::test_helpers::measure("playlist_prefix_10k", 1, || {
+      app.set_playlist_tracks_to_table_continuous();
+      assert_eq!(app.track_table.tracks.len(), 10_000);
+    });
+  }
+
+  #[test]
   fn clearing_a_stale_playlist_filter_reports_the_refetch_in_the_selected_language() {
     use crate::core::i18n::Language;
     for language in [Language::En, Language::ZhHans, Language::ZhHant] {
@@ -858,6 +884,27 @@ mod tests {
       _ => panic!("unexpected event"),
     }
     assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn filling_a_gap_checks_only_newly_visible_likes_including_cached_successors() {
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.track_table.context = Some(TrackTableContext::MyPlaylists);
+    for (offset, id) in [(0, "a"), (2, "c"), (1, "b")] {
+      app
+        .playlist_track_pages
+        .upsert_page_by_offset(playlist_page(offset, 3, &[id], offset != 2));
+      app.set_playlist_tracks_to_table_continuous_from(offset);
+    }
+    for expected in [vec!["a"], vec!["b", "c"]] {
+      assert!(
+        matches!(rx.try_recv(), Ok(IoEvent::CurrentUserSavedTracksContains(ids)) if ids == expected)
+      );
+    }
+    assert_eq!(app.track_table.tracks.len(), 3);
+    assert_eq!(app.playlist_track_positions, Some(vec![0, 1, 2]));
+    assert_eq!(app.playlist_tracks.unwrap().offset, 2);
   }
 
   #[test]
