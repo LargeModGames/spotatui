@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
-import { Animated, FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View, type ListRenderItem } from 'react-native';
+import { Animated, FlatList, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type ListRenderItem } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Backdrop, CoverHero } from '@/components/Backdrop';
@@ -18,6 +18,9 @@ const AnimatedList = Animated.FlatList as unknown as typeof FlatList;
 const INSET = 10;
 /** How far the sheet goes above the screen after a scroll, so its round corners are out of view. */
 const LIFT = 44;
+// Android can reuse the panel as one layer while it moves. Include the
+// shadow outside its bounds or the layer clips the top and side fades.
+const SHADOW = Platform.OS === 'android' ? 72 : 0;
 
 /**
  * An album or a playlist. The cover is the top of the screen, and a glass sheet holds
@@ -89,7 +92,8 @@ export function Collection<T>({
       <View style={styles.shade} pointerEvents="none" />
       <Animated.View
         pointerEvents="none"
-        style={[styles.sheet, { height: height + LIFT, transform: [{ translateY: sheetY }, { scaleX: sheetX }] }]}>
+        renderToHardwareTextureAndroid
+        style={[styles.sheet, { height: height + LIFT + 2 * SHADOW, transform: [{ translateY: sheetY }, { scaleX: sheetX }] }]}>
         <Glass style={styles.glass} />
       </Animated.View>
       <AnimatedList
@@ -174,7 +178,7 @@ const styles = StyleSheet.create({
     height: 120,
     experimental_backgroundImage: 'linear-gradient(180deg, rgba(16,17,28,0.5), rgba(16,17,28,0))',
   },
-  sheet: { position: 'absolute', top: 0, left: 0, right: 0 },
+  sheet: { position: 'absolute', top: -SHADOW, left: -SHADOW, right: -SHADOW, padding: SHADOW },
   glass: { flex: 1, borderTopLeftRadius: 36, borderTopRightRadius: 36 },
   head: { paddingHorizontal: INSET + 20, paddingTop: 22, paddingBottom: 8, gap: 6 },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
