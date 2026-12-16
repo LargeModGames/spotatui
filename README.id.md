@@ -26,6 +26,21 @@
 ![spotatui di terminal: album, cover art, lirik tersinkronisasi, dan lima gaya visualizer](.github/demo.gif)
 
 <!-- START doctoc generated TOC please keep comment here to allow auto update -->
+<!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
+## Daftar Isi
+
+- [Tentang spotatui](#tentang-spotatui)
+- [Instalasi](#instalasi)
+- [Panduan Cepat](#panduan-cepat)
+- [Sumber](#sumber)
+- [Pelajari Lebih Lanjut](#pelajari-lebih-lanjut)
+- [Kontribusi](#kontribusi)
+- [Riwayat Lagu](#riwayat-lagu)
+- [Riwayat Bintang](#riwayat-bintang)
+- [Pemelihara](#pemelihara)
+- [Kebijakan penandatanganan kode](#kebijakan-penandatanganan-kode)
+- [Kontributor spotatui](#kontributor-spotatui)
+
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
 
 ## Tentang spotatui
