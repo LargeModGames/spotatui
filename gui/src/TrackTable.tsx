@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type RefObject,
 } from "react";
 import type { TrackInfo } from "./bindings/TrackInfo";
 import { clock, sourceOf } from "./format";
@@ -18,6 +19,42 @@ import { SourceBadge } from "./SourceBadge";
 import { TrackActionsContext, TrackMenu, type TrackActions } from "./TrackMenu";
 import { spotifyTrack, trackMenu, type RowContext } from "./trackMenuModel";
 import { Cover, inRow, stop } from "./ui";
+
+const ROW_HEIGHT = 56;
+const BLOCK = 8;
+
+/** The page scrolls, including its header. Keep an extra block at each edge. */
+function useRowWindow(list: RefObject<HTMLDivElement | null>, count: number) {
+  const [range, setRange] = useState({ start: 0, end: 32 });
+  const windowed = count > 64;
+  useLayoutEffect(() => {
+    const rows = list.current;
+    const screen = rows?.closest<HTMLElement>(".screen");
+    if (!windowed || !rows || !screen) return;
+    const update = () => {
+      if (!screen.clientHeight) return;
+      const top =
+        screen.getBoundingClientRect().top - rows.getBoundingClientRect().top;
+      const block = BLOCK * ROW_HEIGHT;
+      const start = Math.max(0, Math.floor(top / block) - 1) * BLOCK;
+      const end =
+        Math.max(1, Math.ceil((top + screen.clientHeight) / block) + 1) * BLOCK;
+      setRange((old) =>
+        old.start === start && old.end === end ? old : { start, end },
+      );
+    };
+    update();
+    screen.addEventListener("scroll", update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(screen);
+    observer.observe(rows);
+    return () => {
+      screen.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, [list, windowed]);
+  return windowed ? range : null;
+}
 
 /** The `# / Title / Album / duration` table; the cursor row is `aria-selected`. */
 export const TrackTable = memo(function TrackTable({
@@ -66,7 +103,14 @@ export const TrackTable = memo(function TrackTable({
       setMenu({ index, at, track, context: rowContext?.(track, index) });
   };
   const keys = useMemo(() => rowKeys(tracks), [tracks]);
+  const range = useRowWindow(list, tracks.length);
+  const start = range?.start ?? 0;
+  const end = Math.min(range?.end ?? tracks.length, tracks.length);
+  const indices = Array.from({ length: end - start }, (_, i) => start + i);
   const cursorTrack = tracks[cursor];
+  // Keep the active descendant mounted, even on a jump to the opposite end.
+  if (cursorTrack && cursor < start) indices.unshift(cursor);
+  else if (cursorTrack && cursor >= end) indices.push(cursor);
   // The cursor row follows a key press, a page that lands under the cursor, and a reorder.
   useLayoutEffect(() => {
     list.current
@@ -88,7 +132,8 @@ export const TrackTable = memo(function TrackTable({
       </div>
       <div
         ref={list}
-        className="track-rows"
+        className={range ? "track-rows windowed" : "track-rows"}
+        style={range ? { height: tracks.length * ROW_HEIGHT } : undefined}
         role="listbox"
         aria-label={label}
         aria-activedescendant={
@@ -112,7 +157,8 @@ export const TrackTable = memo(function TrackTable({
           onKeyDown(event);
         }}
       >
-        {tracks.map((track, index) => {
+        {indices.map((index) => {
+          const track = tracks[index];
           const now = playingUri !== null && track.uri === playingUri;
           const source = sourceOf(track.uri);
           return (
@@ -120,6 +166,12 @@ export const TrackTable = memo(function TrackTable({
               key={keys[index]}
               id={`${idPrefix}-${index}`}
               role="option"
+              style={{
+                height: ROW_HEIGHT,
+                top: range ? index * ROW_HEIGHT : undefined,
+              }}
+              aria-setsize={range ? tracks.length : undefined}
+              aria-posinset={range ? index + 1 : undefined}
               className={now ? "track-row now" : "track-row"}
               aria-selected={index === cursor}
               onClick={() => onPick(index)}

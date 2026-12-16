@@ -67,6 +67,59 @@ const likedArrived: ServerMessage = {
   },
 };
 
+test("large lists mount a bounded set of rows and keep the keyboard cursor", async ({
+  page,
+}) => {
+  const tracks = Array.from({ length: 20_000 }, (_, i) =>
+    lateTrack(`Song ${i}`, String(i), "Artist"),
+  );
+  await openLive(page, [
+    hello,
+    ...playing,
+    ...library,
+    {
+      kind: "liked",
+      rev: 2,
+      payload: {
+        tracks,
+        total: tracks.length,
+        has_more: false,
+        available: true,
+        loaded: true,
+      },
+    },
+  ]);
+  await page.locator("button.library-row", { hasText: "Liked Songs" }).click();
+  const list = page.getByRole("listbox");
+  await expect(list.locator("#liked-0")).toBeInViewport();
+  expect(await list.getByRole("option").count()).toBeLessThan(80);
+  await list.press("End");
+  const last = list.locator("#liked-19999");
+  await expect(last).toBeInViewport();
+  await expect(last).toHaveAttribute("aria-posinset", "20000");
+  await expect(last).toHaveAttribute("aria-setsize", "20000");
+  await list.press("Shift+F10");
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(list).toBeFocused();
+  const screen = page.locator('.screen[data-area="liked"]');
+  await screen.evaluate((node) => {
+    node.scrollTop = node.scrollHeight / 2;
+  });
+  await expect(list.locator("#liked-10000")).toBeInViewport();
+  await expect(last).toHaveAttribute("aria-selected", "true");
+  await expect(list).toHaveAttribute("aria-activedescendant", "liked-19999");
+  await list.locator("#liked-10000").click();
+  await list.press("j");
+  await expect(list).toHaveAttribute("aria-activedescendant", "liked-10001");
+  await page.setViewportSize({ width: 900, height: 640 });
+  await list.press("Home");
+  await expect(list.locator("#liked-0")).toBeInViewport();
+  await screen.locator(".list-filter").fill("Song 19999");
+  await expect(list.getByRole("option")).toHaveCount(1);
+  await expect(list.locator("#liked-0")).toContainText("Song 19999");
+});
+
 test("a sidebar activation keeps focus on the control until the list lands, then hands the keyboard to it", async ({
   page,
 }) => {
