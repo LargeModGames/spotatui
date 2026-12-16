@@ -7,14 +7,15 @@ export function usePosition(
   playing: boolean,
 ): number {
   const [now, setNow] = useState(() => performance.now());
+  const running = playing && position?.ms != null;
   useEffect(() => {
-    if (!playing) return;
+    if (!running) return;
     let frame = requestAnimationFrame(function step(time) {
       setNow(time);
       frame = requestAnimationFrame(step);
     });
     return () => cancelAnimationFrame(frame);
-  }, [playing]);
+  }, [running]);
   if (!position || position.ms === null) return 0;
   return playing ? position.ms + Math.max(0, now - position.at) : position.ms;
 }

@@ -9,7 +9,7 @@ import type { TrackInfo } from "./bindings/TrackInfo";
 import type { Position } from "./connection";
 import { clock, sourceOf } from "./format";
 import { Glyph } from "./Icon";
-import { LyricText } from "./LyricText";
+import { LyricRows } from "./LyricText";
 import "./Room.css";
 import {
   activeLyric,
@@ -360,21 +360,14 @@ function Lyrics({
     <div className="lyrics">
       {!synced && <span className="label">{s.timing_estimated}</span>}
       <ol ref={panel}>
-        {lines.map((line, row) => (
-          <li
-            key={`${row}-${line.at_ms}`}
-            aria-current={row === current ? "true" : undefined}
-            className={row < current ? "sung" : undefined}
-          >
-            <LyricText
-              line={line}
-              synced={synced}
-              tabStop={row === Math.max(current, 0)}
-              connected={connected}
-              send={send}
-            />
-          </li>
-        ))}
+        <LyricRows
+          lines={lines}
+          current={current}
+          synced={synced}
+          connected={connected}
+          send={send}
+          room
+        />
       </ol>
     </div>
   );

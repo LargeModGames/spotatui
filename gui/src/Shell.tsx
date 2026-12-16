@@ -1106,7 +1106,7 @@ export function Shell({
           send={send}
           visualizer={choice(VISUALIZER_SETTING)}
           watchVisualizer={watchVisualizer}
-          covered={room}
+          covered={room || mini}
           look={channels.settings?.payload.visualizer ?? null}
           coverSrc={coverSrc}
           edge={edgeOf(bars, "player")}
