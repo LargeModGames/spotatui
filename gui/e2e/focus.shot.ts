@@ -7,6 +7,8 @@ import {
   libraryFolders,
   partyHosting,
   playing,
+  screenFrame,
+  visualizerSetting,
 } from "./fixtures";
 
 /** Opens the page and keeps the socket, so a test can deliver messages later. */
@@ -452,4 +454,63 @@ test("the banner animates only while in view and outside the Room", async ({
   await page.keyboard.press("r");
   await expect(page.locator(".room-layer")).toHaveCount(0);
   await expect(banner).toHaveCSS("animation-play-state", "running");
+});
+
+test("a paused visualizer settles and wakes for sound, size and playback changes", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const proto = CanvasRenderingContext2D.prototype;
+    const clear = proto.clearRect;
+    proto.clearRect = function (...args) {
+      if (this.canvas.classList.contains("viz-screen-canvas")) {
+        const data = this.canvas.dataset;
+        data.draws = String(Number(data.draws ?? 0) + 1);
+      }
+      clear.apply(this, args);
+    };
+  });
+
+  const song = playing.find((m) => m.kind === "playback");
+  if (!song?.payload.item) throw new Error("playback fixture");
+  const item = song.payload.item;
+  const play = (rev: number, is_playing: boolean): ServerMessage => ({
+    ...song,
+    rev,
+    payload: { ...song.payload, item: { ...item, is_playing } },
+  });
+  const send = await openLive(page, [
+    ...playing,
+    ...library,
+    visualizerSetting("Spectrum"),
+    play(2, false),
+  ]);
+  await page.getByRole("button", { name: "Visualizer", exact: true }).click();
+  const canvas = page.locator(".viz-screen-canvas:visible");
+  const draws = async () => Number(await canvas.getAttribute("data-draws"));
+  const atRest = () =>
+    canvas.evaluate(async (node) => {
+      const first = node.getAttribute("data-draws");
+      for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+      return first === node.getAttribute("data-draws");
+    });
+  await expect.poll(draws).toBeGreaterThan(0);
+  send([{ kind: "visualizer_screen", payload: { bands: [], wave: [] } }]);
+  await expect.poll(atRest).toBe(true);
+  const quiet = await draws();
+  send([screenFrame(24)]);
+  await expect.poll(draws).toBeGreaterThan(quiet + 3);
+  // Even without another packet, stale sound falls and then rests.
+  await expect.poll(atRest).toBe(true);
+  const height = await canvas.getAttribute("height");
+  await page.setViewportSize({ width: 1200, height: 677 });
+  await expect(canvas).not.toHaveAttribute("height", height!);
+
+  await page.locator(".viz-screen:visible select").selectOption("Cassette");
+  await expect.poll(atRest).toBe(true);
+  const paused = await draws();
+  send([play(3, true)]);
+  await expect.poll(draws).toBeGreaterThan(paused + 3);
+  send([play(4, false)]);
+  await expect.poll(atRest).toBe(true);
 });
