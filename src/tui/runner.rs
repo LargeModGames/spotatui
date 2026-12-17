@@ -512,6 +512,14 @@ pub async fn start_ui(
       execute!(stdout(), SetTitle(title.as_str()))?;
     }
 
+    // Start the initial fetches and plugins after the first frame, before
+    // blocking on terminal input or a potentially slow idle tick.
+    if is_first_render {
+      let mut app = app.lock().await;
+      driver.dispatch_startup(&mut app);
+      is_first_render = false;
+    }
+
     match events.next()? {
       event::Event::Input(key) => {
         let mut app = app.lock().await;
@@ -572,12 +580,6 @@ pub async fn start_ui(
           }
         }
       }
-    }
-
-    if is_first_render {
-      let mut app = app.lock().await;
-      driver.dispatch_startup(&mut app);
-      is_first_render = false;
     }
   }
 

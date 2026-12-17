@@ -112,15 +112,18 @@ def build(ref, dest, kind):
         inject(
             runner,
             "  let mut is_first_render = true;",
-            "  let mut measured_table = false;",
+            """  let mut measured_table = false;
+  let mut waited = false;
+  let mut drawn_at = None;""",
         )
         inject(
             runner,
-            "      draw_and_flush?;",
+            "      let current_tick_rate = if animation_active(&app) {",
             """
       if is_first_render {
         assert_eq!(app.get_current_route().id, RouteId::Home);
         std::fs::write("home", "")?;
+        drawn_at = Some(std::time::Instant::now());
       }
       if !measured_table && active_block == ActiveBlock::TrackTable && app.track_table.tracks.len() == 20_000 {
         std::fs::write("list", "")?;
@@ -129,8 +132,16 @@ def build(ref, dest, kind):
         )
         inject(
             runner,
+            "      is_first_render = false;",
+            """
+      let nanos = drawn_at.take().unwrap().elapsed().as_nanos();
+      std::fs::write("startup", format!("{nanos} {waited}"))?;""",
+        )
+        inject(
+            runner,
             "    match events.next()? {",
             """
+    waited = true;
     if std::path::Path::new("stop").exists() {
       app.lock().await.close_io_channel();
       break;
@@ -169,7 +180,8 @@ def prepare(profile, source, static_banner=False):
     banner = "  banner_gradient: false\n" if static_banner else ""
     (profile / "CONFIG/spotatui/config.yml").write_text(
         f"behavior:\n{banner}  enable_media_keys: false\n  enable_discord_rpc: false\n"
-        "  disable_auto_update: true\n  enable_global_song_count: false\n  language: en\n"
+        "  disable_auto_update: true\n  enable_global_song_count: false\n"
+        "  enable_announcements: false\n  language: en\n"
     )
     shutil.copyfile(HERE / "window.js", profile / "probe.js")
     return env
@@ -261,6 +273,13 @@ def measure(kind, label, ix, rev, exe, desktop, seconds=5, static_banner=False):
 
     def sample(point):
         elapsed = time.perf_counter() - start
+        dispatch = {}
+        if kind == "tui" and point == "settled":
+            nanos, waited = (profile / "startup").read_text().split()
+            dispatch = {
+                "startup_after_frame_ms": int(nanos) / 1e6,
+                "waited_before_startup": waited == "true",
+            }
         print(
             json.dumps(
                 {
@@ -274,6 +293,7 @@ def measure(kind, label, ix, rev, exe, desktop, seconds=5, static_banner=False):
                     "sec": elapsed,
                     "rows": usage(host),
                     "marks": marks(),
+                    **dispatch,
                 }
             ),
             flush=True,
