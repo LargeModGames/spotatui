@@ -68,7 +68,6 @@ export default function PlaylistScreen() {
   useEffect(() => {
     if (reordered && hasMore) send({ LoadMore: liked ? 'SavedTracks' : 'PlaylistTracks' });
   }, [reordered, hasMore, tracks.length, liked, send]);
-  const editable = (library?.spotify ?? []).filter((playlist) => library?.editable.includes(playlist.uri));
   const playAt = (index: number) => {
     const shown = reordered ? rows.map((row) => row.track) : tracks;
     const window = liked ? likedSongs?.playback_window : table?.playback_window;
@@ -147,7 +146,7 @@ export default function PlaylistScreen() {
             openTrackMenu(
               row.track,
               liked || (!!row.track.id && !!likedMarks?.includes(row.track.id)),
-              editable,
+              library,
               send,
               { remove: removeAction(list, library?.editable ?? [], table?.positions ?? null, row.track, row.index) },
             )

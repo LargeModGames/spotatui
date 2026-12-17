@@ -101,3 +101,30 @@ for (const playing of [true, false]) {
     assert.equal(intervals.size + subscriptions.size + listeners.size, 0);
   });
 }
+
+test("the track menu offers editable playlists in library order, including collaborative entries", () => {
+  const destinations = [];
+  const { openTrackMenu } = load("trackMenu.ts", {
+    "expo-router": {},
+    "react-native": {},
+    "@gui/trackMenuModel": {
+      trackMenu(_track, _liked, playlists) {
+        destinations.push(Array.from(playlists, (playlist) => playlist.uri));
+        return [];
+      },
+    },
+    "@/menu": { openMenu() {} },
+  });
+  const track = { name: "One", artists: [] };
+  openTrackMenu(track, false, undefined, () => {});
+  openTrackMenu(
+    track,
+    true,
+    {
+      spotify: [{ uri: "a" }, { uri: "b" }, { uri: "c", collaborative: true }],
+      editable: ["c", "a", "missing", "a"],
+    },
+    () => {},
+  );
+  assert.deepEqual(destinations, [[], ["a", "c"]]);
+});
