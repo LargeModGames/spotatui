@@ -119,3 +119,89 @@ fn perf_bridge() {
     protocol::encode(&protocol::tick(&app), &covers)
   });
 }
+
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_loaded_views() {
+  use crate::core::app::{
+    BrowseItem, BrowsePage, BrowseShelf, DiscoverPlaylist, DiscoverShelf, QueueState, SearchResult,
+  };
+  use crate::core::plugin_api::PlayableInfo;
+  use crate::core::test_helpers::playing_with_art;
+
+  let mut app = App::default();
+  app.current_playback_context = Some(playing_with_art(
+    "0000000000000000000001",
+    "https://i.scdn.co/image/cover",
+  ));
+  app.note_display_changes();
+  measure("refresh_playing", 100, || app.note_display_changes());
+  let browse = BrowsePage {
+    uri: "spotify:page:abc".into(),
+    title: "Test page".into(),
+    color: None,
+    shelves: (0..20)
+      .map(|s| BrowseShelf {
+        title: format!("Shelf {s}"),
+        items: (0..24)
+          .map(|i| BrowseItem {
+            uri: format!("spotify:playlist:{s:011}{i:011}"),
+            name: format!("Playlist {s}-{i}"),
+            subtitle: Some(format!("Description of playlist {s}-{i}")),
+            image_url: Some(format!("https://i.scdn.co/image/{s:020}{i:020}")),
+          })
+          .collect(),
+      })
+      .collect(),
+  };
+  let discover = (0..10)
+    .map(|s| DiscoverShelf {
+      title: format!("Shelf {s}"),
+      playlists: (0..12)
+        .map(|i| DiscoverPlaylist {
+          uri: format!("spotify:playlist:{s:011}{i:011}"),
+          name: format!("Playlist {s}-{i}"),
+          description: Some(format!("Description {s}-{i}")),
+          image_url: Some(format!("https://i.scdn.co/image/{s:020}{i:020}")),
+        })
+        .collect(),
+    })
+    .collect();
+  app.end_discover_fetch(Some(discover));
+  assert!(app.end_browse_page_fetch(0, Some(browse)));
+  app.note_display_changes();
+  measure("refresh_shelves", 100, || app.note_display_changes());
+  let tracks = perf_tracks(2000);
+  app
+    .liked_song_ids_set_mut()
+    .extend(tracks.iter().step_by(2).filter_map(|t| t.id.clone()));
+  for n in [50, 2000] {
+    app.set_search_results(SearchResult {
+      tracks: Some(Paged {
+        items: tracks[..n].to_vec(),
+        total: n as u32,
+        ..Default::default()
+      }),
+      ..Default::default()
+    });
+    app.note_display_changes();
+    measure(&format!("refresh_search_{n}"), 20, || {
+      app.note_display_changes()
+    });
+  }
+  app.set_search_results(SearchResult::default());
+  for n in [20, 2000] {
+    app.set_spotify_queue(Some(QueueState {
+      currently_playing: None,
+      queue: tracks[..n]
+        .iter()
+        .cloned()
+        .map(PlayableInfo::Track)
+        .collect(),
+    }));
+    app.note_display_changes();
+    measure(&format!("refresh_remote_queue_{n}"), 20, || {
+      app.note_display_changes()
+    });
+  }
+}
