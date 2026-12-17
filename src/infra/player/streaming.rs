@@ -716,6 +716,16 @@ impl audio_backend::Sink for RecoveringSink {
     Ok(())
   }
 
+  fn write_delay(&mut self) -> std::time::Duration {
+    // Only called after a successful write. Never open a device to check it.
+    if self.inner.is_none() {
+      return std::time::Duration::ZERO;
+    }
+    self
+      .with_inner("write_delay", |sink| Ok(sink.write_delay()))
+      .unwrap_or_default()
+  }
+
   fn discard_pending(&mut self) {
     if self.inner.is_some() {
       let _ = self.with_inner("discard_pending", |sink| {
@@ -1959,13 +1969,17 @@ mod tests {
   }
 
   #[test]
-  fn discarding_only_reaches_a_live_backend() {
+  fn discard_and_delay_only_reach_a_live_backend() {
     use audio_backend::Sink;
     use std::cell::Cell;
     use std::rc::Rc;
 
     struct Count(Rc<Cell<usize>>);
     impl Sink for Count {
+      fn write_delay(&mut self) -> std::time::Duration {
+        std::time::Duration::from_millis(32)
+      }
+
       fn discard_pending(&mut self) {
         self.0.set(self.0.get() + 1);
       }
@@ -1979,11 +1993,14 @@ mod tests {
     let calls = count.clone();
     let mut sink = RecoveringSink::new(move || Box::new(Count(calls.clone())), Arc::default());
     sink.discard_pending();
+    assert!(sink.write_delay().is_zero());
     assert!(sink.inner.is_none());
     sink.start().unwrap();
+    assert_eq!(sink.write_delay(), std::time::Duration::from_millis(32));
     sink.discard_pending();
     assert_eq!(count.get(), 1);
     sink.stop().unwrap();
+    assert!(sink.write_delay().is_zero());
     sink.discard_pending();
     assert!(sink.inner.is_none());
     assert_eq!(count.get(), 1);
