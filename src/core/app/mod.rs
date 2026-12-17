@@ -567,6 +567,7 @@ pub struct App {
   _playlist_folder_nodes: Option<Vec<PlaylistFolderNode>>,
   /// Flattened folder+playlist items for display navigation
   playlist_folder_items: Vec<PlaylistFolderItem>,
+  playlist_display_order: std::cell::RefCell<Option<PlaylistDisplayOrder>>,
   /// Latest local listen per playlist context, maintained by the history collector.
   playlist_last_listens: PlaylistLastListens,
   /// Backing storage for the injected community-playlist pin so display methods

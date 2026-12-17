@@ -63,6 +63,7 @@ impl App {
 
   pub(crate) fn all_playlists_mut(&mut self) -> &mut Vec<PlaylistInfo> {
     self.display_revisions.bump(DisplayDomain::Library);
+    self.playlist_display_order.take();
     &mut self.all_playlists
   }
 
@@ -72,6 +73,7 @@ impl App {
 
   pub(crate) fn playlist_folder_items_mut(&mut self) -> &mut Vec<PlaylistFolderItem> {
     self.display_revisions.bump(DisplayDomain::Library);
+    self.playlist_display_order.take();
     &mut self.playlist_folder_items
   }
 

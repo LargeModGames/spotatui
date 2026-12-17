@@ -1859,20 +1859,25 @@ fn recently_played(app: &App) -> RecentlyPlayedPayload {
 fn playlists(app: &App) -> SourcePlaylists {
   let mut spotify: Vec<_> = app.all_playlists().iter().collect();
   app.sort_sidebar_playlist_slots(&mut spotify, |playlist| Some(*playlist));
-  let pins = present_pins(app.pinned_playlist_uris(), |uri| {
-    app
-      .all_playlists()
-      .iter()
-      .any(|playlist| playlist.uri == uri)
-  });
-  spotify = pinned_first(
-    pins
-      .iter()
-      .filter_map(|uri| app.all_playlists().iter().find(|p| p.uri == *uri))
-      .collect(),
-    spotify,
-    |playlist| pins.contains(&playlist.uri.as_str()),
+  let loaded = present_pins(
+    app.pinned_playlist_uris(),
+    app.all_playlists().iter().map(|p| (p.uri.as_str(), p)),
   );
+  let pins: Vec<_> = loaded.iter().map(|(uri, _)| *uri).collect();
+  let pinned: std::collections::HashSet<_> = pins.iter().copied().collect();
+  let is_pinned = |uri: &str| match pins.as_slice() {
+    [] => false,
+    [only] => *only == uri,
+    _ => pinned.contains(uri),
+  };
+  if !loaded.is_empty() {
+    spotify = pinned_first(
+      loaded.into_iter().map(|(_, p)| p).collect(),
+      spotify,
+      |playlist| is_pinned(&playlist.uri),
+    );
+  }
+
   SourcePlaylists {
     spotify: spotify.into_iter().cloned().collect(),
     pinned: pins.iter().map(|uri| (*uri).to_string()).collect(),
@@ -2002,7 +2007,7 @@ fn playlists(app: &App) -> SourcePlaylists {
         matches!(
           node.node_type,
           crate::core::app::PlaylistFolderNodeType::Playlist
-        ) && pins.contains(&node.uri.as_str())
+        ) && is_pinned(&node.uri)
       });
       let mut pinned: Vec<_> = pins
         .iter()
@@ -4965,5 +4970,25 @@ mod tests {
         path.display()
       );
     }
+  }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_playlist_panel_payload() {
+  use crate::core::test_helpers::{measure, playlist_info};
+  let mut app = App::default();
+  let count = 5000;
+  app.all_playlists_mut().extend(
+    (0..count).map(|i| playlist_info(&format!("{i:022}"), &format!("Playlist {i}"), "me", false)),
+  );
+  for pins in [0, 1, 40, 100] {
+    app.runtime_state.pinned_playlists = (0..pins)
+      .map(|i| format!("spotify:playlist:{:022}", count - 1 - i * 7))
+      .collect();
+    measure(&format!("library_payload_pins_{pins}"), 1, || {
+      playlists(&app)
+    });
   }
 }
