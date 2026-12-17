@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 
 /// Queued buffers above which `write` waits.
 const MAX_QUEUED: usize = 26;
+/// Let the new decoder fill more than a single short packet before the
+/// next mixer callback returns the old generation (8 x 128 frames = 23 ms).
+const SWITCH_RESERVE: usize = 8;
 /// How long the queue may sit without shrinking before `write` gives up.
 const WRITE_STALL_LIMIT: Duration = Duration::from_secs(2);
 const STOP_STALL_LIMIT: Duration = Duration::from_millis(500);
@@ -88,7 +91,11 @@ fn wait_for_queue(
   let mut best = usize::MAX;
   let mut progress_at = Instant::now();
   loop {
-    let queued = queue.pending_packets();
+    // Bound the total number of occupied slots, but do not penalize new
+    // audio for the stale packets that fit in the switching reserve.
+    let queued = queue
+      .playable_packets()
+      .max(queue.pending_packets().saturating_sub(SWITCH_RESERVE));
     if queued < best {
       best = queued;
       progress_at = Instant::now();
@@ -194,7 +201,7 @@ fn select_device_and_config(
 impl SpotatuiSink {
   fn open(requested: Option<String>, format: AudioFormat) -> Result<Self, String> {
     Self::open_with(requested, format, |mixer| {
-      packet_queue(mixer, MAX_QUEUED + 1)
+      packet_queue(mixer, MAX_QUEUED + SWITCH_RESERVE + 1)
     })
   }
 
@@ -338,6 +345,14 @@ impl Sink for SpotatuiSink {
     Ok(())
   }
 
+  fn write_delay(&mut self) -> Duration {
+    if self.queue.playable_packets() >= MAX_QUEUED {
+      self.queue.write_delay()
+    } else {
+      Duration::ZERO
+    }
+  }
+
   fn discard_pending(&mut self) {
     self.queue.discard();
   }
@@ -365,6 +380,29 @@ impl Sink for SpotatuiSink {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_switch_allows_short_packets_before_the_old_generation_returns() {
+    let (mut queue, _reader) = PcmQueue::pair(MAX_QUEUED + SWITCH_RESERVE + 1);
+    let mut converter = Converter::new(None);
+    let lost = AtomicBool::new(false);
+    for _ in 0..MAX_QUEUED {
+      queue.append(&[0.1; 256], &mut converter).unwrap();
+    }
+    queue.discard();
+    for _ in 0..SWITCH_RESERVE {
+      queue.append(&[0.2; 256], &mut converter).unwrap();
+      assert_eq!(
+        wait_for_queue(&queue, &lost, MAX_QUEUED, Duration::ZERO),
+        WaitDecision::Done
+      );
+    }
+    queue.append(&[0.2; 256], &mut converter).unwrap();
+    assert_eq!(
+      wait_for_queue(&queue, &lost, MAX_QUEUED, Duration::ZERO),
+      WaitDecision::Stalled
+    );
+  }
 
   #[test]
   fn discarding_an_active_packet_keeps_the_next_generation_intact() {
