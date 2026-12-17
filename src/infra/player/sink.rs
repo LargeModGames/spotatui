@@ -4,7 +4,7 @@
 //! so `RecoveringSink` sees an `Err` and recovers.
 
 use librespot_playback::{
-  audio_backend::{Sink, SinkError, SinkResult},
+  audio_backend::{PcmQueue, Sink, SinkError, SinkResult},
   config::AudioFormat,
   convert::Converter,
   decoder::AudioPacket,
@@ -15,8 +15,8 @@ use rodio::cpal::traits::HostTrait;
 use rodio::cpal::{
   Device, DeviceDescription, SampleFormat, StreamConfig, StreamError, SupportedStreamConfig,
 };
-use rodio::{ChannelCount, DeviceSinkBuilder, DeviceTrait, Source};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use rodio::{ChannelCount, DeviceSinkBuilder, DeviceTrait};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -42,7 +42,6 @@ fn default_output_description() -> Option<DeviceDescription> {
 
 // Expose one fixed stereo stream to the mixer. Otherwise an empty queue
 // initially reports mono, and each packet boundary can reset the resampler.
-// The same adapter lets each packet own the converter's Vec without copying it.
 struct Stereo<I>(I);
 
 impl<I: Iterator<Item = f32>> Iterator for Stereo<I> {
@@ -72,59 +71,16 @@ impl<I: Iterator<Item = f32>> rodio::Source for Stereo<I> {
   }
 }
 
-// The streaming player already owns volume, position and pause. Feeding Rodio's
-// queue directly avoids duplicating those controls and their per-packet locks.
-struct PacketQueue {
-  input: Arc<rodio::queue::SourcesQueueInput>,
-  pending: Arc<AtomicUsize>,
-  generation: Arc<AtomicUsize>,
-}
-
-impl PacketQueue {
-  fn new(mixer: &rodio::mixer::Mixer) -> Self {
-    let (input, output) = rodio::queue::queue(true);
-    mixer.add(Stereo(output));
-    Self {
-      input,
-      pending: Arc::default(),
-      generation: Arc::default(),
-    }
-  }
-
-  fn len(&self) -> usize {
-    self.pending.load(Ordering::Relaxed)
-  }
-
-  fn append(&self, source: impl rodio::Source + Send + 'static) {
-    let generation = Arc::clone(&self.generation);
-    let id = generation.load(Ordering::Relaxed);
-    // Poll the active packet on a stereo frame boundary (352 samples at 44.1 kHz).
-    let source = source
-      .stoppable()
-      .periodic_access(Duration::from_millis(4), move |s| {
-        if generation.load(Ordering::Relaxed) != id {
-          s.stop();
-        }
-      });
-    self.pending.fetch_add(1, Ordering::Relaxed);
-    self
-      .input
-      .append(rodio::source::Done::new(source, self.pending.clone()));
-  }
-
-  fn discard(&mut self) {
-    self.generation.fetch_add(1, Ordering::Relaxed);
-    // Done decrements on exhaustion. Unstarted sources never get polled.
-    self
-      .pending
-      .fetch_sub(self.input.clear(), Ordering::Relaxed);
-  }
+fn packet_queue(mixer: &rodio::mixer::Mixer, capacity: usize) -> PcmQueue {
+  let (queue, read) = PcmQueue::pair(capacity);
+  mixer.add(Stereo(read));
+  queue
 }
 
 /// Wait until at most `threshold` buffers are queued. Never blocks for longer
 /// than `stall_limit` without the queue shrinking.
 fn wait_for_queue(
-  queue: &PacketQueue,
+  queue: &PcmQueue,
   lost: &AtomicBool,
   threshold: usize,
   stall_limit: Duration,
@@ -132,7 +88,7 @@ fn wait_for_queue(
   let mut best = usize::MAX;
   let mut progress_at = Instant::now();
   loop {
-    let queued = queue.len();
+    let queued = queue.pending_packets();
     if queued < best {
       best = queued;
       progress_at = Instant::now();
@@ -152,7 +108,7 @@ fn wait_for_queue(
 }
 
 pub struct SpotatuiSink {
-  queue: PacketQueue,
+  queue: PcmQueue,
   lost: Arc<AtomicBool>,
   /// Dropping this lets the device thread release the stream.
   _keepalive: mpsc::Sender<()>,
@@ -237,6 +193,16 @@ fn select_device_and_config(
 
 impl SpotatuiSink {
   fn open(requested: Option<String>, format: AudioFormat) -> Result<Self, String> {
+    Self::open_with(requested, format, |mixer| {
+      packet_queue(mixer, MAX_QUEUED + 1)
+    })
+  }
+
+  fn open_with(
+    requested: Option<String>,
+    format: AudioFormat,
+    attach: impl FnOnce(&rodio::mixer::Mixer) -> PcmQueue + Send + 'static,
+  ) -> Result<Self, String> {
     let lost = Arc::new(AtomicBool::new(false));
     let on_error = {
       let lost = Arc::clone(&lost);
@@ -253,7 +219,7 @@ impl SpotatuiSink {
 
     let moved = Arc::new(AtomicBool::new(false));
     let moved_flag = Arc::clone(&moved);
-    let (init_tx, init_rx) = mpsc::channel::<Result<PacketQueue, String>>();
+    let (init_tx, init_rx) = mpsc::channel::<Result<PcmQueue, String>>();
     let (keepalive_tx, keepalive_rx) = mpsc::channel::<()>();
     // The device lookup and config queries also run on this thread, so
     // OPEN_TIMEOUT bounds the entire open. cpal streams are not `Send` on
@@ -292,7 +258,7 @@ impl SpotatuiSink {
             // Its drop warning goes to stderr by default.
             stream.log_on_drop(false);
             debug!("Opened streaming audio output: {:?}", stream.config());
-            let queue = PacketQueue::new(stream.mixer());
+            let queue = attach(stream.mixer());
             if init_tx.send(Ok(queue)).is_err() {
               return;
             }
@@ -383,9 +349,8 @@ impl Sink for SpotatuiSink {
     let samples = packet
       .samples()
       .map_err(|e| SinkError::OnWrite(e.to_string()))?;
-    let samples_f32 = converter.f64_to_f32(samples);
     self.follow_default_output();
-    self.queue.append(Stereo(samples_f32.into_iter()));
+    self.queue.append(samples, converter)?;
 
     match wait_for_queue(&self.queue, &self.lost, MAX_QUEUED, WRITE_STALL_LIMIT) {
       WaitDecision::Lost => Err(Self::removed()),
@@ -406,29 +371,28 @@ mod tests {
     let channels = ChannelCount::new(2).unwrap();
     let rate = std::num::NonZero::new(44100).unwrap();
     let (mixer, mut output) = rodio::mixer::mixer(channels, rate);
-    let mut queue = PacketQueue::new(&mixer);
-    let packet = |v| rodio::buffer::SamplesBuffer::new(channels, rate, vec![v; 8192]);
-    queue.append(packet(0.25));
-    queue.append(packet(0.5));
+    let mut queue = packet_queue(&mixer, MAX_QUEUED + 1);
+    let mut converter = Converter::new(None);
+    queue.append(&[0.25; 8192], &mut converter).unwrap();
+    queue.append(&[0.5; 8192], &mut converter).unwrap();
     assert!(output.by_ref().take(2048).any(|s| s == 0.25));
     queue.discard();
-    assert_eq!(queue.len(), 1);
+    assert_eq!(queue.pending_packets(), 2);
     let stereo = [0.75, -0.75].repeat(4096);
-    queue.append(rodio::buffer::SamplesBuffer::new(
-      channels,
-      rate,
-      stereo.clone(),
-    ));
+    queue.append(&stereo, &mut converter).unwrap();
     let next: Vec<_> = output.by_ref().take(11_000).collect();
     assert!(!next.contains(&0.5));
     let first = next.iter().position(|&s| s == 0.75).unwrap();
     // One sample was consumed before requesting the discard.
     assert_eq!((first + 1) % 2, 0);
     assert!(first < 1024);
-    assert_eq!(&next[first..first + stereo.len()], stereo);
-    assert_eq!(queue.len(), 0);
+    assert_eq!(
+      &next[first..first + stereo.len()],
+      converter.f64_to_f32(&stereo)
+    );
+    assert_eq!(queue.pending_packets(), 0);
     queue.discard();
-    assert_eq!(queue.len(), 0);
+    assert_eq!(queue.pending_packets(), 0);
   }
 
   #[test]
@@ -436,8 +400,8 @@ mod tests {
     let samples: Vec<_> = (0..10_000)
       .flat_map(|i| {
         [
-          0.25 + (i % 201) as f32 / 500.0,
-          -0.3 - (i % 59) as f32 / 200.0,
+          0.25 + (i % 201) as f64 / 500.0,
+          -0.3 - (i % 59) as f64 / 200.0,
         ]
       })
       .collect();
@@ -447,10 +411,10 @@ mod tests {
           ChannelCount::new(2).unwrap(),
           std::num::NonZero::new(rate).unwrap(),
         );
-        let queue = PacketQueue::new(&mixer);
+        let mut queue = packet_queue(&mixer, samples.len().div_ceil(chunk));
+        let mut converter = Converter::new(None);
         for packet in samples.chunks(chunk) {
-          let owned = packet.to_vec();
-          queue.append(Stereo(owned.into_iter()));
+          queue.append(packet, &mut converter).unwrap();
         }
         output.by_ref().take(12_000).collect::<Vec<_>>()
       };
@@ -462,7 +426,7 @@ mod tests {
         .all(|s| s[0] >= 0. && s[1] <= 0.));
       assert!(whole[whole.len() - 2] > 0.0 && whole[whole.len() - 1] < 0.0);
       if rate == 44100 {
-        assert_eq!(whole, samples[..whole.len()]);
+        assert!(whole.iter().zip(&samples).all(|(&x, &y)| x == y as f32));
       }
       for len in [256, 2048, 8192] {
         assert!(render(len) == whole, "rate {rate}, packet size {len}");
@@ -476,8 +440,10 @@ mod tests {
       ChannelCount::new(2).unwrap(),
       std::num::NonZero::new(44100).unwrap(),
     );
-    let queue = PacketQueue::new(&mixer);
-    queue.append(Stereo([0.25, -0.5].into_iter()));
+    let mut queue = packet_queue(&mixer, MAX_QUEUED + 1);
+    queue
+      .append(&[0.25, -0.5], &mut Converter::new(None))
+      .unwrap();
     let lost = AtomicBool::new(false);
     assert_eq!(
       wait_for_queue(&queue, &lost, 0, Duration::ZERO),
@@ -491,7 +457,7 @@ mod tests {
     assert_eq!(output.next(), Some(0.25));
     assert_eq!(output.next(), Some(-0.5));
     assert_eq!(output.next(), Some(0.0));
-    assert_eq!(queue.len(), 0);
+    assert_eq!(queue.pending_packets(), 0);
   }
 
   #[test]
@@ -522,11 +488,11 @@ mod tests {
         ChannelCount::new(2).unwrap(),
         std::num::NonZero::new(hz).unwrap(),
       );
-      let queue = PacketQueue::new(&mixer);
+      let mut queue = packet_queue(&mixer, 64);
+      let mut converter = Converter::new(None);
       crate::core::test_helpers::measure(&format!("stereo_mixer_{hz}"), 1, || {
         for packet in samples.chunks(2048) {
-          let owned = packet.to_vec();
-          queue.append(Stereo(owned.into_iter()));
+          queue.append(packet, &mut converter).unwrap();
         }
         for _ in 0..2 * hz {
           std::hint::black_box(output.next().unwrap());
@@ -554,29 +520,35 @@ mod tests {
   #[test]
   #[ignore = "opens the default Windows output and sends only silence"]
   fn measure_windows_output_open_and_first_mixer_pull() {
-    use rodio::Source;
     use std::sync::atomic::AtomicU64;
 
     let mut opens = Vec::new();
     let mut pulls = Vec::new();
     for i in 0..34 {
       let start = Instant::now();
-      let mut sink = SpotatuiSink::open(None, AudioFormat::default()).unwrap();
-      let opened = start.elapsed().as_nanos();
-      sink.start().unwrap();
       let first = Arc::new(AtomicU64::new(0));
       let stamp = Arc::clone(&first);
-      let silence = rodio::buffer::SamplesBuffer::new(
-        ChannelCount::new(2).unwrap(),
-        std::num::NonZero::new(SAMPLE_RATE).unwrap(),
-        vec![0.0f32; 2048],
-      );
-      // The period exceeds the entire buffer, so only its first read is timed.
+      let mut sink = SpotatuiSink::open_with(None, AudioFormat::default(), move |mixer| {
+        let (queue, read) = PcmQueue::pair(MAX_QUEUED + 1);
+        // Distinguish the first submitted sample from keep-alive silence. Send
+        // only positive zero to the output, including at the marker.
+        mixer.add(Stereo(read.map(move |sample| {
+          if sample.is_sign_negative() {
+            stamp.store(start.elapsed().as_nanos() as u64, Ordering::Release);
+          }
+          0.0
+        })));
+        queue
+      })
+      .unwrap();
+      let opened = start.elapsed().as_nanos();
+      sink.start().unwrap();
+      let mut silence = vec![0.0; 2048];
+      silence[0] = -0.0;
       sink
         .queue
-        .append(silence.periodic_access(Duration::from_secs(2), move |_| {
-          stamp.store(start.elapsed().as_nanos() as u64, Ordering::Release);
-        }));
+        .append(&silence, &mut Converter::new(None))
+        .unwrap();
       sink.stop().unwrap();
       let pulled = first.load(Ordering::Acquire);
       assert!(u128::from(pulled) >= opened);
