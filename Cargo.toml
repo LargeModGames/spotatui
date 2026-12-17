@@ -210,6 +210,9 @@ tui = ["dep:unicode-segmentation", "dep:ratatui", "dep:crossterm", "dep:tui-bar-
 # console-attach plumbing).
 gui = ["dep:httparse"]
 self-update = ["dep:self_update"]
+# Build vendored OpenSSL on musl only when a consumer needs native TLS.
+openssl = ["dep:openssl", "dep:openssl-sys"]
+librespot-core = ["dep:librespot-core", "dep:openssl-sys"]
 # The librespot session without playback: browse, library, search and remote
 # control over Spotify's internal API. `streaming` adds native playback on top.
 spotify-session = ["librespot-core", "librespot-oauth", "librespot-metadata", "librespot-protocol", "protobuf", "dep:mdns-sd", "dep:rustls", "dep:tokio-rustls", "dep:md-5", "dep:base64"]
@@ -313,7 +316,7 @@ libc = "0.2"
 vergen = { version = ">=9.0.6, <9.1", default-features = false }
 
 [target.'cfg(target_env = "musl")'.dependencies]
-openssl-sys = { version = "0.9", features = ["vendored"] }
+openssl-sys = { version = "0.9", optional = true, features = ["vendored"] }
 
 [lib]
 name = "spotatui"
