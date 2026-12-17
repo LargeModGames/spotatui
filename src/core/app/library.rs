@@ -86,6 +86,7 @@ impl App {
     {
       self.liked_marks_inputs = None;
     }
+    self.search_liked_inputs = None;
     &mut self.liked_song_ids_set
   }
 

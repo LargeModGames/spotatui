@@ -166,18 +166,27 @@ impl App {
           .as_deref()
           .is_some_and(|uri| uri.starts_with("spotify:track:"))
       })
-      .filter_map(|track| track.id.clone())
-      .filter(|id| self.liked_song_ids_set.contains(id))
+      .filter_map(|track| track.id.as_ref())
+      .filter(|id| self.liked_song_ids_set.contains(*id))
+      .cloned()
       .collect()
   }
 
   /// Bump Search when the liked marks of its results change; they land after the results.
   pub(super) fn note_search_liked_changes(&mut self) {
+    // Saved pages add IDs directly. Other writes invalidate this cache in
+    // liked_song_ids_set_mut, including replacements with the same length.
+    let count = self.liked_song_ids_set.len();
+    let revision = self.display_revisions.get(DisplayDomain::Search);
+    if self.search_liked_inputs == Some((revision, count)) {
+      return;
+    }
     let liked = self.search_liked_ids();
     if liked != self.search_liked_view {
       self.search_liked_view = liked;
       self.display_revisions.bump(DisplayDomain::Search);
     }
+    self.search_liked_inputs = Some((self.display_revisions.get(DisplayDomain::Search), count));
   }
 
   #[cfg(feature = "gui")]
@@ -475,6 +484,40 @@ fn clamp_cursor(index: &mut Option<usize>, len: usize) {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn search_marks_follow_new_pages_same_size_like_edits_and_replaced_results() {
+    let tracks =
+      ["t1", "t2"].map(|id| TrackInfo::from(&crate::core::test_helpers::full_track(id, "Song")));
+    let page = |items| Paged {
+      items,
+      ..Default::default()
+    };
+    let results = |items| SearchResult {
+      tracks: Some(page(items)),
+      ..Default::default()
+    };
+    let mut app = App::default();
+    app.set_search_results(results(tracks.to_vec()));
+    app.liked_song_ids_set_mut().insert("t1".into());
+    app.note_display_changes();
+    assert_eq!(app.search_liked_view, ["t1"]);
+    let seen = app.display_revisions().get(DisplayDomain::Search);
+    app.note_display_changes();
+    assert_eq!(app.display_revisions().get(DisplayDomain::Search), seen);
+
+    app.liked_song_ids_set_mut().remove("t1");
+    app.liked_song_ids_set_mut().insert("t2".into());
+    app.note_display_changes();
+    assert_eq!(app.search_liked_view, ["t2"]);
+    assert_eq!(app.display_revisions().get(DisplayDomain::Search), seen + 1);
+    app.store_saved_tracks_page(page(vec![tracks[0].clone()]));
+    app.note_display_changes();
+    assert_eq!(app.search_liked_view, ["t1", "t2"]);
+    app.set_search_results(results(vec![tracks[0].clone()]));
+    app.note_display_changes();
+    assert_eq!(app.search_liked_view, ["t1"]);
+  }
 
   #[test]
   fn equal_table_replacements_share_rows_without_publishing_a_new_revision() {

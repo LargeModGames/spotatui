@@ -500,6 +500,8 @@ pub struct App {
   browse_view: BrowseView,
   /// The liked marks the Search revision last counted.
   search_liked_view: Vec<String>,
+  /// Last checked search revision and liked count. Arbitrary like edits invalidate both.
+  search_liked_inputs: Option<(u64, usize)>,
   /// The liked marks the LikedMarks revision last counted.
   #[cfg(feature = "gui")]
   liked_marks_view: std::collections::BTreeSet<String>,
