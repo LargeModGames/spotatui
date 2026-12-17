@@ -71,6 +71,7 @@ for (const playing of [true, false]) {
       },
     };
     const player = load("playback.ts", {
+      "expo-router": { useIsFocused: () => true, useSegments: () => ["lyrics"] },
       react: {
         useState: (init) => [init(), (next) => values.push(next)],
         useEffect: (effect) => cleanups.push(effect()),
@@ -101,6 +102,40 @@ for (const playing of [true, false]) {
     assert.equal(intervals.size + subscriptions.size + listeners.size, 0);
   });
 }
+
+test("opaque screens stop hidden clocks, sheets keep the visible screen running", () => {
+  let focused = false, route = "queue", ms = 100;
+  const effects = [], values = [];
+  let subscriptions = 0;
+  const connection = {
+    getState: () => ({ position: { ms, at: 0 }, channels: {} }),
+    subscribe() {
+      subscriptions++;
+      return () => { subscriptions--; };
+    },
+  };
+  const player = load("playback.ts", {
+    "expo-router": { useIsFocused: () => focused, useSegments: () => [route] },
+    react: {
+      useState: (init) => [init(), (next) => values.push(next)],
+      useEffect: (run) => effects.push(run()),
+    },
+    "react-native": { AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) } },
+    "@/core-context": { useConnection: () => connection, useCoreSelect: () => false },
+  }, { performance: { now: () => 0 } });
+  player.useElapsed();
+  assert.equal(subscriptions, 0);
+  assert.deepEqual(values, []);
+  for (route of ["devices", "menu", "now-playing"]) {
+    focused = route === "now-playing";
+    ms += 4500;
+    player.useElapsed();
+    assert.equal(subscriptions, 1);
+    assert.equal(values.at(-1), ms);
+    effects.pop()();
+  }
+  assert.equal(subscriptions, 0);
+});
 
 test("the track menu offers editable playlists in library order, including collaborative entries", () => {
   const destinations = [];

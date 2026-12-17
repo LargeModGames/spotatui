@@ -1,3 +1,4 @@
+import { useIsFocused, useSegments } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 
@@ -53,9 +54,14 @@ function onTick(read: () => void): () => void {
 /** `select` over the interpolated position; the caller re-renders only when its result changes, so pass a stable `select`. */
 export function usePositionSelect<T extends number | string | boolean | null>(select: (ms: number | null) => T): T {
   const connection = useConnection();
+  // A form sheet can leave the preceding screen visible underneath.
+  const focused = useIsFocused();
+  const top = useSegments().at(-1);
+  const visible = focused || top === 'menu' || top === 'devices';
   const playing = useCoreSelect(isPlaying);
   const [value, setValue] = useState(() => select(elapsedAt(connection.getState(), performance.now())));
   useEffect(() => {
+    if (!visible) return;
     const read = () => setValue(select(elapsedAt(connection.getState(), performance.now())));
     // The native media session keeps running. Only the visible UI needs
     // interpolation, and its first foreground read uses the latest anchor.
@@ -79,7 +85,7 @@ export function usePositionSelect<T extends number | string | boolean | null>(se
       unsubscribe?.();
       stop?.();
     };
-  }, [connection, select, playing]);
+  }, [connection, select, playing, visible]);
   return value;
 }
 
