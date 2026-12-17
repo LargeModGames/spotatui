@@ -31,6 +31,8 @@ jobs:
           toolchain: stable
       - name: Test timing summaries
         run: python3 -B candidate/tools/test_perf.py
+      - name: Verify incremental GUI builds and asset invalidation
+        run: python3 -B candidate/tools/test_gui_assets.py
       - name: Compare five alternating pairs
         env:
           LIMIT: ${{ inputs.max_regression }}
