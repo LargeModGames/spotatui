@@ -6,7 +6,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import perf_pair
 from perf import read_samples
 
 
@@ -61,6 +63,35 @@ class Benchmarks(unittest.TestCase):
                 self.assertIn("p95_ns", result.stderr)
                 self.assertEqual(result.returncode, status)
 
+    def test_comparison_alternates_and_keeps_each_build_separate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            paths = {"before": out / "before", "after": out / "after"}
+            with patch.object(perf_pair, "build", side_effect=str), patch.object(
+                perf_pair.subprocess, "run"
+            ) as launch:
+                launch.return_value.stdout = run([17] * 31)
+                perf_pair.run_pairs(paths, 2, out)
+                self.assertEqual(
+                    [c.kwargs["cwd"].name for c in launch.call_args_list],
+                    ["before", "after", "after", "before"],
+                )
+            for name in paths:
+                data = read_samples((out / f"{name}.log").read_text())
+                self.assertEqual(len(data["list"]["ns"]), 62)
+
+    def test_comparison_rejects_a_metric_missing_from_a_single_pair(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            log = run([1] * 31)
+            results = [
+                subprocess.CompletedProcess([], 0, stdout=data)
+                for data in [log, log, log.replace("list", "new_name")]
+            ]
+            with patch.object(perf_pair, "build", return_value="probe"), patch.object(
+                perf_pair.subprocess, "run", side_effect=results
+            ), self.assertRaisesRegex(ValueError, "benchmark set changed"):
+                perf_pair.run_pairs({"before": out, "after": out}, 2, out)
 
 if __name__ == "__main__":
     unittest.main()
