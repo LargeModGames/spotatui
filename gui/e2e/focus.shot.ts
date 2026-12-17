@@ -165,6 +165,7 @@ test("large lists mount a bounded set of rows and keep the keyboard cursor", asy
     hello,
     ...playing,
     ...library,
+    { kind: "liked_marks", rev: 2, payload: ["0"] },
     {
       kind: "liked",
       rev: 2,
@@ -184,7 +185,9 @@ test("large lists mount a bounded set of rows and keep the keyboard cursor", asy
     "aria-setsize",
     "19950",
   );
+  await expect(list.locator("#liked-0 .row-heart")).toHaveClass(/liked/);
   send([
+    { kind: "liked_marks", rev: 3, since: 2, payload: ["19999"] },
     {
       kind: "liked",
       rev: 3,
@@ -208,6 +211,7 @@ test("large lists mount a bounded set of rows and keep the keyboard cursor", asy
   await expect(last).toBeInViewport();
   await expect(last).toHaveAttribute("aria-posinset", "20000");
   await expect(last).toHaveAttribute("aria-setsize", "20000");
+  await expect(last.locator(".row-heart")).toHaveClass(/liked/);
   await list.press("Shift+F10");
   await expect(page.getByRole("menu")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -228,6 +232,9 @@ test("large lists mount a bounded set of rows and keep the keyboard cursor", asy
   await screen.locator(".list-filter").fill("Song 19999");
   await expect(list.getByRole("option")).toHaveCount(1);
   await expect(list.locator("#liked-0")).toContainText("Song 19999");
+  await expect(list.locator("#liked-0 .row-heart")).toHaveClass(/liked/);
+  send([{ kind: "liked_marks", rev: 4, payload: ["0"] }]);
+  await expect(list.locator("#liked-0 .row-heart")).not.toHaveClass(/liked/);
 });
 
 test("a sidebar activation keeps focus on the control until the list lands, then hands the keyboard to it", async ({

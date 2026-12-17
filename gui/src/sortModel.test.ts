@@ -5,7 +5,7 @@ import {
   isDefaultSort,
   parseSort,
   removeAction,
-  rowKeys,
+  rowKeyAt,
   shufflePlayRequest,
   shownPlayRequest,
   SORT_OPTIONS,
@@ -376,11 +376,13 @@ describe("shufflePlayRequest", () => {
   });
 });
 
-describe("rowKeys", () => {
+describe("rowKeyAt", () => {
   it("numbers each uri's occurrences and keys a row without a uri by index", () => {
     const x = track("x", [], "", 0);
     const local = track("local", [], "", 0, null);
-    expect(rowKeys([x, local, track("y", [], "", 0), x])).toEqual([
+    const keyAt = rowKeyAt([x, local, track("y", [], "", 0), x]);
+    expect(keyAt(3)).toBe("spotify:track:x#1");
+    expect([0, 1, 2, 3].map(keyAt)).toEqual([
       "spotify:track:x#0",
       "@1",
       "spotify:track:y#0",
@@ -388,13 +390,27 @@ describe("rowKeys", () => {
     ]);
   });
 
+  it("does not read through the hidden tail to key the first window", () => {
+    const rows = [...tracks];
+    Object.defineProperty(rows, 3, {
+      get() {
+        throw new Error("unmounted row");
+      },
+    });
+    const keyAt = rowKeyAt(rows);
+    expect(keyAt(1)).toBe("spotify:track:Apple#0");
+    expect(keyAt(0)).toBe("spotify:track:banana#0");
+  });
+
   it("keeps a unique row's key across a sort and a filter", () => {
-    const loaded = new Map(
-      tracks.map((row, index) => [row, rowKeys(tracks)[index]]),
-    );
+    const keyAt = rowKeyAt(tracks);
+    const loaded = new Map(tracks.map((row, index) => [row, keyAt(index)]));
     const match = createTrackFilter(sortTracks(tracks, parseSort("name:desc")));
     const shown = match("a").map((row) => row.track);
     expect(shown.length).toBeLessThan(tracks.length);
-    expect(rowKeys(shown)).toEqual(shown.map((row) => loaded.get(row)));
+    const shownKey = rowKeyAt(shown);
+    expect(shown.map((_, i) => shownKey(i))).toEqual(
+      shown.map((row) => loaded.get(row)),
+    );
   });
 });

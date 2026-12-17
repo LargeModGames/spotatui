@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_LOOK } from "../e2e/fixtures";
 import {
   Connection,
+  likedIndex,
   positionAfterChannel,
   positionAfterTick,
   showsOnboarding,
@@ -599,7 +600,13 @@ describe("paged Liked Songs", () => {
     const ids = () => connection.getState().channels.liked_marks!.payload;
     marks(3, ["b"]);
     const first = ids();
+    const beforeAppend = likedIndex(first);
     marks(4, ["a", "c"], 3);
+    const afterAppend = likedIndex(ids());
+    expect(beforeAppend.has("a")).toBe(false);
+    expect(beforeAppend.has("b")).toBe(true);
+    expect(afterAppend.has("a")).toBe(true);
+    expect(afterAppend.has("b")).toBe(true);
     marks(4, ["a", "c"], 3);
     expect(first).toEqual(["b"]);
     expect(ids()).toEqual(["b", "a", "c"]);
@@ -614,6 +621,12 @@ describe("paged Liked Songs", () => {
     expect(ids()).toEqual(["a", "b", "c", "d", "e"]);
     marks(7, ["d"]);
     expect(ids()).toEqual(["d"]);
+    expect(likedIndex(ids()).has("b")).toBe(false);
+    expect(afterAppend.has("b")).toBe(true);
+    expect(afterAppend.has("d")).toBe(false);
+    marks(8, ["d", "f"], 7);
+    expect(likedIndex(ids()).has("d")).toBe(true);
+    expect(likedIndex(ids()).has("f")).toBe(true);
   });
 
   const liked = (rev: number, names: string[], prefix_len?: number) =>

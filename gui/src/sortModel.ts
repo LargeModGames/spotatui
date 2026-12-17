@@ -115,15 +115,22 @@ export function createTrackFilter(rows: ShownRow[]) {
   };
 }
 
-/** Row keys that survive a sort or filter: the uri and its occurrence count, else the index. */
-export function rowKeys(tracks: TrackInfo[]): string[] {
+/** Count earlier copies of a URI only as far as the mounted rows.
+ * A new page can leave thousands of rows below the current window. */
+export function rowKeyAt(tracks: TrackInfo[]) {
+  const occurrences: number[] = [];
   const seen = new Map<string, number>();
-  return tracks.map((track, index) => {
-    if (!track.uri) return `@${index}`;
-    const count = seen.get(track.uri) ?? 0;
-    seen.set(track.uri, count + 1);
-    return `${track.uri}#${count}`;
-  });
+  return (index: number) => {
+    while (occurrences.length <= index) {
+      const uri = tracks[occurrences.length].uri;
+      const count = uri ? (seen.get(uri) ?? 0) : 0;
+      if (uri) seen.set(uri, count + 1);
+      occurrences.push(count);
+      if (occurrences.length === tracks.length) seen.clear();
+    }
+    const uri = tracks[index].uri;
+    return uri ? `${uri}#${occurrences[index]}` : `@${index}`;
+  };
 }
 
 /** The remove action for a row of a list: an editable Spotify playlist or a YouTube one. */

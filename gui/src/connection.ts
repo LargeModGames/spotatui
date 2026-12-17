@@ -49,6 +49,28 @@ export interface State {
   changelog: string | null;
 }
 
+// The desktop asks for membership on every mounted row. Each immutable
+// append may share the same index as long as older snapshots keep their
+// original membership. Readers of the wire arrays alone need no index.
+const likedPositions = new WeakMap<string[], Map<string, number>>();
+
+function addMarks(index: Map<string, number>, ids: string[]) {
+  for (const id of ids) {
+    if (!index.has(id)) index.set(id, index.size);
+  }
+}
+
+export function likedIndex(marks: string[] = []) {
+  let index = likedPositions.get(marks);
+  if (!index) {
+    index = new Map();
+    addMarks(index, marks);
+    likedPositions.set(marks, index);
+  }
+  const end = index.size;
+  return { has: (id: string) => (index.get(id) ?? end) < end };
+}
+
 /** A tick this far behind the shown position is a jump (a seek, a new track), not jitter. */
 const JUMP_MS = 1000;
 
@@ -324,7 +346,14 @@ export class Connection {
             this.send({ type: "refresh_liked_marks" });
             return;
           }
-          incoming.payload = previous.payload.concat(incoming.payload);
+          const added = incoming.payload;
+          incoming.payload = previous.payload.concat(added);
+          const index = likedPositions.get(previous.payload);
+          if (index) {
+            likedPositions.delete(previous.payload);
+            addMarks(index, added);
+            likedPositions.set(incoming.payload, index);
+          }
           delete incoming.since;
         }
         if (

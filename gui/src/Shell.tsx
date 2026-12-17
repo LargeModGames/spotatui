@@ -41,7 +41,7 @@ import { AlbumPage } from "./AlbumPage";
 import { AnnouncementDialog } from "./AnnouncementDialog";
 import { ArtistPage } from "./ArtistPage";
 import "./Chrome.css";
-import type { State } from "./connection";
+import { likedIndex, type State } from "./connection";
 import { CommandMode } from "./CommandMode";
 import { pageStorage } from "./commandModel";
 import { Discover } from "./Discover";
@@ -839,7 +839,7 @@ export function Shell({
     return {
       send,
       open,
-      liked: new Set(likedMarks ?? []),
+      liked: likedIndex(likedMarks),
       playlists: (playlists?.spotify ?? []).filter((playlist) =>
         editable.has(playlist.uri),
       ),

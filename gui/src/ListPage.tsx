@@ -131,24 +131,25 @@ export function ListPage({
   const hasMore = playlist
     ? landed && table.has_more
     : (liked?.has_more ?? false);
-  const sorted = useMemo(
-    () => sortTracks(tracks, parseSort(sortBy)),
-    [tracks, sortBy],
-  );
   const shownFilter = useDeferredValue(filter);
   const filtering = shownFilter.trim() !== "";
+  // In loaded order, the displayed row index is already the original index.
+  const reordered = filtering || !isDefaultSort(parseSort(sortBy));
+  const sorted = useMemo(
+    () => (reordered ? sortTracks(tracks, parseSort(sortBy)) : null),
+    [tracks, sortBy, reordered],
+  );
   const match = useMemo(
-    () => (filtering ? createTrackFilter(sorted) : null),
+    () => (filtering && sorted ? createTrackFilter(sorted) : null),
     [filtering, sorted],
   );
   const rows = useMemo(
     () => match?.(shownFilter) ?? sorted,
     [match, sorted, shownFilter],
   );
-  const reordered = filtering || !isDefaultSort(parseSort(sortBy));
   const shownTracks = useMemo(
-    () => (reordered ? rows.map((row) => row.track) : tracks),
-    [reordered, rows, tracks],
+    () => rows?.map((row) => row.track) ?? tracks,
+    [rows, tracks],
   );
   const cursor = clampCursor(want, shownTracks.length);
 
@@ -170,7 +171,7 @@ export function ListPage({
   const positions = landed ? table.positions : null;
   const rowContext = useCallback(
     (track: TrackInfo, index: number): RowContext => {
-      const original = rows[index]?.index ?? index;
+      const original = rows?.[index]?.index ?? index;
       const remove = removeAction(
         playlist,
         editable,
@@ -299,7 +300,10 @@ export function ListPage({
           <span className="list-count" aria-live="polite">
             {filtering &&
               tracks.length > 0 &&
-              fmt(s.filter_count, { shown: rows.length, total: tracks.length })}
+              fmt(s.filter_count, {
+                shown: shownTracks.length,
+                total: tracks.length,
+              })}
           </span>
           <input
             type="search"

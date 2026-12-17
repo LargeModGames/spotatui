@@ -13,7 +13,7 @@ import { clock, sourceOf } from "./format";
 import { Glyph } from "./Icon";
 import "./ListPage.css";
 import type { OpenView } from "./nav";
-import { rowKeys } from "./sortModel";
+import { rowKeyAt } from "./sortModel";
 import { SourceBadge } from "./SourceBadge";
 import { TrackActionsContext, TrackMenu, type TrackActions } from "./TrackMenu";
 import { spotifyTrack, trackMenu, type RowContext } from "./trackMenuModel";
@@ -66,7 +66,7 @@ export const TrackTable = memo(function TrackTable({
     if (track)
       setMenu({ index, at, track, context: rowContext?.(track, index) });
   };
-  const keys = useMemo(() => rowKeys(tracks), [tracks]);
+  const keyAt = useMemo(() => rowKeyAt(tracks), [tracks]);
   const { windowed, indices } = useRowWindow(
     list,
     tracks.length,
@@ -126,7 +126,7 @@ export const TrackTable = memo(function TrackTable({
           const source = sourceOf(track.uri);
           return (
             <div
-              key={keys[index]}
+              key={keyAt(index)}
               id={`${idPrefix}-${index}`}
               role="option"
               style={{
