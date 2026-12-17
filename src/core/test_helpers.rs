@@ -11,6 +11,39 @@ pub(crate) fn perf_tracks(n: usize) -> Vec<TrackInfo> {
     .collect()
 }
 
+pub(crate) fn perf_playlist_tree() -> (Vec<PlaylistInfo>, Vec<crate::core::app::PlaylistFolderNode>)
+{
+  use crate::core::app::{PlaylistFolderNode, PlaylistFolderNodeType};
+
+  let count = 5000;
+  let rows: Vec<_> = (0..count)
+    .map(|i| {
+      let name = format!("Mix {:05}", i * 7919 % count);
+      playlist_info(&format!("{i:022}"), &name, "listener", false)
+    })
+    .collect();
+  let mut nodes = Vec::new();
+  for (i, chunk) in rows.chunks(100).enumerate() {
+    let children = chunk[..98].iter().map(|p| PlaylistFolderNode {
+      name: Some(p.name.clone()),
+      node_type: PlaylistFolderNodeType::Playlist,
+      uri: p.uri.clone(),
+      children: Vec::new(),
+    });
+    if i % 2 == 0 {
+      nodes.push(PlaylistFolderNode {
+        name: Some(format!("Folder {i}")),
+        node_type: PlaylistFolderNodeType::Folder,
+        uri: format!("spotify:start-group:{i}"),
+        children: children.collect(),
+      });
+    } else {
+      nodes.extend(children);
+    }
+  }
+  (rows, nodes)
+}
+
 /// Run explicitly with --ignored --nocapture --test-threads=1 in an optimized build.
 pub(crate) fn measure<T>(name: &str, batch: usize, mut run: impl FnMut() -> T) {
   for _ in 0..3 {

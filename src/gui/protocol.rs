@@ -1942,15 +1942,28 @@ fn playlists(app: &App) -> SourcePlaylists {
       .map(|playlist| playlist.uri.clone())
       .collect(),
     folders: app.playlist_folder_nodes().as_ref().map(|nodes| {
+      use crate::core::app::PlaylistFolderNodeType;
+      use std::collections::{HashMap, HashSet};
+
+      fn sort_level(
+        converted: &mut [LibraryNode],
+        app: &App,
+        by_uri: &HashMap<&str, &PlaylistInfo>,
+      ) {
+        app.sort_sidebar_playlist_slots(converted, |node| match node {
+          LibraryNode::Playlist { uri } => by_uri.get(uri.as_str()).copied(),
+          LibraryNode::Folder { .. } => None,
+        });
+      }
       fn convert(
         nodes: &[crate::core::app::PlaylistFolderNode],
         app: &App,
-        by_uri: &BTreeMap<&str, &PlaylistInfo>,
+        by_uri: &HashMap<&str, &PlaylistInfo>,
       ) -> Vec<LibraryNode> {
-        let mut converted: Vec<_> = nodes
+        nodes
           .iter()
           .map(|node| match node.node_type {
-            crate::core::app::PlaylistFolderNodeType::Folder => LibraryNode::Folder {
+            PlaylistFolderNodeType::Folder => LibraryNode::Folder {
               name: node.name.clone().unwrap_or_else(|| {
                 if app.language() == Language::En {
                   String::new()
@@ -1959,63 +1972,62 @@ fn playlists(app: &App) -> SourcePlaylists {
                 }
               }),
               uri: node.uri.clone(),
-              children: convert(&node.children, app, by_uri),
+              children: {
+                let mut children = convert(&node.children, app, by_uri);
+                sort_level(&mut children, app, by_uri);
+                children
+              },
             },
-            crate::core::app::PlaylistFolderNodeType::Playlist => LibraryNode::Playlist {
+            PlaylistFolderNodeType::Playlist => LibraryNode::Playlist {
               uri: node.uri.clone(),
             },
           })
-          .collect();
-        app.sort_sidebar_playlist_slots(&mut converted, |node| match node {
-          LibraryNode::Playlist { uri } => by_uri.get(uri.as_str()).copied(),
-          LibraryNode::Folder { .. } => None,
-        });
-        converted
+          .collect()
       }
       // Rootlist omissions already appear as trailing root rows in the page.
       // Include them before sorting, so they share the top-level playlist slots.
       fn placed_uris<'a>(
         nodes: &'a [crate::core::app::PlaylistFolderNode],
-        placed: &mut std::collections::BTreeSet<&'a str>,
+        placed: &mut HashSet<&'a str>,
       ) {
         for node in nodes {
           placed.insert(node.uri.as_str());
           placed_uris(&node.children, placed);
         }
       }
-      let by_uri = app
-        .all_playlists()
-        .iter()
-        .map(|p| (p.uri.as_str(), p))
-        .collect();
-      let mut placed = std::collections::BTreeSet::new();
+      let by_uri = if app.runtime_state.playlist_sidebar_order
+        == crate::core::sort::SidebarPlaylistOrder::Spotify
+      {
+        HashMap::new()
+      } else {
+        app
+          .all_playlists()
+          .iter()
+          .map(|p| (p.uri.as_str(), p))
+          .collect()
+      };
+      let mut placed = HashSet::with_capacity(app.all_playlists().len());
       placed_uris(nodes, &mut placed);
-      let mut complete = nodes.clone();
-      complete.extend(
+      let mut rest = convert(nodes, app, &by_uri);
+      rest.extend(
         app
           .all_playlists()
           .iter()
           .filter(|p| !placed.contains(p.uri.as_str()))
-          .map(|p| crate::core::app::PlaylistFolderNode {
-            name: Some(p.name.clone()),
-            node_type: crate::core::app::PlaylistFolderNodeType::Playlist,
-            uri: p.uri.clone(),
-            children: Vec::new(),
-          }),
+          .map(|p| LibraryNode::Playlist { uri: p.uri.clone() }),
       );
-      let rest = pinned_first(Vec::new(), complete, |node| {
-        matches!(
-          node.node_type,
-          crate::core::app::PlaylistFolderNodeType::Playlist
-        ) && is_pinned(&node.uri)
-      });
+      rest.retain(|node| !matches!(node, LibraryNode::Playlist { uri } if is_pinned(uri)));
+      sort_level(&mut rest, app, &by_uri);
+      if pins.is_empty() {
+        return rest;
+      }
       let mut pinned: Vec<_> = pins
         .iter()
         .map(|uri| LibraryNode::Playlist {
           uri: (*uri).to_string(),
         })
         .collect();
-      pinned.extend(convert(&rest, app, &by_uri));
+      pinned.extend(rest);
       pinned
     }),
   }
@@ -4989,6 +5001,28 @@ fn perf_playlist_panel_payload() {
       .collect();
     measure(&format!("library_payload_pins_{pins}"), 1, || {
       playlists(&app)
+    });
+  }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_rootlist_gui() {
+  use crate::core::test_helpers::{measure, perf_playlist_tree};
+  let (rows, nodes) = perf_playlist_tree();
+  use crate::core::sort::SidebarPlaylistOrder;
+  let mut app = App::default();
+  *app.all_playlists_mut() = rows;
+  *app.playlist_folder_nodes_mut() = Some(nodes);
+  for (name, order) in [
+    ("default", SidebarPlaylistOrder::Spotify),
+    ("name", SidebarPlaylistOrder::Name),
+  ] {
+    app.runtime_state.playlist_sidebar_order = order;
+    measure(&format!("rootlist_payload_{name}"), 1, || playlists(&app));
+    measure(&format!("rootlist_encoded_{name}"), 1, || {
+      serde_json::to_vec(&playlists(&app)).unwrap()
     });
   }
 }
