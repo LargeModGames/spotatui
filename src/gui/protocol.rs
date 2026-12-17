@@ -473,7 +473,8 @@ pub(crate) struct NowPlaying {
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct QueuePayload {
   spotify: QueueSnapshot,
-  native: Vec<TrackInfo>,
+  #[serde(serialize_with = "serialize_tracks")]
+  native: Arc<Vec<TrackInfo>>,
   now: Option<TrackInfo>,
 }
 
@@ -1169,6 +1170,18 @@ pub(super) fn encode(message: &ServerMessage, covers: &CoverLinks) -> String {
       covers.public_tracks("track_table", *rev, &payload.tracks)
     }
     ServerMessage::Liked { rev, payload } => covers.public_tracks("liked", *rev, &payload.tracks),
+    ServerMessage::Queue { rev, payload } => {
+      // Check every slot before retiring any prior cover references.
+      // Episodes take the full rewriting path.
+      CoverLinks::all_public(payload.now.as_slice())
+        && payload
+          .spotify
+          .currently_playing
+          .iter()
+          .chain(&payload.spotify.items)
+          .all(|item| item.episode.is_none() && CoverLinks::all_public(item.track.as_slice()))
+        && covers.public_tracks("queue", *rev, &payload.native)
+    }
     _ => false,
   };
   if direct {
@@ -1183,6 +1196,19 @@ pub(super) fn decode(text: &str, covers: &CoverLinks) -> Result<ClientMessage, s
   let mut value = serde_json::from_str(text)?;
   covers.restore(&mut value);
   serde_json::from_value(value)
+}
+
+fn displayed_tracks(tracks: &Arc<Vec<TrackInfo>>, app: &App) -> Arc<Vec<TrackInfo>> {
+  if tracks.iter().any(|row| row.generated_name.is_some()) {
+    Arc::new(
+      tracks
+        .iter()
+        .map(|track| track.displayed(app.strings()))
+        .collect(),
+    )
+  } else {
+    Arc::clone(tracks)
+  }
 }
 
 fn channel_message(
@@ -1287,10 +1313,7 @@ fn channel_update(
         rev,
         payload: Box::new(QueuePayload {
           spotify,
-          native: native
-            .iter()
-            .map(|track| track.displayed(app.strings()))
-            .collect(),
+          native: displayed_tracks(native, app),
           now: now.as_ref().map(|track| track.displayed(app.strings())),
         }),
       }
@@ -1377,16 +1400,8 @@ fn channel_update(
           // playlist without sending a second copy of the entire library.
           tracks: if view.saved_tracks {
             Arc::default()
-          } else if view.tracks.iter().any(|row| row.generated_name.is_some()) {
-            Arc::new(
-              view
-                .tracks
-                .iter()
-                .map(|track| track.displayed(app.strings()))
-                .collect(),
-            )
           } else {
-            Arc::clone(&view.tracks)
+            displayed_tracks(&view.tracks, app)
           },
           has_more: view.has_more,
           positions: view.positions.clone(),
@@ -2438,6 +2453,70 @@ mod tests {
   fn app() -> (App, Receiver<IoEvent>) {
     let (tx, rx) = std::sync::mpsc::channel();
     (App::new(tx, UserConfig::new(), Some(SystemTime::now())), rx)
+  }
+
+  #[test]
+  fn queue_encoding_checks_every_cover_slot_before_releasing_private_links() {
+    let covers = CoverLinks::default();
+    let public = crate::core::test_helpers::perf_tracks(1).pop().unwrap();
+    let url = "https://music.example/rest/getCoverArt.view?%75=secret";
+    let mut private = public.clone();
+    private.image_url = Some(url.into());
+    let episode: crate::core::plugin_api::EpisodeInfo = serde_json::from_value(serde_json::json!({
+      "id":null,"uri":"spotify:episode:test","name":"Episode",
+      "duration_ms":42,"show_name":"Show","image_url":url
+    }))
+    .unwrap();
+    let exposed = |track| QueueItemSnapshot {
+      kind: "track".into(),
+      track: Some(track),
+      episode: None,
+    };
+    let message = |rev, spotify, now| ServerMessage::Queue {
+      rev,
+      payload: Box::new(QueuePayload {
+        native: Arc::new(vec![public.clone()]),
+        spotify,
+        now,
+      }),
+    };
+    let podcast = QueueItemSnapshot {
+      kind: "episode".into(),
+      track: None,
+      episode: Some(episode),
+    };
+    let secret = message(
+      2,
+      QueueSnapshot {
+        currently_playing: Some(exposed(private.clone())),
+        items: vec![exposed(private.clone()), podcast.clone()],
+      },
+      Some(private.clone()),
+    );
+    let wire = encode(&secret, &covers);
+    assert!(!wire.contains("secret"));
+    let json: serde_json::Value = serde_json::from_str(&wire).unwrap();
+    let reference = json["payload"]["now"]["image_url"].as_str().unwrap();
+    assert_eq!(covers.resolve(reference).as_deref(), Some(url));
+    let current = message(3, QueueSnapshot::default(), None);
+    encode(&current, &covers);
+    assert!(covers.resolve(reference).is_none());
+    assert!(!encode(&secret, &covers).contains("secret"));
+
+    // Any single private location must also be enough to disable direct encoding.
+    for slot in ["now", "mirror", "next", "episode"] {
+      let mut spotify = QueueSnapshot::default();
+      let mut now = None;
+      match slot {
+        "now" => now = Some(private.clone()),
+        "mirror" => spotify.currently_playing = Some(exposed(private.clone())),
+        "next" => spotify.items.push(exposed(private.clone())),
+        _ => spotify.items.push(podcast.clone()),
+      }
+      let encoded = encode(&message(4, spotify, now), &covers);
+      assert!(!encoded.contains("secret"), "{slot}");
+      assert!(encoded.contains("subsonic-cover:"), "{slot}");
+    }
   }
 
   #[test]
@@ -5023,6 +5102,23 @@ fn perf_rootlist_gui() {
     measure(&format!("rootlist_payload_{name}"), 1, || playlists(&app));
     measure(&format!("rootlist_encoded_{name}"), 1, || {
       serde_json::to_vec(&playlists(&app)).unwrap()
+    });
+  }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_queue_messages() {
+  use crate::core::test_helpers::{measure, perf_tracks};
+  let mut app = App::default();
+  let links = CoverLinks::default();
+  let message = |app: &App| channel_message(app, DisplayDomain::Queue, 3, None).unwrap();
+  for count in [20, 20000] {
+    app.restore_native_queue(perf_tracks(count));
+    measure(&format!("queue_dto_{count}"), 1, || message(&app));
+    measure(&format!("queue_wire_{count}"), 1, || {
+      encode(&message(&app), &links)
     });
   }
 }
