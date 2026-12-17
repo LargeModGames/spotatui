@@ -483,14 +483,14 @@ pub struct App {
   #[cfg(feature = "streaming")]
   native_handoff_resume_tried: bool,
   /// Spotify's Made For You page; `None` until the first fetch lands.
-  discover_shelves: Option<Vec<DiscoverShelf>>,
+  discover_shelves: Option<Arc<Vec<DiscoverShelf>>>,
   discover_loading: bool,
   discover_view: DiscoverView,
   /// Spotify's "Browse all" tiles; `None` until the first fetch lands.
-  browse_categories: Option<Vec<BrowseCategory>>,
+  browse_categories: Option<Arc<Vec<BrowseCategory>>>,
   browse_categories_loading: bool,
   /// The browse page of the last fetch that landed.
-  browse_page: Option<BrowsePage>,
+  browse_page: Option<Arc<BrowsePage>>,
   /// The uri of the browse page a fetch runs for.
   browse_page_loading: Option<String>,
   /// The uri of the browse page whose last fetch failed; a new open clears it.

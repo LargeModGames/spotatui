@@ -1341,7 +1341,7 @@ fn channel_update(
         payload: Box::new(DiscoverPayload {
           available: view.available,
           loading: view.loading,
-          shelves: view.shelves.clone(),
+          shelves: view.shelves.as_deref().cloned(),
         }),
       }
     }
@@ -1352,10 +1352,10 @@ fn channel_update(
         payload: Box::new(BrowsePayload {
           available: view.available,
           categories_loading: view.categories_loading,
-          categories: view.categories.clone(),
+          categories: view.categories.as_deref().cloned(),
           page_loading: view.page_loading.clone(),
           page_failed: view.page_failed.clone(),
-          page: view.page.clone(),
+          page: view.page.as_deref().cloned(),
         }),
       }
     }

@@ -1,7 +1,7 @@
 use super::*;
 
 /// One shelf of Spotify's Made For You page, such as "Your Daily Mixes".
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct DiscoverShelf {
   pub title: String,
@@ -9,7 +9,7 @@ pub struct DiscoverShelf {
 }
 
 /// A playlist Spotify made for the user; most are not in the library.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct DiscoverPlaylist {
   pub uri: String,
@@ -24,7 +24,7 @@ pub struct DiscoverView {
   pub loading: bool,
   pub available: bool,
   /// `None` until the first fetch lands.
-  pub shelves: Option<Vec<DiscoverShelf>>,
+  pub shelves: Option<Arc<Vec<DiscoverShelf>>>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -119,7 +119,9 @@ impl App {
         .view
         .discover_selected_index
         .min(count.saturating_sub(1));
-      self.discover_shelves = Some(shelves);
+      if self.discover_shelves.as_deref() != Some(&shelves) {
+        self.discover_shelves = Some(Arc::new(shelves));
+      }
     }
   }
 
@@ -128,7 +130,7 @@ impl App {
   }
 
   pub fn discover_shelves(&self) -> &[DiscoverShelf] {
-    self.discover_shelves.as_deref().unwrap_or_default()
+    self.discover_shelves.as_deref().map_or(&[], Vec::as_slice)
   }
 
   /// The playlist at `index` when the shelves are read as one list.
