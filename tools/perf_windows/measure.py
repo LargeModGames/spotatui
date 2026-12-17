@@ -33,11 +33,12 @@ FEATURES = (
 )
 
 
-def inject(path, anchor, code):
+def inject(path, anchor, code, *, after=False):
     source = path.read_text(encoding="utf-8")
     if source.count(anchor) != 1:
         raise ValueError(f"{path} expected one occurrence of {anchor!r}")
-    path.write_text(source.replace(anchor, code + "\n" + anchor), encoding="utf-8")
+    replacement = anchor + "\n" + code if after else code + "\n" + anchor
+    path.write_text(source.replace(anchor, replacement), encoding="utf-8")
 
 
 def build(ref, dest, kind):
@@ -118,17 +119,25 @@ def build(ref, dest, kind):
         )
         inject(
             runner,
-            "      let current_tick_rate = if animation_active(&app) {",
-            """
-      if is_first_render {
-        assert_eq!(app.get_current_route().id, RouteId::Home);
+            "      let active_block = app.get_current_route().active_block;",
+            """      let home_frame = app.get_current_route().id == RouteId::Home;
+      let list_frame = active_block == ActiveBlock::TrackTable && app.track_table.tracks.len() == 20_000;""",
+            after=True,
+        )
+        # Capture state under the lock, but mark readiness only after the flush.
+        inject(
+            runner,
+            "      draw_and_flush?;",
+            """      if is_first_render {
+        assert!(home_frame);
         std::fs::write("home", "")?;
         drawn_at = Some(std::time::Instant::now());
       }
-      if !measured_table && active_block == ActiveBlock::TrackTable && app.track_table.tracks.len() == 20_000 {
+      if !measured_table && list_frame {
         std::fs::write("list", "")?;
         measured_table = true;
       }""",
+            after=True,
         )
         inject(
             runner,

@@ -481,14 +481,32 @@ pub async fn start_ui(
       if sync_frame {
         let _ = crossterm::queue!(stdout(), crossterm::terminal::BeginSynchronizedUpdate);
       }
+      let mut title_update = None;
+      let mut tick_rate = app.user_config.behavior.tick_rate_milliseconds;
+      let inspection =
+        inspector
+          .as_ref()
+          .zip(pending_snapshot.take())
+          .map(|(inspector, snapshot)| {
+            let route = format!("{:?}/{:?}", app.get_current_route().id, active_block);
+            (inspector, snapshot, route)
+          });
       let draw_and_flush = (|| -> Result<()> {
-        let frame = terminal.draw(|f| draw_frame(f, &mut app, active_block))?;
+        let frame = terminal.draw(|f| {
+          draw_frame(f, &mut app, active_block);
+          if animation_active(&app) {
+            tick_rate = app.user_config.behavior.animation_tick_rate_milliseconds;
+          }
+          title_update = driver.next_window_title(&app);
+          // Ratatui still has to diff the frame and flush it to the terminal.
+          // Playback and network events can use the app while that I/O waits.
+          drop(app);
+        })?;
         #[cfg(feature = "milkdrop")]
         ui::milkdrop::flush(frame.buffer, &mut stdout())?;
         #[cfg(feature = "youtube-video")]
         ui::video::flush(frame.buffer, &mut stdout())?;
-        if let (Some(inspector), Some(snapshot)) = (&inspector, pending_snapshot.take()) {
-          let route = format!("{:?}/{:?}", app.get_current_route().id, active_block);
+        if let Some((inspector, snapshot, route)) = inspection {
           inspector.write_frame(&snapshot, &route, frame.buffer);
         }
         Ok(())
@@ -499,14 +517,8 @@ pub async fn start_ui(
       }
       draw_and_flush?;
 
-      let current_tick_rate = if animation_active(&app) {
-        app.user_config.behavior.animation_tick_rate_milliseconds
-      } else {
-        app.user_config.behavior.tick_rate_milliseconds
-      };
-      events.set_tick_rate(current_tick_rate);
-
-      driver.next_window_title(&app)
+      events.set_tick_rate(tick_rate);
+      title_update
     };
     if let Some(title) = title_update {
       execute!(stdout(), SetTitle(title.as_str()))?;
