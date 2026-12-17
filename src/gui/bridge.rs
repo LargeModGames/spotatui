@@ -188,8 +188,16 @@ pub(crate) fn channel(
 }
 
 impl Publisher {
-  /// Broadcast every channel that changed since the last call.
-  pub(crate) fn publish(&mut self, app: &App) {
+  /// Snapshot one revision under the lock. Encoding a large table, queue or
+  /// playlist tree must not block other users of the shared player state.
+  pub(crate) fn publish(&mut self, app: tokio::sync::MutexGuard<'_, App>, tick: Option<Instant>) {
+    let messages = self.changes(&app);
+    let position = tick.and_then(|now| self.position(&app, now));
+    drop(app);
+    self.broadcast(messages.into_iter().chain(position));
+  }
+
+  fn changes(&mut self, app: &App) -> Vec<ServerMessage> {
     if self.save_home {
       if let Some(snapshot) = Home::capture(app) {
         self.save_home = false;
@@ -203,27 +211,31 @@ impl Publisher {
       .and_then(|cache| cache.expire(app, Instant::now()));
     let mut messages = protocol::updates(&self.sent, app, self.language, &mut self.liked);
     messages.extend(expired);
-    for mut message in messages {
-      if let Some(cache) = &self.startup {
-        cache.fill(app, &mut message);
+    if let Some(cache) = &self.startup {
+      for message in &mut messages {
+        cache.fill(app, message);
       }
-      let _ = self
-        .pushes
-        .send(protocol::encode(&message, &self.covers).into());
     }
     self.sent = app.display_revisions();
     self.language = app.language();
     let welcome = protocol::welcome_payload(app);
     if self.welcome.as_ref() != Some(&welcome) {
+      messages.push(protocol::welcome(welcome.clone()));
+      self.welcome = Some(welcome);
+    }
+    messages
+  }
+
+  fn broadcast(&self, messages: impl IntoIterator<Item = ServerMessage>) {
+    for message in messages {
       let _ = self
         .pushes
-        .send(protocol::encode(&protocol::welcome(welcome.clone()), &self.covers).into());
-      self.welcome = Some(welcome);
+        .send(protocol::encode(&message, &self.covers).into());
     }
   }
 
   /// Push the position at most every 250 ms, whatever the tick rate.
-  pub(crate) fn tick(&mut self, app: &App, now: Instant) {
+  fn position(&mut self, app: &App, now: Instant) -> Option<ServerMessage> {
     if now.saturating_duration_since(self.last_tick) + TICK_SLACK >= TICK_EVERY {
       self.last_tick = now;
       let tick = protocol::tick(app);
@@ -241,13 +253,12 @@ impl Publisher {
       };
       let requested = self.request_tick.swap(false, Ordering::Relaxed);
       if !requested && paused.is_some() && self.paused_tick == paused {
-        return;
+        return None;
       }
       self.paused_tick = paused;
-      let _ = self
-        .pushes
-        .send(protocol::encode(&tick, &self.covers).into());
+      return Some(tick);
     }
+    None
   }
 
   /// True once, for a minute, no page socket has been open and this process played nothing.
@@ -439,6 +450,13 @@ pub(crate) mod tests {
   use crate::core::user_config::UserConfig;
   use std::time::SystemTime;
 
+  impl Publisher {
+    fn tick(&mut self, app: &App, now: Instant) {
+      let tick = self.position(app, now);
+      self.broadcast(tick);
+    }
+  }
+
   fn shared_app() -> Arc<Mutex<App>> {
     let (tx, _rx) = std::sync::mpsc::channel();
     Arc::new(Mutex::new(App::new(
@@ -474,9 +492,9 @@ pub(crate) mod tests {
         let state = shared_app();
         let (link, mut publisher, _inbox) = booted(state.clone());
         let mut rx = link.pushes.subscribe();
-        let mut app = state.try_lock().unwrap();
         let mut bytes = 0;
         for (index, items) in rows.chunks(50).enumerate() {
+          let mut app = state.try_lock().unwrap();
           app.store_saved_tracks_page(Paged {
             items: items.to_vec(),
             offset: (index * 50) as u32,
@@ -487,12 +505,15 @@ pub(crate) mod tests {
           });
           app.set_saved_tracks_to_table_continuous();
           app.note_display_changes();
-          publisher.publish(&app);
+          publisher.publish(app, None);
           while let Ok(message) = rx.try_recv() {
             bytes += message.len();
           }
         }
-        assert_eq!(app.track_table.tracks.len(), rows.len());
+        assert_eq!(
+          state.try_lock().unwrap().track_table.tracks.len(),
+          rows.len()
+        );
         bytes
       };
       println!("{name} bytes={}", load());
@@ -536,6 +557,41 @@ pub(crate) mod tests {
       "perf bridge_delivery_8m median={} p95={} ns idle_pushes={pushes}",
       times[15], times[29]
     );
+  }
+
+  #[tokio::test]
+  async fn a_waiting_transport_is_woken_before_the_queue_and_position_are_broadcast() {
+    use std::{
+      future::Future,
+      task::{Context, Wake, Waker},
+    };
+
+    struct Transport(broadcast::Sender<Utf8Bytes>);
+    impl Wake for Transport {
+      fn wake(self: Arc<Self>) {
+        assert!(self.0.is_empty());
+      }
+    }
+
+    let state = shared_app();
+    let (link, mut publisher, _inbox) = booted(state.clone());
+    let mut rx = link.pushes.subscribe();
+    let mut app = state.lock().await;
+    app.restore_native_queue(crate::core::test_helpers::perf_tracks(4));
+    let mut waiting = std::pin::pin!(state.lock());
+    let waker = Waker::from(Arc::new(Transport(link.pushes.clone())));
+    let mut cx = Context::from_waker(&waker);
+    assert!(waiting.as_mut().poll(&mut cx).is_pending());
+    publisher.publish(app, Some(publisher.last_tick + TICK_EVERY));
+    assert!(waiting.as_mut().poll(&mut cx).is_ready());
+
+    let mut kinds = Vec::new();
+    while let Ok(message) = rx.try_recv() {
+      let value: serde_json::Value = serde_json::from_str(&message).unwrap();
+      kinds.push(value["kind"].as_str().unwrap().to_string());
+    }
+    assert!(kinds.iter().any(|kind| kind == "queue"));
+    assert_eq!(kinds.last().unwrap(), "tick");
   }
 
   #[tokio::test]
@@ -670,7 +726,7 @@ pub(crate) mod tests {
             previous: None,
           });
           app.note_display_changes();
-          publisher.publish(&app);
+          publisher.publish(app, None);
         }
         loop {
           let msg = next_json(&mut client).await;
@@ -718,7 +774,7 @@ pub(crate) mod tests {
             next: (i == 0).then(|| "next".into()),
             previous: None,
           });
-          publisher.publish(&app);
+          publisher.publish(app, None);
         }
         loop {
           let message = next_json(&mut client).await;
@@ -790,7 +846,8 @@ pub(crate) mod tests {
         initial["preview"]["image_url"],
         "https://i.scdn.co/image/cover"
       );
-      let mut app = app.lock().await;
+      let state = app;
+      let mut app = state.lock().await;
       assert!(app.playback_view().0.is_none());
       app.is_streaming_active = true;
       app.last_track_id = Some("0000000000000000000002".into());
@@ -799,13 +856,14 @@ pub(crate) mod tests {
         ..Default::default()
       });
       app.note_display_changes();
-      publisher.publish(&app);
+      publisher.publish(app, None);
       let live = playback(&mut socket).await;
       assert_eq!(live["item"]["title"], "Live");
       assert!(live.get("preview").is_none());
+      let mut app = state.lock().await;
       app.native_track_info = None;
       app.note_display_changes();
-      publisher.publish(&app);
+      publisher.publish(app, None);
       let stopped = playback(&mut socket).await;
       assert!(stopped["item"].is_null());
       assert!(stopped.get("preview").is_none());
@@ -868,7 +926,7 @@ pub(crate) mod tests {
         let mut app = app.lock().await;
         assert!(app.playlists().is_none());
         *app.playlists_mut() = Some(Default::default());
-        publisher.publish(&app);
+        publisher.publish(app, None);
       }
       loop {
         let message = next_json(&mut socket).await;
@@ -881,7 +939,7 @@ pub(crate) mod tests {
         let mut app = app.lock().await;
         app.end_discover_fetch(None);
         app.note_display_changes();
-        publisher.publish(&app);
+        publisher.publish(app, None);
       }
       loop {
         let message = next_json(&mut socket).await;
