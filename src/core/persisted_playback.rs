@@ -150,6 +150,13 @@ pub fn default_session_path() -> Result<PathBuf> {
 pub fn load(path: &Path) -> Result<Option<PersistedSession>> {
   match std::fs::read_to_string(path) {
     Ok(contents) => {
+      // New flow-style snapshots are also JSON. Older block YAML and
+      // hand-edited flow documents still use the full YAML reader below.
+      if contents.starts_with('{') {
+        if let Ok(session) = serde_json::from_str::<PersistedSession>(&contents) {
+          return Ok(Some(session));
+        }
+      }
       if let Ok(session) = serde_yaml::from_str::<PersistedSession>(&contents) {
         return Ok(Some(session));
       }
@@ -169,7 +176,19 @@ pub fn load(path: &Path) -> Result<Option<PersistedSession>> {
 
 /// Atomically save the session through any symlink at `path`.
 pub fn save(path: &Path, session: &PersistedSession) -> Result<()> {
-  let yaml = serde_yaml::to_string(session).context("serializing playback session")?;
+  // This machine-written file can contain thousands of tracks. The
+  // compact JSON subset of YAML is readable by previous clients too.
+  let mut yaml = serde_json::to_string(session).context("serializing playback session")?;
+  // YAML disallows some raw control characters and can normalize line
+  // separators inside a quoted scalar. Let the original writer escape them.
+  if yaml.chars().any(|c| {
+    matches!(
+      c,
+      '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}'
+    )
+  }) {
+    yaml = serde_yaml::to_string(session).context("serializing playback session")?;
+  }
   if let Some(dir) = path.parent() {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
   }
@@ -222,6 +241,51 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("absent.yml");
     assert_eq!(load(&path).unwrap(), None);
+  }
+
+  #[test]
+  fn old_and_new_session_readers_preserve_unicode_control_codes_and_shuffled_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    for title in [
+      "🟠 — Mix \"🍋\": x #1\\\n雪\t\u{0}?",
+      "NEL\u{85}line\u{2028}paragraph\u{2029}",
+      "DEL\u{7f}C1\u{91}",
+    ] {
+      let mut first = track("file:///song", title);
+      first.generated_name = Some(crate::core::plugin_api::GeneratedTrackName::LocalUnknown);
+      let mut s = session(
+        Some(PersistedPlayback::Subsonic {
+          tracks: vec![track("subsonic:1", title), track("subsonic:2", "—")],
+          index: 1,
+          position_ms: 789,
+          paused: true,
+          repeat: RepeatMode::Context,
+          shuffle_on: true,
+          shuffle: Some(serde_json::from_str(r#"{"perm":[1,0]}"#).unwrap()),
+        }),
+        vec![first],
+      );
+      s.queue[0].duration_ms = u64::MAX;
+      save(&path, &s).unwrap();
+      assert_eq!(load(&path).unwrap().as_ref(), Some(&s));
+      let bytes = std::fs::read(&path).unwrap();
+      assert_eq!(
+        serde_yaml::from_slice::<PersistedSession>(&bytes).unwrap(),
+        s
+      );
+    }
+  }
+
+  #[test]
+  fn block_yaml_and_flow_yaml_with_unquoted_keys_still_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let s = session(None, vec![track("file:///song", "Track")]);
+    std::fs::write(&path, serde_yaml::to_string(&s).unwrap()).unwrap();
+    assert_eq!(load(&path).unwrap(), Some(s));
+    std::fs::write(&path, b"{playback: null, queue: []}\n").unwrap();
+    assert_eq!(load(&path).unwrap(), Some(PersistedSession::default()));
   }
 
   #[test]
@@ -438,4 +502,20 @@ mod tests {
     std::fs::write(&path, "this: is: not: valid: yaml: for: our: enum").unwrap();
     assert!(load(&path).is_err());
   }
+}
+
+#[cfg(all(test, any(feature = "gui", feature = "tui")))]
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_session_io() {
+  use crate::core::test_helpers::{measure, perf_tracks};
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join(FILE_NAME);
+  let session = PersistedSession {
+    playback: None,
+    queue: perf_tracks(1000),
+  };
+  measure("session_save_1000", 1, || save(&path, &session).unwrap());
+  assert_eq!(load(&path).unwrap().as_ref(), Some(&session));
+  measure("session_restore_1000", 1, || load(&path).unwrap());
 }
