@@ -34,7 +34,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 use tokio::sync::{broadcast, Mutex};
@@ -162,46 +162,70 @@ impl PlayAfterTransfer {
   }
 }
 
-/// Tokens for the commands a native skip sends after a delay: a newer skip cancels both, a pause only the play.
+/// One timer per burst. Replacing the pending skip cancels both of its
+/// commands. A pause only cancels play, leaving a forced Previous intact.
 #[derive(Debug, Default)]
 struct SkipResume {
-  skips: AtomicU64,
-  pauses: AtomicU64,
-  /// Held across a pause and across the delayed play's check and send, so neither lands inside the other.
-  gate: std::sync::Mutex<()>,
+  pending: Option<DelayedSkip>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct SkipToken {
-  skip: u64,
-  pause: u64,
+#[derive(Debug)]
+struct DelayedSkip {
+  at: Instant,
+  second_prev: bool,
+  play: bool,
 }
 
 impl SkipResume {
-  fn arm(&self) -> SkipToken {
-    SkipToken {
-      skip: self.skips.fetch_add(1, Ordering::SeqCst) + 1,
-      pause: self.pauses.load(Ordering::SeqCst),
+  const PLAY_DELAY: Duration = Duration::from_millis(300);
+
+  /// Returns true if this skip needs to start the timer thread.
+  fn arm(&mut self, now: Instant, second_prev: bool) -> bool {
+    let delay = if second_prev {
+      Duration::from_millis(500)
+    } else {
+      Self::PLAY_DELAY
+    };
+    self
+      .pending
+      .replace(DelayedSkip {
+        at: now + delay,
+        second_prev,
+        play: true,
+      })
+      .is_none()
+  }
+
+  fn cancel_play(&mut self) {
+    if let Some(skip) = &mut self.pending {
+      skip.play = false;
     }
   }
 
-  fn cancel_play(&self) {
-    self.pauses.fetch_add(1, Ordering::SeqCst);
-  }
-
-  fn gate(&self) -> std::sync::MutexGuard<'_, ()> {
-    self
-      .gate
-      .lock()
-      .unwrap_or_else(|poisoned| poisoned.into_inner())
-  }
-
-  fn skip_is_current(&self, token: SkipToken) -> bool {
-    self.skips.load(Ordering::SeqCst) == token.skip
-  }
-
-  fn play_is_current(&self, token: SkipToken) -> bool {
-    self.skip_is_current(token) && self.pauses.load(Ordering::SeqCst) == token.pause
+  /// Called with the same lock as pause and stop, including the actual send.
+  fn advance(
+    &mut self,
+    now: Instant,
+    prev: impl FnOnce(),
+    play: impl FnOnce(),
+  ) -> Option<Duration> {
+    let skip = self.pending.as_mut()?;
+    if now < skip.at {
+      // A newer skip can replace a 500 ms wait with a 300 ms one.
+      return Some((skip.at - now).min(Self::PLAY_DELAY));
+    }
+    if skip.second_prev {
+      prev();
+      if skip.play {
+        skip.second_prev = false;
+        skip.at = now + Self::PLAY_DELAY;
+        return Some(Self::PLAY_DELAY);
+      }
+    } else if skip.play {
+      play();
+    }
+    self.pending = None;
+    None
   }
 }
 
@@ -825,7 +849,7 @@ pub struct StreamingPlayer {
   connection_state_rx: tokio::sync::watch::Receiver<StreamingConnectionState>,
   audio_backend_error: Arc<std::sync::Mutex<Option<String>>>,
   play_after_transfer: std::sync::Mutex<PlayAfterTransfer>,
-  skip_resume: SkipResume,
+  skip_resume: std::sync::Mutex<SkipResume>,
   #[cfg(target_os = "ios")]
   pub(super) idle_transfer: AtomicBool,
   #[cfg(target_os = "ios")]
@@ -1118,7 +1142,7 @@ impl StreamingPlayer {
       connection_state_rx,
       audio_backend_error,
       play_after_transfer: std::sync::Mutex::new(PlayAfterTransfer::default()),
-      skip_resume: SkipResume::default(),
+      skip_resume: Default::default(),
       #[cfg(target_os = "ios")]
       idle_transfer: AtomicBool::new(false),
       #[cfg(target_os = "ios")]
@@ -1273,8 +1297,8 @@ impl StreamingPlayer {
   /// Pause playback
   pub fn pause(&self) {
     self.cancel_play_after_transfer();
-    let _gate = self.skip_resume.gate();
-    self.skip_resume.cancel_play();
+    let mut resume = self.skip_resume();
+    resume.cancel_play();
     if let Err(error) = self.route_command(DeferredPlayerCommand::Pause) {
       warn!("native pause failed: {error}");
     }
@@ -1290,8 +1314,8 @@ impl StreamingPlayer {
   /// Stop playback
   pub fn stop(&self) {
     self.cancel_play_after_transfer();
-    let _gate = self.skip_resume.gate();
-    self.skip_resume.cancel_play();
+    let mut resume = self.skip_resume();
+    resume.cancel_play();
     if let Err(error) = self.route_command(DeferredPlayerCommand::Stop) {
       warn!("native stop failed: {error}");
     }
@@ -1299,24 +1323,32 @@ impl StreamingPlayer {
 
   /// Sends play shortly after a skip, because librespot can land paused; `second_prev` sends one more prev first.
   pub fn resume_after_skip(self: &Arc<Self>, second_prev: bool) {
-    let token = self.skip_resume.arm();
-    let player = Arc::clone(self);
+    if !self.skip_resume().arm(Instant::now(), second_prev) {
+      return;
+    }
+    let player = Arc::downgrade(self);
     std::thread::spawn(move || {
-      if second_prev {
-        std::thread::sleep(Duration::from_millis(500));
-        if !player.skip_resume.skip_is_current(token) {
-          return;
-        }
-        player.prev();
+      while let Some(player) = player.upgrade() {
+        let delay = player.skip_resume().advance(
+          Instant::now(),
+          || player.prev(),
+          || {
+            player.activate();
+            player.play();
+          },
+        );
+        let Some(delay) = delay else { break };
+        drop(player);
+        std::thread::sleep(delay);
       }
-      std::thread::sleep(Duration::from_millis(300));
-      let _gate = player.skip_resume.gate();
-      if !player.skip_resume.play_is_current(token) {
-        return;
-      }
-      player.activate();
-      player.play();
     });
+  }
+
+  fn skip_resume(&self) -> std::sync::MutexGuard<'_, SkipResume> {
+    self
+      .skip_resume
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
   }
 
   /// Skip to the next track
@@ -2156,20 +2188,59 @@ mod tests {
 
   #[test]
   fn a_pause_after_a_skip_cancels_its_play_but_not_its_second_prev() {
-    let resume = SkipResume::default();
-    let token = resume.arm();
+    let mut resume = SkipResume::default();
+    let now = std::time::Instant::now();
+    let due = now + Duration::from_millis(500);
+    let cancelled = || panic!("play after pause");
+    assert!(resume.arm(now, true));
     resume.cancel_play();
-    assert!(resume.skip_is_current(token));
-    assert!(!resume.play_is_current(token));
+    let mut previous = false;
+    assert_eq!(resume.advance(due, || previous = true, cancelled), None);
+    assert!(previous);
+    assert!(resume.arm(now, false));
+    resume.cancel_play();
+    assert_eq!(resume.advance(due, || panic!(), cancelled), None);
   }
 
   #[test]
   fn a_newer_skip_cancels_the_older_skips_delayed_commands() {
-    let resume = SkipResume::default();
-    let older = resume.arm();
-    let newer = resume.arm();
-    assert!(!resume.skip_is_current(older));
-    assert!(!resume.play_is_current(older));
-    assert!(resume.play_is_current(newer));
+    let mut resume = SkipResume::default();
+    let now = std::time::Instant::now();
+    let ms = Duration::from_millis;
+    let unexpected = || panic!("obsolete command");
+    assert!(resume.arm(now, true));
+    assert_eq!(resume.advance(now, unexpected, unexpected), Some(ms(300)));
+    // A replacement must run earlier than the original forced Previous.
+    assert!(!resume.arm(now + ms(10), false));
+    assert_eq!(
+      resume.advance(now + ms(300), unexpected, unexpected),
+      Some(ms(10))
+    );
+    let mut played = false;
+    let due = now + ms(310);
+    assert_eq!(resume.advance(due, unexpected, || played = true), None);
+    assert!(played);
+    assert!(resume.arm(now + ms(1000), false));
+  }
+
+  #[test]
+  fn a_forced_skip_keeps_both_delays_and_can_be_paused_between_them() {
+    let mut resume = SkipResume::default();
+    let now = std::time::Instant::now();
+    let prev_at = now + Duration::from_millis(500);
+    let play_at = prev_at + SkipResume::PLAY_DELAY;
+    for pause in [false, true] {
+      assert!(resume.arm(now, true));
+      let mut previous = false;
+      let delay = resume.advance(prev_at, || previous = true, || panic!());
+      assert_eq!(delay, Some(SkipResume::PLAY_DELAY));
+      assert!(previous);
+      if pause {
+        resume.cancel_play();
+      }
+      let mut played = false;
+      assert_eq!(resume.advance(play_at, || panic!(), || played = true), None);
+      assert_eq!(played, !pause);
+    }
   }
 }
