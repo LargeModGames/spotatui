@@ -1,4 +1,4 @@
-//! Persist the last non-Spotify playback session so it survives restarts.
+//! Persist non-Spotify playback and the native queue across restarts.
 //!
 //! The browse-scope [`Source`](crate::core::source::Source) is already persisted
 //! in `state.yml` (see [`RuntimeState::active_source`](crate::core::state::RuntimeState::active_source)).
@@ -281,11 +281,18 @@ pub fn save<Q: Serialize>(path: &Path, session: &SessionData<Q>) -> Result<()> {
     .with_context(|| format!("writing {}", path.display()))
 }
 
+/// The final position always wins over a late background save.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Checkpoint {
+  Periodic(u64),
+  Exit,
+}
+
 /// One instance per driver, locked only on the blocking pool. A late save
 /// must not resurrect a cleared queue or overwrite the position saved on exit.
 #[derive(Default)]
 pub(crate) struct SessionFile {
-  sequence: u64,
+  last: Option<Checkpoint>,
   queue: Option<WrittenQueue>,
 }
 
@@ -294,6 +301,27 @@ struct WrittenQueue {
   current: Option<TrackInfo>,
   resume: Option<SpotifyQueueResume>,
   stamp: (PathBuf, u64, std::time::SystemTime),
+}
+
+impl WrittenQueue {
+  fn position_is_current(&self, checkpoint: Checkpoint, queue: &SessionQueue) -> bool {
+    if self.resume == queue.resume {
+      return true;
+    }
+    // A Spotify slot can have thousands of waiting rows. Avoid rewriting
+    // every row for each three seconds of playback. Pause, a backward seek,
+    // a context change and a clean exit still save the exact new position.
+    let (Some(last), Some(now)) = (&self.resume, &queue.resume) else {
+      return false;
+    };
+    checkpoint != Checkpoint::Exit
+      && !now.paused
+      && !last.paused
+      && now.context_uri == last.context_uri
+      && now.resume_track_uri == last.resume_track_uri
+      && now.position_ms >= last.position_ms
+      && now.position_ms - last.position_ms < 30_000
+  }
 }
 
 fn file_stamp(path: &Path) -> Option<(PathBuf, u64, std::time::SystemTime)> {
@@ -305,14 +333,14 @@ fn file_stamp(path: &Path) -> Option<(PathBuf, u64, std::time::SystemTime)> {
 impl SessionFile {
   pub(crate) fn update(
     &mut self,
-    sequence: u64,
+    checkpoint: Checkpoint,
     path: &Path,
     session: Option<&PersistedSession>,
   ) -> Result<bool> {
-    if sequence <= self.sequence {
+    if self.last.is_some_and(|last| checkpoint <= last) {
       return Ok(false);
     }
-    self.sequence = sequence;
+    self.last = Some(checkpoint);
     let Some(session) = session else {
       self.queue = None;
       clear(path)?;
@@ -325,7 +353,7 @@ impl SessionFile {
       && self.queue.as_ref().is_some_and(|last| {
         last.waiting.ptr_eq(&waiting)
           && last.current == session.queue.current
-          && last.resume == session.queue.resume
+          && last.position_is_current(checkpoint, &session.queue)
           && file_stamp(path).as_ref() == Some(&last.stamp)
       })
     {
@@ -420,7 +448,11 @@ mod tests {
         previous.anchor_native_position(position, false);
         seq += 1;
         assert!(disk
-          .update(seq, &path, previous.current_persisted_session().as_ref())
+          .update(
+            Checkpoint::Periodic(seq),
+            &path,
+            previous.current_persisted_session().as_ref()
+          )
           .unwrap());
         // A pre-marker client sees the same playing-first queue as before.
         let legacy: SessionData<Vec<TrackInfo>> =
@@ -500,6 +532,38 @@ mod tests {
   }
 
   #[test]
+  fn progress_alone_can_wait_but_an_exit_or_change_saves_the_queue_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let mut disk = SessionFile::default();
+    let mut snapshot = session(None, vec![track("spotify:track:next", "Next")]);
+    snapshot.queue.current = Some(track("spotify:track:one", "One"));
+    let mut save = |checkpoint, position_ms, paused, context: &str| {
+      snapshot.queue.resume = Some(SpotifyQueueResume {
+        position_ms,
+        paused,
+        context_uri: Some(context.to_owned()),
+        resume_track_uri: None,
+      });
+      disk.update(checkpoint, &path, Some(&snapshot)).unwrap()
+    };
+    use Checkpoint::{Exit, Periodic};
+    assert!(save(Periodic(1), 0, false, "original"));
+    assert!(!save(Periodic(2), 3_000, false, "original"));
+    assert!(!save(Periodic(3), 29_999, false, "original"));
+    assert!(save(Periodic(4), 30_000, false, "original"));
+    assert!(save(Periodic(5), 33_000, true, "original"));
+    assert!(save(Periodic(6), 33_000, false, "original"));
+    assert!(save(Periodic(7), 12_500, false, "original"));
+    assert!(save(Periodic(8), 13_500, false, "other"));
+    assert!(save(Exit, 14_500, false, "other"));
+    assert!(!save(Periodic(9), 60_000, false, "original"));
+    let restored = load(&path).unwrap().unwrap().queue;
+    assert_eq!(restored.resume.unwrap().position_ms, 14_500);
+    assert_eq!(restored.waiting.len(), 2);
+  }
+
+  #[test]
   fn missing_file_is_no_session() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("absent.yml");
@@ -517,14 +581,20 @@ mod tests {
     app.restore_native_queue(vec![one.clone(), two.clone()]);
     let before = app.current_persisted_session().unwrap();
     app.move_queue_item("spotify:track:one", 0, 1);
-    assert!(disk.update(1, &path, Some(&before)).unwrap());
+    assert!(disk
+      .update(Checkpoint::Periodic(1), &path, Some(&before))
+      .unwrap());
     assert_eq!(
       load(&path).unwrap().unwrap().queue.waiting.as_slice(),
       [one.clone(), two.clone()]
     );
     let write = |disk: &mut SessionFile, n, app: &crate::core::app::App| {
       disk
-        .update(n, &path, app.current_persisted_session().as_ref())
+        .update(
+          Checkpoint::Periodic(n),
+          &path,
+          app.current_persisted_session().as_ref(),
+        )
         .unwrap()
     };
     assert!(write(&mut disk, 2, &app));
@@ -547,7 +617,9 @@ mod tests {
     assert!(!write(&mut disk, 7, &app));
     app.clear_native_queue();
     assert!(write(&mut disk, 9, &app));
-    assert!(!disk.update(8, &path, Some(&before)).unwrap());
+    assert!(!disk
+      .update(Checkpoint::Periodic(8), &path, Some(&before))
+      .unwrap());
     assert_eq!(load(&path).unwrap(), None);
   }
 
@@ -565,15 +637,21 @@ mod tests {
       },
     };
     std::fs::create_dir(&path).unwrap();
-    assert!(disk.update(1, &path, Some(&pending)).is_err());
+    assert!(disk
+      .update(Checkpoint::Periodic(1), &path, Some(&pending))
+      .is_err());
     std::fs::remove_dir(&path).unwrap();
-    assert!(disk.update(2, &path, Some(&pending)).unwrap());
+    assert!(disk
+      .update(Checkpoint::Periodic(2), &path, Some(&pending))
+      .unwrap());
     let saved = load(&path).unwrap().unwrap();
     assert_eq!(saved.queue.waiting.len(), 2);
     assert_eq!(saved.queue.waiting[0].name, "Playing");
     assert_eq!(saved.queue.waiting[1].name, "Duplicate");
     pending.queue.current = None;
-    assert!(disk.update(3, &path, Some(&pending)).unwrap());
+    assert!(disk
+      .update(Checkpoint::Periodic(3), &path, Some(&pending))
+      .unwrap());
     assert_eq!(load(&path).unwrap().unwrap().queue.waiting.len(), 1);
     pending.playback = Some(PersistedPlayback::Local {
       queue: vec!["file:///a".into()],
@@ -584,14 +662,20 @@ mod tests {
       shuffle_on: false,
       shuffle: None,
     });
-    assert!(disk.update(4, &path, Some(&pending)).unwrap());
+    assert!(disk
+      .update(Checkpoint::Periodic(4), &path, Some(&pending))
+      .unwrap());
     if let Some(PersistedPlayback::Local { position_ms, .. }) = &mut pending.playback {
       *position_ms = 9123;
     }
-    assert!(disk.update(5, &path, Some(&pending)).unwrap());
+    assert!(disk
+      .update(Checkpoint::Periodic(5), &path, Some(&pending))
+      .unwrap());
     assert_eq!(load(&path).unwrap().unwrap().playback, pending.playback);
     pending.playback = None;
-    assert!(disk.update(6, &path, Some(&pending)).unwrap());
+    assert!(disk
+      .update(Checkpoint::Periodic(6), &path, Some(&pending))
+      .unwrap());
     assert!(load(&path).unwrap().unwrap().playback.is_none());
   }
 
@@ -893,11 +977,59 @@ fn perf_queue_checkpoint() {
   measure("checkpoint_repeat_20000", 1, || {
     sequence += 1;
     let snapshot = app.current_persisted_session().unwrap();
-    let written = file.update(sequence, &path, Some(&snapshot)).unwrap();
+    let written = file
+      .update(Checkpoint::Periodic(sequence), &path, Some(&snapshot))
+      .unwrap();
     assert_eq!(written, sequence == 1);
   });
   assert_eq!(
     load(&path).unwrap().unwrap().queue.waiting.as_slice(),
     app.native_queue()
+  );
+}
+
+#[cfg(all(test, any(feature = "gui", feature = "tui")))]
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_queue_position_checkpoint() {
+  use crate::core::test_helpers::{measure, perf_tracks};
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join(FILE_NAME);
+  let mut tracks = perf_tracks(20_001);
+  let mut session = PersistedSession {
+    playback: None,
+    queue: SessionQueue {
+      current: tracks.pop(),
+      waiting: std::sync::Arc::new(tracks),
+      resume: Some(SpotifyQueueResume {
+        position_ms: 0,
+        paused: false,
+        context_uri: Some("spotify:playlist:original".to_owned()),
+        resume_track_uri: Some("spotify:track:following".to_owned()),
+      }),
+    },
+  };
+  let mut file = SessionFile::default();
+  let mut sequence = 0;
+  let mut writes = 0;
+  measure("checkpoint_playing_20000", 1, || {
+    sequence += 1;
+    session.queue.resume.as_mut().unwrap().position_ms += 3000;
+    writes += u32::from(
+      file
+        .update(Checkpoint::Periodic(sequence), &path, Some(&session))
+        .unwrap(),
+    );
+  });
+  assert_eq!(writes, (sequence - 1) as u32 / 10 + 1);
+  let bytes = std::fs::metadata(&path).unwrap().len();
+  println!("periodic_checkpoints={sequence} writes={writes} bytes_per_save={bytes}");
+  session.queue.resume.as_mut().unwrap().position_ms += 1200;
+  assert!(file
+    .update(Checkpoint::Exit, &path, Some(&session))
+    .unwrap());
+  assert_eq!(
+    load(&path).unwrap().unwrap().queue.resume,
+    session.queue.resume
   );
 }

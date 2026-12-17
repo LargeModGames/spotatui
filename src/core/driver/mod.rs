@@ -24,6 +24,7 @@ mod presence;
 mod viz_capture;
 
 use crate::core::app::{App, RouteId};
+use crate::core::persisted_playback::Checkpoint;
 #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
 use crate::infra::audio;
 #[cfg(feature = "discord-rpc")]
@@ -272,20 +273,22 @@ impl Driver {
   }
 
   /// Queue a checkpoint in tick order. The caller waits only on clean exit.
-  pub(crate) fn checkpoint_session(&mut self, app: &App) -> Option<tokio::task::JoinHandle<()>> {
+  pub(crate) fn checkpoint_session(
+    &self,
+    app: &App,
+    checkpoint: Checkpoint,
+  ) -> Option<tokio::task::JoinHandle<()>> {
     let session = app.current_persisted_session();
     if session.is_none() && !self.session_was_present {
       return None;
     }
-    self.session_sequence += 1;
-    let sequence = self.session_sequence;
     let file = std::sync::Arc::clone(&self.session_file);
     Some(tokio::task::spawn_blocking(move || {
       let result = crate::core::persisted_playback::default_session_path().and_then(|path| {
         file
           .lock()
           .unwrap_or_else(std::sync::PoisonError::into_inner)
-          .update(sequence, &path, session.as_ref())
+          .update(checkpoint, &path, session.as_ref())
       });
       if let Err(error) = result {
         log::warn!("[session] failed to persist playback session: {error}");
@@ -843,7 +846,7 @@ impl Driver {
       }
     }
 
-    // Persist the active non-Spotify session so it resumes on next launch.
+    // Persist the active non-Spotify session and the native queue.
     // Throttled to avoid churning the file every tick; a Some -> None
     // transition (queue ended, or switched to Spotify) clears it instead.
     let has_session = app.has_persistable_session();
@@ -855,7 +858,8 @@ impl Driver {
     ) {
       plan::SessionPersist::Save | plan::SessionPersist::Clear => {
         self.last_session_save = has_session.then_some(env.now);
-        drop(self.checkpoint_session(app));
+        self.session_sequence += 1;
+        drop(self.checkpoint_session(app, Checkpoint::Periodic(self.session_sequence)));
       }
       plan::SessionPersist::None => {}
     }

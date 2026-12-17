@@ -820,7 +820,10 @@ pub(super) async fn shutdown_frontend(
   restore_frontend: impl FnOnce(&mut Driver),
 ) {
   // Snapshot before tearing down the player, then wait outside the App lock.
-  let final_write = driver.checkpoint_session(&*app.lock().await);
+  let final_write = driver.checkpoint_session(
+    &*app.lock().await,
+    crate::core::persisted_playback::Checkpoint::Exit,
+  );
   if let Some(task) = final_write {
     if let Err(error) = task.await {
       log::warn!("[session] final checkpoint task failed: {error}");
