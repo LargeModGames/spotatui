@@ -765,9 +765,20 @@ mod tests {
 
   #[test]
   fn uri_round_trip() {
-    let path = PathBuf::from("/home/user/music/track.mp3");
+    let (path, expected) = if cfg!(windows) {
+      (
+        r"C:\home\user\music\track.mp3",
+        "file:///C:/home/user/music/track.mp3",
+      )
+    } else {
+      (
+        "/home/user/music/track.mp3",
+        "file:///home/user/music/track.mp3",
+      )
+    };
+    let path = PathBuf::from(path);
     let uri = path_to_file_uri(&path);
-    assert_eq!(uri, "file:///home/user/music/track.mp3");
+    assert_eq!(uri, expected);
     let back = file_uri_to_path(&uri).unwrap();
     assert_eq!(back, path);
   }

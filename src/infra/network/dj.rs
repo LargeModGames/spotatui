@@ -1563,7 +1563,11 @@ mod tests {
   #[tokio::test]
   async fn play_now_requests_an_off_screen_track_without_claiming_it_started() {
     let (network, events) = network_with_events();
-    let uri = "file:/music/off-screen.flac";
+    let uri = if cfg!(windows) {
+      "file:/C:/music/off-screen.flac"
+    } else {
+      "file:/music/off-screen.flac"
+    };
     let outcome = Network::answer_dj_tool_call_without_spotify(
       &network.app,
       DjToolCall::PlayNow { uri: uri.into() },

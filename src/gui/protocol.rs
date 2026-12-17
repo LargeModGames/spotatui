@@ -4212,13 +4212,18 @@ mod tests {
     assert!(!without.contains(&"behavior.disable_auto_update".to_string()));
     assert!(without.contains(&"behavior.enable_announcements".to_string()));
     let rows = &pushed(&diff(&before, &app, Language::En), "settings")["payload"]["rows"];
-    assert!(rows
+    let update = rows
       .as_array()
       .unwrap()
       .iter()
-      .any(|row| row["id"] == "behavior.disable_auto_update"
-        && row["group"] == "updates"
-        && row["value"]["kind"] == "bool"));
+      .find(|row| row["id"] == "behavior.disable_auto_update");
+    if cfg!(feature = "self-update") {
+      let update = update.expect("compiled updater settings");
+      assert_eq!(update["group"], "updates");
+      assert_eq!(update["value"]["kind"], "bool");
+    } else {
+      assert!(update.is_none());
+    }
     assert!(rows
       .as_array()
       .unwrap()
@@ -4467,6 +4472,7 @@ mod tests {
     );
   }
 
+  #[cfg(feature = "self-update")]
   #[test]
   fn gui_update_descriptions_keep_their_original_english_and_translate_on_change() {
     let (mut app, _rx) = app();
