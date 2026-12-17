@@ -716,6 +716,15 @@ impl audio_backend::Sink for RecoveringSink {
     Ok(())
   }
 
+  fn discard_pending(&mut self) {
+    if self.inner.is_some() {
+      let _ = self.with_inner("discard_pending", |sink| {
+        sink.discard_pending();
+        Ok(())
+      });
+    }
+  }
+
   fn write(
     &mut self,
     packet: AudioPacket,
@@ -1947,6 +1956,37 @@ mod tests {
       Arc::clone(&error),
     );
     (sink, error)
+  }
+
+  #[test]
+  fn discarding_only_reaches_a_live_backend() {
+    use audio_backend::Sink;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Count(Rc<Cell<usize>>);
+    impl Sink for Count {
+      fn discard_pending(&mut self) {
+        self.0.set(self.0.get() + 1);
+      }
+
+      fn write(&mut self, _: AudioPacket, _: &mut Converter) -> audio_backend::SinkResult<()> {
+        unreachable!()
+      }
+    }
+
+    let count = Rc::new(Cell::new(0));
+    let calls = count.clone();
+    let mut sink = RecoveringSink::new(move || Box::new(Count(calls.clone())), Arc::default());
+    sink.discard_pending();
+    assert!(sink.inner.is_none());
+    sink.start().unwrap();
+    sink.discard_pending();
+    assert_eq!(count.get(), 1);
+    sink.stop().unwrap();
+    sink.discard_pending();
+    assert!(sink.inner.is_none());
+    assert_eq!(count.get(), 1);
   }
 
   #[test]
