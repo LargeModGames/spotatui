@@ -84,14 +84,14 @@ fn measure_snapshot(name: &str, app: &App, sent: &crate::core::app::DisplayRevis
 fn perf_large_library() {
   let mut app = App::default();
   populate_liked(&mut app);
-  measure("background_page_20k", 1, || {
+  measure("background_page_20k", 100, || {
     app.refresh_saved_tracks_table()
   });
   assert_eq!(app.library().saved_tracks.index, 399);
   app.set_saved_tracks_to_table_continuous();
   app.note_display_changes();
   assert_eq!(app.liked_marks_view().len(), 20_000);
-  measure("refresh_20k", 1, || app.note_display_changes());
+  measure("refresh_20k", 1000, || app.note_display_changes());
   measure("search_20k", 1, || {
     assert!(app.try_search_saved_tracks_from_cached_pages("artist song 1999"));
     assert_eq!(app.track_table.tracks.len(), 12);

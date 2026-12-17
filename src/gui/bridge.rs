@@ -507,16 +507,21 @@ pub(crate) mod tests {
     let (link, mut publisher, _inbox) = booted(Arc::clone(&app));
     let mut rx = link.pushes.subscribe();
     let app = app.lock().await;
+    // Measure delivery separately from publication. Batched timings keep
+    // sub-microsecond deliveries above the host clock's resolution.
+    const BATCH: usize = 32;
+    let payload: Utf8Bytes = "x".repeat(8 * 1024 * 1024).into();
     let mut times = [0; 31];
     for time in &mut times {
-      link
-        .pushes
-        .send("x".repeat(8 * 1024 * 1024).into())
-        .unwrap();
+      for _ in 0..BATCH {
+        link.pushes.send(payload.clone()).unwrap();
+      }
       let start = Instant::now();
-      let message = WsMessage::text(rx.try_recv().unwrap());
-      *time = start.elapsed().as_nanos();
-      assert_eq!(message.len(), 8 * 1024 * 1024);
+      for _ in 0..BATCH {
+        let message = WsMessage::text(rx.try_recv().unwrap());
+        assert_eq!(message.len(), payload.len());
+      }
+      *time = start.elapsed().as_nanos() / BATCH as u128;
     }
     let mut pushes = 0;
     let mut now = publisher.last_tick;
@@ -525,7 +530,7 @@ pub(crate) mod tests {
       publisher.tick(&app, now);
       pushes += usize::from(rx.try_recv().is_ok());
     }
-    println!("perf bridge_delivery_8m batch=1 ns={times:?}");
+    println!("perf bridge_delivery_8m batch={BATCH} ns={times:?}");
     times.sort_unstable();
     println!(
       "perf bridge_delivery_8m median={} p95={} ns idle_pushes={pushes}",

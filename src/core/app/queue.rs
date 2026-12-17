@@ -680,7 +680,7 @@ fn perf_native_queue() {
     });
     let first = app.native_queue[0].uri.clone().unwrap();
     let mut from = 0;
-    measure(&format!("queue_reorder_{size}"), 1, || {
+    measure(&format!("queue_reorder_{size}"), 100, || {
       let rev = app.display_revisions().get(DisplayDomain::Queue);
       app.move_queue_item(&first, from, 1 - from);
       from = 1 - from;
