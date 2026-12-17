@@ -2,9 +2,11 @@
 
 Builds trusted local revisions in isolated copies. Prints JSON lines to stdout.
 The two frontends use the same in-memory 20,000-track data and fresh XDG homes.
+Uses the release profiles. Cargo environment overrides apply to both builds.
 """
 
 import argparse
+import ctypes
 import io
 import json
 import os
@@ -17,13 +19,18 @@ import zipfile
 from pathlib import Path
 
 import psutil
+import win32api
 import win32con
 import win32event
 import win32process
 import win32service
 
 HERE = Path(__file__).resolve().parent
-FEATURES = "all-sources,mcp-server,audio-viz,apple-music"
+# Match the Windows console release in .github/workflows/cd.yml.
+FEATURES = (
+    "telemetry,tui,streaming,discord-rpc,cover-art,self-update,scripting,mcp-server,ai-dj,"
+    "audio-viz-cpal,windows-media,local-files,subsonic,internet-radio,youtube,youtube-video,qobuz,soloist"
+)
 
 
 def inject(path, anchor, code):
@@ -129,22 +136,17 @@ def build(ref, dest, kind):
       break;
     }""",
         )
-        cargo += ["--bin", "spotatui", "--features", FEATURES]
+        cargo += ["--bin", "spotatui", "--no-default-features", "--features", FEATURES]
         binary = "spotatui.exe"
     target = HERE.parents[1] / "target/windows-performance"
-    env = dict(
-        os.environ,
-        CARGO_TARGET_DIR=str(target),
-        CARGO_PROFILE_RELEASE_LTO="false",
-        CARGO_PROFILE_RELEASE_CODEGEN_UNITS="32",
-    )
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target))
     subprocess.run(cargo, cwd=dest, env=env, stdout=sys.stderr, check=True)
     exe = dest / binary
     shutil.copyfile(target / "release" / binary, exe)
     return rev, exe
 
 
-def prepare(profile, source):
+def prepare(profile, source, static_banner=False):
     env = dict(
         os.environ,
         SPOTATUI_SKIP_UPDATE="1",
@@ -164,12 +166,29 @@ def prepare(profile, source):
         + json.dumps(seen)
         + "\n"
     )
+    banner = "  banner_gradient: false\n" if static_banner else ""
     (profile / "CONFIG/spotatui/config.yml").write_text(
-        "behavior:\n  enable_media_keys: false\n  enable_discord_rpc: false\n"
+        f"behavior:\n{banner}  enable_media_keys: false\n  enable_discord_rpc: false\n"
         "  disable_auto_update: true\n  enable_global_song_count: false\n  language: en\n"
     )
     shutil.copyfile(HERE / "window.js", profile / "probe.js")
     return env
+
+
+_cycles = ctypes.WinDLL("kernel32", use_last_error=True).QueryProcessCycleTime
+_cycles.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulonglong)]
+
+
+def cycles(pid):
+    # CPU seconds can be rounded to zero for short windows.
+    handle = win32api.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    try:
+        value = ctypes.c_ulonglong()
+        if not _cycles(int(handle), ctypes.byref(value)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return value.value
+    finally:
+        handle.Close()
 
 
 def usage(host):
@@ -199,6 +218,7 @@ def usage(host):
                         "rss": mem.rss,
                         "peak": mem.peak_wset,
                         "cpu": cpu.user + cpu.system,
+                        "cycles": cycles(proc.pid),
                     }
                 )
         except psutil.NoSuchProcess:
@@ -206,9 +226,9 @@ def usage(host):
     return result
 
 
-def measure(kind, label, ix, rev, exe, desktop):
+def measure(kind, label, ix, rev, exe, desktop, seconds=5, static_banner=False):
     profile = exe.parent / f"profile-{ix}"
-    env = prepare(profile, exe.parent)
+    env = prepare(profile, exe.parent, static_banner)
     startup = win32process.STARTUPINFO()
     startup.lpDesktop = "WinSta0\\" + desktop
     startup.dwFlags = win32con.STARTF_USESHOWWINDOW
@@ -248,6 +268,8 @@ def measure(kind, label, ix, rev, exe, desktop):
                     "label": label,
                     "ix": ix,
                     "revision": rev,
+                    "binary_bytes": exe.stat().st_size,
+                    "static_banner": static_banner,
                     "point": point,
                     "sec": elapsed,
                     "rows": usage(host),
@@ -262,7 +284,7 @@ def measure(kind, label, ix, rev, exe, desktop):
         sample("first")
         time.sleep(2)
         sample("idle")
-        time.sleep(5)
+        time.sleep(seconds)
         sample("settled")
         (profile / "populate").touch()
         wait("populate.done")
@@ -295,7 +317,11 @@ def main():
     parser.add_argument("baseline")
     parser.add_argument("candidate", nargs="?", default="HEAD")
     parser.add_argument("--pairs", type=int, default=5)
+    parser.add_argument("--seconds", type=int, default=5, help="Idle CPU sample length")
+    parser.add_argument("--static-banner", action="store_true", help="Disable the Home gradient")
     args = parser.parse_args()
+    if args.pairs < 1 or args.seconds < 1:
+        parser.error("Expected positive counts")
     target = HERE.parents[1] / "target"
     target.mkdir(exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="comparison-", dir=target))
@@ -309,7 +335,10 @@ def main():
     try:
         for i in range(args.pairs):
             for label in builds if i % 2 == 0 else reversed(builds):
-                measure(args.frontend, label, i, *builds[label], desktop)
+                measure(
+                    args.frontend, label, i, *builds[label], desktop,
+                    args.seconds, args.static_banner,
+                )
     finally:
         desk.CloseDesktop()
 
