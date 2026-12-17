@@ -1,11 +1,6 @@
 //! Own librespot output sink for Windows, replacing the fork's rodio one.
 //!
-//! The fork's `RodioSink` has three faults when the output device is unplugged:
-//! - rodio's default error callback `eprintln!`s into the TUI
-//! - `write` spins on `Sink::len() > 26` forever (a dead device never drains).
-//! - `stop` calls `sleep_until_end()`.
-//!
-//! This sink stays silent, notices `DeviceNotAvailable` and bounds every wait,
+//! This sink keeps Rodio's errors out of the TUI, notices device loss and bounds every wait,
 //! so `RecoveringSink` sees an `Err` and recovers.
 
 use librespot_playback::{
@@ -20,7 +15,7 @@ use rodio::cpal::traits::HostTrait;
 use rodio::cpal::{
   Device, DeviceDescription, SampleFormat, StreamConfig, StreamError, SupportedStreamConfig,
 };
-use rodio::{ChannelCount, DeviceSinkBuilder, DeviceTrait};
+use rodio::{ChannelCount, DeviceSinkBuilder, DeviceTrait, Source};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -82,6 +77,7 @@ impl<I: Iterator<Item = f32>> rodio::Source for Stereo<I> {
 struct PacketQueue {
   input: Arc<rodio::queue::SourcesQueueInput>,
   pending: Arc<AtomicUsize>,
+  generation: Arc<AtomicUsize>,
 }
 
 impl PacketQueue {
@@ -91,6 +87,7 @@ impl PacketQueue {
     Self {
       input,
       pending: Arc::default(),
+      generation: Arc::default(),
     }
   }
 
@@ -99,10 +96,28 @@ impl PacketQueue {
   }
 
   fn append(&self, source: impl rodio::Source + Send + 'static) {
+    let generation = Arc::clone(&self.generation);
+    let id = generation.load(Ordering::Relaxed);
+    // Poll the active packet on a stereo frame boundary (352 samples at 44.1 kHz).
+    let source = source
+      .stoppable()
+      .periodic_access(Duration::from_millis(4), move |s| {
+        if generation.load(Ordering::Relaxed) != id {
+          s.stop();
+        }
+      });
     self.pending.fetch_add(1, Ordering::Relaxed);
     self
       .input
       .append(rodio::source::Done::new(source, self.pending.clone()));
+  }
+
+  fn discard(&mut self) {
+    self.generation.fetch_add(1, Ordering::Relaxed);
+    // Done decrements on exhaustion. Unstarted sources never get polled.
+    self
+      .pending
+      .fetch_sub(self.input.clear(), Ordering::Relaxed);
   }
 }
 
@@ -357,6 +372,10 @@ impl Sink for SpotatuiSink {
     Ok(())
   }
 
+  fn discard_pending(&mut self) {
+    self.queue.discard();
+  }
+
   fn write(&mut self, packet: AudioPacket, converter: &mut Converter) -> SinkResult<()> {
     if self.lost.load(Ordering::Relaxed) {
       return Err(Self::removed());
@@ -381,6 +400,36 @@ impl Sink for SpotatuiSink {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn discarding_an_active_packet_keeps_the_next_generation_intact() {
+    let channels = ChannelCount::new(2).unwrap();
+    let rate = std::num::NonZero::new(44100).unwrap();
+    let (mixer, mut output) = rodio::mixer::mixer(channels, rate);
+    let mut queue = PacketQueue::new(&mixer);
+    let packet = |v| rodio::buffer::SamplesBuffer::new(channels, rate, vec![v; 8192]);
+    queue.append(packet(0.25));
+    queue.append(packet(0.5));
+    assert!(output.by_ref().take(2048).any(|s| s == 0.25));
+    queue.discard();
+    assert_eq!(queue.len(), 1);
+    let stereo = [0.75, -0.75].repeat(4096);
+    queue.append(rodio::buffer::SamplesBuffer::new(
+      channels,
+      rate,
+      stereo.clone(),
+    ));
+    let next: Vec<_> = output.by_ref().take(11_000).collect();
+    assert!(!next.contains(&0.5));
+    let first = next.iter().position(|&s| s == 0.75).unwrap();
+    // One sample was consumed before requesting the discard.
+    assert_eq!((first + 1) % 2, 0);
+    assert!(first < 1024);
+    assert_eq!(&next[first..first + stereo.len()], stereo);
+    assert_eq!(queue.len(), 0);
+    queue.discard();
+    assert_eq!(queue.len(), 0);
+  }
 
   #[test]
   fn continuous_stereo_does_not_depend_on_decoder_packet_boundaries() {
