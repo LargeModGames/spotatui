@@ -1587,7 +1587,9 @@ async fn handle_player_events(
         }
         return;
       }
-      PlayerEvent::Unavailable { track_id, .. } => {
+      PlayerEvent::Unavailable {
+        track_id, reason, ..
+      } => {
         if unavailable_is_transport_related(transport_recovery_pending, player.connection_state()) {
           info!(
             "native playback unavailable for track {} while the session transport is down; deferring to connection recovery",
@@ -1603,11 +1605,6 @@ async fn handle_player_events(
           continue;
         }
 
-        // librespot emits Unavailable when a track can't be loaded — including
-        // when Spotify rejects the audio key (`error audio key 0 1`), which makes
-        // decryption fail. This was previously dropped by the `_` arm, so the
-        // failure was completely silent (#282). Surface it to the user.
-        consecutive_unavailable += 1;
         last_progress_at = Instant::now();
 
         // Clear the ghost native track and the request/watchdog together so an
@@ -1624,15 +1621,27 @@ async fn handle_player_events(
           if let Some(ref mut ctx) = app.current_playback_context {
             ctx.is_playing = false;
           }
+          if !reason.can_skip() {
+            // The player has already stopped. Another Stop could cancel a
+            // newer selection. Disarm recovery and explain why it went quiet.
+            let message = app.strings().status.infra.native_load_blocked;
+            app.halt_native_after_unavailable(message);
+            app.set_error_status_message(message, 20);
+            progress_watchdog_armed = false;
+            pending_end_of_track = None;
+            consecutive_unavailable = 0;
+            continue;
+          }
         }
 
+        consecutive_unavailable += 1;
         info!(
           "native playback unavailable (track {}, consecutive {})",
           track_id, consecutive_unavailable
         );
 
         // Once several consecutive tracks fail to load (genuinely unavailable,
-        // e.g. region-locked or the audio-key block), halt playback instead of
+        // e.g. region-locked), halt playback instead of
         // letting librespot auto-skip through the entire queue at machine speed;
         // that stampede hammers Spotify and can get the account rate-limited.
         // A pause only makes Spirc's next load a paused one; a stop cancels that
@@ -1640,7 +1649,9 @@ async fn handle_player_events(
         // player before Spirc's next load retries on the next Unavailable.
         if consecutive_unavailable >= UNAVAILABLE_ESCALATION_THRESHOLD {
           player.stop();
-          app.lock().await.halt_native_after_unavailable();
+          let mut app = app.lock().await;
+          let message = app.strings().status.infra.native_many_unavailable;
+          app.halt_native_after_unavailable(message);
           progress_watchdog_armed = false;
           pending_end_of_track = None;
         }

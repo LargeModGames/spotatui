@@ -478,7 +478,7 @@ pub struct App {
   native_handed_off: bool,
   /// The unavailable-track guard stopped librespot; only a new load plays again
   #[cfg(feature = "streaming")]
-  native_unavailable_halt: bool,
+  native_unavailable_halt: Option<&'static str>,
   /// A bare resume already tried to pull the handed-off playback back
   #[cfg(feature = "streaming")]
   native_handoff_resume_tried: bool,
