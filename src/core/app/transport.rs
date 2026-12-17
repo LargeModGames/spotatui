@@ -965,7 +965,7 @@ mod tests {
   fn resume_is_refused_while_the_unavailable_track_guard_holds() {
     let (tx, _rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    app.halt_native_after_unavailable();
+    app.halt_native_after_unavailable(app.strings().status.infra.native_many_unavailable);
 
     app.resume_native_playback();
 

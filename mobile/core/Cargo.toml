@@ -58,10 +58,10 @@ strip = true
 
 # Test only. Keep the native player and its session crates on the same revision.
 [patch.crates-io]
-spotatui-librespot-audio = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
-spotatui-librespot-connect = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
-spotatui-librespot-core = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
-spotatui-librespot-metadata = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
-spotatui-librespot-oauth = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
-spotatui-librespot-playback = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
-spotatui-librespot-protocol = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
+spotatui-librespot-audio = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }
+spotatui-librespot-connect = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }
+spotatui-librespot-core = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }
+spotatui-librespot-metadata = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }
+spotatui-librespot-oauth = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }
+spotatui-librespot-playback = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }
+spotatui-librespot-protocol = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }

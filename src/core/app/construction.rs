@@ -174,7 +174,7 @@ impl Default for App {
       #[cfg(feature = "streaming")]
       native_handed_off: false,
       #[cfg(feature = "streaming")]
-      native_unavailable_halt: false,
+      native_unavailable_halt: None,
       #[cfg(feature = "streaming")]
       native_handoff_resume_tried: false,
       // Sort menu defaults

@@ -3799,7 +3799,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-audio"
 version = "0.8.12"
-source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=1f2a796f3be72a02d18966869fbacee6a1b83fa4#1f2a796f3be72a02d18966869fbacee6a1b83fa4"
 dependencies = [
  "aes",
  "bytes",
@@ -3818,7 +3818,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-connect"
 version = "0.8.12"
-source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=1f2a796f3be72a02d18966869fbacee6a1b83fa4#1f2a796f3be72a02d18966869fbacee6a1b83fa4"
 dependencies = [
  "futures-util",
  "log",
@@ -3837,7 +3837,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-core"
 version = "0.8.12"
-source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=1f2a796f3be72a02d18966869fbacee6a1b83fa4#1f2a796f3be72a02d18966869fbacee6a1b83fa4"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -3896,7 +3896,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-metadata"
 version = "0.8.12"
-source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=1f2a796f3be72a02d18966869fbacee6a1b83fa4#1f2a796f3be72a02d18966869fbacee6a1b83fa4"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3913,7 +3913,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-oauth"
 version = "0.8.12"
-source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=1f2a796f3be72a02d18966869fbacee6a1b83fa4#1f2a796f3be72a02d18966869fbacee6a1b83fa4"
 dependencies = [
  "log",
  "oauth2",
@@ -3927,7 +3927,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-playback"
 version = "0.8.12"
-source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=1f2a796f3be72a02d18966869fbacee6a1b83fa4#1f2a796f3be72a02d18966869fbacee6a1b83fa4"
 dependencies = [
  "alsa 0.10.0",
  "cpal 0.16.0",
@@ -3953,7 +3953,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-protocol"
 version = "0.8.12"
-source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=1f2a796f3be72a02d18966869fbacee6a1b83fa4#1f2a796f3be72a02d18966869fbacee6a1b83fa4"
 dependencies = [
  "protobuf",
  "protobuf-codegen",

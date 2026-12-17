@@ -388,3 +388,13 @@ pkg-fmt = "tgz"
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
 pkg-url = "{ repo }/releases/download/v{ version }/spotatui-windows-x86_64.zip"
 pkg-fmt = "zip"
+
+# Test only. Keep the native player and its session crates on the same revision.
+[patch.crates-io]
+spotatui-librespot-audio = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }
+spotatui-librespot-connect = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }
+spotatui-librespot-core = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }
+spotatui-librespot-metadata = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }
+spotatui-librespot-oauth = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }
+spotatui-librespot-playback = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }
+spotatui-librespot-protocol = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "1f2a796f3be72a02d18966869fbacee6a1b83fa4" }
