@@ -640,10 +640,10 @@ fn perf_playlist_panel() {
       });
     }
     let focus = count / 2;
-    measure(&format!("sidebar_get_{label}"), 64, || {
+    measure(&format!("sidebar_get_{label}"), 4096, || {
       app.get_playlist_display_item_at(focus)
     });
-    measure(&format!("sidebar_count_{label}"), 64, || {
+    measure(&format!("sidebar_count_{label}"), 4096, || {
       app.get_playlist_display_count()
     });
   }

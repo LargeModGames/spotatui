@@ -695,7 +695,7 @@ fn perf_queue_checkpoint() {
   app.restore_native_queue(perf_tracks(20000));
   let mut file = SessionFile::default();
   let mut sequence = 0;
-  measure("checkpoint_snapshot_20000", 64, || {
+  measure("checkpoint_snapshot_20000", 4096, || {
     app.current_persisted_session()
   });
   measure("checkpoint_repeat_20000", 1, || {

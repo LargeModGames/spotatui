@@ -5309,7 +5309,8 @@ fn perf_queue_messages() {
   let message = |app: &App| channel_message(app, DisplayDomain::Queue, 3, None).unwrap();
   for count in [20, 20000] {
     app.restore_native_queue(perf_tracks(count));
-    measure(&format!("queue_dto_{count}"), 1, || message(&app));
+    let batch = if count == 20 { 128 } else { 1 };
+    measure(&format!("queue_dto_{count}"), batch, || message(&app));
     measure(&format!("queue_wire_{count}"), 1, || {
       encode(&message(&app), &links)
     });

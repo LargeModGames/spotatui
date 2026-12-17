@@ -710,7 +710,7 @@ fn perf_native_queue() {
     let mut app = App::default();
     app.restore_native_queue(perf_tracks(size));
     app.note_display_changes();
-    measure(&format!("queue_idle_{size}"), 20, || {
+    measure(&format!("queue_idle_{size}"), 512, || {
       app.note_display_changes()
     });
     let first = app.native_queue[0].uri.clone().unwrap();

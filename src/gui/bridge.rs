@@ -536,7 +536,7 @@ pub(crate) mod tests {
     let app = app.lock().await;
     // Measure delivery separately from publication. Batched timings keep
     // sub-microsecond deliveries above the host clock's resolution.
-    const BATCH: usize = 32;
+    const BATCH: usize = 64;
     let payload: Utf8Bytes = "x".repeat(8 * 1024 * 1024).into();
     let mut times = [0; 31];
     for time in &mut times {
