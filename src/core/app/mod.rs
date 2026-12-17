@@ -245,7 +245,7 @@ pub struct App {
   #[allow(dead_code)]
   pub pending_stop_after_track: bool,
   devices: Option<DevicePayload>,
-  pub queue: Option<QueueState>,
+  queue: Option<QueueState>,
   /// The native cross-source playback queue (FIFO). Unlike [`Self::queue`]
   /// (a read-only mirror of Spotify's Web-API queue), this is owned by the app
   /// and holds tracks from any source.
@@ -785,8 +785,8 @@ pub struct App {
   display_revisions: DisplayRevisions,
   /// The playback view the Playback revision last counted.
   playback_view: PlaybackView,
-  /// The queue view the Queue revision last counted: the Spotify mirror and the playing slot.
-  queue_view: (Option<QueueState>, Option<TrackInfo>),
+  /// The playing slot the Queue revision last counted.
+  queue_track_view: Option<TrackInfo>,
   /// Retained content of plugin-registered custom screens, keyed by screen
   /// name. Written by script effects; read by the draw loop.
   pub plugin_screens:

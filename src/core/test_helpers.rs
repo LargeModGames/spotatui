@@ -285,10 +285,10 @@ pub fn app_with_playbar(position: &str) -> App {
 #[cfg(feature = "tui")]
 pub fn play_elsewhere_with_queue(app: &mut App, queue: Vec<crate::core::plugin_api::PlayableInfo>) {
   app.current_playback_context = Some(playing_with_art("a", "u"));
-  app.queue = Some(crate::core::app::QueueState {
+  app.set_spotify_queue(Some(crate::core::app::QueueState {
     currently_playing: None,
     queue,
-  });
+  }));
 }
 
 /// A Spotify track playing on another device, its album art at `image_url`.

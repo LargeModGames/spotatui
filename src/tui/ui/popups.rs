@@ -398,8 +398,7 @@ fn context_preview_lines(app: &App, max: usize) -> Vec<String> {
   // The Spotify Web-API mirror's upcoming list (native or external context).
   let spotify_mirror = |max: usize| -> Vec<String> {
     app
-      .queue
-      .as_ref()
+      .spotify_queue()
       .map(|q| {
         q.queue
           .iter()
@@ -505,8 +504,7 @@ pub fn draw_queue_in(f: &mut Frame<'_>, app: &App, area: Rect) {
     .queue_now_display()
     .or_else(|| {
       app
-        .queue
-        .as_ref()
+        .spotify_queue()
         .and_then(|q| q.currently_playing.as_ref())
         .map(|item| queue_item_line(item, app.strings()))
     })
@@ -528,7 +526,7 @@ pub fn draw_queue_in(f: &mut Frame<'_>, app: &App, area: Rect) {
     // mirror only when controlling an external Connect device (the queue there
     // lives Spotify-side). Otherwise show a hint.
     if app.spotify_external_device_active() {
-      if let Some(q) = app.queue.as_ref() {
+      if let Some(q) = app.spotify_queue() {
         for item in &q.queue {
           items.push(ListItem::new(queue_item_line(item, app.strings())).style(style));
         }

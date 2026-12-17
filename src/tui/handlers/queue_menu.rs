@@ -49,7 +49,7 @@ pub(super) fn play_selected(app: &mut App) {
 /// Spotify queue rows the screen shows for an external device.
 fn row_count(app: &App) -> usize {
   1 + if app.native_queue().is_empty() && app.spotify_external_device_active() {
-    app.queue.as_ref().map_or(0, |q| q.queue.len())
+    app.spotify_queue().map_or(0, |q| q.queue.len())
   } else {
     app.native_queue().len()
   }

@@ -9,6 +9,18 @@ pub struct QueueState {
 }
 
 impl App {
+  pub(crate) fn spotify_queue(&self) -> Option<&QueueState> {
+    self.queue.as_ref()
+  }
+
+  /// Compare on receipt instead of keeping a second copy to scan on every tick.
+  pub(crate) fn set_spotify_queue(&mut self, queue: Option<QueueState>) {
+    if self.queue != queue {
+      self.queue = queue;
+      self.display_revisions.bump(DisplayDomain::Queue);
+    }
+  }
+
   pub(crate) fn native_queue(&self) -> &[TrackInfo] {
     &self.native_queue
   }
@@ -382,6 +394,27 @@ impl App {
 mod tests {
   use super::*;
   use crate::core::app::test_support::*;
+
+  #[test]
+  fn a_remote_queue_refresh_publishes_changes_once_including_removal() {
+    let mut app = App::default();
+    let revision = |app: &App| app.display_revisions().get(DisplayDomain::Queue);
+    let initial = revision(&app);
+    let queue = QueueState {
+      currently_playing: None,
+      queue: Vec::new(),
+    };
+    app.set_spotify_queue(Some(queue.clone()));
+    app.note_display_changes();
+    assert_eq!(revision(&app), initial + 1);
+    app.set_spotify_queue(Some(queue));
+    app.note_display_changes();
+    assert_eq!(revision(&app), initial + 1);
+    app.set_spotify_queue(None);
+    app.note_display_changes();
+    assert_eq!(revision(&app), initial + 2);
+    assert!(app.spotify_queue().is_none());
+  }
 
   #[test]
   fn queue_mutations_publish_once_and_no_ops_do_not_advance_the_revision() {

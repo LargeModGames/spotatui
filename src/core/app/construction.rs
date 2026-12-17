@@ -309,7 +309,7 @@ impl Default for App {
       plugin_data_generations: PluginDataGenerations::default(),
       display_revisions: DisplayRevisions::default(),
       playback_view: (None, 0, None, false, None, None),
-      queue_view: Default::default(),
+      queue_track_view: None,
       plugin_screens: std::collections::BTreeMap::new(),
       pending_plugin_screen_keys: Vec::new(),
       plugin_playbar_segments: std::collections::BTreeMap::new(),

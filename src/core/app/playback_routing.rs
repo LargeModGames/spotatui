@@ -1050,8 +1050,8 @@ impl App {
       self.display_revisions.bump(DisplayDomain::Playback);
     }
 
-    if self.queue_view.0 != self.queue || self.queue_view.1.as_ref() != self.queue_now_track() {
-      self.queue_view = (self.queue.clone(), self.queue_now_track().cloned());
+    if self.queue_track_view.as_ref() != self.queue_now_track() {
+      self.queue_track_view = self.queue_now_track().cloned();
       self.display_revisions.bump(DisplayDomain::Queue);
     }
     self.note_discover_changes();

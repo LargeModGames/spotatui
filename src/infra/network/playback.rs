@@ -3136,14 +3136,14 @@ impl PlaybackNetwork for Network {
           queue: q.queue.iter().filter_map(mapping::playable_info).collect(),
         };
         let mut app = self.app.lock().await;
-        app.queue = Some(domain_queue);
+        app.set_spotify_queue(Some(domain_queue));
         app
           .plugin_data_generations
           .bump(crate::core::app::PluginDataKind::Queue);
       }
       Err(e) => {
         let mut app = self.app.lock().await;
-        app.queue = None;
+        app.set_spotify_queue(None);
         // Bump on failure too: completion (not success) is what plugin data
         // requests wait on.
         app
