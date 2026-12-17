@@ -10,7 +10,7 @@ const ts = require("../mobile/app/node_modules/typescript");
 function load(file, imports, globals) {
   const source = readFileSync(join(__dirname, "../mobile/app/src", file), "utf8");
   const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   });
   const exports = {};
   vm.runInNewContext(outputText, { exports, require: (id) => imports[id], ...globals }, { filename: file });
@@ -127,4 +127,63 @@ test("the track menu offers editable playlists in library order, including colla
     () => {},
   );
   assert.deepEqual(destinations, [[], ["a", "c"]]);
+});
+
+test("the Library passes through each channel list and keeps Liked Songs above only the playlists", () => {
+  const library = {
+    spotify: [{ name: "One", owner: "Me", uri: "list" }],
+    saved_albums: [{ name: "Two", artists: [{ name: "Band" }], uri: "album" }],
+    saved_albums_has_more: true,
+    followed_artists: [{ name: "Three", uri: "artist" }],
+    saved_shows: [{ name: "Four", publisher: "Studio", uri: "show" }],
+    saved_shows_has_more: true,
+  };
+  const sent = [];
+  let filter;
+  const jsx = (type, props) => ({ type, props });
+  const { default: Library } = load("app/(tabs)/library.tsx", {
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    react: { useState: () => [filter, () => {}] },
+    "react-native": { FlatList: "FlatList", StyleSheet: { create: (rules) => rules } },
+    "react-native-safe-area-context": { useSafeAreaInsets: () => ({ top: 0 }) },
+    "expo-router": { router: { push: (target) => sent.push(target.params.id) } },
+    "@gui/libraryModel": { songCount: (count) => count + " songs" },
+    "@/components/Backdrop": {},
+    "@/components/BottomShade": {},
+    "@/components/Controls": {},
+    "@/components/MiniPlayer": { TAB_SCREEN_SPACE: 0 },
+    "@/components/TrackRow": {},
+    "@/core-context": {
+      useChannel: (name) => name === "library" && library,
+      useCoreSelect: (select) => select({ channels: { liked: { payload: { total: 70 } } } }),
+      useSend: () => (action) => sent.push(action.LoadMore ?? action.PlayContext.uri),
+    },
+    "@/playback": { usePlayback: () => ({ item: null }) },
+    "@/theme": { colors: {}, type: {} },
+    "@/useVisitedTab": { useVisitedTab: () => true },
+  });
+  const list = (name) => {
+    filter = name;
+    const screen = Library().type();
+    return screen.props.children.find((child) => child.type === "FlatList").props;
+  };
+  const playlists = list("Playlists");
+  assert.equal(playlists.ListHeaderComponent.props.subtitle, "Playlist · 70 songs");
+  playlists.ListHeaderComponent.props.onPress();
+  assert.equal(playlists.ListEmptyComponent, null);
+  for (const [tab, rows, subtitle] of [
+    ["Playlists", library.spotify, "Playlist · Me"],
+    ["Albums", library.saved_albums, "Album · Band"],
+    ["Artists", library.followed_artists, "Artist"],
+    ["Podcasts", library.saved_shows, "Podcast · Studio"],
+  ]) {
+    const props = list(tab);
+    assert.equal(props.data, rows);
+    if (tab !== "Playlists") assert.equal(props.ListHeaderComponent, null);
+    const row = props.renderItem({ item: rows[0], index: 0 });
+    assert.equal(row.props.subtitle, subtitle);
+    row.props.onPress();
+    props.onEndReached();
+  }
+  assert.deepEqual(sent, ["liked", "list", "album", "SavedAlbums", "artist", "show", "SavedShows"]);
 });

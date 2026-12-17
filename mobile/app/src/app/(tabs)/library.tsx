@@ -1,9 +1,13 @@
 import { router } from 'expo-router';
-import { useState, type ReactElement } from 'react';
+import { useState } from 'react';
 import { FlatList, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import type { AlbumInfo } from '@gui/bindings/AlbumInfo';
+import type { ArtistInfo } from '@gui/bindings/ArtistInfo';
 import type { ListTarget } from '@gui/bindings/ListTarget';
+import type { PlaylistInfo } from '@gui/bindings/PlaylistInfo';
+import type { ShowInfo } from '@gui/bindings/ShowInfo';
 import { songCount } from '@gui/libraryModel';
 
 import { Backdrop } from '@/components/Backdrop';
@@ -11,13 +15,14 @@ import { BottomShade } from '@/components/BottomShade';
 import { Chip } from '@/components/Controls';
 import { MiniPlayer, TAB_SCREEN_SPACE } from '@/components/MiniPlayer';
 import { TrackRow } from '@/components/TrackRow';
-import { useChannel, useSend } from '@/core-context';
+import { useChannel, useCoreSelect, useSend } from '@/core-context';
 import { usePlayback } from '@/playback';
 import { colors, type } from '@/theme';
 import { useVisitedTab } from '@/useVisitedTab';
 
 const FILTERS = ['Playlists', 'Albums', 'Artists', 'Podcasts'] as const;
 type Filter = (typeof FILTERS)[number];
+type LibraryItem = PlaylistInfo | AlbumInfo | ArtistInfo | ShowInfo;
 
 export default function LibraryTab() {
   return useVisitedTab() ? <LibraryScreen /> : null;
@@ -29,82 +34,64 @@ function LibraryScreen() {
   const insets = useSafeAreaInsets();
   const [filter, setFilter] = useState<Filter>('Playlists');
   const library = useChannel('library');
-  const liked = useChannel('liked');
+  const likedCount = useCoreSelect((state) => state.channels.liked?.payload.total);
   const play = (uri: string | null) => uri && send({ PlayContext: { uri, offset: null } });
   const pick = (next: Filter) => {
     setFilter(next);
     // Albums, artists and shows are fetched when their list is first shown.
     if (next !== 'Playlists') send({ OpenLibrary: next });
   };
-  const rows: ReactElement[] = [];
+  // Keep the channel arrays intact. FlatList only needs elements and press
+  // handlers for its mounted window, even while the other tabs remain alive.
+  let rows: LibraryItem[];
   let more: ListTarget | null = null;
   switch (filter) {
     case 'Playlists':
-      rows.push(
-        <TrackRow
-          inset={20}
-          key="liked"
-          image={null}
-          fallback="heart"
-          title="Liked Songs"
-          subtitle={liked?.total ? `Playlist · ${songCount(liked.total)}` : 'Playlist'}
-          playing={!!item?.context_uri?.includes(':collection')}
-          onPress={() => router.push({ pathname: '/playlist/[id]', params: { id: 'liked' } })}
-        />,
-        ...(library?.spotify ?? []).map((playlist) => (
-          <TrackRow
-            inset={20}
-            key={playlist.uri}
-            image={playlist.image_url}
-            title={playlist.name}
-            subtitle={`Playlist · ${playlist.track_count ? songCount(playlist.track_count) : playlist.owner}`}
-            playing={item?.context_uri === playlist.uri}
-            onPress={() => router.push({ pathname: '/playlist/[id]', params: { id: playlist.uri } })}
-          />
-        )),
-      );
+      rows = library?.spotify ?? [];
       break;
     case 'Albums':
-      rows.push(
-        ...(library?.saved_albums ?? []).map((album, index) => (
-          <TrackRow
-            inset={20}
-            key={`${index}-${album.uri}`}
-            image={album.image_url}
-            title={album.name}
-            subtitle={`Album · ${album.artists.map((artist) => artist.name).join(', ')}`}
-            playing={!!album.uri && item?.context_uri === album.uri}
-            onPress={() => play(album.uri)}
-          />
-        )),
-      );
+      rows = library?.saved_albums ?? [];
       if (library?.saved_albums_has_more) more = 'SavedAlbums';
       break;
     case 'Artists':
-      rows.push(
-        ...(library?.followed_artists ?? []).map((artist, index) => (
-          <TrackRow
-            inset={20}
-            key={`${index}-${artist.uri}`}
-            image={artist.image_url}
-            title={artist.name}
-            subtitle="Artist"
-            round
-            fallback="speaker"
-            onPress={() => play(artist.uri)}
-          />
-        )),
-      );
+      rows = library?.followed_artists ?? [];
       break;
     case 'Podcasts':
-      rows.push(
-        ...(library?.saved_shows ?? []).map((show, index) => (
-          <TrackRow inset={20} key={`${index}-${show.uri}`} image={show.image_url} title={show.name} subtitle={`Podcast · ${show.publisher}`} onPress={() => play(show.uri)} />
-        )),
-      );
+      rows = library?.saved_shows ?? [];
       if (library?.saved_shows_has_more) more = 'SavedShows';
       break;
   }
+  const render = ({ item: row }: { item: LibraryItem }) => {
+    if ('owner' in row) {
+      return (
+        <TrackRow
+          inset={20}
+          image={row.image_url}
+          title={row.name}
+          subtitle={`Playlist · ${row.track_count ? songCount(row.track_count) : row.owner}`}
+          playing={item?.context_uri === row.uri}
+          onPress={() => router.push({ pathname: '/playlist/[id]', params: { id: row.uri } })}
+        />
+      );
+    }
+    const playRow = () => play(row.uri);
+    if ('artists' in row) {
+      return (
+        <TrackRow
+          inset={20}
+          image={row.image_url}
+          title={row.name}
+          subtitle={`Album · ${row.artists.map((artist) => artist.name).join(', ')}`}
+          playing={!!row.uri && item?.context_uri === row.uri}
+          onPress={playRow}
+        />
+      );
+    }
+    if ('publisher' in row) {
+      return <TrackRow inset={20} image={row.image_url} title={row.name} subtitle={`Podcast · ${row.publisher}`} onPress={playRow} />;
+    }
+    return <TrackRow inset={20} image={row.image_url} title={row.name} subtitle="Artist" round fallback="speaker" onPress={playRow} />;
+  };
   return (
     <View style={styles.screen}>
       <Backdrop uri={item?.image_url} dark />
@@ -118,13 +105,26 @@ function LibraryScreen() {
       </View>
       <FlatList
         data={rows}
-        renderItem={({ item: row }) => row}
-        keyExtractor={(row) => String(row.key)}
+        renderItem={render}
+        keyExtractor={(row, index) => ('owner' in row ? row.uri : `${index}-${row.uri}`)}
+        ListHeaderComponent={
+          filter === 'Playlists' ? (
+            <TrackRow
+              inset={20}
+              image={null}
+              fallback="heart"
+              title="Liked Songs"
+              subtitle={likedCount ? `Playlist · ${songCount(likedCount)}` : 'Playlist'}
+              playing={!!item?.context_uri?.includes(':collection')}
+              onPress={() => router.push({ pathname: '/playlist/[id]', params: { id: 'liked' } })}
+            />
+          ) : null
+        }
         // iOS adds the space of its bars; see the Home screen.
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={{ paddingTop: 6, paddingBottom: TAB_SCREEN_SPACE + 24 }}
         onEndReached={() => more && send({ LoadMore: more })}
-        ListEmptyComponent={<Text style={[type.small, styles.empty]}>Nothing here yet.</Text>}
+        ListEmptyComponent={filter === 'Playlists' ? null : <Text style={[type.small, styles.empty]}>Nothing here yet.</Text>}
       />
       <BottomShade />
       <MiniPlayer />
