@@ -400,12 +400,17 @@ mod tests {
         );
         let queue = PacketQueue::new(&mixer);
         for packet in samples.chunks(chunk) {
-          queue.append(Stereo(packet.to_vec().into_iter()));
+          let owned = packet.to_vec();
+          queue.append(Stereo(owned.into_iter()));
         }
         output.by_ref().take(12_000).collect::<Vec<_>>()
       };
       let whole = render(samples.len());
-      assert!(whole.chunks_exact(2).all(|s| s[0] >= 0. && s[1] <= 0.));
+      assert!(whole
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .all(|s| s[0] >= 0. && s[1] <= 0.));
       assert!(whole[whole.len() - 2] > 0.0 && whole[whole.len() - 1] < 0.0);
       if rate == 44100 {
         assert_eq!(whole, samples[..whole.len()]);
@@ -471,7 +476,8 @@ mod tests {
       let queue = PacketQueue::new(&mixer);
       crate::core::test_helpers::measure(&format!("stereo_mixer_{hz}"), 1, || {
         for packet in samples.chunks(2048) {
-          queue.append(Stereo(packet.to_vec().into_iter()));
+          let owned = packet.to_vec();
+          queue.append(Stereo(owned.into_iter()));
         }
         for _ in 0..2 * hz {
           std::hint::black_box(output.next().unwrap());
