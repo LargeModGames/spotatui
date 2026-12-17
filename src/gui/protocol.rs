@@ -469,7 +469,7 @@ pub(crate) struct NowPlaying {
   quality: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct QueuePayload {
   spotify: QueueSnapshot,
@@ -553,7 +553,7 @@ fn serialize_tracks<S: serde::Serializer>(
 }
 
 /// For an all-Spotify track list, PlayUris can send just the window the player keeps.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct PlaybackWindow {
   size: usize,
@@ -603,7 +603,7 @@ pub(crate) struct LikedSongs {
 }
 
 /// The track table rows; `uri` names the playlist they belong to, and is `null` while it loads.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct TrackTablePayload {
   uri: Option<String>,
@@ -673,6 +673,36 @@ pub(crate) struct SourcePlaylists {
   folders: Option<Vec<LibraryNode>>,
   // The persisted order of Spotify playlists at every folder level.
   playlist_sidebar_order: crate::core::sort::SidebarPlaylistOrder,
+}
+
+impl SourcePlaylists {
+  // Stations are checked separately when publishing the channel.
+  fn public_images(&self) -> bool {
+    let public = CoverLinks::public_image;
+    [
+      &self.spotify,
+      &self.local,
+      &self.subsonic,
+      &self.qobuz,
+      &self.youtube,
+      &self.apple_music,
+    ]
+    .into_iter()
+    .flatten()
+    .all(|p| public(Some(&p.uri), p.image_url.as_deref()))
+      && self.saved_albums.iter().all(|album| {
+        public(album.uri.as_deref(), album.image_url.as_deref())
+          && CoverLinks::all_public(&album.tracks)
+      })
+      && self
+        .followed_artists
+        .iter()
+        .all(|artist| public(artist.uri.as_deref(), artist.image_url.as_deref()))
+      && self
+        .saved_shows
+        .iter()
+        .all(|show| public(show.uri.as_deref(), show.image_url.as_deref()))
+  }
 }
 
 #[derive(Serialize)]
@@ -1159,37 +1189,68 @@ pub(crate) fn resync(app: &App, language: Option<Language>) -> Vec<ServerMessage
 }
 
 pub(super) fn encode(message: &ServerMessage, covers: &CoverLinks) -> String {
-  // Avoid a second tree of allocated JSON values for numeric frames and
-  // public track lists. All other messages still pass through cover rewriting.
-  let direct = match message {
+  // Public rows serialize directly. A rewritten copy lives only for this send.
+  let rewritten;
+  let outgoing = match message {
     ServerMessage::Tick { .. }
     | ServerMessage::LikedMarks { .. }
     | ServerMessage::Visualizer { .. }
-    | ServerMessage::VisualizerScreen { .. } => true,
+    | ServerMessage::VisualizerScreen { .. } => message,
     ServerMessage::TrackTable { rev, payload } => {
-      covers.public_tracks("track_table", *rev, &payload.tracks)
+      if covers.public_tracks("track_table", *rev, &payload.tracks) {
+        message
+      } else {
+        let mut payload = payload.clone();
+        covers.rewrite_tracks(
+          "track_table",
+          *rev,
+          Arc::make_mut(&mut payload.tracks).as_mut_slice(),
+        );
+        rewritten = ServerMessage::TrackTable { rev: *rev, payload };
+        &rewritten
+      }
     }
-    ServerMessage::Liked { rev, payload } => covers.public_tracks("liked", *rev, &payload.tracks),
-    ServerMessage::Queue { rev, payload } => {
-      // Check every slot before retiring any prior cover references.
-      // Episodes take the full rewriting path.
-      CoverLinks::all_public(payload.now.as_slice())
+    ServerMessage::Liked { rev, payload }
+      if covers.public_tracks("liked", *rev, &payload.tracks) =>
+    {
+      message
+    }
+    // Check every slot before retiring any prior cover references. Keep
+    // episodes and mixed private mirrors on the recursive path.
+    ServerMessage::Queue { rev, payload }
+      if CoverLinks::all_public(payload.now.as_slice())
         && payload
           .spotify
           .currently_playing
           .iter()
           .chain(&payload.spotify.items)
-          .all(|item| item.episode.is_none() && CoverLinks::all_public(item.track.as_slice()))
-        && covers.public_tracks("queue", *rev, &payload.native)
+          .all(|item| item.episode.is_none() && CoverLinks::all_public(item.track.as_slice())) =>
+    {
+      if covers.public_tracks("queue", *rev, &payload.native) {
+        message
+      } else {
+        let mut payload = payload.clone();
+        covers.rewrite_tracks(
+          "queue",
+          *rev,
+          Arc::make_mut(&mut payload.native).as_mut_slice(),
+        );
+        rewritten = ServerMessage::Queue { rev: *rev, payload };
+        &rewritten
+      }
     }
-    _ => false,
+    ServerMessage::Library { rev, payload }
+      if payload.public_images() && covers.public_tracks("library", *rev, &payload.radio) =>
+    {
+      message
+    }
+    _ => {
+      let mut value = serde_json::to_value(message).expect("a protocol message serializes");
+      covers.rewrite(&mut value);
+      return serde_json::to_string(&value).expect("a protocol value serializes");
+    }
   };
-  if direct {
-    return serde_json::to_string(message).expect("a protocol message serializes");
-  }
-  let mut value = serde_json::to_value(message).expect("a protocol message serializes");
-  covers.rewrite(&mut value);
-  serde_json::to_string(&value).expect("a protocol value serializes")
+  serde_json::to_string(outgoing).expect("a protocol message serializes")
 }
 
 pub(super) fn decode(text: &str, covers: &CoverLinks) -> Result<ClientMessage, serde_json::Error> {
@@ -2517,6 +2578,132 @@ mod tests {
       assert!(!encoded.contains("secret"), "{slot}");
       assert!(encoded.contains("subsonic-cover:"), "{slot}");
     }
+  }
+
+  #[test]
+  fn compact_track_encoding_matches_recursive_cover_rewriting_and_leaves_snapshots_intact() {
+    let covers = CoverLinks::default();
+    let recursive = CoverLinks::default();
+    let mut tracks = crate::core::test_helpers::perf_tracks(8);
+    let public = tracks.clone();
+    let private = "https://example.test/rest/getCoverArt.view?%75=secret&id=1";
+    for (i, image) in [
+      private,
+      private,
+      "https://example.test/rest/getCoverArt.view",
+      "file:///rest/getCoverArt.view?t=secret",
+      "https://example.test/wrong?t=secret",
+      "https://example.test/public.jpeg?size=4",
+      "https://example.test/public.jpeg",
+    ]
+    .iter()
+    .enumerate()
+    {
+      if i == 2 {
+        tracks[i].uri = Some("subsonic:track:2".into());
+      }
+      tracks[i].image_url = Some(image.to_string());
+    }
+    let before = tracks.clone();
+    let rows = Arc::new(tracks);
+    for domain in [DisplayDomain::TrackTable, DisplayDomain::Queue] {
+      for (rev, private_rows) in [(2, true), (3, false), (2, true), (4, true), (5, false)] {
+        let tracks = if private_rows {
+          Arc::clone(&rows)
+        } else {
+          Arc::new(public.clone())
+        };
+        let message = match domain {
+          DisplayDomain::TrackTable => ServerMessage::TrackTable {
+            rev,
+            payload: Box::new(TrackTablePayload {
+              tracks,
+              uri: None,
+              has_more: false,
+              positions: None,
+              radio: None,
+              playback_window: None,
+            }),
+          },
+          _ => ServerMessage::Queue {
+            rev,
+            payload: Box::new(QueuePayload {
+              native: tracks,
+              now: None,
+              spotify: QueueSnapshot::default(),
+            }),
+          },
+        };
+        let mut reference = serde_json::to_value(&message).unwrap();
+        recursive.rewrite(&mut reference);
+        let actual = encode(&message, &covers);
+        assert!(!actual.contains("secret"));
+        assert_eq!(
+          serde_json::from_str::<serde_json::Value>(&actual).unwrap(),
+          reference
+        );
+        assert_eq!(rows.as_slice(), before);
+      }
+    }
+  }
+
+  #[test]
+  fn library_checks_private_images_in_all_sources_and_nested_album_tracks() {
+    use crate::core::test_helpers::{perf_tracks, playlist_info};
+    let covers = CoverLinks::default();
+    let url = "https://example.test/rest/getCoverArt.view?t=secret";
+    for field in 0..11 {
+      let mut data = playlists(&App::default());
+      let mut playlist = playlist_info("id", "Mix", "me", false);
+      playlist.image_url = Some(url.into());
+      let mut track = perf_tracks(1).pop().unwrap();
+      track.image_url = Some(url.into());
+      let image_url = Some(url.into());
+      match field {
+        0 => data.spotify.push(playlist),
+        1 => data.local.push(playlist),
+        2 => data.subsonic.push(playlist),
+        3 => data.qobuz.push(playlist),
+        4 => data.youtube.push(playlist),
+        5 => data.apple_music.push(playlist),
+        6 => data.radio.push(track),
+        7 => data.saved_albums.push(AlbumInfo {
+          image_url,
+          ..Default::default()
+        }),
+        8 => data.saved_albums.push(AlbumInfo {
+          tracks: vec![track],
+          ..Default::default()
+        }),
+        9 => data.saved_shows.push(ShowInfo {
+          image_url,
+          ..Default::default()
+        }),
+        _ => data.followed_artists.push(ArtistInfo {
+          image_url,
+          ..Default::default()
+        }),
+      }
+      let text = encode(
+        &ServerMessage::Library {
+          rev: field,
+          payload: Box::new(data),
+        },
+        &covers,
+      );
+      assert!(!text.contains("secret"), "{field}");
+      assert!(text.contains("subsonic-cover:"), "{field}");
+    }
+    assert!(covers.resolve("subsonic-cover:1").is_some());
+    let public = playlists(&App::default());
+    encode(
+      &ServerMessage::Library {
+        rev: 12,
+        payload: Box::new(public),
+      },
+      &covers,
+    );
+    assert!(covers.resolve("subsonic-cover:1").is_none());
   }
 
   #[test]
@@ -5119,6 +5306,30 @@ fn perf_queue_messages() {
     measure(&format!("queue_dto_{count}"), 1, || message(&app));
     measure(&format!("queue_wire_{count}"), 1, || {
       encode(&message(&app), &links)
+    });
+  }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_mix_of_public_and_private_images() {
+  use crate::core::test_helpers::{measure, perf_tracks};
+  let covers = CoverLinks::default();
+  let mut app = App::default();
+  let mut tracks = perf_tracks(10000);
+  for (kind, count) in [("mixed", 1), ("private", 10000)] {
+    for (i, track) in tracks.iter_mut().enumerate().take(count) {
+      track.uri = Some(format!("subsonic:track:{i}"));
+      track.image_url = Some(format!(
+        "https://example.test/rest/getCoverArt.view?u=fixture&id={i}"
+      ));
+    }
+    app.restore_native_queue(tracks.clone());
+    let message = channel_message(&app, DisplayDomain::Queue, 4, None).unwrap();
+    assert!(!encode(&message, &covers).contains("fixture"));
+    measure(&format!("covers_queue_{kind}_10000"), 1, || {
+      encode(&message, &covers)
     });
   }
 }
