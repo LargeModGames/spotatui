@@ -149,7 +149,6 @@ impl DisplayRevisions {
     *slot = slot.wrapping_add(1);
   }
 
-  #[cfg(any(test, feature = "gui"))]
   pub fn get(&self, domain: DisplayDomain) -> u64 {
     match domain {
       DisplayDomain::PaneLayout => self.pane_layout,
