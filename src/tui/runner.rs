@@ -13,13 +13,13 @@ use crossterm::{
     PushKeyboardEnhancementFlags,
   },
   execute,
-  terminal::{supports_keyboard_enhancement, SetTitle},
+  terminal::{enable_raw_mode, supports_keyboard_enhancement, EnterAlternateScreen, SetTitle},
 };
 use log::info;
-use ratatui::DefaultTerminal;
+use ratatui::{backend::CrosstermBackend, Terminal};
 use std::{
   cmp::{max, min},
-  io::stdout,
+  io::{stdout, BufWriter, Stdout},
   sync::Arc,
   time::Instant,
 };
@@ -110,6 +110,15 @@ fn key_reaches_handlers_before_back(app: &App, key: Key) -> bool {
     return true;
   }
   help_menu_captures_key_before_back(app, key)
+}
+
+/// Ratatui hides the cursor at the end of other frames. Only these editors
+/// can leave it visible while the next frame is written.
+fn frame_may_show_cursor(active_block: ActiveBlock) -> bool {
+  matches!(
+    active_block,
+    ActiveBlock::Input | ActiveBlock::CreatePlaylistForm
+  )
 }
 
 /// Returns the cursor position when the focused search box is drawable.
@@ -367,7 +376,7 @@ fn dispatch_key(key: Key, app: &mut App) -> bool {
 /// The terminal state `start_ui` leaves for the exit path; fields drop in the order the old locals did.
 pub struct TerminalSession {
   _events: event::Events,
-  _terminal: DefaultTerminal,
+  _terminal: Terminal<CrosstermBackend<BufWriter<Stdout>>>,
   keyboard_enhancement_enabled: bool,
 }
 
@@ -395,7 +404,14 @@ pub async fn start_ui(
   app: &Arc<Mutex<App>>,
   driver: &mut Driver,
 ) -> Result<TerminalSession> {
-  let mut terminal = ratatui::init();
+  // Crossterm formats a cell as many small writes. Buffer them until Ratatui
+  // flushes the frame, without locking stdout across input or async waits.
+  // The runtime panic hook already restores the terminal.
+  enable_raw_mode()?;
+  let mut output = BufWriter::with_capacity(32 * 1024, stdout());
+  let mut terminal = execute!(output, EnterAlternateScreen)
+    .and_then(|_| Terminal::new(CrosstermBackend::new(output)))
+    .inspect_err(|_| ratatui::restore())?;
   // Probe the terminal's image protocol only now that the terminal is set up;
   // `App` construction must not touch stdout.
   #[cfg(feature = "cover-art")]
@@ -432,6 +448,7 @@ pub async fn start_ui(
   let mut pending_snapshot = None;
 
   let mut is_first_render = true;
+  let mut cursor_may_be_visible = true;
 
   loop {
     let title_update = {
@@ -453,7 +470,10 @@ pub async fn start_ui(
       // written cell run and shows up as a strobing block inside the animated
       // banner. Hide it here; the draw closure below re-shows it at the input
       // position after the write.
-      terminal.hide_cursor()?;
+      if cursor_may_be_visible {
+        terminal.hide_cursor()?;
+      }
+      cursor_may_be_visible = frame_may_show_cursor(active_block);
 
       #[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
       let sync_frame = frame_needs_sync(&app, active_block);
@@ -825,6 +845,26 @@ mod tests {
   // `help_menu_captures_key_before_back` directly. On the Help route the two agree,
   // but only the outer one fails when Help stops being wired into the gate at all,
   // which is the way this protection would realistically be lost.
+  #[test]
+  fn both_editors_leave_a_cursor_to_hide_before_the_next_frame() {
+    let mut app = search_app(160, 50);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 50)).unwrap();
+    for block in [
+      ActiveBlock::Input,
+      ActiveBlock::Home,
+      ActiveBlock::CreatePlaylistForm,
+      ActiveBlock::ExitPrompt,
+    ] {
+      terminal
+        .draw(|frame| draw_frame(frame, &mut app, block))
+        .unwrap();
+      assert_eq!(
+        frame_may_show_cursor(block),
+        terminal.backend().cursor_visible()
+      );
+    }
+  }
+
   #[test]
   fn input_frame_places_the_cursor_after_the_visible_prefix() {
     let app = search_app(160, 50);
