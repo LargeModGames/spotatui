@@ -44,6 +44,10 @@
   animation: welcome-gradient 4s linear infinite;
 }
 
+.shell:has(> .room-layer) .welcome-banner.animated {
+  animation-play-state: paused;
+}
+
 @keyframes welcome-gradient {
   to {
     background-position: -100% 0;

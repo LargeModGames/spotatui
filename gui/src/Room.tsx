@@ -12,7 +12,6 @@ import { Glyph } from "./Icon";
 import { LyricRows } from "./LyricText";
 import "./Room.css";
 import {
-  activeLyric,
   albumClock,
   albumContext,
   minutes,
@@ -23,7 +22,13 @@ import {
 } from "./roomModel";
 import { SourceIcon } from "./SourceBadge";
 import { year } from "./searchModel";
-import { usePosition } from "./usePosition";
+import {
+  fillTransform,
+  nextSecond,
+  useCurrentLyric,
+  useFill,
+  usePosition,
+} from "./usePosition";
 
 /** The Listening Room: the playing album on paper, its sides or the lyrics, and the albums queued next. */
 export function Room({
@@ -54,8 +59,6 @@ export function Room({
   onClose: () => void;
 }) {
   const playing = item?.is_playing ?? false;
-  // A hidden Room keeps no animation frame running.
-  const ms = usePosition(position, playing && active);
   const onAlbum =
     album !== null && playingIndex(album.tracks, item, album.name) >= 0;
   const shown = onAlbum ? album : null;
@@ -81,6 +84,19 @@ export function Room({
     "";
   const duration = item?.duration_ms ?? 0;
   const next = platter(upNext, item?.album ?? "");
+  const trackDuration = tracks[index]?.duration_ms ?? 0;
+  const ms = usePosition(position, playing && active, (value) => {
+    if (!inOrder || value >= trackDuration) return nextSecond(value);
+    // The album's elapsed and remaining seconds can turn at different times.
+    const { elapsed, left } = albumClock(tracks, index, value);
+    return Math.min(
+      nextSecond(value),
+      value + 1000 - (elapsed % 1000),
+      value + (left % 1000) + 1,
+      trackDuration,
+    );
+  });
+  const fill = useFill(position, playing && active, trackDuration);
   const whole = albumClock(tracks, index, ms);
   const source = sourceOf(item?.uri ?? null);
   const caption = [
@@ -146,13 +162,15 @@ export function Room({
                   style={{ flexGrow: Math.max(track.duration_ms, 1) }}
                 >
                   <div
+                    ref={row === index ? fill : undefined}
                     style={{
-                      width:
+                      transform: fillTransform(
                         row < index
-                          ? "100%"
+                          ? 1
                           : row === index && track.duration_ms
-                            ? `${Math.min(ms / track.duration_ms, 1) * 100}%`
-                            : "0%",
+                            ? Math.min(ms / track.duration_ms, 1)
+                            : 0,
+                      ),
                     }}
                   />
                 </div>
@@ -208,7 +226,8 @@ export function Room({
           <Lyrics
             s={s}
             lyrics={lyrics}
-            ms={ms}
+            position={position}
+            playing={playing && active}
             connected={connected}
             send={send}
           />
@@ -327,19 +346,21 @@ function Sides({
 function Lyrics({
   s = EN,
   lyrics,
-  ms,
+  position,
+  playing,
   connected,
   send,
 }: {
   s?: GuiStrings;
   lyrics: LyricsPayload | null;
-  ms: number;
+  position: Position | null;
+  playing: boolean;
   connected: boolean;
   send: (action: Action) => void;
 }) {
   const synced = lyrics?.synced ?? false;
   const lines = lyrics?.lines ?? [];
-  const current = synced ? activeLyric(lines, ms) : -1;
+  const current = useCurrentLyric(position, playing, lyrics);
   const panel = useRef<HTMLOListElement>(null);
   // Scrolls the lyrics list alone; scrollIntoView would move the whole Room with it.
   useLayoutEffect(() => {

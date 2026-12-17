@@ -438,27 +438,33 @@
   user-select: none;
 }
 
-.meter::before,
-.meter > div {
+.meter-track,
+.meter-thumb {
   position: absolute;
   top: 6px;
   left: 0;
+  right: 0;
   height: 4px;
-  border-radius: 2px;
 }
 
-.meter::before {
-  content: "";
-  right: 0;
+.meter-track {
+  overflow: hidden;
+  border-radius: 2px;
   background: rgb(255 255 255 / 30%);
 }
 
-.meter > div {
+.meter-track > div {
+  height: 100%;
+  border-radius: 2px;
   background: var(--text);
 }
 
-/* The knob shows on hover and on keyboard focus. */
-.meter > div::after {
+/* The knob follows the fill but can extend past the ends of the track. */
+.meter-thumb {
+  pointer-events: none;
+}
+
+.meter-thumb::after {
   content: "";
   position: absolute;
   top: -4px;
@@ -469,22 +475,24 @@
   border-radius: 50%;
   background: var(--text);
   box-shadow: 0 2px 4px rgb(0 0 0 / 50%);
+  pointer-events: auto;
 }
 
 /* A drag draws the bar at the pointer until the release. */
-.meter[data-drag] > div {
-  width: var(--drag) !important;
+.meter[data-drag] .meter-track > div,
+.meter[data-drag] .meter-thumb {
+  transform: translateX(calc(var(--drag) - 100%)) !important;
 }
 
-.meter:not([aria-disabled="true"]):hover > div,
-.meter:focus-visible > div,
-.meter[data-drag] > div {
+.meter:not([aria-disabled="true"]):hover .meter-track > div,
+.meter:focus-visible .meter-track > div,
+.meter[data-drag] .meter-track > div {
   background: var(--accent);
 }
 
-.meter:not([aria-disabled="true"]):hover > div::after,
-.meter:focus-visible > div::after,
-.meter[data-drag] > div::after {
+.meter:not([aria-disabled="true"]):hover .meter-thumb::after,
+.meter:focus-visible .meter-thumb::after,
+.meter[data-drag] .meter-thumb::after {
   display: block;
 }
 

@@ -20,7 +20,7 @@ import { setSetting } from "./settingsModel";
 import { SourceBadge } from "./SourceBadge";
 import { Meter, Progress, Transport } from "./Transport";
 import { Cover } from "./ui";
-import { usePosition } from "./usePosition";
+import { useProgress } from "./usePosition";
 import { isEmptySpace, nextMode, VISUALIZER_SETTING } from "./visualizerModel";
 
 /** The volume an unmute restores when the mute happened elsewhere. */
@@ -38,12 +38,16 @@ function LiveProgress({
   position,
   active,
   ...props
-}: Omit<ComponentProps<typeof Progress>, "elapsed"> & {
+}: Omit<ComponentProps<typeof Progress>, "elapsed" | "fill"> & {
   position: Position | null;
   active: boolean;
 }) {
-  const elapsed = usePosition(position, active && !!props.item?.is_playing);
-  return <Progress {...props} elapsed={elapsed} />;
+  const progress = useProgress(
+    position,
+    active && !!props.item?.is_playing,
+    props.item?.duration_ms ?? 0,
+  );
+  return <Progress {...props} {...progress} />;
 }
 
 export function PlayerBar({

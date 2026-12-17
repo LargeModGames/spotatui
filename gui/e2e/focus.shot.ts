@@ -352,3 +352,98 @@ test("sidebar playlist sorting keeps keyboard focus on the same playlist", async
   ).toHaveValue("recently_played");
   await expect(playlist).toBeFocused();
 });
+
+test("the seek bar, clock and lyrics advance together between ticks and follow seeks", async ({
+  page,
+}) => {
+  const song = playing.find((m) => m.kind === "playback");
+  if (!song?.payload.item) throw new Error("playback fixture");
+  const item = { ...song.payload.item, duration_ms: 100_000 };
+  const play = (rev: number, is_playing: boolean): ServerMessage => ({
+    ...song,
+    rev,
+    payload: { ...song.payload, item: { ...item, is_playing } },
+  });
+  const tick = (payload: number): ServerMessage => ({ kind: "tick", payload });
+  const send = await openLive(page, [
+    ...playing,
+    play(2, false),
+    tick(10_000),
+    {
+      kind: "lyrics",
+      rev: 1,
+      payload: {
+        status: "found",
+        synced: true,
+        lines: [
+          { at_ms: 0, text: "First" },
+          { at_ms: 11_250, text: "Middle" },
+          { at_ms: 26_000, text: "Last" },
+        ],
+      },
+    },
+  ]);
+  const slider = page.getByRole("slider", { name: "Seek", exact: true });
+  const current = page.locator('.lyrics-page [aria-current="true"]');
+  const percent = () =>
+    slider.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      const filled = node
+        .querySelector(".meter-track > div")!
+        .getBoundingClientRect();
+      return Math.round((100 * (filled.right - box.left)) / box.width);
+    });
+  await expect(slider).toHaveAttribute("aria-valuenow", "10");
+  await page.keyboard.press("l");
+  await expect(current).toHaveText("First");
+  send([play(3, true)]);
+  await expect(current).toHaveText("Middle");
+  await expect.poll(percent).toBeGreaterThan(10);
+  await expect(slider).not.toHaveAttribute("aria-valuenow", "10");
+
+  send([play(4, false), tick(30_000)]);
+  await expect(current).toHaveText("Last");
+  await expect(slider).toHaveAttribute("aria-valuenow", "30");
+  await expect.poll(percent).toBe(30);
+  await expect(page.locator(".playerbar .progress")).toContainText("0:30");
+
+  send([play(5, true), tick(1_000)]);
+  await expect(current).toHaveText("First");
+  await expect.poll(percent).toBeLessThan(10);
+  const box = (await slider.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.75, box.y + box.height / 2);
+  send([tick(30_000)]);
+  await expect(current).toHaveText("Last");
+  await expect.poll(percent).toBeCloseTo(75, -1);
+  await page.mouse.up();
+  await expect.poll(percent).toBeLessThan(40);
+});
+
+test("the Room pauses the covered banner and restores it on exit", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await openLive(page, [
+    ...playing,
+    {
+      kind: "welcome",
+      payload: {
+        banner: "Logo",
+        banner_gradient: true,
+        counter: "",
+        discord: "",
+        streak: null,
+      },
+    },
+  ]);
+  const banner = page.locator(".welcome-banner");
+  await expect(banner).toHaveCSS("animation-play-state", "running");
+  await page.keyboard.press("r");
+  await expect(page.locator(".room-layer")).toBeVisible();
+  await expect(banner).toHaveCSS("animation-play-state", "paused");
+  await page.keyboard.press("r");
+  await expect(page.locator(".room-layer")).toHaveCount(0);
+  await expect(banner).toHaveCSS("animation-play-state", "running");
+});

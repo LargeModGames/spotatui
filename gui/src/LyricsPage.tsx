@@ -7,8 +7,7 @@ import { scrollBehavior } from "./motion";
 import type { Position } from "./connection";
 import "./LyricsPage.css";
 import { LyricRows } from "./LyricText";
-import { activeLyric } from "./roomModel";
-import { usePosition } from "./usePosition";
+import { useCurrentLyric } from "./usePosition";
 
 /** The lyrics of the playing track in the main view. */
 export function LyricsPage({
@@ -29,9 +28,12 @@ export function LyricsPage({
   send: (action: Action) => void;
 }) {
   const synced = lyrics?.synced ?? false;
-  const ms = usePosition(position, !!item?.is_playing && active && synced);
   const lines = lyrics?.lines ?? [];
-  const current = synced ? activeLyric(lines, ms) : -1;
+  const current = useCurrentLyric(
+    position,
+    !!item?.is_playing && active,
+    lyrics,
+  );
   const page = useRef<HTMLDivElement>(null);
   // The page scrolls itself, so the current line can sit in its middle.
   useLayoutEffect(() => {

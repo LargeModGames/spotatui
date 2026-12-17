@@ -9,7 +9,7 @@ import { Glyph } from "./Icon";
 import { SourceBadge } from "./SourceBadge";
 import { Progress, Transport } from "./Transport";
 import { Cover } from "./ui";
-import { usePosition } from "./usePosition";
+import { useProgress } from "./usePosition";
 import "./MiniPlayer.css";
 
 export interface MiniPlayerProps {
@@ -31,9 +31,10 @@ export function miniCommand(command: ShellCommand | null): ShellCommand | null {
 
 /** The playing item and its controls alone, in a small window. */
 export function MiniPlayer(props: MiniPlayerProps) {
-  const elapsed = usePosition(
+  const progress = useProgress(
     props.position,
     props.playback?.item?.is_playing ?? false,
+    props.playback?.item?.duration_ms ?? 0,
   );
   // The control that had the keyboard is hidden with the full layout.
   const section = useRef<HTMLElement>(null);
@@ -44,7 +45,7 @@ export function MiniPlayer(props: MiniPlayerProps) {
       root?.querySelector<HTMLElement>(".mini-exit");
     target?.focus();
   }, []);
-  return <MiniCard {...props} elapsed={elapsed} section={section} />;
+  return <MiniCard {...props} {...progress} section={section} />;
 }
 
 /** The mini player at a known position, free of hooks. */
@@ -52,12 +53,14 @@ export function MiniCard({
   s = EN,
   playback,
   elapsed,
+  fill,
   connected,
   send,
   onExit,
   section,
 }: Omit<MiniPlayerProps, "position"> & {
   elapsed: number;
+  fill?: Ref<HTMLDivElement>;
   section?: Ref<HTMLElement>;
 }) {
   const item = playback?.item ?? null;
@@ -108,6 +111,7 @@ export function MiniCard({
                 s={s}
                 item={item}
                 elapsed={elapsed}
+                fill={fill}
                 connected={connected}
                 send={send}
               />
