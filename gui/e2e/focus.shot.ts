@@ -421,12 +421,13 @@ test("the seek bar, clock and lyrics advance together between ticks and follow s
   await expect.poll(percent).toBeLessThan(40);
 });
 
-test("the Room pauses the covered banner and restores it on exit", async ({
+test("the banner animates only while in view and outside the Room", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await openLive(page, [
     ...playing,
+    { kind: "changelog", payload: "## Release\n" + "- A change\n".repeat(90) },
     {
       kind: "welcome",
       payload: {
@@ -439,6 +440,11 @@ test("the Room pauses the covered banner and restores it on exit", async ({
     },
   ]);
   const banner = page.locator(".welcome-banner");
+  await expect(banner).toHaveCSS("animation-play-state", "running");
+  const screen = page.locator(".screen").filter({ has: banner });
+  await screen.evaluate((node) => node.scrollTo(0, node.scrollHeight));
+  await expect(banner).toHaveCSS("animation-play-state", "paused");
+  await screen.evaluate((node) => node.scrollTo(0, 0));
   await expect(banner).toHaveCSS("animation-play-state", "running");
   await page.keyboard.press("r");
   await expect(page.locator(".room-layer")).toBeVisible();
