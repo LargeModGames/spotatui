@@ -11,13 +11,27 @@ from pathlib import Path
 
 def read_samples(log):
     results = {}
-    for name, batch, raw in re.findall(r"perf (\w+) batch=(\d+) ns=(\[[^\n]*\])", log):
+    pending = False
+    for line in log.splitlines():
+        if "test result: FAILED" in line:
+            raise ValueError("Benchmark tests failed")
+        if "test result: ok." in line:
+            pending = False
+        match = re.search(r"perf (\w+) batch=(\d+) ns=(.*)", line)
+        if not match:
+            continue
+        name, batch, raw = match.groups()
         samples = json.loads(raw)
         row = results.setdefault(name, {"batch": int(batch), "ns": []})
-        if row["batch"] != int(batch) or len(samples) != 31:
-            raise ValueError(f"{name} has inconsistent batches or sample counts")
+        if not row["batch"] or row["batch"] != int(batch):
+            raise ValueError(f"{name} has an invalid or inconsistent batch size")
+        if not isinstance(samples, list) or len(samples) != 31 or any(
+            type(n) is not int or n < 0 for n in samples
+        ):
+            raise ValueError(f"{name} requires 31 nonnegative integer durations")
         row["ns"].extend(samples)
-    if not results or "test result: ok." not in log or "test result: FAILED" in log:
+        pending = True
+    if not results or pending:
         raise ValueError("Expected successful test output with benchmark samples")
     for row in results.values():
         samples = sorted(row["ns"])
