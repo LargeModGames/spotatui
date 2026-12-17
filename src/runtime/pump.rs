@@ -167,6 +167,8 @@ pub(super) async fn start_tokio(
   let (lane_tx, lane_rx) = tokio::sync::mpsc::unbounded_channel();
   tokio::spawn(run_spotify_lane(lane_rx));
   let mut lyrics_request = None;
+  #[cfg(any(feature = "local-files", feature = "subsonic"))]
+  let mut playlist_read = None;
   #[cfg(feature = "art-decode")]
   let mut cover_request = None;
 
@@ -231,6 +233,42 @@ pub(super) async fn start_tokio(
       event => event,
     };
 
+    // Reading folder tags or waiting for a Subsonic playlist must not hold
+    // up playback commands. These reads have their own table epoch and no
+    // writes to order against the pump. Keep login and playlist edits serial.
+    #[cfg(any(feature = "local-files", feature = "subsonic"))]
+    if let IoEvent::GetLocalTracks(_, epoch) | IoEvent::GetSubsonicTracks(_, epoch) = io_event {
+      let app = network.app.clone();
+      {
+        let mut state = app.lock().await;
+        if !state.is_current_source_track_table_load(epoch) {
+          state.finish_source_track_table_load(epoch);
+          continue;
+        }
+      }
+      let task = tokio::spawn(async move {
+        match &io_event {
+          #[cfg(feature = "local-files")]
+          IoEvent::GetLocalTracks(..) => {
+            crate::infra::local::dispatch::route_local_event(&app, &io_event).await;
+          }
+          #[cfg(feature = "subsonic")]
+          IoEvent::GetSubsonicTracks(..) => {
+            crate::infra::subsonic::dispatch::route_subsonic_event(&app, &io_event).await;
+          }
+          _ => {}
+        }
+        let mut app = app.lock().await;
+        app.finish_source_track_table_load(epoch);
+        app.note_display_changes();
+        events_handled().notify_one();
+      });
+      if let Some(old) = playlist_read.replace(task) {
+        old.abort();
+      }
+      continue;
+    }
+
     // Source-agnostic service events (lyrics, cover art, telemetry,
     // announcements, friends, stats/recap) only touch `App` and their own HTTP
     // clients — never the Spotify login or `Network` state — so they
@@ -285,6 +323,7 @@ pub(super) async fn start_tokio(
         let message = dropped_start_status(&io_event, app.strings());
         app.set_status_message(message, 6);
         app.is_loading = false;
+        events_handled().notify_one();
         continue;
       }
       #[cfg(feature = "internet-radio")]
@@ -318,6 +357,7 @@ pub(super) async fn start_tokio(
           let message = dropped_start_status(&io_event, app.strings());
           app.set_status_message(message, 6);
           app.is_loading = false;
+          events_handled().notify_one();
           continue;
         }
         io_event
@@ -404,6 +444,10 @@ pub(super) async fn start_tokio(
     }
     network.process_party_messages(None).await;
     events_handled().notify_one();
+  }
+  #[cfg(any(feature = "local-files", feature = "subsonic"))]
+  if let Some(task) = playlist_read {
+    let _ = task.await;
   }
 }
 
@@ -1027,6 +1071,82 @@ exec sleep 30"#,
     drop(pump_tx);
     pump.await.unwrap();
     assert!(!app.lock().await.decoded_sink_claimed());
+  }
+
+  #[cfg(feature = "local-files")]
+  #[test]
+  fn a_blocked_folder_read_allows_transport_and_only_the_latest_folder_publishes() {
+    use crate::core::app::App;
+    use crate::core::user_config::UserConfig;
+    use std::{
+      sync::{mpsc::channel, Arc},
+      time::Duration,
+    };
+    use tokio::sync::Mutex;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .max_blocking_threads(1)
+      .build()
+      .unwrap();
+    rt.block_on(async {
+      let root = tempfile::tempdir().unwrap();
+      let uri = |name: &str| {
+        let path = root.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join(format!("{name}.wav")), []).unwrap();
+        url::Url::from_directory_path(path).unwrap().to_string()
+      };
+      let old = uri("first");
+      let latest = uri("latest");
+      let mut config = UserConfig::new();
+      config.behavior.local_music_path = Some(root.path().to_string_lossy().into_owned());
+      let (app_tx, app_rx) = channel();
+      let mut app = App::new(app_tx, config, None);
+      app.open_source_playlist_tracks(old);
+      let app = Arc::new(Mutex::new(app));
+      let mut network = Network::new(None, &app);
+
+      // Occupy the only blocking worker. No tag read can complete until release.
+      let (release, wait) = channel();
+      let (ready, entered) = tokio::sync::oneshot::channel();
+      let worker = tokio::task::spawn_blocking(move || {
+        ready.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(8)).unwrap()
+      });
+      entered.await.unwrap();
+      let (tx, rx) = channel();
+      let pump = tokio::spawn(async move {
+        start_tokio(rx, &mut network, RadioRestore::new()).await;
+      });
+      tx.send(app_rx.try_recv().unwrap()).unwrap();
+      tx.send(IoEvent::PausePlayback).unwrap();
+      tokio::time::timeout(Duration::from_secs(4), async {
+        while app.lock().await.status_message().is_none() {
+          tokio::task::yield_now().await;
+        }
+      })
+      .await
+      .unwrap();
+      {
+        let mut app = app.lock().await;
+        assert!(app.is_source_track_table_loading());
+        assert_eq!(
+          app.status_message().unwrap(),
+          app.strings().status.infra.spotify_not_connected
+        );
+        app.open_source_playlist_tracks(latest);
+      }
+      tx.send(app_rx.try_recv().unwrap()).unwrap();
+      drop(tx);
+      release.send(()).unwrap();
+      worker.await.unwrap();
+      pump.await.unwrap();
+      let app = app.lock().await;
+      assert!(!app.is_source_track_table_loading());
+      assert_eq!(app.track_table.tracks.len(), 1);
+      assert_eq!(app.track_table.tracks[0].name, "latest");
+    });
   }
 
   #[tokio::test]

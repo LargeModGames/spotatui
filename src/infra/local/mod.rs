@@ -293,6 +293,16 @@ impl MediaSource for LocalSource {
   ///
   /// Does blocking I/O: callers run it on the blocking pool.
   async fn tracks(&self, playlist_uri: &str) -> Result<Vec<TrackInfo>> {
+    self.scan_tracks(playlist_uri, || false)
+  }
+}
+
+impl LocalSource {
+  fn scan_tracks(
+    &self,
+    playlist_uri: &str,
+    cancelled: impl Fn() -> bool,
+  ) -> Result<Vec<TrackInfo>> {
     let dir_path = file_uri_to_path(playlist_uri)
       .with_context(|| format!("parsing playlist URI: {playlist_uri}"))?;
 
@@ -301,6 +311,9 @@ impl MediaSource for LocalSource {
 
     let mut tracks = Vec::new();
     for entry in entries {
+      if cancelled() {
+        return Ok(Vec::new());
+      }
       let entry = entry.context("reading directory entry")?;
       if let Some(ScanEntry::Audio(path)) = classify(&entry) {
         tracks.push(track_info_from_path(&path));
@@ -1135,6 +1148,24 @@ mod tests {
     assert_eq!(rows, expected);
     sort_tracks(&mut rows);
     assert_eq!(rows, expected);
+  }
+
+  #[test]
+  fn replacing_a_local_scan_stops_before_reading_the_next_file() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..4 {
+      write_wav(&dir.path().join(format!("{i}.wav")), 44_100, 100);
+    }
+    let source = LocalSource::new(dir.path());
+    let calls = std::cell::Cell::new(0);
+    let tracks = source
+      .scan_tracks(&path_to_file_uri(dir.path()), || {
+        calls.set(calls.get() + 1);
+        calls.get() > 1
+      })
+      .unwrap();
+    assert!(tracks.is_empty());
+    assert_eq!(calls.get(), 2);
   }
 
   #[test]

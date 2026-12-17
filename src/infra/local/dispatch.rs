@@ -662,8 +662,15 @@ async fn load_local_tracks(app: &Arc<Mutex<App>>, playlist_uri: &str, epoch: u64
     return;
   };
   let uri = playlist_uri.to_string();
+  let state = Arc::clone(app);
   let result = tokio::task::spawn_blocking(move || {
-    futures::executor::block_on(LocalSource::new(root).tracks(&uri))
+    LocalSource::new(root).scan_tracks(&uri, || {
+      // An already running blocking task cannot be aborted. Check for a
+      // replacement without making file I/O wait on a busy UI.
+      state
+        .try_lock()
+        .is_ok_and(|app| !app.is_current_source_track_table_load(epoch))
+    })
   })
   .await;
   let mut app = app.lock().await;
