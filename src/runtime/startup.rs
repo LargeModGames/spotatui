@@ -308,6 +308,16 @@ pub(super) async fn prepare_frontend(boot: Boot) -> FrontendHandles {
   let soloist_attempted =
     streaming_on && engine == crate::core::user_config::PlaybackEngine::Soloist;
 
+  // Restore before native startup or the first checkpoint can race the pump.
+  if !restore_queue.waiting.is_empty() {
+    let mut guard = app.lock().await;
+    guard.restore_session_queue(restore_queue);
+    #[cfg(feature = "streaming")]
+    if !streaming_attempted || restore_playback.is_some() {
+      guard.cancel_queue_restore();
+    }
+  }
+
   // Create shared atomic for real-time position updates from native player
   // This avoids lock contention - the player event handler can update position
   // without needing to acquire the app mutex
@@ -662,11 +672,6 @@ pub(super) async fn prepare_frontend(boot: Boot) -> FrontendHandles {
     // startup behavior for its own play/pause decision. Otherwise fall back to
     // the Spotify startup play behavior. Continue is passive and must not
     // transfer devices, change shuffle, or otherwise activate Spotatui.
-    // Restore the persisted native queue into app state before the runner
-    // starts, independent of whether a source playback is resumed.
-    if !restore_queue.is_empty() {
-      network.app.lock().await.restore_native_queue(restore_queue);
-    }
     let radio_restore = RadioRestore::new();
     #[cfg(feature = "internet-radio")]
     let mut radio_restore = radio_restore;

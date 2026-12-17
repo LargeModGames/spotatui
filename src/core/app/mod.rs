@@ -250,6 +250,10 @@ pub struct App {
   /// (a read-only mirror of Spotify's Web-API queue), this is owned by the app
   /// and holds tracks from any source.
   native_queue: Arc<Vec<TrackInfo>>,
+  /// The first queue row was playing at shutdown. Valid only until a queue
+  /// edit, a newer playback request or the initial native device decision.
+  #[cfg(feature = "streaming")]
+  pending_queue_resume: Option<crate::core::persisted_playback::SpotifyQueueResume>,
   /// How to resume the underlying per-source context after the native queue
   /// drains. Populated when a track is queued over an active context.
   pub queue_suspended: Option<crate::core::queue::SuspendedContext>,
@@ -825,9 +829,9 @@ impl App {
   fn try_dispatch(&mut self, action: IoEvent) -> bool {
     // `is_loading` will be set to false again after the async action has finished in network.rs
     self.is_loading = true;
-    #[cfg(feature = "internet-radio")]
-    if action.supersedes_radio_restore() {
-      self.invalidate_radio_restore();
+    #[cfg(any(feature = "internet-radio", feature = "streaming"))]
+    if action.supersedes_startup_restore() {
+      self.invalidate_startup_restore();
     }
     let Some(io_tx) = &self.io_tx else {
       return false;

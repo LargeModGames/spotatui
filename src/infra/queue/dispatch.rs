@@ -601,6 +601,9 @@ async fn play_queued_spotify(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &str
     });
     // Fresh slot: reset the Spirc self-advance retry budget.
     guard.spotify_queue_guard_reloads = 0;
+    // Do not checkpoint the previous song's clock during the new load.
+    guard.anchor_native_position(0, false);
+    guard.song_progress_ms = 0;
     // A fresh slot always starts playing; pause/resume flip this afterwards.
     guard.queue_slot_desired_playing = true;
     guard.native_is_playing = Some(true);
@@ -710,7 +713,7 @@ pub async fn replay_published_spotify_slot(app: &Arc<Mutex<App>>) -> bool {
 /// caller already holds. A decoded slot never warms the next track: that is
 /// librespot traffic while another source plays.
 #[cfg(feature = "streaming")]
-fn preload_next_queued_spotify(app: &App) {
+pub(crate) fn preload_next_queued_spotify(app: &App) {
   let Some(uri) = app.native_queue().first().and_then(|t| t.uri.clone()) else {
     return;
   };

@@ -29,13 +29,98 @@ impl App {
   // display tick can skip comparing an independent copy of every track.
   pub(super) fn native_queue_mut(&mut self) -> &mut Vec<TrackInfo> {
     self.display_revisions.bump(DisplayDomain::Queue);
+    #[cfg(feature = "streaming")]
+    self.cancel_queue_restore();
     Arc::make_mut(&mut self.native_queue)
   }
 
   #[cfg(any(test, feature = "tui", feature = "gui"))]
-  pub(crate) fn restore_native_queue(&mut self, queue: Vec<TrackInfo>) {
+  pub(crate) fn restore_session_queue(
+    &mut self,
+    queue: crate::core::persisted_playback::SessionQueue,
+  ) {
     self.display_revisions.bump(DisplayDomain::Queue);
-    self.native_queue = Arc::new(queue);
+    self.native_queue = queue.waiting;
+    #[cfg(feature = "streaming")]
+    {
+      self.pending_queue_resume = queue.resume;
+    }
+  }
+
+  #[cfg(test)]
+  pub(crate) fn restore_native_queue(&mut self, queue: Vec<TrackInfo>) {
+    self.restore_session_queue(crate::core::persisted_playback::SessionQueue {
+      waiting: Arc::new(queue),
+      ..Default::default()
+    });
+  }
+
+  #[cfg(feature = "streaming")]
+  pub(crate) fn cancel_queue_restore(&mut self) {
+    self.pending_queue_resume = None;
+  }
+
+  /// Claim only the unedited first row saved as playing. Return true
+  /// once a load is attempted, even on failure. Falling through to a
+  /// Connect transfer would play the wrong song.
+  /// The load sends a player command synchronously. Its events take this
+  /// same app lock, so the slot is visible before they can be handled.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn resume_saved_queue(
+    &mut self,
+    behavior: crate::core::user_config::StartupBehavior,
+    load: impl FnOnce(&str, bool, u32) -> anyhow::Result<()>,
+  ) -> bool {
+    use crate::core::user_config::StartupBehavior;
+    let Some(resume) = self.pending_queue_resume.take() else {
+      return false;
+    };
+    if !self.native_startup_is_idle() {
+      return false;
+    }
+    let Some(track) = self.native_queue.first() else {
+      return false;
+    };
+    let Some(uri) = track
+      .uri
+      .as_deref()
+      .filter(|uri| uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:"))
+    else {
+      return false;
+    };
+    let playing = match behavior {
+      StartupBehavior::Play => true,
+      StartupBehavior::Pause => false,
+      StartupBehavior::Continue => !resume.paused,
+    };
+    let mut position = resume.position_ms;
+    if track.duration_ms > 0 {
+      position = u64::from(position).min(track.duration_ms - 1) as u32;
+    }
+    if let Err(error) = load(uri, playing, position) {
+      let message = self
+        .strings()
+        .status
+        .infra
+        .queue_restore_failed(&track.name, &error.to_string());
+      self.set_error_status_message(message, 6);
+      return true;
+    }
+    let track = self.pop_native_queue().expect("checked queue head");
+    self.queue_now = Some(QueueNowPlaying::Spotify { track });
+    self.spotify_queue_guard_reloads = 0;
+    self.queue_slot_desired_playing = playing;
+    self.native_is_playing = Some(playing);
+    self.song_progress_ms = u128::from(position);
+    self.anchor_native_position(position, false);
+    self.set_native_playback_intent(playing);
+    if resume.context_uri.is_some() || resume.resume_track_uri.is_some() {
+      self.queue_suspended = Some(crate::core::queue::SuspendedContext::Spotify {
+        context_uri: resume.context_uri,
+        resume_track_uri: resume.resume_track_uri,
+      });
+    }
+    true
   }
 
   pub(crate) fn pop_native_queue(&mut self) -> Option<TrackInfo> {
@@ -191,6 +276,8 @@ impl App {
     if !self.native_queue.is_empty() {
       self.display_revisions.bump(DisplayDomain::Queue);
       self.native_queue = Arc::default();
+      #[cfg(feature = "streaming")]
+      self.cancel_queue_restore();
     }
     #[cfg(feature = "ai-dj")]
     self.dj.reset_refill_backoff();

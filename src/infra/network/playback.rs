@@ -411,7 +411,9 @@ fn reconcile_native_idle_device_if_preferred(
   player: &crate::infra::player::StreamingPlayer,
   recovery: &mut NativeIdleRecoveryState,
 ) {
-  if !player.is_connected() || !app.native_should_drive() {
+  // A direct-loaded queue slot can look idle to Connect. Transferring
+  // the old context here replaces the queued song behind the UI's back.
+  if !player.is_connected() || !app.native_context_should_drive() {
     return;
   }
 

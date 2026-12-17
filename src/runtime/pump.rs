@@ -327,7 +327,7 @@ pub(super) async fn start_tokio(
         continue;
       }
       #[cfg(feature = "internet-radio")]
-      if !radio_restore.is_empty() && io_event.supersedes_radio_restore() {
+      if !radio_restore.is_empty() && io_event.supersedes_startup_restore() {
         // Startup has only one saved station. Dropping its join set aborts
         // the work and discards even a result that is already ready. A result
         // the pump took first meets the request count in `finish_radio`.

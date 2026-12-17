@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::broadcast;
 use tokio::time::{timeout, Duration};
 
 const FAST_SESSION_RECONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -255,7 +255,7 @@ enum DeferredPlayerCommand {
   RepeatTrack(bool),
   Activate,
   Transfer(Option<TransferRequest>),
-  DirectLoad(SpotifyUri, bool),
+  DirectLoad(SpotifyUri, bool, u32),
 }
 
 impl DeferredPlayerCommand {
@@ -293,8 +293,8 @@ impl DeferredPlayerCommand {
       Self::RepeatTrack(repeat) => spirc.repeat_track(repeat),
       Self::Activate => spirc.activate(),
       Self::Transfer(request) => spirc.transfer(request),
-      Self::DirectLoad(uri, start_playing) => {
-        player.load(uri, start_playing, 0);
+      Self::DirectLoad(uri, start_playing, position_ms) => {
+        player.load(uri, start_playing, position_ms);
         Ok(())
       }
     }
@@ -861,7 +861,7 @@ pub struct StreamingPlayer {
   mixer: Arc<SoftMixer>,
   config: StreamingConfig,
   #[allow(dead_code)]
-  state: Arc<Mutex<PlayerState>>,
+  state: std::sync::Mutex<PlayerState>,
   shutdown_requested: Arc<AtomicBool>,
   shutdown_tx: tokio::sync::watch::Sender<bool>,
   connection_state_tx: tokio::sync::watch::Sender<StreamingConnectionState>,
@@ -1154,7 +1154,7 @@ impl StreamingPlayer {
       player,
       mixer,
       config,
-      state: Arc::new(Mutex::new(PlayerState::default())),
+      state: std::sync::Mutex::new(PlayerState::default()),
       shutdown_requested,
       shutdown_tx,
       connection_state_tx,
@@ -1260,32 +1260,32 @@ impl StreamingPlayer {
 
   /// Play a track by its Spotify URI (e.g., "spotify:track:xxxx")
   pub async fn play_uri(&self, uri: &str) -> Result<()> {
-    let spotify_uri =
-      SpotifyUri::from_uri(uri).map_err(|e| anyhow!("Invalid Spotify URI '{}': {:?}", uri, e))?;
-
-    self.route_command(DeferredPlayerCommand::DirectLoad(spotify_uri, true))?;
-
-    let mut state = self.state.lock().await;
-    state.is_playing = true;
-    state.track_id = Some(uri.to_string());
-    state.position_ms = 0;
-
-    Ok(())
+    self.load_uri_at(uri, true, 0)
   }
 
-  /// Load a track by URI without starting playback. Used to restore a paused
-  /// queue slot after recovery so the user's pause survives the rebuild.
+  /// Restore a paused queue slot after recovery.
   pub async fn load_uri_paused(&self, uri: &str) -> Result<()> {
+    self.load_uri_at(uri, false, 0)
+  }
+
+  /// Send the position with the direct load. A separate seek could run
+  /// during decoder startup or expose the beginning of a resumed track.
+  pub(crate) fn load_uri_at(&self, uri: &str, playing: bool, position_ms: u32) -> Result<()> {
     let spotify_uri =
       SpotifyUri::from_uri(uri).map_err(|e| anyhow!("Invalid Spotify URI '{}': {:?}", uri, e))?;
+    self.route_command(DeferredPlayerCommand::DirectLoad(
+      spotify_uri,
+      playing,
+      position_ms,
+    ))?;
 
-    self.route_command(DeferredPlayerCommand::DirectLoad(spotify_uri, false))?;
-
-    let mut state = self.state.lock().await;
-    state.is_playing = false;
+    let mut state = self
+      .state
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.is_playing = playing;
     state.track_id = Some(uri.to_string());
-    state.position_ms = 0;
-
+    state.position_ms = position_ms;
     Ok(())
   }
 
@@ -1452,7 +1452,11 @@ impl StreamingPlayer {
 
   /// Get the current player state
   pub async fn get_state(&self) -> PlayerState {
-    self.state.lock().await.clone()
+    self
+      .state
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+      .clone()
   }
 
   /// Check if the player is invalid (e.g., session disconnected)

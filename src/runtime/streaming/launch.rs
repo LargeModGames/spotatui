@@ -163,6 +163,23 @@ fn resume_on_transfer(app: &App, event: &StartupDeviceEvent, native_id: &str) ->
   local && app.native_startup_is_idle()
 }
 
+/// A direct queue load cannot follow a transfer to a different device.
+/// Continue and Pause have no startup transfer, so check the saved target.
+fn queue_targets_local(
+  event: Option<&StartupDeviceEvent>,
+  saved: Option<&str>,
+  cached: Option<&str>,
+  native: &str,
+) -> bool {
+  let local = |id: &str| id.is_empty() || id == native;
+  cached.is_none_or(local)
+    && match event {
+      Some(StartupDeviceEvent::Transfer { device_id, .. }) => device_id == native,
+      Some(StartupDeviceEvent::AutoSelectStreaming { .. }) => true,
+      None => saved.is_none_or(local),
+    }
+}
+
 /// Return the startup behavior that still needs to run after device selection.
 async fn deferred_streaming_startup_inner(
   ctx: DeferredStreamingContext,
@@ -279,9 +296,38 @@ async fn deferred_streaming_startup_inner(
     app_mut.strings(),
   );
 
+  let local = !app_mut.native_queue().is_empty()
+    && queue_targets_local(
+      startup_decision.event.as_ref(),
+      app_mut.saved_spotify_device_id().as_deref(),
+      app_mut.cached_playback_device_id(),
+      &device_id,
+    )
+    && !devices.as_ref().is_some_and(|payload| {
+      payload
+        .devices
+        .iter()
+        .any(|d| d.is_active && d.id.as_deref() != Some(&device_id))
+    });
   if let Some(devices) = devices {
     app_mut.set_devices(devices);
   }
+  // The queued song was direct-loaded. A Connect transfer would instead
+  // load the suspended playlist and race the direct load.
+  if let Some(policy) = behavior.filter(|_| local) {
+    if app_mut.resume_saved_queue(policy, |uri, playing, position| {
+      if policy == StartupBehavior::Play {
+        streaming_player.activate();
+      }
+      streaming_player.load_uri_at(uri, playing, position)
+    }) {
+      if app_mut.queue_now_is_spotify() && app_mut.queue_slot_desired_playing {
+        crate::infra::queue::dispatch::preload_next_queued_spotify(&app_mut);
+      }
+      return None;
+    }
+  }
+  app_mut.cancel_queue_restore();
   if let Some(message) = startup_decision.status_message {
     app_mut.set_status_message(message, 5);
   }
@@ -306,6 +352,28 @@ async fn deferred_streaming_startup_inner(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_saved_queue_does_not_replace_an_external_connect_session() {
+    let remote = StartupDeviceEvent::Transfer {
+      device_id: "phone".into(),
+      persist_device_id: true,
+    };
+    let local = StartupDeviceEvent::AutoSelectStreaming {
+      device_name: "spotatui".into(),
+      persist_device_id: true,
+    };
+    assert!(!queue_targets_local(Some(&remote), None, None, "native"));
+    assert!(!queue_targets_local(None, Some("phone"), None, "native"));
+    assert!(!queue_targets_local(
+      Some(&local),
+      None,
+      Some("phone"),
+      "native"
+    ));
+    assert!(queue_targets_local(Some(&local), None, None, "native"));
+    assert!(queue_targets_local(None, Some("native"), None, "native"));
+  }
 
   #[test]
   fn only_a_local_startup_transfer_can_resume_the_previous_track() {

@@ -413,7 +413,7 @@ pub(super) struct Boot {
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
   pub(super) restore_playback: Option<crate::core::persisted_playback::PersistedPlayback>,
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
-  pub(super) restore_queue: Vec<crate::core::plugin_api::TrackInfo>,
+  pub(super) restore_queue: crate::core::persisted_playback::SessionQueue,
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
   pub(super) initial_shuffle_enabled: bool,
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
@@ -590,14 +590,10 @@ pub(super) async fn boot(
     };
   // Split the session: the playback (if any) drives the source resume, while the
   // native queue is restored into app state regardless of whether a source is
-  // resumed (a queue-only session must not suppress Spotify's device transfer).
-  let (restore_playback, restore_queue): (
-    Option<crate::core::persisted_playback::PersistedPlayback>,
-    Vec<crate::core::plugin_api::TrackInfo>,
-  ) = match restore_session {
-    Some(s) => (s.playback, s.queue),
-    None => (None, Vec::new()),
-  };
+  // resumed. Only an explicitly marked playing slot may replace a transfer.
+  let session = restore_session.unwrap_or_default();
+  let restore_playback = session.playback;
+  let restore_queue = session.queue;
 
   if let Some(tick_rate) = options.tick_rate {
     user_config.behavior.tick_rate_milliseconds =

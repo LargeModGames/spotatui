@@ -541,9 +541,9 @@ impl IoEvent {
   }
 
   /// A request that decides what plays next. Dispatching one discards a
-  /// startup radio restore that has not taken the sink yet.
-  #[cfg(feature = "internet-radio")]
-  pub(crate) fn supersedes_radio_restore(&self) -> bool {
+  /// pending startup radio or queue restore.
+  #[cfg(any(feature = "internet-radio", feature = "streaming"))]
+  pub(crate) fn supersedes_startup_restore(&self) -> bool {
     matches!(
       self,
       IoEvent::StartPlayback(..)
