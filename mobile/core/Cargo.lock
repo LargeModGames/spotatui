@@ -3335,6 +3335,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtrb"
+version = "0.3.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fae8ee26b0371a29a77d2b2d6b3ae13aa81def6f9bf1b1b92a32d279a5e709b7"
+
+[[package]]
 name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3793,8 +3799,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-audio"
 version = "0.8.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49b2082a1fb110fc26b3e0d9aea5dff46926d53d690ecad54c9727b6acde70e6"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
 dependencies = [
  "aes",
  "bytes",
@@ -3813,8 +3818,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-connect"
 version = "0.8.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4170390c618dd3763c51d7c1f4f6c4edb63206bfb641095dbda93f8df2e09b40"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
 dependencies = [
  "futures-util",
  "log",
@@ -3833,8 +3837,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-core"
 version = "0.8.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0378531da4191448fcb798bf4f547eb421ce89c222251159ccc2952737c8ccc"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -3893,8 +3896,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-metadata"
 version = "0.8.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "130983e1a5fae8fe4d8e36d2c1d30f0edf1368c5b2f67e54d3ec7f6db80cc988"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3911,8 +3913,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-oauth"
 version = "0.8.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46f035098f841051280dd4223d959e0bddb8fcc31cc43bf8cbf0903cd5a093ae"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
 dependencies = [
  "log",
  "oauth2",
@@ -3926,8 +3927,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-playback"
 version = "0.8.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82a35b859f4aaf81b148ca5b008336f2ecfcdf551f677462ca0f96acd9df46f8"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
 dependencies = [
  "alsa 0.10.0",
  "cpal 0.16.0",
@@ -3939,6 +3939,7 @@ dependencies = [
  "rand 0.9.5",
  "rand_distr",
  "rodio 0.21.1",
+ "rtrb",
  "shell-words",
  "spotatui-librespot-audio",
  "spotatui-librespot-core",
@@ -3952,8 +3953,7 @@ dependencies = [
 [[package]]
 name = "spotatui-librespot-protocol"
 version = "0.8.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ee6cc2dbc06145af66b2d2bd02867636ea813ddc3fd61a645cdc9cf0b8538ca"
+source = "git+https://github.com/LargeModGames/spotatui-librespot?rev=6acdb86ff19dc99520d30c9fd2ad9bb010b0263e#6acdb86ff19dc99520d30c9fd2ad9bb010b0263e"
 dependencies = [
  "protobuf",
  "protobuf-codegen",

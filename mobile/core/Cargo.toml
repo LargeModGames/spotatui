@@ -55,3 +55,13 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# Test only. Keep the native player and its session crates on the same revision.
+[patch.crates-io]
+spotatui-librespot-audio = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
+spotatui-librespot-connect = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
+spotatui-librespot-core = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
+spotatui-librespot-metadata = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
+spotatui-librespot-oauth = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
+spotatui-librespot-playback = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
+spotatui-librespot-protocol = { git = "https://github.com/LargeModGames/spotatui-librespot", rev = "6acdb86ff19dc99520d30c9fd2ad9bb010b0263e" }
