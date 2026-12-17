@@ -222,3 +222,51 @@ test("the Library passes through each channel list and keeps Liked Songs above o
   }
   assert.deepEqual(sent, ["liked", "list", "album", "SavedAlbums", "artist", "show", "SavedShows"]);
 });
+
+test("virtual queue keeps native positions across duplicate URIs and leaves Spotify rows read-only", () => {
+  const song = { uri: "spotify:track:abc", name: "One", artists: ["Band"] };
+  const rows = [song, { ...song, uri: null }, song];
+  const queue = {
+    native: rows, now: song,
+    spotify: { items: [{ track: null }, { track: song }] },
+  };
+  const sent = [];
+  const jsx = (type, props) => ({ type, props });
+  let spotify = true;
+  const { default: Queue } = load("app/queue.tsx", {
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    react: { useEffect: (run) => run() },
+    "react-native": { SectionList: "SectionList", StyleSheet: { create: (rules) => rules } },
+    "react-native-safe-area-context": { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
+    "@/components/Controls": {},
+    "@/components/Icon": {},
+    "@/components/TrackRow": {},
+    "@/core-context": { useChannel: () => queue, useSend: () => (action) => sent.push(action) },
+    "@/playback": { usePlayback: () => ({ item: song }), isSpotify: () => spotify, playingFrom: () => ({}) },
+    "@/theme": { colors: {}, fonts: {}, type: {}, TOUCH: 44 },
+  });
+  const list = () => Queue().props.children.find((child) => child.type === "SectionList").props;
+  const props = list();
+  const [native, next] = props.sections;
+  assert.equal(native.data, rows);
+  assert.equal(next.data.length, 1);
+  assert.equal(next.data[0], song);
+  const row = (section, index) => props.renderItem({ item: section.data[index], index, section }).props;
+  assert.equal(row(next, 0).onPress, undefined);
+  assert.equal(row(native, 1).onPress, undefined);
+  const last = row(native, 2);
+  last.onPress();
+  last.children.props.onPress();
+  props.renderSectionHeader({ section: native }).props.children[1].props.onPress();
+  assert.equal(JSON.stringify(sent), JSON.stringify([
+    "RefreshQueue",
+    { PlayQueueItem: { uri: song.uri, position: 2 } },
+    { RemoveFromQueue: { uri: song.uri, position: 2 } },
+    "ClearQueue",
+  ]));
+  spotify = false;
+  assert.equal(list().sections.length, 1);
+  queue.native = [];
+  assert.equal(list().sections.length, 0);
+  assert.ok(list().ListHeaderComponent);
+});
