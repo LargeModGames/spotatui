@@ -227,6 +227,12 @@ impl Publisher {
   }
 
   fn broadcast(&self, messages: impl IntoIterator<Item = ServerMessage>) {
+    // A socket subscribes before taking its full snapshot. With no page
+    // there's no recipient for this delta, but encoding may still have to
+    // retire private cover references held by a disconnected page.
+    if self.pushes.receiver_count() == 0 && !self.covers.has_references() {
+      return;
+    }
     for message in messages {
       let _ = self
         .pushes
@@ -557,6 +563,78 @@ pub(crate) mod tests {
       "perf bridge_delivery_8m median={} p95={} ns idle_pushes={pushes}",
       times[15], times[29]
     );
+  }
+
+  #[tokio::test]
+  #[ignore = "offline performance benchmark"]
+  async fn perf_queue_publication() {
+    use crate::core::test_helpers::{measure, perf_tracks};
+
+    let state = shared_app();
+    state
+      .try_lock()
+      .unwrap()
+      .restore_native_queue(perf_tracks(20_000));
+    for (name, watching) in [
+      ("queue_subscribed_20k", true),
+      ("queue_before_socket_20k", false),
+    ] {
+      let (link, mut publisher, _inbox) = booted(state.clone());
+      let mut receiver = watching.then(|| link.pushes.subscribe());
+      measure(name, 1, || {
+        let mut app = state.try_lock().unwrap();
+        let uri = app.native_queue()[0].uri.clone().unwrap();
+        app.move_queue_item(&uri, 0, 1);
+        publisher.publish(app, None);
+        if let Some(rx) = &mut receiver {
+          let mut bytes = 0;
+          while let Ok(message) = rx.try_recv() {
+            bytes += message.len();
+          }
+          assert!(bytes > 1_000_000);
+        }
+      });
+    }
+  }
+
+  #[tokio::test]
+  async fn the_first_page_gets_a_private_queue_and_departed_pages_lose_stale_references() {
+    let state = shared_app();
+    let (link, mut publisher, _inbox) = booted(state.clone());
+    let mut tracks = crate::core::test_helpers::perf_tracks(1);
+    let cover = "https://example.test/rest/getCoverArt.view?u=viewer&t=private";
+    tracks[0].image_url = Some(cover.to_owned());
+    let mut app = state.lock().await;
+    app.restore_native_queue(tracks);
+    publisher.publish(app, None);
+    assert!(!link.covers.has_references());
+
+    let mut client = connected(link.clone()).await;
+    let queue = tokio::time::timeout(Duration::from_secs(3), async {
+      loop {
+        let message = next_json(&mut client).await;
+        if message["kind"] == "queue" {
+          return message;
+        }
+      }
+    })
+    .await
+    .unwrap();
+    let reference = queue["payload"]["native"][0]["image_url"].as_str().unwrap();
+    assert!(!reference.contains("private"));
+    assert_eq!(link.covers.resolve(reference).as_deref(), Some(cover));
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(3), async {
+      while link.pushes.receiver_count() != 0 {
+        tokio::task::yield_now().await;
+      }
+    })
+    .await
+    .unwrap();
+    let mut app = state.lock().await;
+    app.clear_native_queue();
+    publisher.publish(app, None);
+    assert!(link.covers.resolve(reference).is_none());
   }
 
   #[tokio::test]

@@ -24,6 +24,15 @@ struct ChannelCovers {
 }
 
 impl CoverLinks {
+  pub(super) fn has_references(&self) -> bool {
+    !self
+      .0
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .urls
+      .is_empty()
+  }
+
   pub(super) fn public_image(uri: Option<&str>, image: Option<&str>) -> bool {
     image.is_none_or(|url| !url.contains('?') && !uri.is_some_and(|u| u.starts_with("subsonic:")))
   }
