@@ -249,7 +249,7 @@ pub struct App {
   /// The native cross-source playback queue (FIFO). Unlike [`Self::queue`]
   /// (a read-only mirror of Spotify's Web-API queue), this is owned by the app
   /// and holds tracks from any source.
-  native_queue: Vec<TrackInfo>,
+  native_queue: Arc<Vec<TrackInfo>>,
   /// How to resume the underlying per-source context after the native queue
   /// drains. Populated when a track is queued over an active context.
   pub queue_suspended: Option<crate::core::queue::SuspendedContext>,

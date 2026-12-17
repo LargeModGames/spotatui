@@ -188,6 +188,8 @@ pub struct Driver {
   /// the file so a stale session is never resurrected.
   last_session_save: Option<Instant>,
   session_was_present: bool,
+  session_sequence: u64,
+  session_file: std::sync::Arc<std::sync::Mutex<crate::core::persisted_playback::SessionFile>>,
 }
 
 /// The startup route's data fetch, gated on what the route needs.
@@ -264,7 +266,31 @@ impl Driver {
       last_cover_art_key: None,
       last_session_save: None,
       session_was_present: false,
+      session_sequence: 0,
+      session_file: Default::default(),
     }
+  }
+
+  /// Queue a checkpoint in tick order. The caller waits only on clean exit.
+  pub(crate) fn checkpoint_session(&mut self, app: &App) -> Option<tokio::task::JoinHandle<()>> {
+    let session = app.current_persisted_session();
+    if session.is_none() && !self.session_was_present {
+      return None;
+    }
+    self.session_sequence += 1;
+    let sequence = self.session_sequence;
+    let file = std::sync::Arc::clone(&self.session_file);
+    Some(tokio::task::spawn_blocking(move || {
+      let result = crate::core::persisted_playback::default_session_path().and_then(|path| {
+        file
+          .lock()
+          .unwrap_or_else(std::sync::PoisonError::into_inner)
+          .update(sequence, &path, session.as_ref())
+      });
+      if let Err(error) = result {
+        log::warn!("[session] failed to persist playback session: {error}");
+      }
+    }))
   }
 
   /// One tick. The frontend calls this at its tick rate with the `App` lock
@@ -827,31 +853,9 @@ impl Driver {
       self.last_session_save,
       env.now,
     ) {
-      plan::SessionPersist::Save => {
-        self.last_session_save = Some(env.now);
-        // Snapshot (clones the queue) only when a save is actually due,
-        // not on every tick.
-        if let Some(session) = app.current_persisted_session() {
-          // Fire-and-forget on the blocking pool: file I/O never blocks the
-          // UI tick, and a dropped handle still runs to completion.
-          tokio::task::spawn_blocking(move || {
-            if let Ok(path) = crate::core::persisted_playback::default_session_path() {
-              if let Err(e) = crate::core::persisted_playback::save(&path, &session) {
-                log::warn!("[session] failed to persist playback session: {e}");
-              }
-            }
-          });
-        }
-      }
-      plan::SessionPersist::Clear => {
-        self.last_session_save = None;
-        tokio::task::spawn_blocking(|| {
-          if let Ok(path) = crate::core::persisted_playback::default_session_path() {
-            if let Err(e) = crate::core::persisted_playback::clear(&path) {
-              log::warn!("[session] failed to clear playback session: {e}");
-            }
-          }
-        });
+      plan::SessionPersist::Save | plan::SessionPersist::Clear => {
+        self.last_session_save = has_session.then_some(env.now);
+        drop(self.checkpoint_session(app));
       }
       plan::SessionPersist::None => {}
     }

@@ -392,7 +392,7 @@ mod tests {
     use crate::core::queue::SuspendedContext;
     let (mut app, rx, _recovery_rx) = parked_native_app();
     app
-      .native_queue
+      .native_queue_mut()
       .push(queue_track(Some("spotify:track:queued"), "Queued"));
 
     app.play_queue_item("spotify:track:queued", 0);

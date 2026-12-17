@@ -814,17 +814,11 @@ pub(super) async fn shutdown_frontend(
   history_collector: crate::infra::history::HistoryCollectorHandle,
   restore_frontend: impl FnOnce(&mut Driver),
 ) {
-  // Capture the exact final position of a non-Spotify session on a graceful
-  // quit (the throttled in-loop save is up to a few seconds stale). Done
-  // synchronously before teardown so the player is still alive to read from.
-  {
-    let session = app.lock().await.current_persisted_session();
-    if let Some(session) = session {
-      if let Ok(path) = crate::core::persisted_playback::default_session_path() {
-        if let Err(e) = crate::core::persisted_playback::save(&path, &session) {
-          log::warn!("[session] failed to persist playback session on exit: {e}");
-        }
-      }
+  // Snapshot before tearing down the player, then wait outside the App lock.
+  let final_write = driver.checkpoint_session(&*app.lock().await);
+  if let Some(task) = final_write {
+    if let Err(error) = task.await {
+      log::warn!("[session] final checkpoint task failed: {error}");
     }
   }
 

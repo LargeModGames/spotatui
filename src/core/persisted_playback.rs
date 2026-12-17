@@ -45,11 +45,28 @@ const FILE_NAME: &str = "last_session.yml";
 /// so [`load`] falls through to the legacy path.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-pub struct PersistedSession {
+pub struct SessionData<Q> {
   #[serde(default)]
   pub playback: Option<PersistedPlayback>,
   #[serde(default)]
-  pub queue: Vec<TrackInfo>,
+  pub queue: Q,
+}
+
+pub type PersistedSession = SessionData<Vec<TrackInfo>>;
+pub(crate) type PendingSession = SessionData<PendingQueue>;
+
+/// Snapshot the queue without cloning the entire list under the App lock.
+/// The current track was already popped and must lead the queue on restart.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingQueue {
+  pub(crate) current: Option<TrackInfo>,
+  pub(crate) waiting: std::sync::Arc<Vec<TrackInfo>>,
+}
+
+impl Serialize for PendingQueue {
+  fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(self.current.iter().chain(self.waiting.iter()))
+  }
 }
 
 /// Environment override for users who keep their session elsewhere.
@@ -175,7 +192,7 @@ pub fn load(path: &Path) -> Result<Option<PersistedSession>> {
 }
 
 /// Atomically save the session through any symlink at `path`.
-pub fn save(path: &Path, session: &PersistedSession) -> Result<()> {
+pub fn save<Q: Serialize>(path: &Path, session: &SessionData<Q>) -> Result<()> {
   // This machine-written file can contain thousands of tracks. The
   // compact JSON subset of YAML is readable by previous clients too.
   let mut yaml = serde_json::to_string(session).context("serializing playback session")?;
@@ -194,6 +211,67 @@ pub fn save(path: &Path, session: &PersistedSession) -> Result<()> {
   }
   crate::core::auth::write_private_file_atomic(path, yaml.as_bytes())
     .with_context(|| format!("writing {}", path.display()))
+}
+
+/// One instance per driver, locked only on the blocking pool. A late save
+/// must not resurrect a cleared queue or overwrite the position saved on exit.
+#[derive(Default)]
+pub(crate) struct SessionFile {
+  sequence: u64,
+  queue: Option<WrittenQueue>,
+}
+
+struct WrittenQueue {
+  waiting: std::sync::Weak<Vec<TrackInfo>>,
+  current: Option<TrackInfo>,
+  stamp: (PathBuf, u64, std::time::SystemTime),
+}
+
+fn file_stamp(path: &Path) -> Option<(PathBuf, u64, std::time::SystemTime)> {
+  let target = crate::core::auth::resolve_file_target(path).ok()?;
+  let meta = std::fs::metadata(&target).ok()?;
+  Some((target, meta.len(), meta.modified().ok()?))
+}
+
+impl SessionFile {
+  pub(crate) fn update(
+    &mut self,
+    sequence: u64,
+    path: &Path,
+    session: Option<&PendingSession>,
+  ) -> Result<bool> {
+    if sequence <= self.sequence {
+      return Ok(false);
+    }
+    self.sequence = sequence;
+    let Some(session) = session else {
+      self.queue = None;
+      clear(path)?;
+      return Ok(true);
+    };
+    // Only a queue without a decoded context can use this shortcut.
+    // Arc::make_mut disconnects weak references even for in-place edits.
+    let waiting = std::sync::Arc::downgrade(&session.queue.waiting);
+    if session.playback.is_none()
+      && self.queue.as_ref().is_some_and(|last| {
+        last.waiting.ptr_eq(&waiting)
+          && last.current == session.queue.current
+          && file_stamp(path).as_ref() == Some(&last.stamp)
+      })
+    {
+      return Ok(false);
+    }
+    self.queue = None;
+    save(path, session)?;
+    if session.playback.is_none() {
+      self.queue = file_stamp(path).map(|stamp| WrittenQueue {
+        waiting,
+        current: session.queue.current.clone(),
+        stamp,
+      });
+    }
+    Ok(true)
+  }
 }
 
 /// Remove the session file, keeping any symlink to it intact.
@@ -241,6 +319,91 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("absent.yml");
     assert_eq!(load(&path).unwrap(), None);
+  }
+
+  #[test]
+  fn checkpoint_keeps_a_consistent_queue_until_save_and_rewrites_after_an_edit_or_missing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let mut disk = SessionFile::default();
+    let mut app = crate::core::app::App::default();
+    let one = track("spotify:track:one", "One");
+    let two = track("spotify:track:two", "Two");
+    app.restore_native_queue(vec![one.clone(), two.clone()]);
+    let before = app.current_persisted_session().unwrap();
+    app.move_queue_item("spotify:track:one", 0, 1);
+    assert!(disk.update(1, &path, Some(&before)).unwrap());
+    assert_eq!(
+      load(&path).unwrap().unwrap().queue,
+      [one.clone(), two.clone()]
+    );
+    let write = |disk: &mut SessionFile, n, app: &crate::core::app::App| {
+      disk
+        .update(n, &path, app.current_persisted_session().as_ref())
+        .unwrap()
+    };
+    assert!(write(&mut disk, 2, &app));
+    assert!(!write(&mut disk, 3, &app));
+    assert_eq!(
+      load(&path).unwrap().unwrap().queue,
+      [two.clone(), one.clone()]
+    );
+    // No strong snapshot is left for this edit. The weak key must still expire.
+    app.remove_queue_item("spotify:track:one", 1);
+    assert!(write(&mut disk, 4, &app));
+    assert_eq!(load(&path).unwrap().unwrap().queue, [two]);
+    clear(&path).unwrap();
+    assert!(write(&mut disk, 5, &app));
+    std::fs::write(&path, "external change").unwrap();
+    assert!(write(&mut disk, 6, &app));
+    assert!(!write(&mut disk, 7, &app));
+    app.clear_native_queue();
+    assert!(write(&mut disk, 9, &app));
+    assert!(!disk.update(8, &path, Some(&before)).unwrap());
+    assert_eq!(load(&path).unwrap(), None);
+  }
+
+  #[test]
+  fn checkpoint_includes_the_playing_slot_and_retries_failed_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let mut disk = SessionFile::default();
+    let mut pending = PendingSession {
+      playback: None,
+      queue: PendingQueue {
+        current: Some(track("file:///song", "Playing")),
+        waiting: std::sync::Arc::new(vec![track("file:///song", "Duplicate")]),
+      },
+    };
+    std::fs::create_dir(&path).unwrap();
+    assert!(disk.update(1, &path, Some(&pending)).is_err());
+    std::fs::remove_dir(&path).unwrap();
+    assert!(disk.update(2, &path, Some(&pending)).unwrap());
+    let saved = load(&path).unwrap().unwrap();
+    assert_eq!(saved.queue.len(), 2);
+    assert_eq!(saved.queue[0].name, "Playing");
+    assert_eq!(saved.queue[1].name, "Duplicate");
+    pending.queue.current = None;
+    assert!(disk.update(3, &path, Some(&pending)).unwrap());
+    assert_eq!(load(&path).unwrap().unwrap().queue.len(), 1);
+    pending.playback = Some(PersistedPlayback::Local {
+      queue: vec!["file:///a".into()],
+      index: 0,
+      position_ms: 15,
+      paused: false,
+      repeat: RepeatMode::Off,
+      shuffle_on: false,
+      shuffle: None,
+    });
+    assert!(disk.update(4, &path, Some(&pending)).unwrap());
+    if let Some(PersistedPlayback::Local { position_ms, .. }) = &mut pending.playback {
+      *position_ms = 9123;
+    }
+    assert!(disk.update(5, &path, Some(&pending)).unwrap());
+    assert_eq!(load(&path).unwrap().unwrap().playback, pending.playback);
+    pending.playback = None;
+    assert!(disk.update(6, &path, Some(&pending)).unwrap());
+    assert!(load(&path).unwrap().unwrap().playback.is_none());
   }
 
   #[test]
@@ -518,4 +681,31 @@ fn perf_session_io() {
   measure("session_save_1000", 1, || save(&path, &session).unwrap());
   assert_eq!(load(&path).unwrap().as_ref(), Some(&session));
   measure("session_restore_1000", 1, || load(&path).unwrap());
+}
+
+#[cfg(all(test, any(feature = "gui", feature = "tui")))]
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_queue_checkpoint() {
+  use crate::core::app::App;
+  use crate::core::test_helpers::{measure, perf_tracks};
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join(FILE_NAME);
+  let mut app = App::default();
+  app.restore_native_queue(perf_tracks(20000));
+  let mut file = SessionFile::default();
+  let mut sequence = 0;
+  measure("checkpoint_snapshot_20000", 64, || {
+    app.current_persisted_session()
+  });
+  measure("checkpoint_repeat_20000", 1, || {
+    sequence += 1;
+    let snapshot = app.current_persisted_session().unwrap();
+    let written = file.update(sequence, &path, Some(&snapshot)).unwrap();
+    assert_eq!(written, sequence == 1);
+  });
+  assert_eq!(
+    load(&path).unwrap().unwrap().queue.as_slice(),
+    app.native_queue()
+  );
 }

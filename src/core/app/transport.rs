@@ -807,7 +807,7 @@ mod tests {
       snapshot.current_track_uri = Some("spotify:track:0000000000000000000001".to_string());
     }
     app
-      .native_queue
+      .native_queue_mut()
       .push(queue_track(Some("spotify:track:queued"), "Queued"));
 
     app.next_track();

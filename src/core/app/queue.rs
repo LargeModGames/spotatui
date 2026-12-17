@@ -29,12 +29,13 @@ impl App {
   // display tick can skip comparing an independent copy of every track.
   pub(super) fn native_queue_mut(&mut self) -> &mut Vec<TrackInfo> {
     self.display_revisions.bump(DisplayDomain::Queue);
-    &mut self.native_queue
+    Arc::make_mut(&mut self.native_queue)
   }
 
   #[cfg(any(test, feature = "tui", feature = "gui"))]
   pub(crate) fn restore_native_queue(&mut self, queue: Vec<TrackInfo>) {
-    *self.native_queue_mut() = queue;
+    self.display_revisions.bump(DisplayDomain::Queue);
+    self.native_queue = Arc::new(queue);
   }
 
   pub(crate) fn pop_native_queue(&mut self) -> Option<TrackInfo> {
@@ -188,7 +189,8 @@ impl App {
   /// Empty the native queue; the playing slot and a suspended context stay.
   pub(crate) fn clear_native_queue(&mut self) {
     if !self.native_queue.is_empty() {
-      self.native_queue_mut().clear();
+      self.display_revisions.bump(DisplayDomain::Queue);
+      self.native_queue = Arc::default();
     }
     #[cfg(feature = "ai-dj")]
     self.dj.reset_refill_backoff();
@@ -570,7 +572,7 @@ mod tests {
     let (tx, rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
     app
-      .native_queue
+      .native_queue_mut()
       .push(queue_track(Some("spotify:track:next"), "Next"));
     app.claim_decoded_sink(Source::Qobuz);
 
@@ -650,7 +652,7 @@ mod tests {
   fn a_context_end_with_items_waiting_clears_the_native_play_intent() {
     let mut app = app_with_native_play_intent();
     app
-      .native_queue
+      .native_queue_mut()
       .push(queue_track(Some("spotify:track:next"), "Next"));
 
     assert!(app.handle_native_spotify_track_end());

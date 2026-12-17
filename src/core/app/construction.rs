@@ -92,7 +92,7 @@ impl Default for App {
       pending_stop_after_track: false,
       devices: None,
       queue: None,
-      native_queue: Vec::new(),
+      native_queue: Arc::default(),
       queue_suspended: None,
       #[cfg(feature = "queue")]
       queue_now: None,

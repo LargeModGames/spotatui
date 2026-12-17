@@ -195,25 +195,22 @@ impl App {
   /// session file — preserving the existing Some→None clear semantics.
   pub fn current_persisted_session(
     &self,
-  ) -> Option<crate::core::persisted_playback::PersistedSession> {
+  ) -> Option<crate::core::persisted_playback::PendingSession> {
     let playback = self.current_persisted_playback();
     let queue_now_track = self.queue_now_track();
     if playback.is_none() && self.native_queue.is_empty() && queue_now_track.is_none() {
       return None;
     }
-    // A track playing through the queue slot has been popped off `native_queue`;
-    // prepend it so a mid-queue quit resumes it (it re-enters the queue on the
-    // next launch).
-    let mut queue = self.native_queue.clone();
-    if let Some(track) = queue_now_track {
-      queue.insert(0, track.clone());
-    }
-    Some(crate::core::persisted_playback::PersistedSession { playback, queue })
+    let queue = crate::core::persisted_playback::PendingQueue {
+      current: queue_now_track.cloned(),
+      waiting: Arc::clone(&self.native_queue),
+    };
+    Some(crate::core::persisted_playback::PendingSession { playback, queue })
   }
 
   /// Cheap presence check for `current_persisted_session`: same decision
   /// logic, no snapshot allocation. Lets the tick loop skip building the
-  /// snapshot (which clones the whole native queue) unless a save is due.
+  /// snapshot (which may clone decoded context tracks) unless a save is due.
   pub fn has_persistable_session(&self) -> bool {
     self.has_persistable_playback()
       || !self.native_queue.is_empty()
