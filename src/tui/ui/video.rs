@@ -210,7 +210,8 @@ pub(crate) fn resample_rgba_nearest(
 }
 
 pub fn draw_video(f: &mut Frame<'_>, app: &App, area: Rect) {
-  let active = app.get_current_route().active_block == crate::core::app::ActiveBlock::Video;
+  let active = crate::tui::layout::focused_detached_pane(app).is_none()
+    && app.get_current_route().active_block == crate::core::app::ActiveBlock::Video;
   let border_color = if active {
     app.user_config.theme.active
   } else {

@@ -7,14 +7,17 @@ use ratatui::{
   Frame,
 };
 
-use super::util::{get_color, hint_span, truncate_text};
+use super::util::{get_color, hint_span, main_highlight_state, truncate_text};
 use crate::tui::theme::EmphasisExt;
 
 pub fn draw_friends(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   let current_route = app.get_current_route();
-  let highlight_state = (
-    current_route.active_block == ActiveBlock::Friends,
-    current_route.hovered_block == ActiveBlock::Friends,
+  let highlight_state = main_highlight_state(
+    app,
+    (
+      current_route.active_block == ActiveBlock::Friends,
+      current_route.hovered_block == ActiveBlock::Friends,
+    ),
   );
 
   let outer_block = Block::default()

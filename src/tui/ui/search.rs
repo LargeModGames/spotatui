@@ -14,7 +14,7 @@ use rspotify::prelude::Id;
 
 use super::util::{
   draw_selectable_list, get_color, get_search_results_highlight_state, join_artist_names,
-  pad_to_width, truncate_text,
+  main_highlight_state, pad_to_width, truncate_text,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -39,9 +39,12 @@ pub fn draw_input_and_help_box(
 
   let current_route = app.get_current_route();
 
-  let highlight_state = (
-    current_route.active_block == ActiveBlock::Input,
-    current_route.hovered_block == ActiveBlock::Input,
+  let highlight_state = main_highlight_state(
+    app,
+    (
+      current_route.active_block == ActiveBlock::Input,
+      current_route.hovered_block == ActiveBlock::Input,
+    ),
   );
 
   let show_loading =
@@ -215,15 +218,18 @@ fn draw_youtube_list(
       &app.view.search_tracks_scroll_offset,
     )
   };
-  let highlight_state = (
-    app.view.search_selected_block
-      == if videos {
-        SearchResultBlock::VideoSearch
-      } else {
-        SearchResultBlock::SongSearch
-      },
-    app.get_current_route().hovered_block == ActiveBlock::SearchResultBlock
-      && (app.view.search_hovered_block == SearchResultBlock::VideoSearch) == videos,
+  let highlight_state = main_highlight_state(
+    app,
+    (
+      app.view.search_selected_block
+        == if videos {
+          SearchResultBlock::VideoSearch
+        } else {
+          SearchResultBlock::SongSearch
+        },
+      app.get_current_route().hovered_block == ActiveBlock::SearchResultBlock
+        && (app.view.search_hovered_block == SearchResultBlock::VideoSearch) == videos,
+    ),
   );
   let Some(page) = page else {
     let none: [&str; 0] = [];
