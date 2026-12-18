@@ -250,6 +250,11 @@ impl App {
               crate::core::user_config::StartupBehavior::from_name(v);
           }
         }
+        "behavior.minimal_visualizer" => {
+          if let SettingValue::Bool(v) = &setting.value {
+            self.user_config.behavior.minimal_visualizer = *v;
+          }
+        }
         "behavior.player_bar_visualizer" => {
           if let SettingValue::Cycle(v, _) = &setting.value {
             self.user_config.behavior.player_bar_visualizer =
