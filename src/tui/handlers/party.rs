@@ -11,7 +11,11 @@ pub fn handler(key: Key, app: &mut App) {
     PartyStatus::Disconnected => {
       handle_disconnected_menu(key, app);
     }
-    PartyStatus::Connecting => {}
+    PartyStatus::Connecting => {
+      if key == Key::Esc {
+        handle_code_input(key, app);
+      }
+    }
     PartyStatus::Hosting => {
       handle_hosting_menu(key, app);
     }
@@ -195,5 +199,19 @@ mod tests {
     assert_eq!(app.view.party_input_idx, 0);
     assert!(app.view.party_join_name.is_empty());
     assert_eq!(app.get_current_route().id, RouteId::Party);
+  }
+
+  #[test]
+  fn esc_while_connecting_clears_entry_opened_before_the_transition() {
+    let mut app = App::default();
+    handler(Key::Char('2'), &mut app);
+    handler(Key::Char('a'), &mut app);
+    app.set_party_status(PartyStatus::Connecting);
+
+    handler(Key::Esc, &mut app);
+
+    assert!(app.view.party_input.is_empty());
+    assert_eq!(app.view.party_input_idx, 0);
+    assert!(app.view.party_join_name.is_empty());
   }
 }
