@@ -328,6 +328,7 @@ pub const EN: SettingsStrings = SettingsStrings {
   option_soloist_lossless: "Lossless",
   option_auto_color: "auto",
   option_en: "English",
+  option_id: "Bahasa Indonesia",
   option_zh_hans: "简体中文",
   option_zh_hant: "繁體中文",
   option_continue: "Continue",

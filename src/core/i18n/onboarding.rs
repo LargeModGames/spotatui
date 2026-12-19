@@ -220,6 +220,59 @@ pub const ZH_HANT: OnboardingStrings = OnboardingStrings {
   ..EN
 };
 
+#[allow(clippy::needless_update)]
+pub const ID: OnboardingStrings = OnboardingStrings {
+  welcome_sources: "\nSelamat datang di spotatui! Pilih sumber musik Anda:",
+  welcome_source: "\nSelamat datang di spotatui! Pilih sumber musik Anda:\n",
+  switch_sources: "Anda dapat menambah atau mengganti sumber dari menu `d`.",
+  picker_keys: "↑/↓ pindah · spasi pilih · enter konfirmasi · esc lewati",
+  choose_template: "\nPilih (1-{max}): ",
+  invalid_choice_template: "Pilihan tidak valid. Harap masukkan angka antara 1 dan {max}.",
+  note_spotify: "perlu login",
+  note_youtube: "gratis, memerlukan biner yt-dlp",
+  note_subsonic: "gratis, memerlukan server Subsonic/Navidrome",
+  note_free: "gratis",
+  note_qobuz: "langganan berbayar, login melalui browser",
+  note_apple_music: "aplikasi Musik macOS, memerlukan izin Otomatisasi",
+  config_save_failed_template: "Gagal menyimpan {path}: {error}",
+  setting_up_sources: "\nMenyiapkan sumber Anda yang lain, lalu kita akan login ke Spotify...\n",
+  starting_source_template: "\nMemulai spotatui dengan {source} sebagai sumber Anda. Tekan `d` kapan saja untuk beralih atau login ke Spotify.\n",
+  qobuz_setup: "\nPenyiapan Qobuz: spotatui login melalui browser Anda (diperlukan langganan berbayar Qobuz).",
+  fetching_qobuz_constants: "Mengambil konstanta pemutar web Qobuz... ",
+  ok: "OK",
+  failed_template: "gagal: {error}",
+  qobuz_retry: "Tekan `d` di aplikasi dan pilih Qobuz untuk mencoba lagi.",
+  qobuz_login_start_failed_template: "Login Qobuz tidak dapat dimulai: {error}",
+  opening_browser: "\nMencoba membuka URL ini di browser Anda:",
+  browser_open_failed_template: "Gagal membuka browser secara otomatis: {error}",
+  open_browser_manually: "Silakan buka URL di atas secara manual di browser Anda.",
+  qobuz_waiting: "Menunggu proses login Qobuz selesai...",
+  qobuz_login_failed_template: "Login Qobuz gagal: {error}",
+  qobuz_logged_in: "Berhasil login ke Qobuz.",
+  testing_stream: "Menguji sesi streaming... ",
+  subsonic_setup: "\nPenyiapan Subsonic / Navidrome:",
+  server_url: "URL Server (cth. https://demo.navidrome.org)",
+  username: "Nama pengguna",
+  password: "Kata sandi",
+  testing_connection: "Menguji koneksi... ",
+  saved_anyway_template: "Tetap disimpan. Perbaiki detailnya di {path} dan jalankan ulang jika diperlukan.",
+  session_only: "Detail hanya disimpan untuk sesi ini.",
+  checking_ytdlp: "\nMemeriksa yt-dlp... ",
+  ytdlp_found_template: "ditemukan ({version})",
+  ytdlp_not_found: "tidak ditemukan",
+  ytdlp_required: "Pemutaran YouTube memerlukan biner `yt-dlp` di PATH Anda.",
+  ytdlp_install: "Pasang terlebih dahulu (cth. `pipx install yt-dlp` atau manajer paket distro Anda) lalu jalankan ulang.",
+  ytdlp_custom_path_template: "Jika berada di direktori kustom, atur behavior.ytdlp_path di {path}.",
+  local_music_path_template: "\nBerkas lokal akan dibaca dari: {path}",
+  change_local_music_path_template: "(Ubah behavior.local_music_path di {path} untuk menggunakan folder lain.)",
+  no_local_music_path: "\nTidak ada folder musik yang terdeteksi secara otomatis.",
+  set_local_music_path_template: "Atur behavior.local_music_path di {path}.",
+  required: "  (wajib)",
+  spotify_login_template: "Login ke Spotify: buka {url} dan konfirmasi kode {code}\n",
+  spotify_logged_in: "Berhasil login ke Spotify.\n",
+  ..EN
+};
+
 // The serialized table is shared by all frontends; individual setup flows
 // are compiled only when their source or the terminal frontend is enabled.
 // Each helper's callers sit behind an optional source or frontend, so only the

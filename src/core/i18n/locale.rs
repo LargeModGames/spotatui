@@ -13,10 +13,12 @@ pub enum Language {
   ZhHans,
   #[serde(rename = "zh-Hant")]
   ZhHant,
+  #[serde(rename = "id")]
+  Id,
 }
 
 impl Language {
-  pub const OPTIONS: &'static [&'static str] = &["auto", "en", "zh-Hans", "zh-Hant"];
+  pub const OPTIONS: &'static [&'static str] = &["auto", "en", "zh-Hans", "zh-Hant", "id"];
 
   pub const fn as_str(self) -> &'static str {
     match self {
@@ -24,6 +26,7 @@ impl Language {
       Self::En => "en",
       Self::ZhHans => "zh-Hans",
       Self::ZhHant => "zh-Hant",
+      Self::Id => "id",
     }
   }
 
@@ -33,6 +36,7 @@ impl Language {
       "auto" if normalized == "auto" => Some(Self::Auto),
       "en" => Some(Self::En),
       "zh" => Some(language_with(value)),
+      "id" => Some(Self::Id),
       _ => None,
     }
   }
@@ -42,6 +46,7 @@ impl Language {
       Self::Auto => match system {
         Self::ZhHans => Self::ZhHans,
         Self::ZhHant => Self::ZhHant,
+        Self::Id => Self::Id,
         Self::Auto | Self::En => Self::En,
       },
       explicit => explicit,
@@ -62,7 +67,7 @@ impl<'de> Deserialize<'de> for Language {
         return Ok(language);
       }
     }
-    log::warn!("Invalid behavior.language; using auto (expected auto, en, zh-Hans or zh-Hant)");
+    log::warn!("Invalid behavior.language; using auto (expected auto, en, id, zh-Hans or zh-Hant)");
     Ok(Self::Auto)
   }
 }
@@ -79,12 +84,18 @@ fn normalized_locale(value: &str) -> String {
 
 /// Interpret one locale, including POSIX encoding/modifier suffixes and BCP 47
 /// script/region tags. An explicit script takes precedence over the region.
-/// Bare `zh` defaults to Simplified; all non-Chinese languages use English.
+/// Bare `zh` defaults to Simplified
 pub fn language_with(value: &str) -> Language {
   let normalized = normalized_locale(value);
   let mut parts = normalized.split('-');
-  if parts.next() != Some("zh") {
-    return Language::En;
+  let lang_tag = parts.next();
+  if lang_tag != Some("zh") {
+    // Non-Chinese
+    return match lang_tag {
+      Some("id") => Language::Id,
+      Some("en") => Language::En,
+      _ => Language::En, // Assume English for non-recognized locales
+    };
   }
   let parts: Vec<&str> = parts.collect();
   if parts.contains(&"hant") || parts.contains(&"cht") {
@@ -221,6 +232,17 @@ mod tests {
     ] {
       assert_eq!(language_with(locale), Language::ZhHant, "{locale}");
     }
+  }
+
+  #[test]
+  fn indonesian_locales_select_indonesian_and_round_trip() {
+    for locale in ["id", "id-ID", "id_ID.UTF-8", "ID"] {
+      assert_eq!(language_with(locale), Language::Id, "{locale}");
+      assert_eq!(Language::parse(locale), Some(Language::Id), "{locale}");
+    }
+    assert_eq!(Language::Id.as_str(), "id");
+    assert_eq!(Language::Auto.resolve(Language::Id), Language::Id);
+    assert_eq!(Language::En.resolve(Language::Id), Language::En);
   }
 
   #[test]

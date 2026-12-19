@@ -137,6 +137,42 @@ pub const ZH_HANT: SidebarStrings = SidebarStrings {
   ..EN
 };
 
+pub const ID: SidebarStrings = SidebarStrings {
+  library: "Koleksi",
+  discover: "Temukan",
+  recently_played: "Baru Saja Diputar",
+  friends: "Teman",
+  stats: "Statistik",
+  playlist_sync: "Sinkronisasi playlist",
+  liked_songs: "Lagu yang Disukai",
+  albums: "Album",
+  artists: "Artis",
+  podcasts: "Podcast",
+  local_files: "Berkas Lokal",
+  ai_dj: "DJ AI",
+  community_pin: "📌 spotatui community",
+  empty_local_template: "(tidak ada folder — atur direktori musik, lalu tekan `{key}`)",
+  empty_apple_music_template: "(tekan `{key}`, pilih Apple Music untuk memuat koleksi Anda)",
+  empty_subsonic_template: "(tidak ada playlist — konfigurasikan server, lalu tekan `{key}`)",
+  empty_qobuz_template: "(belum login — tekan `{key}`, pilih Qobuz)",
+  empty_spotify_template: "(`{key}`: login ke Spotify)",
+  empty_radio: "(tidak ada stasiun tersimpan — cari untuk menambahkan)",
+  radio_stations: "Stasiun Radio",
+  new_playlist: "+ Playlist Baru",
+  youtube_playlists: "Playlist YouTube",
+  unknown: "Tidak Diketahui",
+  add_playlist: "+ Tambah Playlist",
+  playlists: "Playlist",
+  all_songs: "Semua lagu",
+  favorite_tracks: "Lagu favorit",
+  spotify: "Spotify",
+  subsonic: "Subsonic",
+  internet_radio: "Radio Internet",
+  youtube: "YouTube",
+  qobuz: "Qobuz",
+  apple_music: "Apple Music",
+};
+
 impl SidebarStrings {
   /// Resolve only reserved synthetic rows; a user playlist with the same name
   /// remains untouched. URI literals also work in builds without that source.

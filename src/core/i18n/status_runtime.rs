@@ -95,6 +95,30 @@ pub const ZH_HANT: RuntimeStatusStrings = RuntimeStatusStrings {
   ..EN
 };
 
+#[allow(clippy::needless_update)]
+pub const ID: RuntimeStatusStrings = RuntimeStatusStrings {
+  local_file_missing: "Tidak dapat menemukan berkas lokal: {path}",
+  mcp_listening: "Server MCP mendengarkan di 127.0.0.1:{port}",
+  mcp_start_failed: "Server MCP gagal dimulai: {error}",
+  native_start_failed: "Streaming native tidak dapat dimulai; menggunakan Spotify Connect untuk saat ini. Tekan {key} untuk menghubungkan ulang pemutaran native.",
+  native_start_failed_unbound: "Streaming native tidak dapat dimulai; menggunakan Spotify Connect untuk saat ini. Tetapkan tombol pintasan hubungkan ulang di Pengaturan (keybindings.reconnect_native_streaming) untuk menghubungkan kembali pemutaran native.",
+  premium_required: "Spotify Premium diperlukan untuk pemutaran",
+  native_offline: "Tidak dapat terhubung ke Spotify: streaming native dinonaktifkan",
+  native_timed_out: "Waktu koneksi ke Spotify habis (jaringan lambat atau DNS bermasalah?): streaming native dinonaktifkan",
+  saved_device_unavailable: "Perangkat tersimpan tidak tersedia; menggunakan {device}",
+  apple_music_needs_macos: "Pemutaran Apple Music memerlukan macOS",
+  feature_missing: "spotatui ini dibuat tanpa fitur `{feature}`, sehingga format/sumber tersebut tidak dapat diputar.",
+  spotify_login_failed: "Login Spotify gagal: {error}. Tekan `d` dan pilih Spotify untuk mencoba lagi.",
+  song_counter_title: "Penghitung Lagu Global",
+  song_counter_body: "spotatui dapat berkontribusi pada penghitung global yang menampilkan total lagu yang diputar oleh seluruh pengguna di dunia.\n\nPrivasi: Fitur ini sepenuhnya anonim.\n• Tidak ada informasi pribadi yang dikumpulkan\n• Tidak ada judul lagu, artis, maupun riwayat mendengarkan\n• Hanya penambahan hitungan sederhana setelah lagu diputar selama 30 detik",
+  song_counter_question: "Apakah Anda ingin berpartisipasi?",
+  song_counter_save_failed: "Tidak dapat menyimpan jawaban Anda ke {path} (konfigurasi bersifat hanya-baca?). Atur `enable_global_song_count` di bawah `behavior:` pada berkas tersebut untuk menghentikan pesan ini.\n",
+  song_counter_thanks: "Terima kasih telah berpartisipasi!\n",
+  song_counter_opted_out: "Memilih untuk tidak berpartisipasi. Anda dapat mengubah ini kapan saja di Settings -> Behavior.\n",
+  forgetting_spotify_login: "\nMenghapus data login Spotify yang tersimpan...",
+  ..EN
+};
+
 // The full table is shipped on every feature leg; some producers are optional.
 // Each helper's callers sit behind an optional source or frontend, so only the
 // build with all of them (CI's all-sources leg) checks that none is dead.
