@@ -6,8 +6,8 @@ use super::requests::{
 };
 use super::{IoEvent, Network};
 use crate::core::app::{
-  ActiveBlock, App, PlaylistFolder, PlaylistFolderItem, PlaylistFolderNode, PlaylistFolderNodeType,
-  RouteId,
+  playlist_track_matcher, ActiveBlock, App, PlaylistFolder, PlaylistFolderItem, PlaylistFolderNode,
+  PlaylistFolderNodeType, RouteId,
 };
 use crate::core::pagination::Paged;
 use crate::core::plugin_api::{PlayableInfo, PlaylistInfo, ShowInfo, TrackInfo};
@@ -733,29 +733,12 @@ async fn contains_batch(uris: String) -> anyhow::Result<Vec<bool>> {
   spotify_get_typed_for::<Vec<bool>>("me/library/contains", &[("uris", uris)]).await
 }
 
-fn populate_liked_song_ids_from_saved_tracks(
-  liked_song_ids_set: &mut std::collections::HashSet<String>,
-  page: &Page<SavedTrack>,
-) {
-  for item in &page.items {
-    if let Some(track_id) = &item.track.id {
-      liked_song_ids_set.insert(track_id.id().to_string());
-    }
-  }
-}
-
 fn playlist_track_search_terms(query: &str) -> Vec<String> {
   query
     .split_whitespace()
     .map(|term| term.to_lowercase())
     .filter(|term| !term.is_empty())
     .collect()
-}
-
-fn playlist_track_info_matches_terms(track: &TrackInfo, terms: &[String]) -> bool {
-  let haystack =
-    format!("{} {} {}", track.name, track.album, track.artists.join(" "),).to_lowercase();
-  terms.iter().all(|term| haystack.contains(term))
 }
 
 #[cfg(test)]
@@ -817,12 +800,9 @@ pub async fn prefetch_saved_tracks_page_task(
     // An empty window still belongs in the cache so the table can join the
     // pages on either side of it.
     let next_offset = next_page_offset(&page, offset);
-    populate_liked_song_ids_from_saved_tracks(app_guard.liked_song_ids_set_mut(), &page);
     let domain_page =
       crate::infra::network::mapping::map_page(&page, |st| TrackInfo::from(&st.track));
-    app_guard
-      .saved_tracks_mut()
-      .upsert_page_by_offset(domain_page);
+    app_guard.store_saved_tracks_page(domain_page);
     app_guard.refresh_saved_tracks_table();
     let Some(candidate_next_offset) = next_offset else {
       return;
@@ -894,7 +874,7 @@ pub async fn prefetch_playlist_tracks_page_task(
     }
 
     app_guard.playlist_track_pages.upsert_page_by_offset(page);
-    app_guard.set_playlist_tracks_to_table_continuous();
+    app_guard.set_playlist_tracks_to_table_continuous_from(offset);
     let Some(candidate_next_offset) = next_offset else {
       return;
     };
@@ -1176,6 +1156,7 @@ async fn search_playlist_tracks_task(search: PlaylistTrackSearch, terms: Vec<Str
     query,
   } = search;
   let mut offset = 0u32;
+  let mut matches_row = playlist_track_matcher(&terms);
   let mut matches: Vec<(TrackInfo, usize)> = Vec::new();
   let mut capped = false;
 
@@ -1233,7 +1214,7 @@ async fn search_playlist_tracks_task(search: PlaylistTrackSearch, terms: Vec<Str
     let next_offset = playlist_page_next_offset(&page, offset);
     for (position, item) in page.items {
       if let PlayableInfo::Track(track) = item {
-        if playlist_track_info_matches_terms(&track, &terms) {
+        if matches_row(&track) {
           matches.push((track, position as usize));
         }
       }
@@ -1483,15 +1464,15 @@ fn publish_playlists_refresh(
   original_selection: (Option<String>, usize, Option<usize>),
   page_one_selection: (Option<String>, usize, Option<usize>),
 ) {
+  if app.playlist_refresh_generation != generation {
+    return;
+  }
   let folder_items = if let Some(ref nodes) = folder_nodes {
     structurize_playlist_folders(nodes, &all_playlists)
   } else {
     build_flat_playlist_items(&all_playlists)
   };
 
-  if app.playlist_refresh_generation != generation {
-    return;
-  }
   // Restore the original selection only if the user has not navigated since
   // page 1 was published. Otherwise their newer choice wins.
   let current_selection = (
@@ -1509,14 +1490,13 @@ fn publish_playlists_refresh(
   app
     .plugin_data_generations
     .bump(crate::core::app::PluginDataKind::Playlists);
-  *app.playlist_folder_nodes_mut() = folder_nodes;
   *app.playlist_folder_items_mut() = folder_items;
-
-  if rootlist_complete {
-    if let Some(nodes) = app.playlist_folder_nodes().clone() {
-      app.prune_playlist_pins(&nodes, rootlist_account);
+  if rootlist_complete && !app.pinned_playlist_uris().is_empty() {
+    if let Some(nodes) = folder_nodes.as_ref() {
+      app.prune_playlist_pins(nodes, rootlist_account);
     }
   }
+  *app.playlist_folder_nodes_mut() = folder_nodes;
 
   reconcile_playlist_selection(app, preferred.0.as_deref(), preferred.1, preferred.2);
 
@@ -1773,10 +1753,9 @@ impl LibraryNetwork for Network {
 
     match response {
       Ok(saved_tracks) => {
-        populate_liked_song_ids_from_saved_tracks(app.liked_song_ids_set_mut(), &saved_tracks);
         let domain_page =
           crate::infra::network::mapping::map_page(&saved_tracks, |st| TrackInfo::from(&st.track));
-        let saved_tracks_index = app.saved_tracks_mut().upsert_page_by_offset(domain_page);
+        let saved_tracks_index = app.store_saved_tracks_page(domain_page);
         app.refresh_saved_tracks_table();
         app
           .plugin_data_generations
@@ -2213,7 +2192,7 @@ mod tests {
   use super::*;
   use chrono::{Duration as ChronoDuration, Utc};
   use rspotify::model::{artist::SimplifiedArtist, track::FullTrack};
-  use std::collections::{HashMap, HashSet};
+  use std::collections::HashMap;
 
   #[cfg(feature = "spotify-session")]
   async fn follow_filtered_library_pages<T>(
@@ -2275,6 +2254,31 @@ mod tests {
       |show| &show.name,
     )
     .await;
+  }
+
+  #[test]
+  fn folder_rows_preserve_repeated_nodes_and_append_unplaced_rows_in_input_order() {
+    use crate::core::test_helpers::playlist_info;
+    let playlists = ["x", "z", "x", "a"].map(|id| playlist_info(id, id, "me", false));
+    let nodes = ["x", "missing", "x"].map(|id| PlaylistFolderNode {
+      name: None,
+      node_type: PlaylistFolderNodeType::Playlist,
+      uri: format!("spotify:playlist:{id}"),
+      children: Vec::new(),
+    });
+    let items = structurize_playlist_folders(&nodes, &playlists);
+    let indices: Vec<_> = items
+      .iter()
+      .map(|item| match item {
+        PlaylistFolderItem::Playlist {
+          index,
+          current_id: 0,
+        } => *index,
+        _ => panic!("expected a root playlist"),
+      })
+      .collect();
+    // A duplicate ID keeps the previous last-index lookup semantics.
+    assert_eq!(indices, [2, 2, 0, 1, 3]);
   }
 
   #[test]
@@ -3252,9 +3256,11 @@ mod tests {
   #[test]
   fn populate_liked_song_ids_from_saved_tracks_uses_raw_track_ids() {
     let page = saved_tracks_page(0, 20, false);
-    let mut liked_song_ids_set = HashSet::new();
-
-    populate_liked_song_ids_from_saved_tracks(&mut liked_song_ids_set, &page);
+    let mut app = App::default();
+    app.store_saved_tracks_page(crate::infra::network::mapping::map_page(&page, |st| {
+      TrackInfo::from(&st.track)
+    }));
+    let liked_song_ids_set = app.liked_song_ids_set();
 
     assert!(liked_song_ids_set.contains("0000000000000000000001"));
     assert!(liked_song_ids_set.contains("0000000000000000000002"));
@@ -3268,22 +3274,18 @@ mod tests {
     track.artists = vec!["M83".to_string()];
     track.album = "Hurry Up".to_string();
 
-    assert!(playlist_track_info_matches_terms(
-      &track,
-      &playlist_track_search_terms("midnight")
+    assert!(playlist_track_matcher(&playlist_track_search_terms(
+      "midnight"
+    ))(&track));
+    assert!(playlist_track_matcher(&playlist_track_search_terms("m83"))(
+      &track
     ));
-    assert!(playlist_track_info_matches_terms(
-      &track,
-      &playlist_track_search_terms("m83")
-    ));
-    assert!(playlist_track_info_matches_terms(
-      &track,
-      &playlist_track_search_terms("hurry")
-    ));
-    assert!(playlist_track_info_matches_terms(
-      &track,
-      &playlist_track_search_terms("MIDNIGHT m83")
-    ));
+    assert!(playlist_track_matcher(&playlist_track_search_terms(
+      "hurry"
+    ))(&track));
+    assert!(playlist_track_matcher(&playlist_track_search_terms(
+      "MIDNIGHT m83"
+    ))(&track));
   }
 
   #[test]
@@ -3293,14 +3295,12 @@ mod tests {
     track.artists = vec!["M83".to_string()];
     track.album = "Hurry Up".to_string();
 
-    assert!(playlist_track_info_matches_terms(
-      &track,
-      &playlist_track_search_terms("city hurry")
-    ));
-    assert!(!playlist_track_info_matches_terms(
-      &track,
-      &playlist_track_search_terms("city missing")
-    ));
+    assert!(playlist_track_matcher(&playlist_track_search_terms(
+      "city hurry"
+    ))(&track));
+    assert!(!playlist_track_matcher(&playlist_track_search_terms(
+      "city missing"
+    ))(&track));
   }
 
   #[test]
@@ -3849,25 +3849,25 @@ fn structurize_playlist_folders(
   nodes: &[PlaylistFolderNode],
   playlists: &[PlaylistInfo],
 ) -> Vec<PlaylistFolderItem> {
-  use std::collections::{HashMap, HashSet};
+  use std::collections::HashMap;
 
-  let playlist_map: HashMap<String, usize> = playlists
+  let playlist_map: HashMap<&str, usize> = playlists
     .iter()
     .enumerate()
-    .filter_map(|(idx, playlist)| playlist.id.clone().map(|id| (id, idx)))
+    .filter_map(|(idx, playlist)| playlist.id.as_deref().map(|id| (id, idx)))
     .collect();
 
-  let mut items: Vec<PlaylistFolderItem> = Vec::new();
+  let mut items = Vec::with_capacity(playlists.len());
   let mut next_folder_id: usize = 1;
-  let mut used_playlist_indices: HashSet<usize> = HashSet::new();
+  let mut used = vec![false; playlists.len()];
 
   fn walk(
     nodes: &[PlaylistFolderNode],
     current_folder_id: usize,
     items: &mut Vec<PlaylistFolderItem>,
     next_folder_id: &mut usize,
-    playlist_map: &std::collections::HashMap<String, usize>,
-    used_playlist_indices: &mut std::collections::HashSet<usize>,
+    playlist_map: &std::collections::HashMap<&str, usize>,
+    used: &mut [bool],
   ) {
     for node in nodes {
       match node.node_type {
@@ -3901,7 +3901,7 @@ fn structurize_playlist_folders(
             items,
             next_folder_id,
             playlist_map,
-            used_playlist_indices,
+            used,
           );
         }
         PlaylistFolderNodeType::Playlist => {
@@ -3915,7 +3915,7 @@ fn structurize_playlist_folders(
               index,
               current_id: current_folder_id,
             });
-            used_playlist_indices.insert(index);
+            used[index] = true;
           }
         }
       }
@@ -3928,11 +3928,11 @@ fn structurize_playlist_folders(
     &mut items,
     &mut next_folder_id,
     &playlist_map,
-    &mut used_playlist_indices,
+    &mut used,
   );
 
-  for (index, _) in playlists.iter().enumerate() {
-    if !used_playlist_indices.contains(&index) {
+  for (index, placed) in used.into_iter().enumerate() {
+    if !placed {
       items.push(PlaylistFolderItem::Playlist {
         index,
         current_id: 0,
@@ -4193,4 +4193,34 @@ mod rootlist_only_tests {
 
     assert_eq!(folder.name.as_deref(), Some("C++ Hits"));
   }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_rootlist_refresh() {
+  use crate::core::test_helpers::{measure, perf_playlist_tree};
+  let (rows, nodes) = perf_playlist_tree();
+  measure("rootlist_structured_5k", 1, || {
+    structurize_playlist_folders(&nodes, &rows)
+  });
+  let mut app = App::default();
+  app.runtime_state.community_pin_prompt_shown = true;
+  let publish = |app: &mut App, stale: bool| {
+    let generation = app.playlist_refresh_generation + u64::from(stale);
+    publish_playlists_refresh(
+      app,
+      rows.clone(),
+      Some(nodes.clone()),
+      true,
+      Some("listener"),
+      generation,
+      (None, 0, None),
+      (None, 0, None),
+    );
+  };
+  publish(&mut app, false);
+  assert_eq!(app.all_playlists().len(), rows.len());
+  measure("rootlist_publish_5k", 1, || publish(&mut app, false));
+  measure("rootlist_obsolete_5k", 1, || publish(&mut app, true));
 }

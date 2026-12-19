@@ -1,0 +1,73 @@
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+
+export const ROW_HEIGHT = 56;
+const BLOCK = 8;
+type ListPage = ".panel-body" | ".session" | ".party";
+
+/** The page scrolls, including its header. Keep an extra block at each edge. */
+export function useRowWindow(
+  list: RefObject<HTMLElement | null>,
+  count: number,
+  cursor: number,
+  container: ".screen" | ListPage,
+) {
+  const [range, setRange] = useState({ start: 0, end: 32 });
+  const windowed = count > 64;
+  useLayoutEffect(() => {
+    const rows = list.current;
+    const screen = rows?.closest<HTMLElement>(container);
+    if (!windowed || !rows || !screen) return;
+    const update = () => {
+      if (!screen.clientHeight) return;
+      const top =
+        screen.getBoundingClientRect().top - rows.getBoundingClientRect().top;
+      const block = BLOCK * ROW_HEIGHT;
+      const start = Math.max(0, Math.floor(top / block) - 1) * BLOCK;
+      const end =
+        Math.max(1, Math.ceil((top + screen.clientHeight) / block) + 1) * BLOCK;
+      setRange((old) =>
+        old.start === start && old.end === end ? old : { start, end },
+      );
+    };
+    update();
+    screen.addEventListener("scroll", update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(screen);
+    observer.observe(rows);
+    return () => {
+      screen.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, [list, windowed, container]);
+  const start = windowed ? Math.min(range.start, count) : 0;
+  const end = windowed ? Math.min(range.end, count) : count;
+  const indices = Array.from({ length: end - start }, (_, i) => start + i);
+  // Keep the active descendant mounted, even on a jump to the opposite end.
+  if (cursor >= 0 && cursor < count) {
+    if (cursor < start) indices.unshift(cursor);
+    else if (cursor >= end) indices.push(cursor);
+  }
+  return { windowed, indices };
+}
+
+/** Queue and history listboxes share the same fixed row height and ARIA positions. */
+export function useListWindow(count: number, cursor: number, page: ListPage) {
+  const ref = useRef<HTMLOListElement>(null);
+  const { indices, windowed } = useRowWindow(ref, count, cursor, page);
+  return {
+    indices,
+    list: {
+      ref,
+      className: windowed ? "windowed" : undefined,
+      style: windowed ? { height: count * ROW_HEIGHT } : undefined,
+    },
+    row: (index: number) =>
+      windowed
+        ? {
+            style: { top: index * ROW_HEIGHT },
+            "aria-posinset": index + 1,
+            "aria-setsize": count,
+          }
+        : undefined,
+  };
+}

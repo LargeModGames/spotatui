@@ -392,7 +392,7 @@ mod tests {
     use crate::core::queue::SuspendedContext;
     let (mut app, rx, _recovery_rx) = parked_native_app();
     app
-      .native_queue
+      .native_queue_mut()
       .push(queue_track(Some("spotify:track:queued"), "Queued"));
 
     app.play_queue_item("spotify:track:queued", 0);
@@ -432,7 +432,7 @@ mod tests {
     let (tx, _rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
     app.current_playback_context = Some(context_playing("spotify:playlist:ctx123"));
-    app.queue = Some(QueueState {
+    app.set_spotify_queue(Some(QueueState {
       currently_playing: Some(PlayableInfo::Track(queue_track(
         Some("spotify:track:current"),
         "Current",
@@ -441,7 +441,7 @@ mod tests {
         PlayableInfo::Track(queue_track(Some("spotify:track:next1"), "Next One")),
         PlayableInfo::Track(queue_track(Some("spotify:track:next2"), "Next Two")),
       ],
-    });
+    }));
 
     app.suspend_native_spotify_context_for_queue(crate::infra::queue::SuspendCause::AutoAdvance);
 

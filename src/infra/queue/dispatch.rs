@@ -343,8 +343,7 @@ async fn clear_queue_playback(app: &Arc<Mutex<App>>) {
 /// a status message (bounded by the queue length — never unbounded recursion).
 /// When the queue drains, resume the suspended context (or finish).
 async fn advance_native_queue<'a>(app: &'a Arc<Mutex<App>>, mut guard: MutexGuard<'a, App>) {
-  while !guard.native_queue.is_empty() {
-    let track = guard.native_queue.remove(0);
+  while let Some(track) = guard.pop_native_queue() {
     drop(guard);
     if try_play_queued(app, &track).await {
       return; // now playing this track
@@ -602,6 +601,9 @@ async fn play_queued_spotify(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &str
     });
     // Fresh slot: reset the Spirc self-advance retry budget.
     guard.spotify_queue_guard_reloads = 0;
+    // Do not checkpoint the previous song's clock during the new load.
+    guard.anchor_native_position(0, false);
+    guard.song_progress_ms = 0;
     // A fresh slot always starts playing; pause/resume flip this afterwards.
     guard.queue_slot_desired_playing = true;
     guard.native_is_playing = Some(true);
@@ -711,8 +713,8 @@ pub async fn replay_published_spotify_slot(app: &Arc<Mutex<App>>) -> bool {
 /// caller already holds. A decoded slot never warms the next track: that is
 /// librespot traffic while another source plays.
 #[cfg(feature = "streaming")]
-fn preload_next_queued_spotify(app: &App) {
-  let Some(uri) = app.native_queue.first().and_then(|t| t.uri.clone()) else {
+pub(crate) fn preload_next_queued_spotify(app: &App) {
+  let Some(uri) = app.native_queue().first().and_then(|t| t.uri.clone()) else {
     return;
   };
   if queue_item_source(&uri) != QueueItemSource::Spotify {
@@ -1627,7 +1629,7 @@ mod tests {
     {
       let mut guard = app.lock().await;
       guard.seed_native_parked();
-      guard.native_queue.push(track("spotify:track:next", "Next"));
+      guard.push_test_native_queue_track(track("spotify:track:next", "Next"));
     }
     finish_decoded_fetch(
       &app,
@@ -1644,7 +1646,7 @@ mod tests {
     assert!(
       matches!(guard.queue_now.as_ref(), Some(crate::infra::queue::QueueNowPlaying::Decoded(slot)) if slot.fetch_id == new_fetch_id)
     );
-    assert_eq!(guard.native_queue.len(), 1);
+    assert_eq!(guard.native_queue().len(), 1);
   }
 
   /// A queued item whose source feature is off in this build must be skipped
@@ -1658,13 +1660,12 @@ mod tests {
     app
       .lock()
       .await
-      .native_queue
-      .push(track("qobuz:track:1", "Unplayable"));
+      .push_test_native_queue_track(track("qobuz:track:1", "Unplayable"));
 
     assert!(route_queue_event(&app, &IoEvent::AdvanceNativeQueue).await);
 
     let guard = app.lock().await;
-    assert!(guard.native_queue.is_empty(), "the item is consumed");
+    assert!(guard.native_queue().is_empty(), "the item is consumed");
     assert!(
       guard
         .status_message()
@@ -1681,13 +1682,12 @@ mod tests {
     app
       .lock()
       .await
-      .native_queue
-      .push(track("subsonic:track:1", "Unplayable"));
+      .push_test_native_queue_track(track("subsonic:track:1", "Unplayable"));
 
     assert!(route_queue_event(&app, &IoEvent::AdvanceNativeQueue).await);
 
     let guard = app.lock().await;
-    assert!(guard.native_queue.is_empty(), "the item is consumed");
+    assert!(guard.native_queue().is_empty(), "the item is consumed");
     assert!(
       guard
         .status_message()
@@ -1703,7 +1703,7 @@ mod tests {
   async fn advance_on_empty_queue_is_a_noop() {
     let app = test_app();
     assert!(route_queue_event(&app, &IoEvent::AdvanceNativeQueue).await);
-    assert!(app.lock().await.native_queue.is_empty());
+    assert!(app.lock().await.native_queue().is_empty());
   }
 
   /// A plugin's `set_repeat` while the queue slot owns playback must be
@@ -2054,7 +2054,7 @@ mod tests {
       guard.status_message(),
       Some(guard.strings().status.infra.radio_uri_invalid)
     );
-    assert_eq!(guard.track_table.tracks, vec![browsed]);
+    assert_eq!(guard.track_table.tracks.as_ref(), &[browsed]);
     assert!(!guard.decoded_sink_claimed());
   }
 
@@ -2476,7 +2476,7 @@ mod tests {
       .clone();
     app.lock().await.open_source_playlist_tracks(playlist_uri);
     assert!(route_subsonic_event(&app, &rx.try_recv().unwrap()).await);
-    let tracks: Vec<TrackInfo> = app.lock().await.track_table.tracks.clone();
+    let tracks = app.lock().await.track_table.tracks.clone();
     assert!(tracks.len() >= 3, "need a multi-track playlist");
     let uris: Vec<String> = tracks.iter().filter_map(|t| t.uri.clone()).collect();
 
@@ -2487,7 +2487,7 @@ mod tests {
     // (as an end-of-track suspension would).
     {
       let mut guard = app.lock().await;
-      guard.native_queue.push(tracks[2].clone());
+      guard.push_test_native_queue_track(tracks[2].clone());
       guard.queue_suspended = Some(crate::core::queue::SuspendedContext::Subsonic {
         resume_index: crate::infra::queue::next_index(0, tracks.len()),
         resume_position_ms: 0,

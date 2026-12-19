@@ -1,6 +1,6 @@
-//! The JSON the server and the page exchange over the socket. A channel message
-//! carries that channel's whole state; a page applies it when its `rev` is at
-//! least the last one it applied for that channel. Hello's revisions are informational.
+//! The JSON the server and the page exchange over the socket. A page ignores
+//! older revisions. Only Liked Songs can reuse an unchanged prefix, and only
+//! on live updates. Connecting or falling behind always sends full snapshots.
 
 pub(crate) mod mobile_home;
 
@@ -28,6 +28,7 @@ use crate::gui::covers::CoverLinks;
 use crate::gui::onboarding::{OnboardingReply, OnboardingView};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
@@ -162,8 +163,12 @@ pub(crate) enum ServerMessage {
   },
   /// The liked Spotify track ids among the rows the page can show: the track
   /// table, the album, the artist's top tracks, recently played and Liked Songs.
+  /// When since is present, the payload holds only additions to that revision.
   LikedMarks {
     rev: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+    since: Option<u64>,
     payload: Vec<String>,
   },
   /// The settings rows the page offers, in display order.
@@ -464,11 +469,12 @@ pub(crate) struct NowPlaying {
   quality: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct QueuePayload {
   spotify: QueueSnapshot,
-  native: Vec<TrackInfo>,
+  #[serde(serialize_with = "serialize_tracks")]
+  native: Arc<Vec<TrackInfo>>,
   now: Option<TrackInfo>,
 }
 
@@ -538,11 +544,49 @@ pub(crate) struct SourcePayload {
   compiled: Vec<Source>,
 }
 
+// These snapshots share rows with App. Serialize the rows themselves.
+fn serialize_tracks<S: serde::Serializer>(
+  tracks: &[TrackInfo],
+  serializer: S,
+) -> Result<S::Ok, S::Error> {
+  tracks.serialize(serializer)
+}
+
+/// For an all-Spotify track list, PlayUris can send just the window the player keeps.
+#[derive(Clone, Serialize)]
+#[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
+pub(crate) struct PlaybackWindow {
+  size: usize,
+  history: usize,
+}
+
+fn playback_window(len: usize, all_spotify: bool) -> Option<PlaybackWindow> {
+  use crate::infra::network::playback::{API_PLAYBACK_HISTORY, MAX_API_PLAYBACK_URIS};
+  (all_spotify && len > MAX_API_PLAYBACK_URIS).then_some(PlaybackWindow {
+    size: MAX_API_PLAYBACK_URIS,
+    history: API_PLAYBACK_HISTORY,
+  })
+}
+
+// Require one canonical URI per row. Filtering missing or malformed IDs, or
+// routing to a different source, could change which rows the player receives.
+fn spotify_tracks(tracks: &[TrackInfo]) -> bool {
+  tracks.iter().all(|track| {
+    track
+      .uri
+      .as_deref()
+      .and_then(|uri| uri.strip_prefix("spotify:track:"))
+      .is_some_and(|id| id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+  })
+}
+
 /// Liked Songs cached from the top with no gap; `LoadMore(SavedTracks)` fetches the next page.
+/// A live append keeps `prefix_len` rows from the beginning of the previous list.
 #[derive(Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct LikedSongs {
-  tracks: Vec<TrackInfo>,
+  #[serde(serialize_with = "serialize_tracks")]
+  tracks: Arc<Vec<TrackInfo>>,
   /// The library's total as Spotify reports it; 0 before the first page.
   total: u32,
   has_more: bool,
@@ -550,20 +594,30 @@ pub(crate) struct LikedSongs {
   available: bool,
   /// False until the first page landed; an empty list before that is still loading.
   loaded: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  prefix_len: Option<usize>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  playback_window: Option<PlaybackWindow>,
 }
 
 /// The track table rows; `uri` names the playlist they belong to, and is `null` while it loads.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct TrackTablePayload {
   uri: Option<String>,
-  tracks: Vec<TrackInfo>,
+  #[serde(serialize_with = "serialize_tracks")]
+  tracks: Arc<Vec<TrackInfo>>,
   /// `LoadMore(PlaylistTracks)` fetches the next page.
   has_more: bool,
   /// Each row's position in its Spotify playlist, for `RemoveTrackFromPlaylist`; `null` for any other table.
   positions: Option<Vec<usize>>,
   /// The seed track id when the rows are that track's radio.
   radio: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  playback_window: Option<PlaybackWindow>,
 }
 
 /// A playlist folder of the Spotify rootlist, or a playlist inside one.
@@ -619,6 +673,36 @@ pub(crate) struct SourcePlaylists {
   folders: Option<Vec<LibraryNode>>,
   // The persisted order of Spotify playlists at every folder level.
   playlist_sidebar_order: crate::core::sort::SidebarPlaylistOrder,
+}
+
+impl SourcePlaylists {
+  // Stations are checked separately when publishing the channel.
+  fn public_images(&self) -> bool {
+    let public = CoverLinks::public_image;
+    [
+      &self.spotify,
+      &self.local,
+      &self.subsonic,
+      &self.qobuz,
+      &self.youtube,
+      &self.apple_music,
+    ]
+    .into_iter()
+    .flatten()
+    .all(|p| public(Some(&p.uri), p.image_url.as_deref()))
+      && self.saved_albums.iter().all(|album| {
+        public(album.uri.as_deref(), album.image_url.as_deref())
+          && CoverLinks::all_public(&album.tracks)
+      })
+      && self
+        .followed_artists
+        .iter()
+        .all(|artist| public(artist.uri.as_deref(), artist.image_url.as_deref()))
+      && self
+        .saved_shows
+        .iter()
+        .all(|show| public(show.uri.as_deref(), show.image_url.as_deref()))
+  }
 }
 
 #[derive(Serialize)]
@@ -934,6 +1018,10 @@ pub(crate) enum ClientMessage {
   },
   /// The Home page asks for the changelog once it shows.
   Changelog,
+  /// Recover a missing Liked Songs prefix without reloading the library.
+  RefreshLiked,
+  /// Recover a missing revision of the liked IDs.
+  RefreshLikedMarks,
   /// The layout after a drop or a key; `null` resets it.
   PaneLayout {
     layout: Option<GuiLayout>,
@@ -1070,13 +1158,23 @@ pub(crate) fn tick(app: &App) -> ServerMessage {
   }
 }
 
-/// Every channel whose revision moved since `sent`.
+#[cfg(test)]
 pub(crate) fn diff(sent: &DisplayRevisions, app: &App, language: Language) -> Vec<ServerMessage> {
+  updates(sent, app, language, &mut LikedCursor::default())
+}
+
+/// Every channel whose revision moved since `sent`.
+pub(super) fn updates(
+  sent: &DisplayRevisions,
+  app: &App,
+  language: Language,
+  liked: &mut LikedCursor,
+) -> Vec<ServerMessage> {
   let now = app.display_revisions();
   DisplayDomain::ALL
     .into_iter()
     .filter(|domain| now.get(*domain) != sent.get(*domain))
-    .filter_map(|domain| channel_message(app, domain, now.get(domain), Some(language)))
+    .filter_map(|domain| channel_update(app, domain, now.get(domain), Some(language), liked))
     .collect()
 }
 
@@ -1091,9 +1189,68 @@ pub(crate) fn resync(app: &App, language: Option<Language>) -> Vec<ServerMessage
 }
 
 pub(super) fn encode(message: &ServerMessage, covers: &CoverLinks) -> String {
-  let mut value = serde_json::to_value(message).expect("a protocol message serializes");
-  covers.rewrite(&mut value);
-  serde_json::to_string(&value).expect("a protocol value serializes")
+  // Public rows serialize directly. A rewritten copy lives only for this send.
+  let rewritten;
+  let outgoing = match message {
+    ServerMessage::Tick { .. }
+    | ServerMessage::LikedMarks { .. }
+    | ServerMessage::Visualizer { .. }
+    | ServerMessage::VisualizerScreen { .. } => message,
+    ServerMessage::TrackTable { rev, payload } => {
+      if covers.public_tracks("track_table", *rev, &payload.tracks) {
+        message
+      } else {
+        let mut payload = payload.clone();
+        covers.rewrite_tracks(
+          "track_table",
+          *rev,
+          Arc::make_mut(&mut payload.tracks).as_mut_slice(),
+        );
+        rewritten = ServerMessage::TrackTable { rev: *rev, payload };
+        &rewritten
+      }
+    }
+    ServerMessage::Liked { rev, payload }
+      if covers.public_tracks("liked", *rev, &payload.tracks) =>
+    {
+      message
+    }
+    // Check every slot before retiring any prior cover references. Keep
+    // episodes and mixed private mirrors on the recursive path.
+    ServerMessage::Queue { rev, payload }
+      if CoverLinks::all_public(payload.now.as_slice())
+        && payload
+          .spotify
+          .currently_playing
+          .iter()
+          .chain(&payload.spotify.items)
+          .all(|item| item.episode.is_none() && CoverLinks::all_public(item.track.as_slice())) =>
+    {
+      if covers.public_tracks("queue", *rev, &payload.native) {
+        message
+      } else {
+        let mut payload = payload.clone();
+        covers.rewrite_tracks(
+          "queue",
+          *rev,
+          Arc::make_mut(&mut payload.native).as_mut_slice(),
+        );
+        rewritten = ServerMessage::Queue { rev: *rev, payload };
+        &rewritten
+      }
+    }
+    ServerMessage::Library { rev, payload }
+      if payload.public_images() && covers.public_tracks("library", *rev, &payload.radio) =>
+    {
+      message
+    }
+    _ => {
+      let mut value = serde_json::to_value(message).expect("a protocol message serializes");
+      covers.rewrite(&mut value);
+      return serde_json::to_string(&value).expect("a protocol value serializes");
+    }
+  };
+  serde_json::to_string(outgoing).expect("a protocol message serializes")
 }
 
 pub(super) fn decode(text: &str, covers: &CoverLinks) -> Result<ClientMessage, serde_json::Error> {
@@ -1102,11 +1259,34 @@ pub(super) fn decode(text: &str, covers: &CoverLinks) -> Result<ClientMessage, s
   serde_json::from_value(value)
 }
 
+fn displayed_tracks(tracks: &Arc<Vec<TrackInfo>>, app: &App) -> Arc<Vec<TrackInfo>> {
+  if tracks.iter().any(|row| row.generated_name.is_some()) {
+    Arc::new(
+      tracks
+        .iter()
+        .map(|track| track.displayed(app.strings()))
+        .collect(),
+    )
+  } else {
+    Arc::clone(tracks)
+  }
+}
+
 fn channel_message(
   app: &App,
   domain: DisplayDomain,
   rev: u64,
   language: Option<Language>,
+) -> Option<ServerMessage> {
+  channel_update(app, domain, rev, language, &mut LikedCursor::default())
+}
+
+fn channel_update(
+  app: &App,
+  domain: DisplayDomain,
+  rev: u64,
+  language: Option<Language>,
+  cursor: &mut LikedCursor,
 ) -> Option<ServerMessage> {
   Some(match domain {
     DisplayDomain::Route => ServerMessage::Route {
@@ -1194,10 +1374,7 @@ fn channel_message(
         rev,
         payload: Box::new(QueuePayload {
           spotify,
-          native: native
-            .iter()
-            .map(|track| track.displayed(app.strings()))
-            .collect(),
+          native: displayed_tracks(native, app),
           now: now.as_ref().map(|track| track.displayed(app.strings())),
         }),
       }
@@ -1215,7 +1392,7 @@ fn channel_message(
     },
     DisplayDomain::LikedSongs => ServerMessage::Liked {
       rev,
-      payload: Box::new(liked(app)),
+      payload: Box::new(liked(app, cursor)),
     },
     DisplayDomain::Search => ServerMessage::Search {
       rev,
@@ -1248,7 +1425,7 @@ fn channel_message(
         payload: Box::new(DiscoverPayload {
           available: view.available,
           loading: view.loading,
-          shelves: view.shelves.clone(),
+          shelves: view.shelves.as_deref().cloned(),
         }),
       }
     }
@@ -1259,10 +1436,10 @@ fn channel_message(
         payload: Box::new(BrowsePayload {
           available: view.available,
           categories_loading: view.categories_loading,
-          categories: view.categories.clone(),
+          categories: view.categories.as_deref().cloned(),
           page_loading: view.page_loading.clone(),
           page_failed: view.page_failed.clone(),
-          page: view.page.clone(),
+          page: view.page.as_deref().cloned(),
         }),
       }
     }
@@ -1276,11 +1453,17 @@ fn channel_message(
         rev,
         payload: Box::new(TrackTablePayload {
           uri: view.uri.clone(),
-          tracks: view
-            .tracks
-            .iter()
-            .map(|track| track.displayed(app.strings()))
-            .collect(),
+          playback_window: playback_window(
+            view.tracks.len(),
+            !view.saved_tracks && spotify_tracks(&view.tracks),
+          ),
+          // Both clients use LikedSongs for this list. Clear the last
+          // playlist without sending a second copy of the entire library.
+          tracks: if view.saved_tracks {
+            Arc::default()
+          } else {
+            displayed_tracks(&view.tracks, app)
+          },
           has_more: view.has_more,
           positions: view.positions.clone(),
           radio: view.radio.clone(),
@@ -1295,10 +1478,7 @@ fn channel_message(
       rev,
       payload: recently_played(app),
     },
-    DisplayDomain::LikedMarks => ServerMessage::LikedMarks {
-      rev,
-      payload: app.liked_marks_view().to_vec(),
-    },
+    DisplayDomain::LikedMarks => liked_marks(app, cursor),
     DisplayDomain::Settings => ServerMessage::Settings {
       rev,
       payload: SettingsPayload {
@@ -1664,13 +1844,81 @@ fn search(app: &App) -> SearchPayload {
   }
 }
 
-fn liked(app: &App) -> LikedSongs {
-  let (tracks, _, has_more) = app.saved_tracks_prefix();
+#[derive(Default)]
+pub(super) struct LikedCursor {
+  series: u64,
+  pages: usize,
+  all_spotify: bool,
+  marks_rev: Option<u64>,
+}
+
+pub(super) fn liked_marks(app: &App, cursor: &mut LikedCursor) -> ServerMessage {
+  let rev = app.display_revisions().get(DisplayDomain::LikedMarks);
+  let added = app.liked_marks_added();
+  let since = cursor
+    .marks_rev
+    .replace(rev)
+    .filter(|base| !added.is_empty() && base.wrapping_add(1) == rev);
+  let payload = if since.is_some() {
+    added.to_vec()
+  } else {
+    app.liked_marks_view().iter().cloned().collect()
+  };
+  ServerMessage::LikedMarks {
+    rev,
+    since,
+    payload,
+  }
+}
+
+pub(super) fn liked_snapshot(app: &App) -> ServerMessage {
+  ServerMessage::Liked {
+    rev: app.display_revisions().get(DisplayDomain::LikedSongs),
+    payload: Box::new(liked(app, &mut LikedCursor::default())),
+  }
+}
+
+fn liked(app: &App, cursor: &mut LikedCursor) -> LikedSongs {
+  let (series, prefix) = app.saved_pages_for_display();
+  let skip = if series == cursor.series && cursor.pages <= prefix.len() {
+    cursor.pages
+  } else {
+    0
+  };
+  let keep = prefix[..skip]
+    .iter()
+    .map(|page| page.items.len())
+    .sum::<usize>();
+  let shared = if skip == 0 {
+    app.saved_rows_for_display()
+  } else {
+    None
+  };
+  let tracks = shared.unwrap_or_else(|| {
+    Arc::new(
+      prefix[skip..]
+        .iter()
+        .flat_map(|page| &page.items)
+        .cloned()
+        .collect(),
+    )
+  });
+  // Every private image must stay registered for the whole revision.
+  // Only public prefixes can safely be omitted from the next update.
+  cursor.series = series;
+  cursor.all_spotify = (skip == 0 || cursor.all_spotify) && spotify_tracks(&tracks);
+  cursor.pages = if CoverLinks::all_public(&tracks) {
+    prefix.len()
+  } else {
+    0
+  };
   let pages = &app.library().saved_tracks.pages;
   LikedSongs {
+    prefix_len: (keep > 0).then_some(keep),
+    playback_window: playback_window(keep + tracks.len(), cursor.all_spotify),
     tracks,
     total: pages.first().map_or(0, |page| page.total),
-    has_more,
+    has_more: prefix.last().is_some_and(|page| page.next.is_some()),
     available: app.spotify_connected,
     loaded: !pages.is_empty(),
   }
@@ -1687,20 +1935,25 @@ fn recently_played(app: &App) -> RecentlyPlayedPayload {
 fn playlists(app: &App) -> SourcePlaylists {
   let mut spotify: Vec<_> = app.all_playlists().iter().collect();
   app.sort_sidebar_playlist_slots(&mut spotify, |playlist| Some(*playlist));
-  let pins = present_pins(app.pinned_playlist_uris(), |uri| {
-    app
-      .all_playlists()
-      .iter()
-      .any(|playlist| playlist.uri == uri)
-  });
-  spotify = pinned_first(
-    pins
-      .iter()
-      .filter_map(|uri| app.all_playlists().iter().find(|p| p.uri == *uri))
-      .collect(),
-    spotify,
-    |playlist| pins.contains(&playlist.uri.as_str()),
+  let loaded = present_pins(
+    app.pinned_playlist_uris(),
+    app.all_playlists().iter().map(|p| (p.uri.as_str(), p)),
   );
+  let pins: Vec<_> = loaded.iter().map(|(uri, _)| *uri).collect();
+  let pinned: std::collections::HashSet<_> = pins.iter().copied().collect();
+  let is_pinned = |uri: &str| match pins.as_slice() {
+    [] => false,
+    [only] => *only == uri,
+    _ => pinned.contains(uri),
+  };
+  if !loaded.is_empty() {
+    spotify = pinned_first(
+      loaded.into_iter().map(|(_, p)| p).collect(),
+      spotify,
+      |playlist| is_pinned(&playlist.uri),
+    );
+  }
+
   SourcePlaylists {
     spotify: spotify.into_iter().cloned().collect(),
     pinned: pins.iter().map(|uri| (*uri).to_string()).collect(),
@@ -1765,15 +2018,28 @@ fn playlists(app: &App) -> SourcePlaylists {
       .map(|playlist| playlist.uri.clone())
       .collect(),
     folders: app.playlist_folder_nodes().as_ref().map(|nodes| {
+      use crate::core::app::PlaylistFolderNodeType;
+      use std::collections::{HashMap, HashSet};
+
+      fn sort_level(
+        converted: &mut [LibraryNode],
+        app: &App,
+        by_uri: &HashMap<&str, &PlaylistInfo>,
+      ) {
+        app.sort_sidebar_playlist_slots(converted, |node| match node {
+          LibraryNode::Playlist { uri } => by_uri.get(uri.as_str()).copied(),
+          LibraryNode::Folder { .. } => None,
+        });
+      }
       fn convert(
         nodes: &[crate::core::app::PlaylistFolderNode],
         app: &App,
-        by_uri: &BTreeMap<&str, &PlaylistInfo>,
+        by_uri: &HashMap<&str, &PlaylistInfo>,
       ) -> Vec<LibraryNode> {
-        let mut converted: Vec<_> = nodes
+        nodes
           .iter()
           .map(|node| match node.node_type {
-            crate::core::app::PlaylistFolderNodeType::Folder => LibraryNode::Folder {
+            PlaylistFolderNodeType::Folder => LibraryNode::Folder {
               name: node.name.clone().unwrap_or_else(|| {
                 if app.language() == Language::En {
                   String::new()
@@ -1782,63 +2048,62 @@ fn playlists(app: &App) -> SourcePlaylists {
                 }
               }),
               uri: node.uri.clone(),
-              children: convert(&node.children, app, by_uri),
+              children: {
+                let mut children = convert(&node.children, app, by_uri);
+                sort_level(&mut children, app, by_uri);
+                children
+              },
             },
-            crate::core::app::PlaylistFolderNodeType::Playlist => LibraryNode::Playlist {
+            PlaylistFolderNodeType::Playlist => LibraryNode::Playlist {
               uri: node.uri.clone(),
             },
           })
-          .collect();
-        app.sort_sidebar_playlist_slots(&mut converted, |node| match node {
-          LibraryNode::Playlist { uri } => by_uri.get(uri.as_str()).copied(),
-          LibraryNode::Folder { .. } => None,
-        });
-        converted
+          .collect()
       }
       // Rootlist omissions already appear as trailing root rows in the page.
       // Include them before sorting, so they share the top-level playlist slots.
       fn placed_uris<'a>(
         nodes: &'a [crate::core::app::PlaylistFolderNode],
-        placed: &mut std::collections::BTreeSet<&'a str>,
+        placed: &mut HashSet<&'a str>,
       ) {
         for node in nodes {
           placed.insert(node.uri.as_str());
           placed_uris(&node.children, placed);
         }
       }
-      let by_uri = app
-        .all_playlists()
-        .iter()
-        .map(|p| (p.uri.as_str(), p))
-        .collect();
-      let mut placed = std::collections::BTreeSet::new();
+      let by_uri = if app.runtime_state.playlist_sidebar_order
+        == crate::core::sort::SidebarPlaylistOrder::Spotify
+      {
+        HashMap::new()
+      } else {
+        app
+          .all_playlists()
+          .iter()
+          .map(|p| (p.uri.as_str(), p))
+          .collect()
+      };
+      let mut placed = HashSet::with_capacity(app.all_playlists().len());
       placed_uris(nodes, &mut placed);
-      let mut complete = nodes.clone();
-      complete.extend(
+      let mut rest = convert(nodes, app, &by_uri);
+      rest.extend(
         app
           .all_playlists()
           .iter()
           .filter(|p| !placed.contains(p.uri.as_str()))
-          .map(|p| crate::core::app::PlaylistFolderNode {
-            name: Some(p.name.clone()),
-            node_type: crate::core::app::PlaylistFolderNodeType::Playlist,
-            uri: p.uri.clone(),
-            children: Vec::new(),
-          }),
+          .map(|p| LibraryNode::Playlist { uri: p.uri.clone() }),
       );
-      let rest = pinned_first(Vec::new(), complete, |node| {
-        matches!(
-          node.node_type,
-          crate::core::app::PlaylistFolderNodeType::Playlist
-        ) && pins.contains(&node.uri.as_str())
-      });
+      rest.retain(|node| !matches!(node, LibraryNode::Playlist { uri } if is_pinned(uri)));
+      sort_level(&mut rest, app, &by_uri);
+      if pins.is_empty() {
+        return rest;
+      }
       let mut pinned: Vec<_> = pins
         .iter()
         .map(|uri| LibraryNode::Playlist {
           uri: (*uri).to_string(),
         })
         .collect();
-      pinned.extend(convert(&rest, app, &by_uri));
+      pinned.extend(rest);
       pinned
     }),
   }
@@ -2128,8 +2393,8 @@ mod tests {
       crate::core::test_helpers::queued_track("file:///generated.mp3", "Unknown Track");
     generated.generated_name = Some(GeneratedTrackName::LocalUnknown);
     let user = crate::core::test_helpers::queued_track("file:///user.mp3", "Unknown Track");
-    app.track_table.tracks = vec![generated.clone(), user.clone()];
-    app.native_queue = vec![generated, user];
+    app.track_table.tracks = vec![generated.clone(), user.clone()].into();
+    app.restore_native_queue(vec![generated, user]);
     app.note_display_changes();
     for language in [Language::En, Language::ZhHans, Language::ZhHant] {
       let before = app.display_revisions();
@@ -2249,6 +2514,233 @@ mod tests {
   fn app() -> (App, Receiver<IoEvent>) {
     let (tx, rx) = std::sync::mpsc::channel();
     (App::new(tx, UserConfig::new(), Some(SystemTime::now())), rx)
+  }
+
+  #[test]
+  fn queue_encoding_checks_every_cover_slot_before_releasing_private_links() {
+    let covers = CoverLinks::default();
+    let public = crate::core::test_helpers::perf_tracks(1).pop().unwrap();
+    let url = "https://music.example/rest/getCoverArt.view?%75=secret";
+    let mut private = public.clone();
+    private.image_url = Some(url.into());
+    let episode: crate::core::plugin_api::EpisodeInfo = serde_json::from_value(serde_json::json!({
+      "id":null,"uri":"spotify:episode:test","name":"Episode",
+      "duration_ms":42,"show_name":"Show","image_url":url
+    }))
+    .unwrap();
+    let exposed = |track| QueueItemSnapshot {
+      kind: "track".into(),
+      track: Some(track),
+      episode: None,
+    };
+    let message = |rev, spotify, now| ServerMessage::Queue {
+      rev,
+      payload: Box::new(QueuePayload {
+        native: Arc::new(vec![public.clone()]),
+        spotify,
+        now,
+      }),
+    };
+    let podcast = QueueItemSnapshot {
+      kind: "episode".into(),
+      track: None,
+      episode: Some(episode),
+    };
+    let secret = message(
+      2,
+      QueueSnapshot {
+        currently_playing: Some(exposed(private.clone())),
+        items: vec![exposed(private.clone()), podcast.clone()],
+      },
+      Some(private.clone()),
+    );
+    let wire = encode(&secret, &covers);
+    assert!(!wire.contains("secret"));
+    let json: serde_json::Value = serde_json::from_str(&wire).unwrap();
+    let reference = json["payload"]["now"]["image_url"].as_str().unwrap();
+    assert_eq!(covers.resolve(reference).as_deref(), Some(url));
+    let current = message(3, QueueSnapshot::default(), None);
+    encode(&current, &covers);
+    assert!(covers.resolve(reference).is_none());
+    assert!(!encode(&secret, &covers).contains("secret"));
+
+    // Any single private location must also be enough to disable direct encoding.
+    for slot in ["now", "mirror", "next", "episode"] {
+      let mut spotify = QueueSnapshot::default();
+      let mut now = None;
+      match slot {
+        "now" => now = Some(private.clone()),
+        "mirror" => spotify.currently_playing = Some(exposed(private.clone())),
+        "next" => spotify.items.push(exposed(private.clone())),
+        _ => spotify.items.push(podcast.clone()),
+      }
+      let encoded = encode(&message(4, spotify, now), &covers);
+      assert!(!encoded.contains("secret"), "{slot}");
+      assert!(encoded.contains("subsonic-cover:"), "{slot}");
+    }
+  }
+
+  #[test]
+  fn compact_track_encoding_matches_recursive_cover_rewriting_and_leaves_snapshots_intact() {
+    let covers = CoverLinks::default();
+    let recursive = CoverLinks::default();
+    let mut tracks = crate::core::test_helpers::perf_tracks(8);
+    let public = tracks.clone();
+    let private = "https://example.test/rest/getCoverArt.view?%75=secret&id=1";
+    for (i, image) in [
+      private,
+      private,
+      "https://example.test/rest/getCoverArt.view",
+      "file:///rest/getCoverArt.view?t=secret",
+      "https://example.test/wrong?t=secret",
+      "https://example.test/public.jpeg?size=4",
+      "https://example.test/public.jpeg",
+    ]
+    .iter()
+    .enumerate()
+    {
+      if i == 2 {
+        tracks[i].uri = Some("subsonic:track:2".into());
+      }
+      tracks[i].image_url = Some(image.to_string());
+    }
+    let before = tracks.clone();
+    let rows = Arc::new(tracks);
+    for domain in [DisplayDomain::TrackTable, DisplayDomain::Queue] {
+      for (rev, private_rows) in [(2, true), (3, false), (2, true), (4, true), (5, false)] {
+        let tracks = if private_rows {
+          Arc::clone(&rows)
+        } else {
+          Arc::new(public.clone())
+        };
+        let message = match domain {
+          DisplayDomain::TrackTable => ServerMessage::TrackTable {
+            rev,
+            payload: Box::new(TrackTablePayload {
+              tracks,
+              uri: None,
+              has_more: false,
+              positions: None,
+              radio: None,
+              playback_window: None,
+            }),
+          },
+          _ => ServerMessage::Queue {
+            rev,
+            payload: Box::new(QueuePayload {
+              native: tracks,
+              now: None,
+              spotify: QueueSnapshot::default(),
+            }),
+          },
+        };
+        let mut reference = serde_json::to_value(&message).unwrap();
+        recursive.rewrite(&mut reference);
+        let actual = encode(&message, &covers);
+        assert!(!actual.contains("secret"));
+        assert_eq!(
+          serde_json::from_str::<serde_json::Value>(&actual).unwrap(),
+          reference
+        );
+        assert_eq!(rows.as_slice(), before);
+      }
+    }
+  }
+
+  #[test]
+  fn library_checks_private_images_in_all_sources_and_nested_album_tracks() {
+    use crate::core::test_helpers::{perf_tracks, playlist_info};
+    let covers = CoverLinks::default();
+    let url = "https://example.test/rest/getCoverArt.view?t=secret";
+    for field in 0..11 {
+      let mut data = playlists(&App::default());
+      let mut playlist = playlist_info("id", "Mix", "me", false);
+      playlist.image_url = Some(url.into());
+      let mut track = perf_tracks(1).pop().unwrap();
+      track.image_url = Some(url.into());
+      let image_url = Some(url.into());
+      match field {
+        0 => data.spotify.push(playlist),
+        1 => data.local.push(playlist),
+        2 => data.subsonic.push(playlist),
+        3 => data.qobuz.push(playlist),
+        4 => data.youtube.push(playlist),
+        5 => data.apple_music.push(playlist),
+        6 => data.radio.push(track),
+        7 => data.saved_albums.push(AlbumInfo {
+          image_url,
+          ..Default::default()
+        }),
+        8 => data.saved_albums.push(AlbumInfo {
+          tracks: vec![track],
+          ..Default::default()
+        }),
+        9 => data.saved_shows.push(ShowInfo {
+          image_url,
+          ..Default::default()
+        }),
+        _ => data.followed_artists.push(ArtistInfo {
+          image_url,
+          ..Default::default()
+        }),
+      }
+      let text = encode(
+        &ServerMessage::Library {
+          rev: field,
+          payload: Box::new(data),
+        },
+        &covers,
+      );
+      assert!(!text.contains("secret"), "{field}");
+      assert!(text.contains("subsonic-cover:"), "{field}");
+    }
+    assert!(covers.resolve("subsonic-cover:1").is_some());
+    let public = playlists(&App::default());
+    encode(
+      &ServerMessage::Library {
+        rev: 12,
+        payload: Box::new(public),
+      },
+      &covers,
+    );
+    assert!(covers.resolve("subsonic-cover:1").is_none());
+  }
+
+  #[test]
+  fn public_track_lists_retire_private_links_only_at_current_revisions() {
+    let covers = CoverLinks::default();
+    let public = crate::core::test_helpers::perf_tracks(1).pop().unwrap();
+    let mut private = public.clone();
+    // Even a non-Subsonic row must hide an encoded login parameter.
+    private.image_url = Some("https://music.example/rest/getCoverArt.view?%75=secret".into());
+    let send = |rev, row| {
+      let text = encode(
+        &ServerMessage::Liked {
+          rev,
+          payload: Box::new(LikedSongs {
+            prefix_len: None,
+            playback_window: None,
+            tracks: Arc::new(vec![row]),
+            total: 1,
+            has_more: false,
+            available: true,
+            loaded: true,
+          }),
+        },
+        &covers,
+      );
+      assert!(!text.contains("secret"));
+      let message: serde_json::Value = serde_json::from_str(&text).unwrap();
+      message["payload"]["tracks"][0]["image_url"]
+        .as_str()
+        .map(str::to_owned)
+    };
+    let link = send(2, private.clone()).unwrap();
+    assert_eq!(send(1, public.clone()), public.image_url);
+    assert!(covers.resolve(&link).is_some());
+    assert_eq!(send(3, public.clone()), public.image_url);
+    assert!(covers.resolve(&link).is_none());
+    assert_eq!(send(2, private), None);
   }
 
   #[test]
@@ -2804,6 +3296,172 @@ mod tests {
     assert!(messages
       .iter()
       .all(|message| serde_json::to_value(message).unwrap()["kind"] != "library"));
+  }
+
+  #[test]
+  fn a_full_liked_snapshot_shares_only_a_complete_unfiltered_table() {
+    let (mut app, _rx) = app();
+    app.store_saved_tracks_page(liked_page(0, 2, 4, true));
+    app.set_saved_tracks_to_table_continuous();
+    let first = liked(&app, &mut LikedCursor::default());
+    assert!(Arc::ptr_eq(&first.tracks, &app.track_table.tracks));
+    // A resync can race a background update before the table is refreshed.
+    app.store_saved_tracks_page(liked_page(2, 2, 4, false));
+    let next = liked(&app, &mut LikedCursor::default());
+    assert_eq!(next.tracks.len(), 4);
+    app.refresh_saved_tracks_table();
+    assert_eq!(first.tracks.len(), 2);
+    assert_eq!(&*next.tracks, &*app.track_table.tracks);
+    Arc::make_mut(&mut app.track_table.tracks)[0].name = "Edited".into();
+    let full = liked(&app, &mut LikedCursor::default());
+    assert_eq!(full.tracks[0].name, "Track 0");
+  }
+
+  #[test]
+  fn sharing_a_playlist_snapshot_preserves_generated_track_translations() {
+    use crate::core::plugin_api::GeneratedTrackName;
+    let (mut app, _rx) = app();
+    app.track_table.tracks = liked_page(0, 2, 2, false).items.into();
+    app.note_display_changes();
+    let snapshot = |app: &App| {
+      let Some(ServerMessage::TrackTable { payload, .. }) =
+        channel_message(app, DisplayDomain::TrackTable, 1, None)
+      else {
+        unreachable!()
+      };
+      payload.tracks
+    };
+    let original = snapshot(&app);
+    assert!(Arc::ptr_eq(&original, &app.track_table.tracks));
+    Arc::make_mut(&mut app.track_table.tracks)[0].generated_name =
+      Some(GeneratedTrackName::LocalUnknown);
+    app.note_display_changes();
+    assert_eq!(
+      snapshot(&app)[0].name,
+      app.strings().status.infra.local_unknown_track
+    );
+    assert_eq!(original[0].name, "Track 0");
+  }
+
+  #[test]
+  fn playback_window_requires_a_valid_spotify_uri_for_every_row_including_the_prefix() {
+    let (mut app, _rx) = app();
+    let mut cursor = LikedCursor::default();
+    let page = |offset| {
+      let mut page = liked_page(offset, 100, 200, offset == 0);
+      page.items = crate::core::test_helpers::perf_tracks(100);
+      page
+    };
+    for missing in [
+      None,
+      Some("local:file"),
+      Some("spotify:track:short"),
+      Some("spotify:track:000000000000000000000!"),
+    ] {
+      app.reset_saved_tracks_view();
+      let mut first = page(0);
+      first.items[5].uri = missing.map(str::to_string);
+      app.store_saved_tracks_page(first);
+      assert!(liked(&app, &mut cursor).playback_window.is_none());
+      app.store_saved_tracks_page(page(100));
+      let append = liked(&app, &mut cursor);
+      assert_eq!(append.prefix_len, Some(100));
+      assert!(append.playback_window.is_none());
+      app.store_saved_tracks_page(page(0));
+      let replacement = liked(&app, &mut cursor);
+      assert_eq!(replacement.prefix_len, None);
+      let window = replacement.playback_window.unwrap();
+      assert_eq!((window.size, window.history), (100, 20));
+    }
+    app.reset_saved_tracks_view();
+    app.store_saved_tracks_page(page(0));
+    assert!(liked(&app, &mut cursor).playback_window.is_none());
+    app.store_saved_tracks_page(page(100));
+    assert!(liked(&app, &mut cursor).playback_window.is_some());
+  }
+
+  #[test]
+  fn liked_appends_only_the_new_public_tail_and_resync_always_sends_the_prefix() {
+    let (mut app, _rx) = app();
+    let mut cursor = LikedCursor::default();
+    app.store_saved_tracks_page(liked_page(0, 2, 8, true));
+    let first = liked(&app, &mut cursor);
+    assert_eq!(first.prefix_len, None);
+    assert_eq!(first.tracks.len(), 2);
+
+    app.store_saved_tracks_page(liked_page(2, 2, 8, true));
+    app.store_saved_tracks_page(liked_page(4, 2, 8, true));
+    let next = liked(&app, &mut cursor);
+    assert_eq!(next.prefix_len, Some(2));
+    assert_eq!(next.tracks.len(), 4);
+    assert_eq!(next.tracks[0].name, "Track 2");
+    let full = pushed(&resync(&app, None), "liked");
+    assert!(full["payload"].get("prefix_len").is_none());
+    assert_eq!(full["payload"]["tracks"].as_array().unwrap().len(), 6);
+
+    let mut replacement = liked_page(2, 2, 8, true);
+    replacement.items[0].name = "Edited".into();
+    app.store_saved_tracks_page(replacement);
+    let refreshed = liked(&app, &mut cursor);
+    assert_eq!(refreshed.prefix_len, None);
+    assert_eq!(refreshed.tracks[2].name, "Edited");
+    app.reset_saved_tracks_view();
+    app.store_saved_tracks_page(liked_page(0, 2, 2, false));
+    assert_eq!(liked(&app, &mut cursor).prefix_len, None);
+  }
+
+  #[test]
+  fn a_gap_or_private_cover_does_not_leak_into_a_reused_prefix() {
+    let (mut app, _rx) = app();
+    let mut cursor = LikedCursor::default();
+    app.store_saved_tracks_page(liked_page(0, 1, 4, true));
+    let _ = liked(&app, &mut cursor);
+    app.store_saved_tracks_page(liked_page(2, 1, 4, true));
+    assert!(liked(&app, &mut cursor).tracks.is_empty());
+    let mut gap = liked_page(1, 1, 4, true);
+    gap.items[0].image_url = Some("https://example.com/cover?u=test".into());
+    app.store_saved_tracks_page(gap);
+    let filled = liked(&app, &mut cursor);
+    assert_eq!(filled.prefix_len, None);
+    assert_eq!(filled.tracks.len(), 3);
+    app.store_saved_tracks_page(liked_page(3, 1, 4, false));
+    let last = liked(&app, &mut cursor);
+    assert_eq!(last.prefix_len, None);
+    assert_eq!(last.tracks.len(), 4);
+    assert!(!last.has_more);
+  }
+
+  #[test]
+  fn liked_rows_travel_once_and_replace_the_previous_playlist_on_every_connection() {
+    use crate::core::app::TrackTableContext;
+    let (mut app, _rx) = app();
+    let page = liked_page(0, 2, 3, true);
+    app.set_track_table(page.items.clone(), TrackTableContext::LocalPlaylist);
+    app.note_display_changes();
+    let before = app.display_revisions();
+    app.saved_tracks_mut().upsert_page_by_offset(page.clone());
+    app.set_saved_tracks_to_table_continuous();
+    app.note_display_changes();
+
+    for messages in [diff(&before, &app, app.language()), resync(&app, None)] {
+      let liked = pushed(&messages, "liked");
+      assert_eq!(liked["payload"]["tracks"].as_array().unwrap().len(), 2);
+      assert_eq!(liked["payload"]["has_more"], true);
+      let table = pushed(&messages, "track_table");
+      assert_eq!(table["payload"]["tracks"], serde_json::json!([]));
+      assert!(table["payload"]["uri"].is_null());
+      assert!(table["payload"]["radio"].is_null());
+    }
+    assert_eq!(app.track_table.tracks.len(), 2);
+
+    let before = app.display_revisions();
+    app.set_track_table(page.items, TrackTableContext::LocalPlaylist);
+    app.note_display_changes();
+    let messages = diff(&before, &app, app.language());
+    assert_eq!(
+      pushed(&messages, "track_table")["payload"]["tracks"][0]["name"],
+      "Track 0"
+    );
   }
 
   #[test]
@@ -3455,7 +4113,7 @@ mod tests {
     let (mut app, _rx) = app();
     app.playlist_track_table_id = Some(PlaylistId::from_id("p1").unwrap().into_static());
     app.track_table.context = Some(TrackTableContext::MyPlaylists);
-    app.track_table.tracks = liked_page(0, 2, 2, false).items;
+    app.track_table.tracks = liked_page(0, 2, 2, false).items.into();
     app.playlist_track_positions = Some(vec![4, 9]);
     app.note_display_changes();
     let table = &pushed(&resync(&app, None), "track_table")["payload"];
@@ -3554,13 +4212,18 @@ mod tests {
     assert!(!without.contains(&"behavior.disable_auto_update".to_string()));
     assert!(without.contains(&"behavior.enable_announcements".to_string()));
     let rows = &pushed(&diff(&before, &app, Language::En), "settings")["payload"]["rows"];
-    assert!(rows
+    let update = rows
       .as_array()
       .unwrap()
       .iter()
-      .any(|row| row["id"] == "behavior.disable_auto_update"
-        && row["group"] == "updates"
-        && row["value"]["kind"] == "bool"));
+      .find(|row| row["id"] == "behavior.disable_auto_update");
+    if cfg!(feature = "self-update") {
+      let update = update.expect("compiled updater settings");
+      assert_eq!(update["group"], "updates");
+      assert_eq!(update["value"]["kind"], "bool");
+    } else {
+      assert!(update.is_none());
+    }
     assert!(rows
       .as_array()
       .unwrap()
@@ -3809,6 +4472,7 @@ mod tests {
     );
   }
 
+  #[cfg(feature = "self-update")]
   #[test]
   fn gui_update_descriptions_keep_their_original_english_and_translate_on_change() {
     let (mut app, _rx) = app();
@@ -4590,5 +5254,89 @@ mod tests {
         path.display()
       );
     }
+  }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_playlist_panel_payload() {
+  use crate::core::test_helpers::{measure, playlist_info};
+  let mut app = App::default();
+  let count = 5000;
+  app.all_playlists_mut().extend(
+    (0..count).map(|i| playlist_info(&format!("{i:022}"), &format!("Playlist {i}"), "me", false)),
+  );
+  for pins in [0, 1, 40, 100] {
+    app.runtime_state.pinned_playlists = (0..pins)
+      .map(|i| format!("spotify:playlist:{:022}", count - 1 - i * 7))
+      .collect();
+    measure(&format!("library_payload_pins_{pins}"), 1, || {
+      playlists(&app)
+    });
+  }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_rootlist_gui() {
+  use crate::core::test_helpers::{measure, perf_playlist_tree};
+  let (rows, nodes) = perf_playlist_tree();
+  use crate::core::sort::SidebarPlaylistOrder;
+  let mut app = App::default();
+  *app.all_playlists_mut() = rows;
+  *app.playlist_folder_nodes_mut() = Some(nodes);
+  for (name, order) in [
+    ("default", SidebarPlaylistOrder::Spotify),
+    ("name", SidebarPlaylistOrder::Name),
+  ] {
+    app.runtime_state.playlist_sidebar_order = order;
+    measure(&format!("rootlist_payload_{name}"), 1, || playlists(&app));
+    measure(&format!("rootlist_encoded_{name}"), 1, || {
+      serde_json::to_vec(&playlists(&app)).unwrap()
+    });
+  }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_queue_messages() {
+  use crate::core::test_helpers::{measure, perf_tracks};
+  let mut app = App::default();
+  let links = CoverLinks::default();
+  let message = |app: &App| channel_message(app, DisplayDomain::Queue, 3, None).unwrap();
+  for count in [20, 20000] {
+    app.restore_native_queue(perf_tracks(count));
+    let batch = if count == 20 { 128 } else { 1 };
+    measure(&format!("queue_dto_{count}"), batch, || message(&app));
+    measure(&format!("queue_wire_{count}"), 1, || {
+      encode(&message(&app), &links)
+    });
+  }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "offline performance benchmark"]
+fn perf_mix_of_public_and_private_images() {
+  use crate::core::test_helpers::{measure, perf_tracks};
+  let covers = CoverLinks::default();
+  let mut app = App::default();
+  let mut tracks = perf_tracks(10000);
+  for (kind, count) in [("mixed", 1), ("private", 10000)] {
+    for (i, track) in tracks.iter_mut().enumerate().take(count) {
+      track.uri = Some(format!("subsonic:track:{i}"));
+      track.image_url = Some(format!(
+        "https://example.test/rest/getCoverArt.view?u=fixture&id={i}"
+      ));
+    }
+    app.restore_native_queue(tracks.clone());
+    let message = channel_message(&app, DisplayDomain::Queue, 4, None).unwrap();
+    assert!(!encode(&message, &covers).contains("fixture"));
+    measure(&format!("covers_queue_{kind}_10000"), 1, || {
+      encode(&message, &covers)
+    });
   }
 }

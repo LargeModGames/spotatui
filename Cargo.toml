@@ -23,6 +23,13 @@ exclude = [
     "/gui/",
     "/mobile/",
     "/assets/",
+    # Offline benchmark fixtures and drivers are repo-only.
+    "/tools/perf*.py",
+    "/tools/perf_android/",
+    "/tools/perf_windows/",
+    "/tools/test_gui_assets.py",
+    "/tools/test_mobile_perf.cjs",
+    "/tools/test_perf.py",
 ]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -117,11 +124,11 @@ rodio = { version = "0.22", optional = true }
 # `librespot-*/feature` refs unchanged; `=`-pinned so all seven crates upgrade in
 # lockstep. See SPOTATUI_FORK.md in the fork repo for the carried patches.
 # No default features: the TLS stack is chosen per target below.
-librespot-core = { version = "=0.8.12", package = "spotatui-librespot-core", optional = true, default-features = false }
-librespot-connect = { version = "=0.8.12", package = "spotatui-librespot-connect", optional = true, default-features = false }
-librespot-oauth = { version = "=0.8.12", package = "spotatui-librespot-oauth", optional = true, default-features = false }
-librespot-metadata = { version = "=0.8.12", package = "spotatui-librespot-metadata", optional = true, default-features = false }
-librespot-protocol = { version = "=0.8.12", package = "spotatui-librespot-protocol", optional = true, default-features = false }
+librespot-core = { version = "=0.9.0", package = "spotatui-librespot-core", optional = true, default-features = false }
+librespot-connect = { version = "=0.9.0", package = "spotatui-librespot-connect", optional = true, default-features = false }
+librespot-oauth = { version = "=0.9.0", package = "spotatui-librespot-oauth", optional = true, default-features = false }
+librespot-metadata = { version = "=0.9.0", package = "spotatui-librespot-metadata", optional = true, default-features = false }
+librespot-protocol = { version = "=0.9.0", package = "spotatui-librespot-protocol", optional = true, default-features = false }
 protobuf = { version = "3.7", optional = true }
 # Google Cast speakers on the local network: the mDNS browse and the CASTV2 TLS link.
 mdns-sd = { version = "0.22", optional = true }
@@ -137,37 +144,37 @@ percent-encoding = "2.3.2"
 # librespot's TLS: native-tls on desktops, rustls on Android, where native-tls
 # would mean an OpenSSL build with the NDK. The two are mutually exclusive.
 [target.'cfg(not(target_os = "android"))'.dependencies]
-librespot-core = { version = "=0.8.12", package = "spotatui-librespot-core", optional = true, default-features = false, features = ["native-tls"] }
+librespot-core = { version = "=0.9.0", package = "spotatui-librespot-core", optional = true, default-features = false, features = ["native-tls"] }
 
 # The phones have no backend; there the media session keeps playback alive.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 keepawake = "0.6"
 
 [target.'cfg(target_os = "ios")'.dependencies]
-librespot-playback = { version = "=0.8.12", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
+librespot-playback = { version = "=0.9.0", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-librespot-core = { version = "=0.8.12", package = "spotatui-librespot-core", optional = true, default-features = false, features = ["rustls-tls-webpki-roots"] }
-librespot-playback = { version = "=0.8.12", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
+librespot-core = { version = "=0.9.0", package = "spotatui-librespot-core", optional = true, default-features = false, features = ["rustls-tls-webpki-roots"] }
+librespot-playback = { version = "=0.9.0", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
 # The phone model, for the default Connect name.
 libc = "0.2"
 
 [target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dependencies]
 arboard = { version = "3.4", features = ["wayland-data-control"] }
 pipewire = { version = "0.10", optional = true }
-librespot-playback = { version = "=0.8.12", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["alsa-backend"] }
+librespot-playback = { version = "=0.9.0", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["alsa-backend"] }
 
 [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
 arboard = { version = "3.4", features = ["wayland-data-control"] }
-librespot-playback = { version = "=0.8.12", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
+librespot-playback = { version = "=0.9.0", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Globalization", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Globalization", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
 arboard = "3.4"
 # On Windows we default to rodio for audio output.
 # Without this, librespot-playback falls back to the `pipe` sink which writes raw audio bytes
 # to stdout (breaking the TUI and producing no audible output).
-librespot-playback = { version = "=0.8.12", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
+librespot-playback = { version = "=0.9.0", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
 smtc-tokio = { version = "0.1.0", optional = true }
 # Our own librespot sink (`infra/player/sink.rs`) replaces the fork's rodio 0.21 one, which
 # hangs forever when the output device is unplugged. Windows only, so the Linux and macOS
@@ -186,7 +193,7 @@ libc = "0.2"
 # causing SIGSEGV crashes. See Issue #9 and #20.
 [target.'cfg(target_os = "macos")'.dependencies]
 arboard = "3.4"
-librespot-playback = { version = "=0.8.12", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["portaudio-backend"] }
+librespot-playback = { version = "=0.9.0", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["portaudio-backend"] }
 objc2-media-player = { version = "0.3", optional = true }
 objc2-foundation = { version = "0.3", optional = true }
 objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["NSImage"] }
@@ -210,6 +217,9 @@ tui = ["dep:unicode-segmentation", "dep:ratatui", "dep:crossterm", "dep:tui-bar-
 # console-attach plumbing).
 gui = ["dep:httparse"]
 self-update = ["dep:self_update"]
+# Build vendored OpenSSL on musl only when a consumer needs native TLS.
+openssl = ["dep:openssl", "dep:openssl-sys"]
+librespot-core = ["dep:librespot-core", "dep:openssl-sys"]
 # The librespot session without playback: browse, library, search and remote
 # control over Spotify's internal API. `streaming` adds native playback on top.
 spotify-session = ["librespot-core", "librespot-oauth", "librespot-metadata", "librespot-protocol", "protobuf", "dep:mdns-sd", "dep:rustls", "dep:tokio-rustls", "dep:md-5", "dep:base64"]
@@ -313,7 +323,7 @@ libc = "0.2"
 vergen = { version = ">=9.0.6, <9.1", default-features = false }
 
 [target.'cfg(target_env = "musl")'.dependencies]
-openssl-sys = { version = "0.9", features = ["vendored"] }
+openssl-sys = { version = "0.9", optional = true, features = ["vendored"] }
 
 [lib]
 name = "spotatui"

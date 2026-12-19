@@ -125,6 +125,8 @@ feature_list![
   "telemetry",
   "tui",
   "gui",
+  "openssl",
+  "librespot-core",
   "spotify-session",
   "streaming",
   "soloist",

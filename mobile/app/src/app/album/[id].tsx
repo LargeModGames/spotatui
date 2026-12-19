@@ -32,7 +32,6 @@ export default function AlbumScreen() {
   const playsHere = !!album?.uri && item?.context_uri === album.uri;
   const year = yearOf(album?.release_date ?? null);
   const released = releaseLine(album?.release_date ?? null);
-  const editable = (library?.spotify ?? []).filter((playlist) => library?.editable.includes(playlist.uri));
   const play = (index: number) => {
     const action = album && albumPlay(album, index);
     if (action) send(action);
@@ -90,7 +89,7 @@ export default function AlbumScreen() {
           onPress={() => play(index)}
           onQueue={() => send({ QueueTrack: track })}
           onMore={() =>
-            openTrackMenu(track, !!track.id && !!likedMarks?.includes(track.id), editable, send)
+            openTrackMenu(track, !!track.id && !!likedMarks?.includes(track.id), library, send)
           }
         />
       )}

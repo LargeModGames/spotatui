@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 const MAX_URL_BYTES: usize = 8 * 1024;
 pub(super) const COVER_PREFIX: &str = "subsonic-cover:";
@@ -13,8 +13,8 @@ pub(super) struct CoverLinks(Mutex<Registry>);
 #[derive(Default)]
 struct Registry {
   next: u64,
-  urls: BTreeMap<u64, String>,
-  ids: HashMap<String, u64>,
+  urls: BTreeMap<u64, Arc<str>>,
+  ids: HashMap<Arc<str>, u64>,
   channels: HashMap<String, ChannelCovers>,
 }
 
@@ -24,6 +24,47 @@ struct ChannelCovers {
 }
 
 impl CoverLinks {
+  pub(super) fn has_references(&self) -> bool {
+    !self
+      .0
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .urls
+      .is_empty()
+  }
+
+  pub(super) fn public_image(uri: Option<&str>, image: Option<&str>) -> bool {
+    image.is_none_or(|url| !url.contains('?') && !uri.is_some_and(|u| u.starts_with("subsonic:")))
+  }
+
+  pub(super) fn all_public(tracks: &[crate::core::plugin_api::TrackInfo]) -> bool {
+    tracks
+      .iter()
+      .all(|track| Self::public_image(track.uri.as_deref(), track.image_url.as_deref()))
+  }
+
+  /// Track lists with no private images can serialize directly. Still retire
+  /// old references when a public list replaces a private one on this channel.
+  pub(super) fn public_tracks(
+    &self,
+    kind: &str,
+    revision: u64,
+    tracks: &[crate::core::plugin_api::TrackInfo],
+  ) -> bool {
+    if !Self::all_public(tracks) {
+      return false;
+    }
+    let mut registry = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if registry
+      .channels
+      .get(kind)
+      .is_none_or(|old| old.revision <= revision)
+    {
+      registry.replace_channel(kind.to_owned(), revision, HashSet::new());
+    }
+    true
+  }
+
   /// Resolve references returned in actions. A page cannot enroll its own private URLs.
   pub(super) fn restore(&self, value: &mut Value) {
     match value {
@@ -74,6 +115,18 @@ impl CoverLinks {
       .unwrap_or_default()
       .to_owned();
     let revision = value.get("rev").and_then(Value::as_u64).unwrap_or_default();
+    self.channel(kind, revision, |registry, ids, stale| {
+      registry.rewrite(value, ids, stale)
+    });
+  }
+
+  /// Retire the prior references only once the full channel has been checked.
+  fn channel(
+    &self,
+    kind: String,
+    revision: u64,
+    rewrite: impl FnOnce(&mut Registry, &mut HashSet<u64>, bool),
+  ) {
     let mut registry = self.0.lock().unwrap_or_else(PoisonError::into_inner);
     // A socket's resync can be encoded after a newer broadcast.
     let stale = registry
@@ -81,10 +134,33 @@ impl CoverLinks {
       .get(&kind)
       .is_some_and(|channel| revision < channel.revision);
     let mut ids = HashSet::new();
-    registry.rewrite(value, &mut ids, stale);
+    rewrite(&mut registry, &mut ids, stale);
     if !stale {
       registry.replace_channel(kind, revision, ids);
     }
+  }
+
+  /// Keep the original snapshot intact. Only the emitted copy carries references.
+  pub(super) fn rewrite_tracks(
+    &self,
+    kind: &str,
+    revision: u64,
+    rows: &mut [crate::core::plugin_api::TrackInfo],
+  ) {
+    self.channel(kind.to_owned(), revision, |registry, ids, stale| {
+      for row in rows {
+        let Some(image) = row.image_url.as_deref() else {
+          continue;
+        };
+        let subsonic = row
+          .uri
+          .as_deref()
+          .is_some_and(|uri| uri.starts_with("subsonic:"));
+        if let Image::Private(replacement) = registry.image(subsonic, image, ids, stale) {
+          row.image_url = replacement;
+        }
+      }
+    });
   }
 
   pub(super) fn resolve(&self, reference: &str) -> Option<String> {
@@ -95,11 +171,47 @@ impl CoverLinks {
       .unwrap_or_else(PoisonError::into_inner)
       .urls
       .get(&id)
-      .cloned()
+      .map(|url| url.to_string())
   }
 }
 
+enum Image {
+  Public,
+  Private(Option<String>),
+}
 impl Registry {
+  fn image(&mut self, subsonic: bool, image: &str, ids: &mut HashSet<u64>, stale: bool) -> Image {
+    if !subsonic && !image.contains('?') {
+      return Image::Public;
+    }
+    let url = url::Url::parse(image).ok();
+    let private = url.as_ref().is_some_and(|url| {
+      url
+        .query_pairs()
+        .any(|(key, _)| matches!(&*key, "u" | "t" | "s" | "p"))
+    });
+    if !subsonic && !private {
+      return Image::Public;
+    }
+    // Never proxy a caller-selected endpoint, even if a restored row is malformed.
+    let reference = url
+      .filter(|url| {
+        matches!(url.scheme(), "http" | "https")
+          && url.path().ends_with("/rest/getCoverArt.view")
+          && image.len() <= MAX_URL_BYTES
+      })
+      .and_then(|_| {
+        if stale {
+          return self.ids.get(image).copied();
+        }
+        let id = self.register(image)?;
+        ids.insert(id);
+        Some(id)
+      })
+      .map(|id| format!("{COVER_PREFIX}{id}"));
+    Image::Private(reference)
+  }
+
   fn rewrite(&mut self, value: &mut Value, ids: &mut HashSet<u64>, stale: bool) {
     match value {
       Value::Array(items) => {
@@ -112,31 +224,9 @@ impl Registry {
           .get("uri")
           .and_then(Value::as_str)
           .is_some_and(|uri| uri.starts_with("subsonic:"));
-        if let Some(Value::String(image)) = fields.get_mut("image_url") {
-          let url = url::Url::parse(image).ok();
-          let private = url.as_ref().is_some_and(|url| {
-            url
-              .query_pairs()
-              .any(|(key, _)| matches!(&*key, "u" | "t" | "s" | "p"))
-          });
-          if subsonic || private {
-            // Never proxy a caller-selected endpoint, even if a restored row is malformed.
-            let reference = url
-              .filter(|url| {
-                matches!(url.scheme(), "http" | "https")
-                  && url.path().ends_with("/rest/getCoverArt.view")
-                  && image.len() <= MAX_URL_BYTES
-              })
-              .and_then(|_| {
-                if stale {
-                  return self.ids.get(image).copied();
-                }
-                let id = self.register(image)?;
-                ids.insert(id);
-                Some(id)
-              })
-              .map(|id| format!("{COVER_PREFIX}{id}"));
-            fields.insert("image_url".to_string(), reference.into());
+        if let Some(Value::String(image)) = fields.get("image_url") {
+          if let Image::Private(replacement) = self.image(subsonic, image, ids, stale) {
+            fields.insert("image_url".to_string(), replacement.into());
           }
         }
         for field in fields.values_mut() {
@@ -175,8 +265,9 @@ impl Registry {
       Some(id) => *id,
       None => {
         self.next = self.next.checked_add(1)?;
-        self.urls.insert(self.next, url.to_string());
-        self.ids.insert(url.to_string(), self.next);
+        let url = Arc::<str>::from(url);
+        self.urls.insert(self.next, Arc::clone(&url));
+        self.ids.insert(url, self.next);
         self.next
       }
     };

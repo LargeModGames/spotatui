@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_LOOK } from "../e2e/fixtures";
 import {
   Connection,
+  likedIndex,
   positionAfterChannel,
   positionAfterTick,
   showsOnboarding,
@@ -52,6 +53,46 @@ const hello = (token: string | null) =>
   });
 
 describe("Connection", () => {
+  it.runIf(import.meta.env.VITE_PERF)(
+    "benchmarks incoming bridge messages",
+    () => {
+      const { connection, sockets } = harness("abc");
+      const receive = sockets[0].handlers.message;
+      receive(hello("t1"));
+      let updates = 0;
+      connection.subscribe(() => updates++);
+      const tick = JSON.stringify({ kind: "tick", payload: 12000 });
+      for (let i = 0; i < 240; i++) receive(tick);
+      console.log("paused updates", updates);
+      const tracks = Array.from({ length: 20000 }, (_, i) => ({
+        uri: `spotify:track:${i}`,
+        name: `Track ${i}`,
+        artists: ["Test artist"],
+        artist_refs: [{ name: "Test artist", id: "artist" }],
+        album: "Album",
+        image_url: `https://i.scdn.co/image/${i}`,
+        duration_ms: 180000,
+      }));
+      const table = JSON.stringify({
+        kind: "track_table",
+        rev: 1,
+        payload: { tracks },
+      });
+      for (let i = 0; i < 3; i++) receive(table);
+      const times = Array.from({ length: 31 }, () => {
+        const start = performance.now();
+        receive(table);
+        return performance.now() - start;
+      });
+      console.log("receive ms", JSON.stringify(times));
+      times.sort((a, b) => a - b);
+      console.log("receive median", times[15], "p95", times[29]);
+      expect(
+        connection.getState().channels.track_table?.payload.tracks,
+      ).toHaveLength(20000);
+    },
+  );
+
   it("drops an action sent before the hello", () => {
     const { connection, sockets } = harness("abc");
     connection.send({ type: "quit" });
@@ -222,6 +263,46 @@ describe("Connection", () => {
       JSON.stringify({ kind: "tick", payload: 1234 }),
     );
     expect(connection.getState().position).toEqual({ ms: 1234, at: 42 });
+  });
+
+  it("only wakes a paused reader for a new position, including a stale clock", () => {
+    const { connection, sockets } = harness("abc");
+    const receive = sockets[0].handlers.message;
+    receive(hello("t1"));
+    const rendered = vi.fn();
+    connection.subscribe(rendered);
+    const tick = (payload: number | null) =>
+      receive(JSON.stringify({ kind: "tick", payload }));
+    tick(1000);
+    tick(1000);
+    expect(rendered).toHaveBeenCalledTimes(1);
+    tick(999);
+    expect(connection.getState().position?.ms).toBe(999);
+    tick(null);
+    tick(null);
+    expect(rendered).toHaveBeenCalledTimes(3);
+    receive(
+      JSON.stringify({
+        kind: "playback",
+        rev: 1,
+        payload: { item: { uri: "spotify:track:x", is_playing: true } },
+      }),
+    );
+    tick(999);
+    tick(999);
+    expect(rendered).toHaveBeenCalledTimes(6);
+  });
+
+  it("still resolves escaped private cover references", () => {
+    const { connection, sockets } = harness("abc");
+    const receive = sockets[0].handlers.message;
+    receive(hello("t1"));
+    receive(
+      '{"kind":"track_table","rev":1,"payload":{"tracks":[{"image_url":"subsonic-\\u0063over:42"}]}}',
+    );
+    expect(
+      connection.getState().channels.track_table?.payload.tracks[0].image_url,
+    ).toBe("/cover?uri=subsonic-cover%3A42&t=t1");
   });
 
   it("a new item after a blank playback update starts at zero", () => {
@@ -509,7 +590,112 @@ describe("watchVisualizer", () => {
   });
 });
 
+describe("paged Liked Songs", () => {
+  it("applies liked IDs once and recovers after a missing revision or a removal", () => {
+    const { connection, sockets } = harness("abc");
+    const receive = sockets[0].handlers.message;
+    receive(hello("t1"));
+    const marks = (rev: number, payload: string[], since?: number) =>
+      receive(JSON.stringify({ kind: "liked_marks", rev, payload, since }));
+    const ids = () => connection.getState().channels.liked_marks!.payload;
+    marks(3, ["b"]);
+    const first = ids();
+    const beforeAppend = likedIndex(first);
+    marks(4, ["a", "c"], 3);
+    const afterAppend = likedIndex(ids());
+    expect(beforeAppend.has("a")).toBe(false);
+    expect(beforeAppend.has("b")).toBe(true);
+    expect(afterAppend.has("a")).toBe(true);
+    expect(afterAppend.has("b")).toBe(true);
+    marks(4, ["a", "c"], 3);
+    expect(first).toEqual(["b"]);
+    expect(ids()).toEqual(["b", "a", "c"]);
+    expect(connection.getState().channels.liked_marks!.since).toBeUndefined();
+    marks(6, ["e"], 5);
+    expect(ids()).toEqual(["b", "a", "c"]);
+    expect(sockets[0].sent).toEqual([
+      JSON.stringify({ type: "refresh_liked_marks" }),
+    ]);
+    marks(6, ["a", "b", "c", "d", "e"]);
+    marks(5, ["d"], 4);
+    expect(ids()).toEqual(["a", "b", "c", "d", "e"]);
+    marks(7, ["d"]);
+    expect(ids()).toEqual(["d"]);
+    expect(likedIndex(ids()).has("b")).toBe(false);
+    expect(afterAppend.has("b")).toBe(true);
+    expect(afterAppend.has("d")).toBe(false);
+    marks(8, ["d", "f"], 7);
+    expect(likedIndex(ids()).has("d")).toBe(true);
+    expect(likedIndex(ids()).has("f")).toBe(true);
+  });
+
+  const liked = (rev: number, names: string[], prefix_len?: number) =>
+    JSON.stringify({
+      kind: "liked",
+      rev,
+      payload: {
+        tracks: names.map((name) => ({ name })),
+        prefix_len,
+        loaded: true,
+      },
+    });
+
+  it("appends once, handles a newer snapshot and accepts a full replacement", () => {
+    const { connection, sockets } = harness("abc");
+    const receive = sockets[0].handlers.message;
+    receive(hello("t1"));
+    receive(liked(1, ["A"]));
+    const first = connection.getState().channels.liked!.payload.tracks;
+    receive(liked(2, ["B"], 1));
+    const payload = connection.getState().channels.liked!.payload;
+    expect(payload.tracks[0]).toBe(first[0]);
+    expect(first).toHaveLength(1);
+    expect(payload.tracks.map((row) => row.name)).toEqual(["A", "B"]);
+    expect(payload.prefix_len).toBeUndefined();
+    receive(liked(3, ["A", "B", "C"]));
+    receive(liked(2, ["B"], 1));
+    receive(liked(3, ["C"], 2));
+    receive(liked(4, ["C", "D"], 2));
+    const names = () =>
+      connection
+        .getState()
+        .channels.liked!.payload.tracks.map((row) => row.name);
+    expect(names()).toEqual(["A", "B", "C", "D"]);
+    receive(liked(5, ["replacement"]));
+    expect(names()).toEqual(["replacement"]);
+  });
+
+  it("asks the socket for a full list instead of applying an orphaned tail", () => {
+    const { connection, sockets } = harness("abc");
+    const receive = sockets[0].handlers.message;
+    receive(hello("t1"));
+    receive(liked(3, ["C"], 2));
+    expect(connection.getState().channels.liked).toBeUndefined();
+    expect(sockets[0].sent).toEqual([
+      JSON.stringify({ type: "refresh_liked" }),
+    ]);
+    receive(liked(3, ["A", "B", "C"]));
+    expect(connection.getState().channels.liked!.payload.tracks).toHaveLength(
+      3,
+    );
+  });
+});
+
 describe("the Home page messages", () => {
+  it("shares the changelog request across mounts and retries after a disconnect", () => {
+    const { connection, sockets, retries } = harness("abc");
+    connection.askChangelog();
+    sockets[0].handlers.message(hello("t1"));
+    connection.askChangelog();
+    connection.askChangelog();
+    expect(sockets[0].sent).toHaveLength(1);
+    sockets[0].handlers.close();
+    retries[0]();
+    sockets[1].handlers.message(hello("t1"));
+    connection.askChangelog();
+    expect(sockets[1].sent).toEqual([JSON.stringify({ type: "changelog" })]);
+  });
+
   it("asks for the changelog and keeps the welcome lines and the answer", () => {
     const { connection, sockets } = harness("abc");
     sockets[0].handlers.message(hello("t1"));

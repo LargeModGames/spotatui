@@ -643,7 +643,7 @@ mod tests {
     let mut app = test_app();
     let uri = "radio:https://ice1.somafm.com/groovesalad-128-mp3";
     *app.radio_stations_mut() = vec![station_row(uri, "Groove Salad")];
-    app.track_table.tracks = vec![station_row(uri, "Wrong Name")];
+    app.track_table.tracks = vec![station_row(uri, "Wrong Name")].into();
     assert_eq!(snapshot_station(&app, uri).name, "Groove Salad");
   }
 

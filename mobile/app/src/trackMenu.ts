@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import { Share } from 'react-native';
 
 import type { Action } from '@gui/bindings/Action';
-import type { PlaylistInfo } from '@gui/bindings/PlaylistInfo';
+import type { SourcePlaylists } from '@gui/bindings/SourcePlaylists';
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
 import { trackMenu, type MenuEntry, type RowContext } from '@gui/trackMenuModel';
 
@@ -22,7 +22,7 @@ const ICONS: Record<string, IconName> = {
 export function openTrackMenu(
   track: TrackInfo,
   liked: boolean,
-  playlists: PlaylistInfo[],
+  library: SourcePlaylists | undefined,
   send: (action: Action) => void,
   context: RowContext = {},
 ) {
@@ -47,6 +47,10 @@ export function openTrackMenu(
         return [];
     }
   };
+  // The destinations are only used here. Filtering on each album or playlist
+  // render used to scan the entire editable list for every library row.
+  const editable = new Set(library?.editable);
+  const playlists = library?.spotify.filter((playlist) => editable.has(playlist.uri)) ?? [];
   openMenu({
     title: track.name,
     subtitle: track.artists.join(', '),

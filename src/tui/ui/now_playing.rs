@@ -93,7 +93,7 @@ impl NowPlayingView {
 /// lists them: spotatui's own queue first, then Spotify's.
 fn queued_after(app: &App, playing_uri: Option<&str>) -> Vec<String> {
   let native = app
-    .native_queue
+    .native_queue()
     .iter()
     .map(|track| track.display_name(app.strings()).to_owned());
   native
@@ -106,7 +106,7 @@ fn queued_after(app: &App, playing_uri: Option<&str>) -> Vec<String> {
 /// nothing about this one, so it counts only while its playing item is the one
 /// playing now.
 fn spotify_queued_after(app: &App, playing_uri: Option<&str>) -> Vec<String> {
-  let Some(queue) = app.queue.as_ref() else {
+  let Some(queue) = app.spotify_queue() else {
     return Vec::new();
   };
   let fetched_for = queue.currently_playing.as_ref().and_then(playable_uri);
@@ -462,16 +462,16 @@ mod tests {
       release_date: None,
     };
     let mut app = App::default();
-    app.native_queue = vec![queued_track("spotify:track:mine", "Mine")];
+    app.restore_native_queue(vec![queued_track("spotify:track:mine", "Mine")]);
     let spotify = |uri: &str, name: &str| PlayableInfo::Track(queued_track(uri, name));
-    app.queue = Some(QueueState {
+    app.set_spotify_queue(Some(QueueState {
       currently_playing: Some(spotify("spotify:track:now", "Now")),
       queue: vec![
         spotify("spotify:track:a", "Next A"),
         spotify("spotify:track:b", "Next B"),
         spotify("spotify:track:c", "Next C"),
       ],
-    });
+    }));
 
     assert_eq!(
       queued_after(&app, Some("spotify:track:now")),

@@ -31,6 +31,12 @@ emulator, `x86_64-linux-android`) Rust targets.
 A change in Rust or Kotlin needs steps 1 and 2 again; a change in TypeScript
 reloads through Metro.
 
+Android uses native tabs and React Native's built-in animations. We keep
+Reanimated and Worklets installed for Expo's dependency graph but exclude
+their unused Android modules from autolinking to avoid background frame
+callbacks. Before using a drawer, a worklet or a Reanimated component,
+remove both exclusions in `package.json` and rebuild the Android app.
+
 ## iOS (experimental)
 
 The same Expo app builds for iOS on a Mac. The core builds for

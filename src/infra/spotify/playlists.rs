@@ -34,6 +34,9 @@ fn now_ms() -> i64 {
 pub(crate) struct Rootlist {
   pub(crate) content: SelectedListContent,
   fetched: Instant,
+  /// Original slots, including the gaps left by folders and unavailable
+  /// playlists. Replaced with the immutable snapshot on refresh.
+  visible: std::sync::OnceLock<Box<[usize]>>,
 }
 
 impl SpotifySession {
@@ -58,6 +61,7 @@ async fn rootlist(session: &SpotifySession, fresh: bool) -> anyhow::Result<Arc<R
   let list = Arc::new(Rootlist {
     content: SelectedListContent::parse_from_bytes(&bytes)?,
     fetched: Instant::now(),
+    visible: Default::default(),
   });
   *cache = Some(Arc::clone(&list));
   Ok(list)
@@ -205,18 +209,20 @@ pub async fn user_playlists(
   let list = rootlist(session, false).await?;
   let contents = &list.content.contents;
   // Metadata is indexed by the original slot, folder markers and hidden entries included.
-  let visible: Vec<usize> = (0..contents.items.len())
-    .filter(|&index| {
-      contents.items[index].uri().starts_with("spotify:playlist:")
-        && contents
-          .meta_items
-          .get(index)
-          .is_none_or(|meta| meta.status_code() < 400)
-    })
-    .collect();
+  let visible = list.visible.get_or_init(|| {
+    (0..contents.items.len())
+      .filter(|&index| {
+        contents.items[index].uri().starts_with("spotify:playlist:")
+          && contents
+            .meta_items
+            .get(index)
+            .is_none_or(|meta| meta.status_code() < 400)
+      })
+      .collect()
+  });
   let paging = Paging::from_query(query, 20);
   let mut items: Vec<Value> = paging
-    .window(&visible)
+    .window(visible)
     .iter()
     .map(|&index| {
       let uri = contents.items[index].uri();
@@ -634,6 +640,45 @@ pub async fn unlist(session: &SpotifySession, uri: &str) -> anyhow::Result<()> {
 mod tests {
   use super::*;
 
+  #[test]
+  #[ignore = "offline performance benchmark"]
+  fn perf_rootlist_page() {
+    use crate::core::test_helpers::measure;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .unwrap();
+    let session = runtime.block_on(async { SpotifySession::disconnected_for_test() });
+    for count in [40usize, 5000, 20000] {
+      let mut list = SelectedListContent::new();
+      let contents = list.contents.mut_or_insert_default();
+      for i in 0..count {
+        let uri = format!("spotify:playlist:{i:022}");
+        contents.items.push(item(&uri, false, None));
+        let mut meta = MetaItem::new();
+        meta.set_status_code(if i % 20 == 1 { 403 } else { 200 });
+        meta
+          .attributes
+          .mut_or_insert_default()
+          .set_name(format!("List {i}"));
+        contents.meta_items.push(meta);
+      }
+      let snapshot = Arc::new(Rootlist {
+        content: list,
+        fetched: Instant::now(),
+        visible: Default::default(),
+      });
+      *runtime.block_on(session.rootlist.lock()) = Some(snapshot);
+      let offset = (count / 2).saturating_sub(20);
+      let query = [("limit", "50".to_owned()), ("offset", offset.to_string())];
+      measure(&format!("rootlist_page_{count}"), 4, || {
+        let value = runtime.block_on(user_playlists(&session, &query)).unwrap();
+        assert_eq!(value["total"], count - count / 20);
+        value
+      });
+    }
+  }
+
   #[tokio::test]
   async fn sidebar_pages_share_the_folder_snapshot_and_keep_original_metadata_slots() {
     let session = SpotifySession::disconnected_for_test();
@@ -662,6 +707,7 @@ mod tests {
     let snapshot = Arc::new(Rootlist {
       content: list,
       fetched: Instant::now(),
+      visible: Default::default(),
     });
     *session.rootlist.lock().await = Some(Arc::clone(&snapshot));
 
@@ -682,6 +728,17 @@ mod tests {
       &rootlist(&session, false).await.unwrap()
     ));
     assert_eq!(listed_uris(&session).await.unwrap().len(), 4);
+    assert_eq!(snapshot.visible.get().unwrap().as_ref(), &[1, 4, 5]);
+    let mut next = snapshot.content.clone();
+    next.contents.mut_or_insert_default().meta_items[2].set_status_code(200);
+    *session.rootlist.lock().await = Some(Arc::new(Rootlist {
+      content: next,
+      fetched: Instant::now(),
+      visible: Default::default(),
+    }));
+    let page = user_playlists(&session, &[]).await.unwrap();
+    assert_eq!(page["total"], 4);
+    assert_eq!(page["items"][1]["id"], "hidden");
   }
 
   #[test]

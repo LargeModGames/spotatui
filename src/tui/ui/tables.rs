@@ -842,6 +842,25 @@ mod tests {
   use crate::core::plugin_api::PlaylistInfo;
   use ratatui::{backend::TestBackend, Terminal};
 
+  #[test]
+  #[ignore = "offline performance benchmark"]
+  fn perf_scroll() {
+    use crate::core::app::TrackTableContext;
+    use crate::core::test_helpers::{measure, perf_tracks};
+
+    let mut app = App::default();
+    let rows = perf_tracks(20_000);
+    app
+      .liked_song_ids_set_mut()
+      .extend(rows.iter().filter_map(|row| row.id.clone()));
+    app.set_track_table(rows, TrackTableContext::SavedTracks);
+    let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    measure("scroll_20k", 1, || {
+      app.view.track_table_index += 1;
+      term.draw(|f| draw_song_table(f, &app, f.area())).unwrap();
+    });
+  }
+
   fn rendered(app: &App, area: Rect) -> String {
     rendered_with(app, area, draw_local_browser)
   }
@@ -937,7 +956,7 @@ mod tests {
   fn a_configured_year_column_shows_in_the_song_table() {
     let mut app = App::default();
     app.user_config.tables.songs = vec![column("title"), column("year")];
-    app.track_table.tracks = vec![dated(Some("1997-01-20"))];
+    app.track_table.tracks = vec![dated(Some("1997-01-20"))].into();
 
     let content = rendered_with(&app, Rect::new(0, 0, 60, 6), draw_song_table);
     assert!(content.contains("Year"), "header: {content}");
@@ -947,7 +966,7 @@ mod tests {
   #[test]
   fn song_table_fills_rows_below_scroll_padding() {
     let mut app = App::default();
-    app.track_table.tracks = (0..30).map(track).collect();
+    app.track_table.tracks = (0..30).map(track).collect::<Vec<_>>().into();
     app.view.track_table_index = 15;
 
     // Height 12 with the default scroll padding of 5: the scroll offset math
@@ -978,7 +997,7 @@ mod tests {
   #[test]
   fn song_table_view_stays_anchored_until_cursor_hits_top() {
     let mut app = App::default();
-    app.track_table.tracks = (0..30).map(track).collect();
+    app.track_table.tracks = (0..30).map(track).collect::<Vec<_>>().into();
 
     let area = Rect::new(0, 0, 80, 12);
     let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
@@ -1128,7 +1147,7 @@ mod tests {
   fn song_table(text_emphasis: bool) -> App {
     let mut app = App::default();
     app.user_config.behavior.enable_text_emphasis = text_emphasis;
-    app.track_table.tracks = (0..3).map(track).collect();
+    app.track_table.tracks = (0..3).map(track).collect::<Vec<_>>().into();
     app
   }
 

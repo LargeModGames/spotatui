@@ -1,6 +1,6 @@
 import { EN, type GuiStrings, fmt } from "./i18n";
 import { useCallback, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import type { WindowEdge } from "./bindings/WindowEdge";
 import type { SidePane } from "./paneModel";
 import type { Action } from "./bindings/Action";
@@ -20,7 +20,7 @@ import { setSetting } from "./settingsModel";
 import { SourceBadge } from "./SourceBadge";
 import { Meter, Progress, Transport } from "./Transport";
 import { Cover } from "./ui";
-import { usePosition } from "./usePosition";
+import { useProgress } from "./usePosition";
 import { isEmptySpace, nextMode, VISUALIZER_SETTING } from "./visualizerModel";
 
 /** The volume an unmute restores when the mute happened elsewhere. */
@@ -32,6 +32,23 @@ const NO_FRAMES: WatchVisualizer = () => () => {};
 export type CoverSrc = (uri: string) => string | null;
 
 const NO_COVER: CoverSrc = () => null;
+
+/** Only the seek meter and clock change between playback ticks. */
+function LiveProgress({
+  position,
+  active,
+  ...props
+}: Omit<ComponentProps<typeof Progress>, "elapsed" | "fill"> & {
+  position: Position | null;
+  active: boolean;
+}) {
+  const progress = useProgress(
+    position,
+    active && !!props.item?.is_playing,
+    props.item?.duration_ms ?? 0,
+  );
+  return <Progress {...props} {...progress} />;
+}
 
 export function PlayerBar({
   s = EN,
@@ -87,8 +104,6 @@ export function PlayerBar({
     uri !== null && (item?.image_url || uri.startsWith("file:"))
       ? { key: item?.image_url ?? uri, src: coverSrc(uri) }
       : null;
-  const playing = item?.is_playing ?? false;
-  const elapsed = usePosition(position, playing);
   const volume = playback?.volume ?? 0;
   const source = sourceOf(item?.uri ?? null);
   const liked = playback?.liked ?? false;
@@ -193,10 +208,11 @@ export function PlayerBar({
       </div>
       <div className="transport">
         <Transport s={s} item={item} connected={connected} send={send} />
-        <Progress
+        <LiveProgress
           s={s}
           item={item}
-          elapsed={elapsed}
+          position={position}
+          active={!covered}
           connected={connected}
           send={send}
         />

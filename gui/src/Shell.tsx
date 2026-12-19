@@ -41,7 +41,7 @@ import { AlbumPage } from "./AlbumPage";
 import { AnnouncementDialog } from "./AnnouncementDialog";
 import { ArtistPage } from "./ArtistPage";
 import "./Chrome.css";
-import type { State } from "./connection";
+import { likedIndex, type State } from "./connection";
 import { CommandMode } from "./CommandMode";
 import { pageStorage } from "./commandModel";
 import { Discover } from "./Discover";
@@ -839,16 +839,41 @@ export function Shell({
     return {
       send,
       open,
-      liked: new Set(likedMarks ?? []),
+      liked: likedIndex(likedMarks),
       playlists: (playlists?.spotify ?? []).filter((playlist) =>
         editable.has(playlist.uri),
       ),
     };
   }, [send, open, playlists, likedMarks]);
 
-  const mounted = (Object.keys(views) as Page[]).filter(
-    (kind) => pages[kind] != null,
-  );
+  // Keep the page elements outside callbacks that outlive this render.
+  // Their props can hold an entire superseded library.
+  const screens: ReactNode[] = [];
+  for (const kind of Object.keys(views) as Page[]) {
+    const content = pages[kind];
+    if (content == null) continue;
+    screens.push(
+      <div
+        key={kind}
+        className="screen"
+        data-area={kind}
+        hidden={kind !== page}
+      >
+        {content}
+        {wide && (kind === "lyrics" || kind === "visualizer") && (
+          <button
+            type="button"
+            className="panel-close pane-detach"
+            aria-label={s.detach_pane}
+            title={s.detach_pane}
+            onClick={() => detachPage(kind)}
+          >
+            <Glyph name="panel" />
+          </button>
+        )}
+      </div>,
+    );
+  }
 
   // Below the wide width the bars go back to their default edges; the saved ones stay.
   const bars = wide ? layout.bars : DEFAULT_BARS;
@@ -1001,29 +1026,7 @@ export function Shell({
         send={send}
       />
       <div className="main-view">
-        <div className="screens">
-          {mounted.map((kind) => (
-            <div
-              key={kind}
-              className="screen"
-              data-area={kind}
-              hidden={kind !== page}
-            >
-              {pages[kind]}
-              {wide && (kind === "lyrics" || kind === "visualizer") && (
-                <button
-                  type="button"
-                  className="panel-close pane-detach"
-                  aria-label={s.detach_pane}
-                  title={s.detach_pane}
-                  onClick={() => detachPage(kind)}
-                >
-                  <Glyph name="panel" />
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
+        <div className="screens">{screens}</div>
       </div>
     </>
   );
@@ -1106,7 +1109,7 @@ export function Shell({
           send={send}
           visualizer={choice(VISUALIZER_SETTING)}
           watchVisualizer={watchVisualizer}
-          covered={room}
+          covered={room || mini}
           look={channels.settings?.payload.visualizer ?? null}
           coverSrc={coverSrc}
           edge={edgeOf(bars, "player")}

@@ -1,6 +1,6 @@
 {
   "name": "spotatui-mobile",
-  "main": "expo-router/entry",
+  "main": "index.js",
   "version": "1.0.0",
   "dependencies": {
     "@expo/ui": "~57.0.23",
@@ -46,6 +46,13 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "lint": "expo lint"
+  },
+  "expo": {
+    "autolinking": {
+      "android": {
+        "exclude": ["react-native-reanimated", "react-native-worklets"]
+      }
+    }
   },
   "private": true
 }

@@ -77,10 +77,13 @@ impl App {
       return 0;
     }
     let before = self.native_queue.len();
-    self
-      .native_queue
+    Arc::make_mut(&mut self.native_queue)
       .retain(|track| !track.uri.as_ref().is_some_and(|uri| dj_uris.contains(uri)));
-    before - self.native_queue.len()
+    let removed = before - self.native_queue.len();
+    if removed > 0 {
+      self.display_revisions.bump(DisplayDomain::Queue);
+    }
+    removed
   }
 
   /// Open the DJ screen, warming the library index if the filter is already
@@ -451,10 +454,10 @@ mod tests {
     ] {
       let (tx, _rx) = channel();
       let mut app = App::new(tx, UserConfig::new(), None);
-      app.native_queue = vec![
+      app.restore_native_queue(vec![
         queue_track(Some(first), "First"),
         queue_track(Some(second), "Second"),
-      ];
+      ]);
       app.dj.auto_queue = true;
       app.dj.failed_refill(Instant::now());
       app.apply(action);
@@ -513,7 +516,9 @@ mod tests {
       queue_track(Some("subsonic:track:dj2"), "DJ Pick 2"),
     ]);
     // The user deletes one DJ pick by hand (queue-screen removal).
-    app.native_queue.retain(|track| track.name != "DJ Pick 2");
+    app
+      .native_queue_mut()
+      .retain(|track| track.name != "DJ Pick 2");
 
     assert_eq!(app.drop_dj_queued_tracks(), 1, "only the remaining DJ pick");
     assert_eq!(app.native_queue.len(), 1);

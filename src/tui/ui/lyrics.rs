@@ -46,9 +46,8 @@ pub(crate) fn draw_lyrics(f: &mut Frame<'_>, app: &App, area: Rect) {
     .borders(Borders::ALL)
     .title(title)
     .style(Style::default().fg(theme.inactive.into()));
-  f.render_widget(block.clone(), area);
-
   let inner_area = block.inner(area);
+  f.render_widget(block, area);
   if inner_area.width == 0 || inner_area.height == 0 {
     return;
   }
@@ -87,7 +86,10 @@ pub(crate) fn draw_lyrics(f: &mut Frame<'_>, app: &App, area: Rect) {
   let target_row = i64::from(lyric_area.y) + i64::from(lyric_area.height / 2);
   let scroll_offset = app.view.lyrics_view.scroll_pos;
 
-  for (line_idx, (_, text)) in lyrics.iter().enumerate() {
+  // Keep a row of slack on either side for fractional scroll positions.
+  let height = usize::from(lyric_area.height);
+  let first = (scroll_offset as usize).saturating_sub(height / 2 + 1);
+  for (line_idx, (_, text)) in lyrics.iter().enumerate().skip(first).take(height + 2) {
     let y = target_row + (line_idx as f64 - scroll_offset).round() as i64;
     if y < i64::from(lyric_area.y) || y >= i64::from(lyric_area.y) + i64::from(lyric_area.height) {
       continue;
@@ -104,7 +106,7 @@ pub(crate) fn draw_lyrics(f: &mut Frame<'_>, app: &App, area: Rect) {
     };
 
     f.render_widget(
-      Paragraph::new(text.clone())
+      Paragraph::new(text.as_str())
         .style(style)
         .alignment(Alignment::Center),
       Rect {
@@ -202,6 +204,39 @@ mod tests {
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal.draw(|f| draw_lyrics_view(f, app)).unwrap();
     terminal.backend().buffer().clone()
+  }
+
+  #[test]
+  fn distant_lyrics_keep_both_viewport_edges_during_a_glide() {
+    let mut app = app_with_lyrics();
+    let lyrics = (0..1000).map(|i| (i * 2000, format!("Line {i}"))).collect();
+    app.set_lyrics(LyricsStatus::Found, Some(lyrics), true);
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    for (offset, top, bottom) in [(500.4, 489, 510), (500.6, 490, 511)] {
+      app.view.lyrics_view.scroll_pos = offset;
+      term.draw(|f| draw_lyrics(f, &app, f.area())).unwrap();
+      let text = buffer_text(term.backend().buffer());
+      assert!(text.contains(&format!("Line {top}")));
+      assert!(text.contains(&format!("Line {bottom}")));
+      assert!(!text.contains(&format!("Line {}", bottom + 1)));
+    }
+  }
+
+  #[test]
+  #[ignore = "offline performance benchmark"]
+  fn perf_lyrics() {
+    let mut app = app_with_lyrics();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    for lines in [100, 5000] {
+      let lyrics = (0..lines)
+        .map(|i| (i * 2000, format!("Test lyric line {i}")))
+        .collect();
+      app.set_lyrics(LyricsStatus::Found, Some(lyrics), true);
+      app.view.lyrics_view.scroll_pos = lines as f64 / 2.0;
+      crate::core::test_helpers::measure(&format!("lyrics_{lines}"), 20, || {
+        terminal.draw(|f| draw_lyrics_view(f, &app)).unwrap();
+      });
+    }
   }
 
   fn buffer_text(buffer: &Buffer) -> String {

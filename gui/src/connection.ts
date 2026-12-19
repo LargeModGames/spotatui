@@ -49,6 +49,28 @@ export interface State {
   changelog: string | null;
 }
 
+// The desktop asks for membership on every mounted row. Each immutable
+// append may share the same index as long as older snapshots keep their
+// original membership. Readers of the wire arrays alone need no index.
+const likedPositions = new WeakMap<string[], Map<string, number>>();
+
+function addMarks(index: Map<string, number>, ids: string[]) {
+  for (const id of ids) {
+    if (!index.has(id)) index.set(id, index.size);
+  }
+}
+
+export function likedIndex(marks: string[] = []) {
+  let index = likedPositions.get(marks);
+  if (!index) {
+    index = new Map();
+    addMarks(index, marks);
+    likedPositions.set(marks, index);
+  }
+  const end = index.size;
+  return { has: (id: string) => (index.get(id) ?? end) < end };
+}
+
 /** A tick this far behind the shown position is a jump (a seek, a new track), not jitter. */
 const JUMP_MS = 1000;
 
@@ -139,6 +161,7 @@ export class Connection {
     changelog: null,
   };
   private socket: Socket | null = null;
+  private changelogRequested = false;
   private unsentLayout: ClientMessage | null = null;
   /** The last item the playback channel named, kept across a blank update. */
   private lastUri: string | null = null;
@@ -244,7 +267,12 @@ export class Connection {
   }
 
   /** Asks the server for the changelog; the answer lands in `changelog`. */
-  askChangelog = (): void => this.send({ type: "changelog" });
+  askChangelog = (): void => {
+    // Home can remount while the first reply is still in flight.
+    if (!this.state.connected || this.changelogRequested) return;
+    this.changelogRequested = true;
+    this.send({ type: "changelog" });
+  };
 
   private receive(text: string): void {
     const message = JSON.parse(text) as ServerMessage;
@@ -286,15 +314,19 @@ export class Connection {
         return this.update({ changelog: message.payload });
       case "onboarding":
         return this.update({ onboarding: message.payload });
-      case "tick":
+      case "tick": {
+        const playing = playingOf(this.state.channels).playing;
+        // A paused clock needs no new anchor until a seek or a stale tick.
+        if (!playing && this.state.position?.ms === message.payload) return;
         return this.update({
           position: positionAfterTick(
             this.state.position,
             message.payload,
-            playingOf(this.state.channels).playing,
+            playing,
             this.now(),
           ),
         });
+      }
       case "settings": {
         const channels = applyChannel(this.state.channels, message);
         const strings = message.payload.strings;
@@ -306,10 +338,42 @@ export class Connection {
         });
       }
       default: {
-        const channels = applyChannel(
-          this.state.channels,
-          this.withServerCover(message),
-        );
+        const incoming = this.withServerCover(message, text);
+        if (incoming.kind === "liked_marks" && incoming.since !== undefined) {
+          const previous = this.state.channels.liked_marks;
+          if (previous && incoming.rev <= previous.rev) return;
+          if (previous?.rev !== incoming.since) {
+            this.send({ type: "refresh_liked_marks" });
+            return;
+          }
+          const added = incoming.payload;
+          incoming.payload = previous.payload.concat(added);
+          const index = likedPositions.get(previous.payload);
+          if (index) {
+            likedPositions.delete(previous.payload);
+            addMarks(index, added);
+            likedPositions.set(incoming.payload, index);
+          }
+          delete incoming.since;
+        }
+        if (
+          incoming.kind === "liked" &&
+          incoming.payload.prefix_len !== undefined
+        ) {
+          const previous = this.state.channels.liked;
+          // A full snapshot can overtake a live append on connect or resync.
+          if (previous && incoming.rev <= previous.rev) return;
+          const keep = incoming.payload.prefix_len;
+          const rows = previous?.payload.tracks;
+          if (!rows || rows.length < keep) {
+            this.send({ type: "refresh_liked" });
+            return;
+          }
+          const prefix = rows.length === keep ? rows : rows.slice(0, keep);
+          incoming.payload.tracks = prefix.concat(incoming.payload.tracks);
+          delete incoming.payload.prefix_len;
+        }
+        const channels = applyChannel(this.state.channels, incoming);
         const before = {
           uri: this.lastUri,
           playing: playingOf(this.state.channels).playing,
@@ -331,7 +395,10 @@ export class Connection {
   }
 
   /** Attach the session token to private cover references, including nested list rows. */
-  private withServerCover(message: ChannelMessage): ChannelMessage {
+  private withServerCover(
+    message: ChannelMessage,
+    text: string,
+  ): ChannelMessage {
     const replace = (value: unknown): void => {
       if (Array.isArray(value)) {
         value.forEach(replace);
@@ -345,7 +412,10 @@ export class Connection {
         Object.values(fields).forEach(replace);
       }
     };
-    replace(message);
+    // Avoid walking every property of a large public playlist. Escaped JSON
+    // can spell a reference without its literal prefix.
+    if (text.includes("subsonic-cover:") || text.includes("\\u"))
+      replace(message);
     if (message.kind !== "playback") return message;
     const item = message.payload.item;
     if (!item?.uri || item.image_url || sourceOf(item.uri) !== "Subsonic")
@@ -360,6 +430,7 @@ export class Connection {
   /** A drop after hello retries; a close before hello (refused, or spotatui has exited) ends the page. */
   private closed(): void {
     this.socket = null;
+    this.changelogRequested = false;
     if (!this.state.connected) return this.update({ expired: true });
     this.update({ connected: false });
     this.schedule(() => this.start(), RECONNECT_MS);

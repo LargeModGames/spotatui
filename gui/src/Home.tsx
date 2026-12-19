@@ -1,10 +1,10 @@
 import { EN, type GuiStrings } from "./i18n";
 import {
   Fragment,
+  memo,
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -27,6 +27,19 @@ export const ANNOUNCEMENTS_SHOWN = 3;
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
+/** Scrolling down the changelog can leave the gradient animating out of view. */
+function watchBanner(node: HTMLHeadingElement | null) {
+  if (!node || typeof IntersectionObserver === "undefined") return;
+  const observer = new IntersectionObserver((entries) => {
+    node.toggleAttribute("data-offscreen", !entries.at(-1)?.isIntersecting);
+  });
+  observer.observe(node);
+  return () => {
+    observer.disconnect();
+    node.removeAttribute("data-offscreen");
+  };
+}
+
 /** Whether the OS asks for less motion; false where the page cannot ask. */
 function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(
@@ -45,7 +58,7 @@ function useReducedMotion(): boolean {
 }
 
 /** Home: the spotatui banner, the streak and counter lines, and the changelog of the running app. */
-export function Home({
+export const Home = memo(function Home({
   s = EN,
   welcome,
   announcements,
@@ -66,13 +79,8 @@ export function Home({
   askChangelog: () => void;
   send: (action: Action) => void;
 }) {
-  const asked = useRef(false);
   useEffect(() => {
-    // A drop can swallow the ask, so a reconnect may ask once more.
-    if (!connected) asked.current = false;
-    if (!active || !connected || asked.current || changelog !== null) return;
-    asked.current = true;
-    askChangelog();
+    if (active && connected && changelog === null) askChangelog();
   }, [active, connected, changelog, askChangelog]);
   const [shown, setShown] = useState(RELEASES_SHOWN);
   const [shownAnnouncements, setShownAnnouncements] =
@@ -111,7 +119,7 @@ export function Home({
       />
     </section>
   );
-}
+});
 
 /** The page body without state, so a test can walk it. */
 export function WelcomeView({
@@ -139,6 +147,7 @@ export function WelcomeView({
       {welcome && (
         <>
           <h1
+            ref={animate ? watchBanner : undefined}
             className={animate ? "welcome-banner animated" : "welcome-banner"}
             aria-label="spotatui"
           >

@@ -2689,7 +2689,7 @@ impl UserConfig {
 
       let config_yml: UserConfigString = serde_yaml::from_str(&config_string)?;
 
-      if let Some(keybindings) = config_yml.keybindings.clone() {
+      if let Some(keybindings) = config_yml.keybindings {
         self.load_keybindings(keybindings)?;
       }
 

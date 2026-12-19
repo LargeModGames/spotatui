@@ -13,13 +13,13 @@ use crossterm::{
     PushKeyboardEnhancementFlags,
   },
   execute,
-  terminal::{supports_keyboard_enhancement, SetTitle},
+  terminal::{enable_raw_mode, supports_keyboard_enhancement, EnterAlternateScreen, SetTitle},
 };
 use log::info;
-use ratatui::DefaultTerminal;
+use ratatui::{backend::CrosstermBackend, Terminal};
 use std::{
   cmp::{max, min},
-  io::stdout,
+  io::{stdout, BufWriter, Stdout},
   sync::Arc,
   time::Instant,
 };
@@ -112,6 +112,15 @@ fn key_reaches_handlers_before_back(app: &App, key: Key) -> bool {
   help_menu_captures_key_before_back(app, key)
 }
 
+/// Ratatui hides the cursor at the end of other frames. Only these editors
+/// can leave it visible while the next frame is written.
+fn frame_may_show_cursor(active_block: ActiveBlock) -> bool {
+  matches!(
+    active_block,
+    ActiveBlock::Input | ActiveBlock::CreatePlaylistForm
+  )
+}
+
 /// Returns the cursor position when the focused search box is drawable.
 fn frame_cursor_position(app: &App, active_block: ActiveBlock) -> Option<(u16, u16)> {
   if active_block != ActiveBlock::Input {
@@ -158,14 +167,14 @@ fn animation_active(app: &App) -> bool {
   // plays or its bars fall, the lyrics while they follow playback, ease,
   // or are browsed by hand.
   let pane_shows = |pane| crate::tui::layout::visible_pane_area(app, pane).is_some();
-  let lyrics_pane_moves = app.playing_as_of_last_tick()
+  let lyrics_move = app.playing_as_of_last_tick()
     || app.view.lyrics_view.is_easing()
     || app.view.lyrics_view.manual_index.is_some();
   (current_route.id == RouteId::Home && app.user_config.behavior.banner_gradient)
     || current_route.active_block == ActiveBlock::Analysis
     || (app.visualizer_moves() && pane_shows(Pane::Visualizer))
-    || ((current_route.id == RouteId::LyricsView
-      || (lyrics_pane_moves && pane_shows(Pane::Lyrics)))
+    || (lyrics_move
+      && (current_route.id == RouteId::LyricsView || pane_shows(Pane::Lyrics))
       && app.lyrics_status() == crate::core::app::LyricsStatus::Found)
     || app.view.liked_song_animation_frame.is_some()
     || app.theme_fade_active()
@@ -367,7 +376,7 @@ fn dispatch_key(key: Key, app: &mut App) -> bool {
 /// The terminal state `start_ui` leaves for the exit path; fields drop in the order the old locals did.
 pub struct TerminalSession {
   _events: event::Events,
-  _terminal: DefaultTerminal,
+  _terminal: Terminal<CrosstermBackend<BufWriter<Stdout>>>,
   keyboard_enhancement_enabled: bool,
 }
 
@@ -395,7 +404,14 @@ pub async fn start_ui(
   app: &Arc<Mutex<App>>,
   driver: &mut Driver,
 ) -> Result<TerminalSession> {
-  let mut terminal = ratatui::init();
+  // Crossterm formats a cell as many small writes. Buffer them until Ratatui
+  // flushes the frame, without locking stdout across input or async waits.
+  // The runtime panic hook already restores the terminal.
+  enable_raw_mode()?;
+  let mut output = BufWriter::with_capacity(32 * 1024, stdout());
+  let mut terminal = execute!(output, EnterAlternateScreen)
+    .and_then(|_| Terminal::new(CrosstermBackend::new(output)))
+    .inspect_err(|_| ratatui::restore())?;
   // Probe the terminal's image protocol only now that the terminal is set up;
   // `App` construction must not touch stdout.
   #[cfg(feature = "cover-art")]
@@ -432,6 +448,7 @@ pub async fn start_ui(
   let mut pending_snapshot = None;
 
   let mut is_first_render = true;
+  let mut cursor_may_be_visible = true;
 
   loop {
     let title_update = {
@@ -453,7 +470,10 @@ pub async fn start_ui(
       // written cell run and shows up as a strobing block inside the animated
       // banner. Hide it here; the draw closure below re-shows it at the input
       // position after the write.
-      terminal.hide_cursor()?;
+      if cursor_may_be_visible {
+        terminal.hide_cursor()?;
+      }
+      cursor_may_be_visible = frame_may_show_cursor(active_block);
 
       #[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
       let sync_frame = frame_needs_sync(&app, active_block);
@@ -461,14 +481,32 @@ pub async fn start_ui(
       if sync_frame {
         let _ = crossterm::queue!(stdout(), crossterm::terminal::BeginSynchronizedUpdate);
       }
+      let mut title_update = None;
+      let mut tick_rate = app.user_config.behavior.tick_rate_milliseconds;
+      let inspection =
+        inspector
+          .as_ref()
+          .zip(pending_snapshot.take())
+          .map(|(inspector, snapshot)| {
+            let route = format!("{:?}/{:?}", app.get_current_route().id, active_block);
+            (inspector, snapshot, route)
+          });
       let draw_and_flush = (|| -> Result<()> {
-        let frame = terminal.draw(|f| draw_frame(f, &mut app, active_block))?;
+        let frame = terminal.draw(|f| {
+          draw_frame(f, &mut app, active_block);
+          if animation_active(&app) {
+            tick_rate = app.user_config.behavior.animation_tick_rate_milliseconds;
+          }
+          title_update = driver.next_window_title(&app);
+          // Ratatui still has to diff the frame and flush it to the terminal.
+          // Playback and network events can use the app while that I/O waits.
+          drop(app);
+        })?;
         #[cfg(feature = "milkdrop")]
         ui::milkdrop::flush(frame.buffer, &mut stdout())?;
         #[cfg(feature = "youtube-video")]
         ui::video::flush(frame.buffer, &mut stdout())?;
-        if let (Some(inspector), Some(snapshot)) = (&inspector, pending_snapshot.take()) {
-          let route = format!("{:?}/{:?}", app.get_current_route().id, active_block);
+        if let Some((inspector, snapshot, route)) = inspection {
           inspector.write_frame(&snapshot, &route, frame.buffer);
         }
         Ok(())
@@ -479,17 +517,19 @@ pub async fn start_ui(
       }
       draw_and_flush?;
 
-      let current_tick_rate = if animation_active(&app) {
-        app.user_config.behavior.animation_tick_rate_milliseconds
-      } else {
-        app.user_config.behavior.tick_rate_milliseconds
-      };
-      events.set_tick_rate(current_tick_rate);
-
-      driver.next_window_title(&app)
+      events.set_tick_rate(tick_rate);
+      title_update
     };
     if let Some(title) = title_update {
       execute!(stdout(), SetTitle(title.as_str()))?;
+    }
+
+    // Start the initial fetches and plugins after the first frame, before
+    // blocking on terminal input or a potentially slow idle tick.
+    if is_first_render {
+      let mut app = app.lock().await;
+      driver.dispatch_startup(&mut app);
+      is_first_render = false;
     }
 
     match events.next()? {
@@ -552,12 +592,6 @@ pub async fn start_ui(
           }
         }
       }
-    }
-
-    if is_first_render {
-      let mut app = app.lock().await;
-      driver.dispatch_startup(&mut app);
-      is_first_render = false;
     }
   }
 
@@ -638,6 +672,28 @@ mod tests {
     assert!(animation_active(&app));
 
     app.spectrum_data = None;
+    app.note_analysis_clock(true, Instant::now());
+    assert!(animation_active(&app));
+  }
+
+  #[test]
+  fn full_screen_lyrics_return_to_the_idle_tick_after_a_paused_scroll() {
+    let mut app = App::default();
+    app.push_navigation_stack(RouteId::LyricsView, ActiveBlock::LyricsView);
+    app.set_lyrics(
+      app::LyricsStatus::Found,
+      Some(vec![(0, "one".into()), (5_000, "two".into())]),
+      true,
+    );
+    app.view.lyrics_view.snap_to(0.0);
+    assert!(!animation_active(&app));
+    app
+      .view
+      .lyrics_view
+      .ease_toward(1.0, std::time::Duration::from_millis(16));
+    assert!(animation_active(&app));
+    app.view.lyrics_view.snap_to(1.0);
+    assert!(!animation_active(&app));
     app.note_analysis_clock(true, Instant::now());
     assert!(animation_active(&app));
   }
@@ -803,6 +859,26 @@ mod tests {
   // `help_menu_captures_key_before_back` directly. On the Help route the two agree,
   // but only the outer one fails when Help stops being wired into the gate at all,
   // which is the way this protection would realistically be lost.
+  #[test]
+  fn both_editors_leave_a_cursor_to_hide_before_the_next_frame() {
+    let mut app = search_app(160, 50);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 50)).unwrap();
+    for block in [
+      ActiveBlock::Input,
+      ActiveBlock::Home,
+      ActiveBlock::CreatePlaylistForm,
+      ActiveBlock::ExitPrompt,
+    ] {
+      terminal
+        .draw(|frame| draw_frame(frame, &mut app, block))
+        .unwrap();
+      assert_eq!(
+        frame_may_show_cursor(block),
+        terminal.backend().cursor_visible()
+      );
+    }
+  }
+
   #[test]
   fn input_frame_places_the_cursor_after_the_visible_prefix() {
     let app = search_app(160, 50);
