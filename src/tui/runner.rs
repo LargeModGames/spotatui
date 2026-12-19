@@ -1192,4 +1192,20 @@ mod tests {
 
     assert_ne!(app.get_current_route().id, RouteId::Party);
   }
+
+  #[test]
+  fn the_back_key_while_a_party_connects_clears_entry_and_closes_the_popup() {
+    let mut app = app();
+    app.push_navigation_stack(RouteId::Party, ActiveBlock::Party);
+    dispatch_key(Key::Char('2'), &mut app);
+    dispatch_key(Key::Char('a'), &mut app);
+    app.set_party_status(PartyStatus::Connecting);
+
+    dispatch_key(app.user_config.keys.back, &mut app);
+
+    assert_ne!(app.get_current_route().id, RouteId::Party);
+    assert!(app.view.party_input.is_empty());
+    assert_eq!(app.view.party_input_idx, 0);
+    assert!(app.view.party_join_name.is_empty());
+  }
 }

@@ -14,6 +14,9 @@ pub fn handler(key: Key, app: &mut App) {
     PartyStatus::Connecting => {
       if key == Key::Esc {
         handle_code_input(key, app);
+      } else if key == app.user_config.keys.back {
+        handle_code_input(Key::Esc, app);
+        app.pop_navigation_stack();
       }
     }
     PartyStatus::Hosting => {
