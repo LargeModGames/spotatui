@@ -8,9 +8,10 @@ const PARTY_NAME_MAX_LEN: usize = 32;
 
 pub fn handler(key: Key, app: &mut App) {
   match app.party_status() {
-    PartyStatus::Disconnected | PartyStatus::Connecting => {
+    PartyStatus::Disconnected => {
       handle_disconnected_menu(key, app);
     }
+    PartyStatus::Connecting => {}
     PartyStatus::Hosting => {
       handle_hosting_menu(key, app);
     }
@@ -21,10 +22,7 @@ pub fn handler(key: Key, app: &mut App) {
 }
 
 fn handle_disconnected_menu(key: Key, app: &mut App) {
-  if app.view.party_input.is_empty()
-    && app.view.party_join_name.is_empty()
-    && !app.party_status().eq(&PartyStatus::Connecting)
-  {
+  if app.view.party_input.is_empty() && app.view.party_join_name.is_empty() {
     match key {
       Key::Esc => {
         app.pop_navigation_stack();

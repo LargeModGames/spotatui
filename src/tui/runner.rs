@@ -2,6 +2,7 @@ use crate::core::app::{self, ActiveBlock, App, RouteId};
 use crate::core::driver::{Driver, TickEnv};
 use crate::core::pane::Pane;
 use crate::core::user_config::UserConfig;
+use crate::infra::network::sync::PartyStatus;
 use crate::infra::network::IoEvent;
 use crate::tui::event::{self, Key};
 use crate::tui::handlers;
@@ -88,9 +89,14 @@ fn friends_captures_key_before_back(app: &App) -> bool {
 }
 
 /// The Party popup's join code and guest name take text: while either holds
-/// input, a typed `q` is the letter, not "back". The idle menu keeps `q`.
+/// input in the entry states, a typed `q` is the letter, not "back". The idle
+/// menu and a running party keep `q`.
 fn party_captures_key_before_back(app: &App) -> bool {
   app.get_current_route().active_block == ActiveBlock::Party
+    && matches!(
+      app.party_status(),
+      PartyStatus::Disconnected | PartyStatus::Connecting
+    )
     && (!app.view.party_input.is_empty() || !app.view.party_join_name.is_empty())
 }
 
@@ -1165,6 +1171,23 @@ mod tests {
     let mut app = app();
     app.push_navigation_stack(RouteId::Party, ActiveBlock::Party);
 
+    dispatch_key(Key::Char('q'), &mut app);
+
+    assert_ne!(app.get_current_route().id, RouteId::Party);
+  }
+
+  #[test]
+  fn typing_while_a_party_connects_does_not_keep_q_captured_once_joined() {
+    let mut app = app();
+    app.push_navigation_stack(RouteId::Party, ActiveBlock::Party);
+    app.set_party_status(PartyStatus::Connecting);
+
+    dispatch_key(Key::Char('x'), &mut app);
+
+    assert!(app.view.party_input.is_empty());
+    assert!(app.view.party_join_name.is_empty());
+
+    app.set_party_status(PartyStatus::Joined);
     dispatch_key(Key::Char('q'), &mut app);
 
     assert_ne!(app.get_current_route().id, RouteId::Party);
