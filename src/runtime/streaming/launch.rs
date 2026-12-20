@@ -169,10 +169,15 @@ fn queue_targets_local(
   event: Option<&StartupDeviceEvent>,
   saved: Option<&str>,
   cached: Option<&str>,
+  devices: Option<&[rspotify::model::device::Device]>,
   native: &str,
 ) -> bool {
   let local = |id: &str| id.is_empty() || id == native;
-  cached.is_none_or(local)
+  devices.is_some_and(|rows| {
+    rows
+      .iter()
+      .all(|d| !d.is_active || d.id.as_deref() == Some(native))
+  }) && cached.is_none_or(local)
     && match event {
       Some(StartupDeviceEvent::Transfer { device_id, .. }) => device_id == native,
       Some(StartupDeviceEvent::AutoSelectStreaming { .. }) => true,
@@ -246,6 +251,7 @@ async fn deferred_streaming_startup_inner(
       streaming_player.shutdown();
       return behavior;
     }
+    app_mut.set_native_account(streaming_player.session().username());
     app_mut.streaming_player = Some(Arc::clone(&streaming_player));
   }
 
@@ -269,11 +275,14 @@ async fn deferred_streaming_startup_inner(
   // started; the decision's outcome now dispatches through the pump.
   let device_name = streaming_player.device_name().to_string();
   let device_id = streaming_player.device_id();
-  let saved_device_id = ctx.app.lock().await.saved_spotify_device_id();
-  // Only an external saved target needs a live availability check. If
-  // Connect is already up, still prime the picker from its local snapshot.
-  let needs_devices = ctx.device_startup_behavior == StartupBehavior::Play
-    && saved_device_id.as_deref().is_some_and(|id| id != device_id);
+  let (saved_device_id, restoring) = {
+    let app = ctx.app.lock().await;
+    (app.saved_spotify_device_id(), app.queue_restore_pending())
+  };
+  // Queue restore must rule out an active remote device even for a local target.
+  let needs_devices = restoring
+    || (ctx.device_startup_behavior == StartupBehavior::Play
+      && saved_device_id.as_deref().is_some_and(|id| id != device_id));
   let devices = if needs_devices || session::current_observer().is_some() {
     spotify_get_typed_for::<rspotify::model::device::DevicePayload>("me/player/devices", &[])
       .await
@@ -301,14 +310,9 @@ async fn deferred_streaming_startup_inner(
       startup_decision.event.as_ref(),
       app_mut.saved_spotify_device_id().as_deref(),
       app_mut.cached_playback_device_id(),
+      devices.as_ref().map(|payload| payload.devices.as_slice()),
       &device_id,
-    )
-    && !devices.as_ref().is_some_and(|payload| {
-      payload
-        .devices
-        .iter()
-        .any(|d| d.is_active && d.id.as_deref() != Some(&device_id))
-    });
+    );
   if let Some(devices) = devices {
     app_mut.set_devices(devices);
   }
@@ -363,16 +367,14 @@ mod tests {
       device_name: "spotatui".into(),
       persist_device_id: true,
     };
-    assert!(!queue_targets_local(Some(&remote), None, None, "native"));
-    assert!(!queue_targets_local(None, Some("phone"), None, "native"));
-    assert!(!queue_targets_local(
-      Some(&local),
-      None,
-      Some("phone"),
-      "native"
-    ));
-    assert!(queue_targets_local(Some(&local), None, None, "native"));
-    assert!(queue_targets_local(None, Some("native"), None, "native"));
+    let targets_local =
+      |event, saved, cached| queue_targets_local(event, saved, cached, Some(&[]), "native");
+    assert!(!targets_local(Some(&remote), None, None));
+    assert!(!targets_local(None, Some("phone"), None));
+    assert!(!targets_local(Some(&local), None, Some("phone")));
+    assert!(targets_local(Some(&local), None, None));
+    assert!(targets_local(None, Some("native"), None));
+    assert!(!queue_targets_local(None, None, None, None, "native"));
   }
 
   #[test]

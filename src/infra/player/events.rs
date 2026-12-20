@@ -511,6 +511,7 @@ impl RecoveryBackend for LibrespotBackend {
     if reacquired {
       ctx.shared_is_playing.store(false, Ordering::Relaxed);
     }
+    app.set_native_account(player.session().username());
     app.streaming_player = Some(player);
   }
 
@@ -1490,18 +1491,16 @@ async fn handle_player_events(
         }
       }
       PlayerEvent::PositionChanged {
-        play_request_id: _,
-        track_id: _,
+        track_id,
         position_ms,
+        ..
       } => {
-        shared_position.store(position_ms as u64, Ordering::Relaxed);
         {
           let mut app = app.lock().await;
-          // A report decoded before a local seek must not pull the clock back.
-          if !app.native_seek_settling() {
-            app.set_native_recovery_position(position_ms);
-            app.observe_native_position(position_ms, true);
+          if !apply_position_report(&mut app, &track_id, position_ms) {
+            continue;
           }
+          shared_position.store(position_ms as u64, Ordering::Relaxed);
         }
 
         #[cfg(all(feature = "mpris", target_os = "linux"))]
@@ -1763,6 +1762,26 @@ async fn reissue_published_queue_slot(
   if let Err(e) = result {
     info!("failed to reissue queued Spotify track: {}", e);
   }
+}
+
+/// An old report can still be queued when the next slot resets its clock.
+fn apply_position_report(
+  app: &mut App,
+  track: &librespot_core::SpotifyUri,
+  position_ms: u32,
+) -> bool {
+  if app
+    .spotify_queue_uri()
+    .is_some_and(|uri| uri != track.to_string())
+  {
+    return false;
+  }
+  // A report decoded before a local seek must not pull the clock back.
+  if !app.native_seek_settling() {
+    app.set_native_recovery_position(position_ms);
+    app.observe_native_position(position_ms, true);
+  }
+  true
 }
 
 /// A failed preload also sends Unavailable; only a failed load names the track of the last Loading event.
@@ -3801,6 +3820,21 @@ mod tests {
   fn a_stop_at_the_end_of_the_list_disarms_the_watchdog_unless_the_session_is_lost() {
     assert!(stop_disarms_watchdog(false));
     assert!(!stop_disarms_watchdog(true));
+  }
+
+  #[test]
+  fn a_late_position_from_the_previous_track_cannot_move_the_queue_clock() {
+    use crate::core::test_helpers::queued_track;
+    use librespot_core::SpotifyUri;
+
+    let old = SpotifyUri::from_uri("spotify:track:0000000000000000000001").unwrap();
+    let current = SpotifyUri::from_uri("spotify:track:0000000000000000000002").unwrap();
+    let mut app = App::default();
+    app.start_spotify_queue_slot(queued_track(&current.to_string(), "Current"), 0, true);
+    assert!(!super::apply_position_report(&mut app, &old, 60_000));
+    assert_eq!(app.native_position_ms(Instant::now()), Some(0));
+    assert!(super::apply_position_report(&mut app, &current, 3_000));
+    assert!(app.native_position_ms(Instant::now()).unwrap() >= 3_000);
   }
 
   #[test]

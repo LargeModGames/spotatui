@@ -225,7 +225,13 @@ impl App {
       // The first tick can run before the deferred player has registered.
       return self.pending_queue_resume.clone();
     }
-    if !self.queue_now_is_spotify() || self.native_unavailable_halt.is_some() {
+    if !self.queue_now_is_spotify() {
+      return None;
+    }
+    if let Some(resume) = &self.loading_queue_resume {
+      return Some(resume.clone());
+    }
+    if self.native_unavailable_halt.is_some() {
       return None;
     }
     let (context_uri, resume_track_uri) = match &self.queue_suspended {
@@ -247,6 +253,7 @@ impl App {
       _ => return None,
     };
     Some(crate::core::persisted_playback::SpotifyQueueResume {
+      account: self.native_account.clone(),
       position_ms: self
         .native_position_ms(Instant::now())
         .unwrap_or_else(|| u32::try_from(self.song_progress_ms).unwrap_or(u32::MAX)),

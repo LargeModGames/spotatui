@@ -11,10 +11,10 @@ PACKAGES = {
 }
 
 
-def adb(*args, check=True):
+def adb(*args, check=True, timeout=60):
     return subprocess.run(
         ["adb", *args], capture_output=True, encoding="utf-8",
-        errors="replace", timeout=60, check=check,
+        errors="replace", timeout=timeout, check=check,
     ).stdout.strip()
 
 
@@ -35,8 +35,11 @@ def check_app(pkg, process, active=True):
         raise RuntimeError("Device focus or benchmark process changed")
 
 
-def marks(process):
-    out = adb("logcat", "-d", "-v", "raw", "--pid=" + process, "-s", "SpotPerf:I", "*:S")
+def marks(process, timeout=60):
+    out = adb(
+        "logcat", "-d", "-v", "raw", "--pid=" + process, "-s", "SpotPerf:I", "*:S",
+        timeout=timeout,
+    )
     results = []
     for stage, ms in re.findall(r"(?m)^(\w+) (\d+)\s*$", out):
         if stage == "activity":
@@ -117,10 +120,15 @@ def sample(role, mode, large, duration):
     else:
         time.sleep(4.5 if large else 1.5)
     while True:
-        result["marks"] = marks(process)
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            raise RuntimeError("Missing benchmark marker")
+        result["marks"] = marks(process, timeout=remaining)
+        if time.perf_counter() >= deadline:
+            raise RuntimeError("Late benchmark marker")
         if ("list" if large else "home") in dict(result["marks"]):
             break
-        if time.perf_counter() > deadline or pid(pkg) != process:
+        if pid(pkg) != process:
             raise RuntimeError("Missing benchmark marker")
         time.sleep(0.65)
     check_app(pkg, process)

@@ -472,6 +472,11 @@ impl App {
     position_ms: u32,
     is_playing: bool,
   ) -> bool {
+    if self.spotify_queue_uri() == Some(track_uri.as_str())
+      && self.native_unavailable_halt.is_none()
+    {
+      self.loading_queue_resume = None;
+    }
     let restore_matches = self.native_restore_event_matches(&track_uri);
     let restore_confirmed = self.native_restore_pending.as_ref().is_some_and(|attempt| {
       attempt.generation

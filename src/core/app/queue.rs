@@ -60,6 +60,43 @@ impl App {
     self.pending_queue_resume = None;
   }
 
+  #[cfg(feature = "streaming")]
+  pub(crate) fn set_native_account(&mut self, account: String) {
+    self.native_account = account;
+  }
+
+  #[cfg(feature = "streaming")]
+  pub(crate) fn queue_restore_pending(&self) -> bool {
+    self.pending_queue_resume.is_some()
+  }
+
+  #[cfg(feature = "streaming")]
+  pub(crate) fn start_spotify_queue_slot(
+    &mut self,
+    track: TrackInfo,
+    position: u32,
+    playing: bool,
+  ) {
+    self.queue_now = Some(QueueNowPlaying::Spotify { track });
+    self.loading_queue_resume = None;
+    self.spotify_queue_guard_reloads = 0;
+    self.queue_slot_desired_playing = playing;
+    self.native_is_playing = Some(playing);
+    self.pending_native_seek = None;
+    self.last_native_seek = None;
+    self.song_progress_ms = u128::from(position);
+    self.anchor_native_position(position, false);
+  }
+
+  #[cfg(feature = "streaming")]
+  pub(crate) fn spotify_queue_uri(&self) -> Option<&str> {
+    match self.queue_now.as_ref()? {
+      QueueNowPlaying::Spotify { track } => track.uri.as_deref(),
+      #[cfg(feature = "audio-decode-queue")]
+      QueueNowPlaying::Decoded(_) => None,
+    }
+  }
+
   /// Claim only the unedited first row saved as playing. Return true
   /// once a load is attempted, even on failure. Falling through to a
   /// Connect transfer would play the wrong song.
@@ -75,7 +112,10 @@ impl App {
     let Some(resume) = self.pending_queue_resume.take() else {
       return false;
     };
-    if !self.native_startup_is_idle() {
+    if resume.account.is_empty()
+      || resume.account != self.native_account
+      || !self.native_startup_is_idle()
+    {
       return false;
     }
     let Some(track) = self.native_queue.first() else {
@@ -103,16 +143,13 @@ impl App {
         .status
         .infra
         .queue_restore_failed(&track.name, &error.to_string());
+      self.pending_queue_resume = Some(resume);
       self.set_error_status_message(message, 6);
       return true;
     }
     let track = self.pop_native_queue().expect("checked queue head");
-    self.queue_now = Some(QueueNowPlaying::Spotify { track });
-    self.spotify_queue_guard_reloads = 0;
-    self.queue_slot_desired_playing = playing;
-    self.native_is_playing = Some(playing);
-    self.song_progress_ms = u128::from(position);
-    self.anchor_native_position(position, false);
+    self.start_spotify_queue_slot(track, position, playing);
+    self.loading_queue_resume = Some(resume.clone());
     self.set_native_playback_intent(playing);
     if resume.context_uri.is_some() || resume.resume_track_uri.is_some() {
       self.queue_suspended = Some(crate::core::queue::SuspendedContext::Spotify {
@@ -459,11 +496,7 @@ impl App {
     &mut self,
     playing_base62_id: &str,
   ) -> Option<String> {
-    let queued_uri = match self.queue_now.as_ref()? {
-      #[cfg(feature = "audio-decode-queue")]
-      QueueNowPlaying::Decoded(_) => return None,
-      QueueNowPlaying::Spotify { track } => track.uri.clone(),
-    }?;
+    let queued_uri = self.spotify_queue_uri()?.to_owned();
     let queued_id = base62_id_of(&queued_uri);
     if queued_id == playing_base62_id {
       // The queued track is (re)confirmed playing: clear the retry budget.
@@ -483,6 +516,70 @@ impl App {
 mod tests {
   use super::*;
   use crate::core::app::test_support::*;
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_new_spotify_slot_drops_only_the_previous_slots_seek() {
+    let mut app = App::default();
+    let uri = "spotify:track:next";
+    app.pending_native_seek = Some(800);
+    app.last_native_seek = Some(Instant::now());
+    app.start_spotify_queue_slot(queue_track(Some(uri), "Next"), 0, true);
+    assert!(!app.native_seek_settling());
+    let saved_position = |app: &App| {
+      app
+        .current_persisted_session()
+        .unwrap()
+        .queue
+        .resume
+        .unwrap()
+        .position_ms
+    };
+    assert_eq!(saved_position(&app), 0);
+    app.pending_native_seek = Some(500);
+    assert_eq!(saved_position(&app), 500);
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_blocked_restore_keeps_the_checkpoint_without_rearming_playback() {
+    use crate::core::user_config::StartupBehavior;
+    let uri = "spotify:track:queued";
+    let mut app = App::default();
+    app.set_native_account("listener".into());
+    app.start_spotify_queue_slot(queue_track(Some(uri), "Queued"), 700, true);
+    let mut queue = app.current_persisted_session().unwrap().queue;
+    queue.waiting = Arc::new(vec![queue.current.take().unwrap()]);
+    let mut next = App::default();
+    next.set_native_account("listener".into());
+    next.restore_session_queue(queue.clone());
+    assert!(next.resume_saved_queue(StartupBehavior::Continue, |_, _, _| Ok(())));
+    next.anchor_native_position(0, false);
+    next.observe_native_playback_state("spotify:track:old".into(), 0, true);
+    assert_eq!(
+      next.current_persisted_session().unwrap().queue.resume,
+      queue.resume
+    );
+    next.halt_native_after_unavailable(next.strings().status.infra.native_load_blocked);
+    assert_eq!(
+      next.current_persisted_session().unwrap().queue.resume,
+      queue.resume
+    );
+    assert!(!next.queue_slot_desired_playing);
+    assert!(!next.resume_saved_queue(StartupBehavior::Play, |_, _, _| panic!("blocked")));
+    assert!(next.refuse_resume_after_unavailable_halt());
+    next.clear_native_unavailable_halt();
+    next.observe_native_playback_state(uri.into(), 250, false);
+    next.anchor_native_position(250, false);
+    let saved = next
+      .current_persisted_session()
+      .unwrap()
+      .queue
+      .resume
+      .unwrap();
+    assert_eq!(saved.position_ms, 250);
+    assert!(saved.paused);
+  }
 
   #[test]
   fn a_remote_queue_refresh_publishes_changes_once_including_removal() {

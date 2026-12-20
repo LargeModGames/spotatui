@@ -586,6 +586,7 @@ impl App {
         .cloned()
         .collect();
       self.library.saved_tracks.index = active_index;
+      self.saved_table_rows = std::sync::Weak::new();
       self.append_saved_rows(tail);
     } else {
       let (tracks, _, _) = self.saved_tracks_prefix();
@@ -1706,6 +1707,34 @@ mod tests {
       .iter()
       .map(|track| track.name.clone())
       .collect()
+  }
+
+  #[test]
+  fn appending_a_saved_page_reuses_the_unshared_table() {
+    let mut app = saved_track_search_app(&[(0, &["0000000000000000000001"], true)]);
+    app.note_display_changes();
+    let before = Arc::as_ptr(&app.track_table.tracks);
+    app.store_saved_tracks_page(saved_track_page(1, &["0000000000000000000002"], false));
+    app.refresh_saved_tracks_table();
+    assert_eq!(Arc::as_ptr(&app.track_table.tracks), before);
+    assert_eq!(app.track_table.tracks.len(), 2);
+    assert!(app.table_is_saved_prefix());
+  }
+
+  #[cfg(feature = "gui")]
+  #[test]
+  fn incremental_liked_marks_ignore_unliked_rows_and_rescan_after_shrink() {
+    let mut app = saved_track_search_app(&[(0, &["0000000000000000000001"], true)]);
+    app.note_display_changes();
+    app
+      .library
+      .saved_tracks
+      .upsert_page_by_offset(saved_track_page(1, &["0000000000000000000002"], false));
+    app.note_liked_marks_changes();
+    assert_eq!(app.liked_marks_view().len(), 1);
+    app.library.saved_tracks.pages.pop();
+    app.note_liked_marks_changes();
+    assert_eq!(app.liked_marks_view().len(), 1);
   }
 
   #[test]

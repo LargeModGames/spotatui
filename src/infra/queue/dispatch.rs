@@ -594,19 +594,8 @@ async fn play_queued_spotify(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &str
   // lets this track start, and a Spirc self-advance racing the load is caught
   // by the reload guard instead of slipping through an empty slot.
   let player = {
-    use crate::infra::queue::QueueNowPlaying;
     let mut guard = app.lock().await;
-    guard.queue_now = Some(QueueNowPlaying::Spotify {
-      track: track.clone(),
-    });
-    // Fresh slot: reset the Spirc self-advance retry budget.
-    guard.spotify_queue_guard_reloads = 0;
-    // Do not checkpoint the previous song's clock during the new load.
-    guard.anchor_native_position(0, false);
-    guard.song_progress_ms = 0;
-    // A fresh slot always starts playing; pause/resume flip this afterwards.
-    guard.queue_slot_desired_playing = true;
-    guard.native_is_playing = Some(true);
+    guard.start_spotify_queue_slot(track.clone(), 0, true);
     let player = guard.streaming_player.clone().filter(|p| p.is_available());
     if player.is_none() {
       // A parked start would replay before the slot, and its start clears it.

@@ -61,17 +61,21 @@ def prepare(role, ref):
     edit(package, [
         ("val app = activity.applicationContext", '''val app = activity.applicationContext
         Bench.library = activity.intent?.getBooleanExtra("bench_library", false) == true
-        Bench.mark("activity")'''),
+        Bench.mark("activity")
+        Bench.ready.countDown()'''),
         ("runCatching { startCore(app) }", 'runCatching { startCore(app); Bench.mark("listener") }'),
     ])
     with package.open("a", encoding="utf-8") as file:
         file.write('''
 internal object Bench {
+  val ready = java.util.concurrent.CountDownLatch(1)
   @Volatile var library = false
   fun mark(stage: String) {
     android.util.Log.i("SpotPerf", stage + " " + (android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()))
   }
   @Synchronized fun prepare(context: Context) {
+    // Both the JS module and the activity start the core on worker threads.
+    check(ready.await(10, java.util.concurrent.TimeUnit.SECONDS))
     val marker = java.io.File(context.filesDir, "state/bench-library")
     marker.parentFile!!.mkdirs()
     if (library) marker.createNewFile() else marker.delete()

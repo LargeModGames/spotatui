@@ -254,6 +254,11 @@ pub struct App {
   /// edit, a newer playback request or the initial native device decision.
   #[cfg(feature = "streaming")]
   pending_queue_resume: Option<crate::core::persisted_playback::SpotifyQueueResume>,
+  /// Keep the original checkpoint until the player confirms the restored slot.
+  #[cfg(feature = "streaming")]
+  loading_queue_resume: Option<crate::core::persisted_playback::SpotifyQueueResume>,
+  #[cfg(feature = "streaming")]
+  native_account: String,
   /// How to resume the underlying per-source context after the native queue
   /// drains. Populated when a track is queued over an active context.
   pub queue_suspended: Option<crate::core::queue::SuspendedContext>,

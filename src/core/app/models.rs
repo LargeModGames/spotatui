@@ -252,7 +252,10 @@ impl App {
         .liked_marks_inputs
         .as_ref()
         .filter(|old| {
-          old.rows == inputs.rows && old.table == inputs.table && old.series == inputs.series
+          old.rows == inputs.rows
+            && old.table == inputs.table
+            && old.series == inputs.series
+            && old.pages <= inputs.pages
         })
         .map(|old| old.pages);
       self.liked_marks_inputs = Some(inputs);
@@ -266,6 +269,7 @@ impl App {
           .iter()
           .flat_map(|page| &page.items)
           .filter_map(|row| row.id.as_ref())
+          .filter(|id| self.liked_song_ids_set.contains(*id))
         {
           if self.liked_marks_view.insert(id.clone()) {
             self.liked_marks_added.push(id.clone());

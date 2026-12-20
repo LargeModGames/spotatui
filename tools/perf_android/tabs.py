@@ -59,18 +59,29 @@ fi""")
     if not process.isdigit():
         raise RuntimeError("Missing benchmark PID")
 
-    def visited(stage):
+    def after_tap():
         time.sleep(0.85)
         check_app(pkg, process)
-        return stage in dict(marks(process))
+        return dict(marks(process))
 
-    first = visited("frameSearch")
+    search = after_tap()
+    first = "layoutSearch" in search or "frameSearch" in search
     if not first:
         shell("input", "tap", str(width // 2), str(y))
-        if not visited("frameSearch"):
+        search = after_tap()
+    frame_deadline = time.perf_counter() + 3
+    while "frameSearch" not in search:
+        remaining = frame_deadline - time.perf_counter()
+        if remaining <= 0:
             raise RuntimeError("Search not reached")
+        search = dict(marks(process, timeout=remaining))
+        if time.perf_counter() >= frame_deadline:
+            raise RuntimeError("Late Search frame")
+        if "frameSearch" not in search:
+            time.sleep(0.1)
+    check_app(pkg, process)
     shell("input", "tap", str(width * 5 // 6), str(y))
-    if not visited("frameLibrary"):
+    if "frameLibrary" not in after_tap():
         raise RuntimeError("Library not reached")
     stamps = marks(process)
     times = dict(reversed(stamps))

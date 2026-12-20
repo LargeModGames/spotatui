@@ -4,7 +4,6 @@
   let liked = 0;
   let table = 0;
   let stage = "home";
-  let listAt;
   const mark = (name) => {
     const time = Math.round(performance.now());
     const elements = document.getElementsByTagName("*").length;
@@ -56,11 +55,10 @@
             ?.textContent.includes("Song 0"),
         () => {
           mark("list");
-          listAt = performance.now();
           stage = "list";
         },
       );
-    } else if (stage === "list" && performance.now() - listAt > 3500) {
+    } else if (stage === "list" && window.listSampled) {
       stage = "returning";
       document.querySelector(".home-button").click();
       painted(

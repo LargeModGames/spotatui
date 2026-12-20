@@ -193,6 +193,16 @@ impl Publisher {
   pub(crate) fn publish(&mut self, app: tokio::sync::MutexGuard<'_, App>, tick: Option<Instant>) {
     let messages = self.changes(&app);
     let position = tick.and_then(|now| self.position(&app, now));
+    // A socket subscribes before taking the app lock for its snapshot. Retire
+    // old links under that lock so we cannot erase a reconnect's new links.
+    if self.pushes.receiver_count() == 0 {
+      if self.covers.has_references() {
+        for message in &messages {
+          self.covers.retire(message);
+        }
+      }
+      return;
+    }
     drop(app);
     self.broadcast(messages.into_iter().chain(position));
   }
@@ -227,12 +237,6 @@ impl Publisher {
   }
 
   fn broadcast(&self, messages: impl IntoIterator<Item = ServerMessage>) {
-    // A socket subscribes before taking its full snapshot. With no page
-    // there's no recipient for this delta, but encoding may still have to
-    // retire private cover references held by a disconnected page.
-    if self.pushes.receiver_count() == 0 && !self.covers.has_references() {
-      return;
-    }
     for message in messages {
       let _ = self
         .pushes
@@ -575,12 +579,20 @@ pub(crate) mod tests {
       .try_lock()
       .unwrap()
       .restore_native_queue(perf_tracks(20_000));
-    for (name, watching) in [
-      ("queue_subscribed_20k", true),
-      ("queue_before_socket_20k", false),
+    for (name, watching, disconnected) in [
+      ("queue_subscribed_20k", true, false),
+      ("queue_before_socket_20k", false, false),
+      ("queue_after_disconnect_20k", false, true),
     ] {
       let (link, mut publisher, _inbox) = booted(state.clone());
       let mut receiver = watching.then(|| link.pushes.subscribe());
+      if disconnected {
+        let page = link.pushes.subscribe();
+        let mut rows = perf_tracks(1);
+        rows[0].image_url = Some("https://example.test/rest/getCoverArt.view?u=a&t=secret".into());
+        link.covers.rewrite_tracks("track_table", 1, &mut rows);
+        drop(page);
+      }
       measure(name, 1, || {
         let mut app = state.try_lock().unwrap();
         let uri = app.native_queue()[0].uri.clone().unwrap();
@@ -594,6 +606,9 @@ pub(crate) mod tests {
           assert!(bytes > 1_000_000);
         }
       });
+      if disconnected {
+        assert!(link.covers.has_references());
+      }
     }
   }
 

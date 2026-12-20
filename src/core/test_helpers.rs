@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-#[cfg(any(feature = "tui", feature = "gui"))]
+#[cfg(any(feature = "tui", feature = "gui", feature = "local-files"))]
 pub(crate) fn perf_tracks(n: usize) -> Vec<TrackInfo> {
   (0..n)
     .map(|i| {
@@ -70,7 +70,7 @@ use crate::core::plugin_api::PlaylistInfo;
   feature = "tui",
   feature = "gui",
   feature = "streaming",
-  all(feature = "local-files", feature = "internet-radio")
+  feature = "local-files"
 ))]
 use crate::core::plugin_api::TrackInfo;
 use chrono::Duration;

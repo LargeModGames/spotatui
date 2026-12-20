@@ -59,6 +59,8 @@ pub type PersistedSession = SessionData<SessionQueue>;
 /// this marker. A waiting-only queue never implies a playback request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SpotifyQueueResume {
+  #[serde(default)]
+  pub account: String,
   pub position_ms: u32,
   pub paused: bool,
   pub context_uri: Option<String>,
@@ -300,11 +302,19 @@ struct WrittenQueue {
   waiting: std::sync::Weak<Vec<TrackInfo>>,
   current: Option<TrackInfo>,
   resume: Option<SpotifyQueueResume>,
+  observed_ms: u32,
   stamp: (PathBuf, u64, std::time::SystemTime),
 }
 
 impl WrittenQueue {
   fn position_is_current(&self, checkpoint: Checkpoint, queue: &SessionQueue) -> bool {
+    if queue
+      .resume
+      .as_ref()
+      .is_some_and(|now| now.position_ms < self.observed_ms)
+    {
+      return false;
+    }
     if self.resume == queue.resume {
       return true;
     }
@@ -317,6 +327,7 @@ impl WrittenQueue {
     checkpoint != Checkpoint::Exit
       && !now.paused
       && !last.paused
+      && now.account == last.account
       && now.context_uri == last.context_uri
       && now.resume_track_uri == last.resume_track_uri
       && now.position_ms >= last.position_ms
@@ -340,30 +351,38 @@ impl SessionFile {
     if self.last.is_some_and(|last| checkpoint <= last) {
       return Ok(false);
     }
-    self.last = Some(checkpoint);
     let Some(session) = session else {
-      self.queue = None;
       clear(path)?;
+      self.last = Some(checkpoint);
+      self.queue = None;
       return Ok(true);
     };
     // Only a queue without a decoded context can use this shortcut.
     // Arc::make_mut disconnects weak references even for in-place edits.
     let waiting = std::sync::Arc::downgrade(&session.queue.waiting);
-    if session.playback.is_none()
-      && self.queue.as_ref().is_some_and(|last| {
-        last.waiting.ptr_eq(&waiting)
-          && last.current == session.queue.current
-          && last.position_is_current(checkpoint, &session.queue)
-          && file_stamp(path).as_ref() == Some(&last.stamp)
-      })
-    {
+    let observed_ms = session
+      .queue
+      .resume
+      .as_ref()
+      .map_or(0, |resume| resume.position_ms);
+    if let Some(last) = self.queue.as_mut().filter(|last| {
+      session.playback.is_none()
+        && last.waiting.ptr_eq(&waiting)
+        && last.current == session.queue.current
+        && last.position_is_current(checkpoint, &session.queue)
+        && file_stamp(path).as_ref() == Some(&last.stamp)
+    }) {
+      last.observed_ms = observed_ms;
+      self.last = Some(checkpoint);
       return Ok(false);
     }
-    self.queue = None;
     save(path, session)?;
+    self.last = Some(checkpoint);
+    self.queue = None;
     if session.playback.is_none() {
       self.queue = file_stamp(path).map(|stamp| WrittenQueue {
         waiting,
+        observed_ms,
         current: session.queue.current.clone(),
         resume: session.queue.resume.clone(),
         stamp,
@@ -432,6 +451,7 @@ mod tests {
     let mut current = track(uri, "Current");
     current.duration_ms = 250_000;
     let waiting = [track(uri, "Duplicate"), track("spotify:track:next", "Next")];
+    previous.set_native_account("listener".into());
     previous.restore_native_queue(waiting.to_vec());
     previous.queue_now = Some(QueueNowPlaying::Spotify {
       track: current.clone(),
@@ -466,6 +486,7 @@ mod tests {
           (StartupBehavior::Continue, !paused),
         ] {
           let mut next = App::default();
+          next.set_native_account("listener".into());
           next.restore_session_queue(load(&path).unwrap().unwrap().queue);
           // The first checkpoint can precede the device decision.
           let early = next.current_persisted_session().unwrap();
@@ -506,11 +527,23 @@ mod tests {
     app.restore_session_queue(queue.clone());
     assert!(!app.resume_saved_queue(StartupBehavior::Play, no_load));
     queue.resume = Some(SpotifyQueueResume {
+      account: "listener".into(),
       position_ms: u32::MAX,
       paused: false,
       context_uri: None,
       resume_track_uri: None,
     });
+    for account in ["", "other"] {
+      app.set_native_account(account.into());
+      app.restore_session_queue(queue.clone());
+      assert!(!app.resume_saved_queue(StartupBehavior::Play, no_load));
+      assert_eq!(app.native_queue(), &[queued.clone(), later.clone()]);
+    }
+    app.set_native_account("listener".into());
+    let mut legacy = queue.clone();
+    legacy.resume.as_mut().unwrap().account.clear();
+    app.restore_session_queue(legacy);
+    assert!(!app.resume_saved_queue(StartupBehavior::Play, no_load));
     app.restore_session_queue(queue.clone());
     assert!(app.resume_saved_queue(StartupBehavior::Play, |_, _, ms| {
       assert_eq!(ms, 999);
@@ -519,6 +552,10 @@ mod tests {
     assert_eq!(app.native_queue(), &[queued.clone(), later.clone()]);
     assert!(!app.queue_owns_playback());
     assert!(app.status_message_is_error());
+    assert_eq!(
+      app.current_persisted_session().unwrap().queue.resume,
+      queue.resume
+    );
     app.restore_session_queue(queue.clone());
     app.remove_queue_item(queued.uri.as_deref().unwrap(), 0);
     assert!(!app.resume_saved_queue(StartupBehavior::Play, no_load));
@@ -540,6 +577,7 @@ mod tests {
     snapshot.queue.current = Some(track("spotify:track:one", "One"));
     let mut save = |checkpoint, position_ms, paused, context: &str| {
       snapshot.queue.resume = Some(SpotifyQueueResume {
+        account: "listener".into(),
         position_ms,
         paused,
         context_uri: Some(context.to_owned()),
@@ -561,6 +599,50 @@ mod tests {
     let restored = load(&path).unwrap().unwrap().queue;
     assert_eq!(restored.resume.unwrap().position_ms, 14_500);
     assert_eq!(restored.waiting.len(), 2);
+  }
+
+  #[test]
+  fn a_backward_seek_within_the_coalescing_window_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let mut disk = SessionFile::default();
+    let mut snapshot = session(None, vec![track("spotify:track:one", "One")]);
+    for (seq, position_ms, written) in [(1, 0, true), (2, 20_000, false), (3, 10_000, true)] {
+      snapshot.queue.resume = Some(SpotifyQueueResume {
+        account: "listener".into(),
+        position_ms,
+        paused: false,
+        context_uri: None,
+        resume_track_uri: None,
+      });
+      assert_eq!(
+        disk
+          .update(Checkpoint::Periodic(seq), &path, Some(&snapshot))
+          .unwrap(),
+        written
+      );
+    }
+    assert_eq!(
+      load(&path).unwrap().unwrap().queue.resume,
+      snapshot.queue.resume
+    );
+  }
+
+  #[test]
+  fn a_failed_exit_write_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut disk = SessionFile::default();
+    let snapshot = session(None, vec![track("spotify:track:one", "One")]);
+    let path = dir.path().join(FILE_NAME);
+    std::fs::create_dir(&path).unwrap();
+    assert!(disk
+      .update(Checkpoint::Exit, &path, Some(&snapshot))
+      .is_err());
+    std::fs::remove_dir(&path).unwrap();
+    assert!(disk
+      .update(Checkpoint::Exit, &path, Some(&snapshot))
+      .unwrap());
+    assert_eq!(load(&path).unwrap(), Some(snapshot));
   }
 
   #[test]
@@ -1002,6 +1084,7 @@ fn perf_queue_position_checkpoint() {
       current: tracks.pop(),
       waiting: std::sync::Arc::new(tracks),
       resume: Some(SpotifyQueueResume {
+        account: "listener".into(),
         position_ms: 0,
         paused: false,
         context_uri: Some("spotify:playlist:original".to_owned()),

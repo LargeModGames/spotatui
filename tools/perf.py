@@ -13,6 +13,8 @@ def read_samples(log):
     results = {}
     pending = False
     for line in log.splitlines():
+        if re.fullmatch(r"running \d+ tests?", line.strip()):
+            pending = True
         if "test result: FAILED" in line:
             raise ValueError("Benchmark tests failed")
         if "test result: ok." in line:
@@ -72,7 +74,9 @@ def main():
         for metric in ("median_ns", "p95_ns"):
             before, after = old[metric], results[name][metric]
             if not before:
-                print(f"{name} {metric} below timer resolution", file=sys.stderr)
+                print(f"{name} {metric} below timer resolution, use a larger batch", file=sys.stderr)
+                if args.max_regression is not None:
+                    failed = True
                 continue
             delta = 100 * (after - before) / before
             print(

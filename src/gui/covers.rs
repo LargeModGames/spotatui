@@ -33,6 +33,30 @@ impl CoverLinks {
       .is_empty()
   }
 
+  /// A disconnected page needs no replacement URLs for changed channels.
+  pub(super) fn retire(&self, message: &super::protocol::ServerMessage) {
+    use super::protocol::ServerMessage::*;
+    let (kind, rev) = match message {
+      Playback { rev, .. } => ("playback", rev),
+      Queue { rev, .. } => ("queue", rev),
+      Party { rev, .. } => ("party", rev),
+      Library { rev, .. } => ("library", rev),
+      Liked { rev, .. } => ("liked", rev),
+      Search { rev, .. } => ("search", rev),
+      Stats { rev, .. } => ("stats", rev),
+      Album { rev, .. } => ("album", rev),
+      Session { rev, .. } => ("session", rev),
+      Discover { rev, .. } => ("discover", rev),
+      Browse { rev, .. } => ("browse", rev),
+      TrackTable { rev, .. } => ("track_table", rev),
+      Artist { rev, .. } => ("artist", rev),
+      RecentlyPlayed { rev, .. } => ("recently_played", rev),
+      Show { rev, .. } => ("show", rev),
+      _ => return,
+    };
+    self.channel(kind.to_owned(), *rev, |_, _, _| {});
+  }
+
   pub(super) fn public_image(uri: Option<&str>, image: Option<&str>) -> bool {
     image.is_none_or(|url| !url.contains('?') && !uri.is_some_and(|u| u.starts_with("subsonic:")))
   }

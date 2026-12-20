@@ -14,7 +14,7 @@ from perf import read_samples
 
 def run(samples, batch=1):
     line = f"test example ... perf list batch={batch} ns={json.dumps(samples)}"
-    return f"{line}\nok\n\ntest result: ok. 1 passed\n"
+    return f"running 1 test\n{line}\nok\n\ntest result: ok. 1 passed\n"
 
 
 class Benchmarks(unittest.TestCase):
@@ -27,6 +27,7 @@ class Benchmarks(unittest.TestCase):
     def test_rejects_bad_samples_or_an_incomplete_last_run(self):
         valid = run([1] * 31)
         for invalid in (
+            "running 1 test\n",
             run([1] * 30),
             run([1] * 31, batch=2),
             run([1] * 31, batch=0),
@@ -39,6 +40,18 @@ class Benchmarks(unittest.TestCase):
         ):
             with self.subTest(log=invalid), self.assertRaises(ValueError):
                 read_samples(valid + invalid)
+
+    def test_zero_baseline_only_fails_a_threshold_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            baseline = Path(directory) / "baseline.json"
+            baseline.write_text(json.dumps(read_samples(run([0] * 31))))
+            log = Path(directory) / "candidate.log"
+            log.write_text(run([100] * 31))
+            cmd = [sys.executable, Path(__file__).with_name("perf.py"), log, "--baseline", baseline]
+            for flags, status in (([], 0), (["--max-regression", "20"], 1)):
+                result = subprocess.run(cmd + flags, capture_output=True, text=True)
+                self.assertIn("larger batch", result.stderr)
+                self.assertEqual(result.returncode, status)
 
     def test_threshold_catches_a_tail_regression_with_unchanged_median(self):
         with tempfile.TemporaryDirectory() as directory:

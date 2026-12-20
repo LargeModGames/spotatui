@@ -82,11 +82,19 @@ def build(ref, dest, kind):
     .skip_taskbar(true)
     .data_directory(std::env::current_dir()?.join("view"))
     .initialization_script(std::fs::read_to_string("probe.js")?)
-    .on_document_title_changed(|_, title| {
+    .on_document_title_changed(|window, title| {
       if title.starts_with("bench-") && title.len() < 150 {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open("markers").unwrap();
         writeln!(f, "{title}").unwrap();
+        if title.starts_with("bench-list-") {
+          std::thread::spawn(move || {
+            while !std::path::Path::new("list.sampled").exists() {
+              std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            window.eval("window.listSampled = true").unwrap();
+          });
+        }
       }
     })""",
         )
@@ -321,6 +329,7 @@ def measure(kind, label, ix, rev, exe, desktop, seconds=5, static_banner=False):
         time.sleep(1.5)
         sample("list")
         if kind == "desktop":
+            (profile / "list.sampled").touch()
             wait("back")
             time.sleep(2)
             sample("back")
