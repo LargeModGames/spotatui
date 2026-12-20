@@ -1,5 +1,19 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Animated, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
+import { useState, type ReactNode } from 'react';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, {
+  Easing,
+  interpolate,
+  ReduceMotion,
+  type SharedValue,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 
 import { Cover } from '@/components/Cover';
 import { Icon, type IconName } from '@/components/Icon';
@@ -81,70 +95,93 @@ export function TrackRow({
 
 /** The space between the edge of a sheet and the content of its rows. */
 const ROW_PADDING = 20;
-const QUEUE_PANEL = 84;
-/** How long the check stays in view before the row closes. */
-const QUEUE_HOLD_MS = 450;
+const QUEUE_DISTANCE = 56;
+const QUEUE_PANEL = 72;
+const MAX_PULL = 112;
 
-/** How far the row moves for a drag of `dx`: slower than the finger, and much slower past the panel. */
-function pull(dx: number): number {
-  const moved = Math.max(dx, 0) / 1.4;
-  return moved > QUEUE_PANEL ? QUEUE_PANEL + (moved - QUEUE_PANEL) / 6 : moved;
+/** Track the finger up to the panel, then gradually resist pulling the row farther. */
+function pull(dx: number) {
+  'worklet';
+  if (dx <= QUEUE_PANEL) return Math.max(0, dx);
+  const extra = dx - QUEUE_PANEL;
+  return QUEUE_PANEL + extra / (1 + extra / (MAX_PULL - QUEUE_PANEL));
 }
 
-/**
- * A swipe to the right adds the row's song to the queue, then the row closes again.
- * `edge` is where the row's sheet starts. A row at rest holds no panel and no icon,
- * because each part in a row slows a long list.
- */
 function QueueSwipe({ onQueue, edge, children }: { onQueue: () => void; edge: number; children: ReactNode }) {
-  const [state, setState] = useState<'idle' | 'drag' | 'added'>('idle');
-  const [x] = useState(() => new Animated.Value(0));
-  const origin = useRef({ x: 0, y: 0 });
-  const hold = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (hold.current) clearTimeout(hold.current);
-    },
-    [],
-  );
-  const dragged = (event: GestureResponderEvent) => ({
-    dx: event.nativeEvent.pageX - origin.current.x,
-    dy: event.nativeEvent.pageY - origin.current.y,
-  });
-  const move = (toValue: number, duration: number, then?: () => void) =>
-    Animated.timing(x, { toValue, duration, useNativeDriver: false }).start(then);
-  const close = () => move(0, 180, () => setState('idle'));
-  const settle = (add: boolean) => {
-    if (!add) return close();
+  const origin = useSharedValue(0);
+  const offset = useSharedValue(0);
+  const x = useSharedValue(0);
+  // Keep the panel, its worklets and the native symbol out of untouched rows.
+  const [icon, setIcon] = useState<'queueAdd' | 'check'>();
+  const add = () => {
+    setIcon('check');
     onQueue();
-    setState('added');
-    move(QUEUE_PANEL, 120);
-    hold.current = setTimeout(close, QUEUE_HOLD_MS);
   };
-  // The amber area that the row uncovers: from `edge` to where the row moved.
-  const width = x.interpolate({ inputRange: [edge, edge + 1], outputRange: [0, 1], extrapolateLeft: 'clamp' });
+  const swipe = Gesture.Pan()
+    .maxPointers(1)
+    .hitSlop({ left: -20 }) // Leave the back gesture at the screen edge.
+    .activeOffsetX(9)
+    .failOffsetX(-9)
+    .failOffsetY([-8, 8])
+    .onBegin((event) => {
+      // Pan resets translationX when it activates. Keep the start of short flicks.
+      origin.set(event.absoluteX);
+    })
+    .onStart((event) => {
+      // Re-grab a closing row where it is. Only the new drag counts toward queuing.
+      offset.set(x.get());
+      x.set(pull(offset.get() + event.absoluteX - origin.get()));
+      scheduleOnRN(setIcon, 'queueAdd');
+    })
+    .onUpdate((event) => {
+      x.set(pull(offset.get() + event.absoluteX - origin.get()));
+    })
+    .onEnd((event, success) => {
+      const dx = event.absoluteX - origin.get();
+      const flick = dx >= 28 && event.velocityX >= 500;
+      const close = withSpring(0, { duration: 200, overshootClamping: true, reduceMotion: ReduceMotion.System });
+      if (!success || (dx < QUEUE_DISTANCE && !flick)) {
+        x.set(close);
+        return;
+      }
+      scheduleOnRN(add);
+      // Keep the check visible briefly even when the system skips the animations.
+      x.set(
+        withSequence(
+          withTiming(QUEUE_PANEL, { duration: 90, easing: Easing.out(Easing.cubic) }),
+          withDelay(100, close, ReduceMotion.Never),
+        ),
+      );
+    });
+
+  const row = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() }] }));
   return (
-    <View>
-      {state !== 'idle' && (
-        <Animated.View style={[styles.queue, edge > 0 && styles.queueInSheet, { left: edge, width }]}>
-          <Icon name={state === 'added' ? 'check' : 'queueAdd'} size={22} color={colors.onAccent} />
+    <GestureDetector gesture={swipe}>
+      <View style={styles.swipe}>
+        {icon && <QueuePanel x={x} edge={edge} icon={icon} />}
+        <Animated.View style={row}>{children}</Animated.View>
+      </View>
+    </GestureDetector>
+  );
+}
+
+/** Clip a fixed-width panel at the sheet edge so a drag never changes the row layout. */
+function QueuePanel({ x, edge, icon }: { x: SharedValue<number>; edge: number; icon: IconName }) {
+  const panel = useAnimatedStyle(() => ({
+    transform: [{ translateX: x.get() - MAX_PULL - edge }],
+    opacity: interpolate(x.get(), [QUEUE_DISTANCE - 10, QUEUE_DISTANCE], [0.55, 1], 'clamp'),
+  }));
+  const symbol = useAnimatedStyle(() => ({
+    transform: [{ translateX: (MAX_PULL - x.get() + edge) / 2 }],
+    opacity: interpolate(x.get() - edge, [14, 26], [0, 1], 'clamp'),
+  }));
+
+  return (
+    <View pointerEvents="none" style={[styles.queueClip, { left: edge }, edge > 0 && styles.queueInSheet]}>
+      <Animated.View style={[styles.queue, panel]}>
+        <Animated.View style={symbol}>
+          <Icon name={icon} size={22} color={colors.onAccent} />
         </Animated.View>
-      )}
-      <Animated.View
-        style={{ transform: [{ translateX: x }] }}
-        onStartShouldSetResponderCapture={(event) => {
-          origin.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY };
-          return false;
-        }}
-        onMoveShouldSetResponder={(event) => {
-          const { dx, dy } = dragged(event);
-          return state === 'idle' && dx > 12 && dx > Math.abs(dy) * 2;
-        }}
-        onResponderGrant={() => setState('drag')}
-        onResponderMove={(event) => x.setValue(pull(dragged(event).dx))}
-        onResponderRelease={(event) => settle(pull(dragged(event).dx) >= QUEUE_PANEL * 0.6)}
-        onResponderTerminate={() => settle(false)}>
-        {children}
       </Animated.View>
     </View>
   );
@@ -152,11 +189,11 @@ function QueueSwipe({ onQueue, edge, children }: { onQueue: () => void; edge: nu
 
 const styles = StyleSheet.create({
   row: { height: 62, flexDirection: 'row', alignItems: 'center' },
+  swipe: { overflow: 'hidden' },
+  queueClip: { position: 'absolute', top: 5, bottom: 5, width: MAX_PULL, overflow: 'hidden' },
+  queueInSheet: { borderTopLeftRadius: 16, borderBottomLeftRadius: 16 },
   queue: {
-    position: 'absolute',
-    left: 0,
-    top: 5,
-    bottom: 5,
+    flex: 1,
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
@@ -164,7 +201,6 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 16,
     borderBottomRightRadius: 16,
   },
-  queueInSheet: { borderTopLeftRadius: 16, borderBottomLeftRadius: 16 },
   main: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 13 },
   words: { flex: 1, minWidth: 0, gap: 3 },
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
