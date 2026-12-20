@@ -107,31 +107,37 @@ function pull(dx: number) {
   return QUEUE_PANEL + extra / (1 + extra / (MAX_PULL - QUEUE_PANEL));
 }
 
+/** Recover the drag distance from the current animation frame before applying resistance again. */
+function unpull(x: number) {
+  'worklet';
+  if (x <= QUEUE_PANEL) return x;
+  const extra = x - QUEUE_PANEL;
+  return QUEUE_PANEL + extra / (1 - extra / (MAX_PULL - QUEUE_PANEL));
+}
+
 function QueueSwipe({ onQueue, edge, children }: { onQueue: () => void; edge: number; children: ReactNode }) {
   const origin = useSharedValue(0);
   const offset = useSharedValue(0);
   const x = useSharedValue(0);
-  // Keep the panel, its worklets and the native symbol out of untouched rows.
-  const [icon, setIcon] = useState<'queueAdd' | 'check'>();
-  const add = () => {
-    setIcon('check');
-    onQueue();
-  };
+  const confirmed = useSharedValue(false);
+  // Keep the panel, its worklets and the native symbols out of untouched rows.
+  const [showPanel, setShowPanel] = useState(false);
   const swipe = Gesture.Pan()
     .maxPointers(1)
     .hitSlop({ left: -20 }) // Leave the back gesture at the screen edge.
     .activeOffsetX(9)
     .failOffsetX(-9)
-    .failOffsetY([-8, 8])
+    .failOffsetY([-8, 8]) // Once a scroll starts, sideways drift must not queue a song.
     .onBegin((event) => {
       // Pan resets translationX when it activates. Keep the start of short flicks.
       origin.set(event.absoluteX);
     })
     .onStart((event) => {
       // Re-grab a closing row where it is. Only the new drag counts toward queuing.
-      offset.set(x.get());
+      offset.set(unpull(x.get()));
       x.set(pull(offset.get() + event.absoluteX - origin.get()));
-      scheduleOnRN(setIcon, 'queueAdd');
+      confirmed.set(false);
+      if (!showPanel) scheduleOnRN(setShowPanel, true);
     })
     .onUpdate((event) => {
       x.set(pull(offset.get() + event.absoluteX - origin.get()));
@@ -144,7 +150,8 @@ function QueueSwipe({ onQueue, edge, children }: { onQueue: () => void; edge: nu
         x.set(close);
         return;
       }
-      scheduleOnRN(add);
+      confirmed.set(true);
+      scheduleOnRN(onQueue);
       // Keep the check visible briefly even when the system skips the animations.
       x.set(
         withSequence(
@@ -158,7 +165,7 @@ function QueueSwipe({ onQueue, edge, children }: { onQueue: () => void; edge: nu
   return (
     <GestureDetector gesture={swipe}>
       <View style={styles.swipe}>
-        {icon && <QueuePanel x={x} edge={edge} icon={icon} />}
+        {showPanel && <QueuePanel x={x} edge={edge} confirmed={confirmed} />}
         <Animated.View style={row}>{children}</Animated.View>
       </View>
     </GestureDetector>
@@ -166,7 +173,7 @@ function QueueSwipe({ onQueue, edge, children }: { onQueue: () => void; edge: nu
 }
 
 /** Clip a fixed-width panel at the sheet edge so a drag never changes the row layout. */
-function QueuePanel({ x, edge, icon }: { x: SharedValue<number>; edge: number; icon: IconName }) {
+function QueuePanel({ x, edge, confirmed }: { x: SharedValue<number>; edge: number; confirmed: SharedValue<boolean> }) {
   const panel = useAnimatedStyle(() => ({
     transform: [{ translateX: x.get() - MAX_PULL - edge }],
     opacity: interpolate(x.get(), [QUEUE_DISTANCE - 10, QUEUE_DISTANCE], [0.55, 1], 'clamp'),
@@ -175,12 +182,19 @@ function QueuePanel({ x, edge, icon }: { x: SharedValue<number>; edge: number; i
     transform: [{ translateX: (MAX_PULL - x.get() + edge) / 2 }],
     opacity: interpolate(x.get() - edge, [14, 26], [0, 1], 'clamp'),
   }));
+  const add = useAnimatedStyle(() => ({ opacity: confirmed.get() ? 0 : 1 }));
+  const check = useAnimatedStyle(() => ({ opacity: confirmed.get() ? 1 : 0 }));
 
   return (
     <View pointerEvents="none" style={[styles.queueClip, { left: edge }, edge > 0 && styles.queueInSheet]}>
       <Animated.View style={[styles.queue, panel]}>
         <Animated.View style={symbol}>
-          <Icon name={icon} size={22} color={colors.onAccent} />
+          <Animated.View style={add}>
+            <Icon name="queueAdd" size={22} color={colors.onAccent} />
+          </Animated.View>
+          <Animated.View style={[StyleSheet.absoluteFill, check]}>
+            <Icon name="check" size={22} color={colors.onAccent} />
+          </Animated.View>
         </Animated.View>
       </Animated.View>
     </View>
