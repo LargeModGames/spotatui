@@ -2,6 +2,7 @@ import { DarkTheme, Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import type { Connection } from '@gui/connection';
 import { showsOnboarding } from '@gui/connection';
@@ -86,7 +87,7 @@ function Gate({ children }: { children: ReactNode }) {
   if (expired) return <Message text="The connection to spotatui was refused or closed." />;
   if (!connected) return <Message text="Connecting…" />;
   if (onboarding) return <Onboarding view={onboarding} onReply={(reply) => send({ type: 'onboarding', reply })} />;
-  return children;
+  return <GestureHandlerRootView>{children}</GestureHandlerRootView>;
 }
 
 function Message({ text, onRetry }: { text: string; onRetry?: () => void }) {
