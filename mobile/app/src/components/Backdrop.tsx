@@ -13,7 +13,7 @@ export function Backdrop({ uri, hero = 0, dark }: { uri: string | null | undefin
     <View style={styles.fill} pointerEvents="none">
       {!!uri && (
         <View style={styles.lift}>
-          <Image source={{ uri }} style={styles.blur} blurRadius={50} contentFit="cover" transition={300} />
+          <Image cachePolicy="memory-disk" source={{ uri }} style={styles.blur} blurRadius={50} contentFit="cover" transition={300} />
         </View>
       )}
       {hero > 0 && <CoverHero uri={uri} height={hero} />}
@@ -27,7 +27,7 @@ export function CoverHero({ uri, height }: { uri: string | null | undefined; hei
   if (!uri) return null;
   return (
     <MaskedView style={{ height }} maskElement={<View style={[styles.mask, { height }]} />}>
-      <Image source={{ uri }} style={{ height }} contentFit="cover" contentPosition="top" transition={200} />
+      <Image cachePolicy="memory-disk" source={{ uri }} style={{ height }} contentFit="cover" contentPosition="top" transition={100} />
     </MaskedView>
   );
 }

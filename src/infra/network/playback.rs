@@ -225,6 +225,11 @@ pub(super) struct NativeIdleRecoveryState {
 }
 
 #[cfg(feature = "streaming")]
+fn native_player_instance(player: &Arc<crate::infra::player::StreamingPlayer>) -> usize {
+  Arc::as_ptr(player) as usize
+}
+
+#[cfg(feature = "streaming")]
 impl NativeIdleRecoveryState {
   fn observe_player_instance(&mut self, player_instance: Option<usize>) {
     if self.player_instance != player_instance {
@@ -258,7 +263,9 @@ impl NativeIdleRecoveryState {
     }
   }
 
-  fn settle_current_episode(&mut self, now: Instant) {
+  fn settle_current_episode(&mut self, instance: usize, now: Instant) {
+    // Activation can precede the first poll that sees this player.
+    self.player_instance = Some(instance);
     self.phase = NativeIdleRecoveryPhase::Idle {
       attempts: MAX_NATIVE_IDLE_RECOVERY_ATTEMPTS,
       last_attempt: now,
@@ -429,9 +436,25 @@ fn reconcile_native_idle_device_if_preferred(
       return;
     }
     IdlePollAction::Reclaim => {
-      info!("idle playback poll: transferring playback to the native device");
-      let _ = player.transfer(None);
-      player.activate();
+      #[cfg(target_os = "ios")]
+      let resumed = app.user_config.behavior.startup_behavior
+        == crate::core::user_config::StartupBehavior::Continue
+        && app.native_context_should_drive()
+        && app.pending_start_playback.is_none()
+        && app
+          .streaming_player
+          .as_ref()
+          .is_some_and(|active| std::ptr::eq(active.as_ref(), player))
+        && player.resume_interrupted_track();
+      #[cfg(not(target_os = "ios"))]
+      let resumed = false;
+      if resumed {
+        info!("idle playback poll: restoring the interrupted iOS track and position");
+      } else {
+        info!("idle playback poll: transferring playback to the native device");
+        player.transfer_idle();
+        player.activate();
+      }
       app.last_device_activation = Some(now);
     }
     IdlePollAction::Register => {}
@@ -1032,6 +1055,24 @@ async fn start_native_context_via_api(
   }
 }
 
+/// A playlist identifies the selected track by URI. Albums and flat lists use an offset.
+#[cfg(feature = "streaming")]
+fn native_preload_uri<'a>(
+  app: &'a App,
+  context: Option<&str>,
+  uris: Option<&'a [String]>,
+  offset: Option<usize>,
+) -> Option<&'a str> {
+  let index = offset.unwrap_or(0);
+  match context {
+    Some(uri) => uris
+      .and_then(|list| list.first())
+      .map(String::as_str)
+      .or_else(|| app.loaded_album_tracks(uri)?.get(index)?.uri.as_deref()),
+    None => uris?.get(index).map(String::as_str),
+  }
+}
+
 #[cfg(feature = "streaming")]
 fn native_load_request(
   context_id: Option<PlaybackContext>,
@@ -1130,22 +1171,17 @@ impl PlaybackNetwork for Network {
       streaming_player
         .as_ref()
         .filter(|player| player.is_available())
-        .map(|player| Arc::as_ptr(player) as usize),
+        .map(native_player_instance),
     );
     #[cfg(feature = "streaming")]
     // Check if native streaming is active by examining the pre-fetched player
     // (avoids redundant lock call from is_native_streaming_active)
-    let local_state: Option<(Option<u8>, bool, rspotify::model::RepeatState, Option<bool>)> =
+    let local_state: Option<(Option<u8>, bool, rspotify::model::RepeatState)> =
       if streaming_player.as_ref().is_some_and(|p| p.is_available()) {
         let app = self.app.lock().await;
         if let Some(ref ctx) = app.current_playback_context {
           let volume = streaming_player.as_ref().map(|p| p.get_volume());
-          Some((
-            volume,
-            ctx.shuffle_state,
-            ctx.repeat_state,
-            app.native_is_playing,
-          ))
+          Some((volume, ctx.shuffle_state, ctx.repeat_state))
         } else {
           None
         }
@@ -1275,16 +1311,16 @@ impl PlaybackNetwork for Network {
         // Preserve local streaming states (API returns stale server-side state)
         #[cfg(feature = "streaming")]
         if is_native_device {
-          if let Some((volume, shuffle, repeat, native_is_playing)) = local_state {
+          if let Some((volume, shuffle, repeat)) = local_state {
             if let Some(vol) = volume {
               c.device.volume_percent = Some(vol.into());
             }
             c.shuffle_state = shuffle;
             c.repeat_state = repeat;
-            // Preserve play/pause state from native player events when available.
-            if let Some(is_playing) = native_is_playing {
-              c.is_playing = is_playing;
-            }
+          }
+          // A Playing or Paused event may have arrived while this poll was in flight.
+          if let Some(is_playing) = app.native_is_playing {
+            c.is_playing = is_playing;
           }
         }
 
@@ -1601,7 +1637,7 @@ impl PlaybackNetwork for Network {
           // No idle reclaim later; the poll marks the device active once the transfer lands.
           self
             .native_idle_recovery
-            .settle_current_episode(Instant::now());
+            .settle_current_episode(native_player_instance(&player), Instant::now());
           let mut app = self.app.lock().await;
           app.mark_native_handoff_resume_sent();
           app.native_device_id = Some(player.device_id());
@@ -1704,7 +1740,7 @@ impl PlaybackNetwork for Network {
       player.activate();
       self
         .native_idle_recovery
-        .settle_current_episode(activation_time);
+        .settle_current_episode(native_player_instance(&player), activation_time);
       {
         let mut app = self.app.lock().await;
         // Playing here ends the handoff; a later Space must not transfer again.
@@ -1867,6 +1903,19 @@ impl PlaybackNetwork for Network {
         return;
       };
 
+      // Spirc may still be activating the device or resolving the playlist.
+      // Its zero-position load adopts the player's in-flight preload.
+      {
+        let app = self.app.lock().await;
+        if let Some(uri) = native_preload_uri(
+          &app,
+          parked_context.as_deref(),
+          parked_uris.as_deref(),
+          offset,
+        ) {
+          player.preload_uri(uri);
+        }
+      }
       info!("starting native playback via direct load route");
       match player.load(request) {
         Ok(()) => {
@@ -1987,7 +2036,7 @@ impl PlaybackNetwork for Network {
               player.activate();
               self
                 .native_idle_recovery
-                .settle_current_episode(activation_time);
+                .settle_current_episode(native_player_instance(&player), activation_time);
               {
                 let mut app = self.app.lock().await;
                 let saved_device_matches_native = saved_device_matches_native_player(
@@ -2713,7 +2762,7 @@ impl PlaybackNetwork for Network {
       player.activate();
       self
         .native_idle_recovery
-        .settle_current_episode(activation_time);
+        .settle_current_episode(native_player_instance(&player), activation_time);
       let mut app = self.app.lock().await;
       let saved_device_matches_native = saved_device_matches_native_player(
         app.saved_spotify_device_id().as_deref(),
@@ -2842,7 +2891,7 @@ impl PlaybackNetwork for Network {
       }
       self
         .native_idle_recovery
-        .settle_current_episode(activation_time);
+        .settle_current_episode(native_player_instance(&player), activation_time);
 
       let (generation, devices_revision) = {
         let mut app = self.app.lock().await;
@@ -3131,6 +3180,63 @@ mod tests {
 
   fn playable_track(id: &str) -> PlayableId<'static> {
     PlayableId::Track(TrackId::from_id(id).unwrap().into_static())
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_native_preload_targets_only_the_explicit_start_track() {
+    let app = App::default();
+    let tracks = ["spotify:track:a".to_owned(), "spotify:track:b".to_owned()];
+    let list = Some(tracks.as_slice());
+    let playlist = Some("spotify:playlist:p");
+    assert_eq!(
+      native_preload_uri(&app, playlist, list, Some(1)),
+      Some("spotify:track:a")
+    );
+    assert_eq!(
+      native_preload_uri(&app, None, list, None),
+      Some("spotify:track:a")
+    );
+    assert_eq!(
+      native_preload_uri(&app, None, list, Some(1)),
+      Some("spotify:track:b")
+    );
+    assert_eq!(native_preload_uri(&app, None, list, Some(2)), None);
+    assert_eq!(native_preload_uri(&app, playlist, None, Some(1)), None);
+    assert_eq!(native_preload_uri(&app, None, Some(&[]), None), None);
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_native_preload_resolves_an_album_offset_only_from_the_matching_album() {
+    use crate::core::app::{AlbumTableContext, SelectedFullAlbum};
+    use crate::core::plugin_api::AlbumInfo;
+    let album = Some("spotify:album:a");
+    let mut app = App::default();
+    app.album_table_context = AlbumTableContext::Full;
+    app.selected_album_full = Some(SelectedFullAlbum {
+      album: AlbumInfo {
+        uri: album.map(str::to_owned),
+        tracks: vec![
+          queued_track("spotify:track:a"),
+          queued_track("spotify:track:b"),
+        ],
+        total_tracks: Some(2),
+        ..Default::default()
+      },
+      selected_index: 0,
+    });
+    assert_eq!(
+      native_preload_uri(&app, album, None, Some(1)),
+      Some("spotify:track:b")
+    );
+    assert_eq!(
+      native_preload_uri(&app, Some("spotify:album:other"), None, Some(1)),
+      None
+    );
+    assert_eq!(native_preload_uri(&app, album, None, Some(2)), None);
+    app.selected_album_full.as_mut().unwrap().album.total_tracks = Some(3);
+    assert_eq!(native_preload_uri(&app, album, None, Some(1)), None);
   }
 
   #[test]
@@ -4165,11 +4271,24 @@ mod tests {
     let mut recovery = NativeIdleRecoveryState::default();
     recovery.observe_player_instance(Some(1));
     let started_at = Instant::now();
-    recovery.settle_current_episode(started_at);
+    recovery.settle_current_episode(1, started_at);
 
     recovery.observe_player_instance(Some(2));
 
     assert!(recovery.should_attempt_idle_recovery(started_at + Duration::from_millis(1)));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn the_first_poll_after_native_activation_does_not_transfer_a_second_time() {
+    let mut recovery = NativeIdleRecoveryState::default();
+    let now = Instant::now();
+    recovery.settle_current_episode(1, now);
+    recovery.observe_player_instance(Some(1));
+    assert_eq!(
+      idle_poll_action(false, &mut recovery, now),
+      IdlePollAction::Register
+    );
   }
 
   #[cfg(feature = "streaming")]
@@ -4179,7 +4298,7 @@ mod tests {
     recovery.observe_player_instance(Some(1));
     let started_at = Instant::now();
 
-    recovery.settle_current_episode(started_at);
+    recovery.settle_current_episode(1, started_at);
 
     assert!(
       !recovery.should_attempt_idle_recovery(started_at + NATIVE_IDLE_RECOVERY_RETRY_INTERVAL)

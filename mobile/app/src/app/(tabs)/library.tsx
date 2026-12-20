@@ -14,11 +14,16 @@ import { TrackRow } from '@/components/TrackRow';
 import { useChannel, useSend } from '@/core-context';
 import { usePlayback } from '@/playback';
 import { colors, type } from '@/theme';
+import { useVisitedTab } from '@/useVisitedTab';
 
 const FILTERS = ['Playlists', 'Albums', 'Artists', 'Podcasts'] as const;
 type Filter = (typeof FILTERS)[number];
 
-export default function LibraryScreen() {
+export default function LibraryTab() {
+  return useVisitedTab() ? <LibraryScreen /> : null;
+}
+
+function LibraryScreen() {
   const send = useSend();
   const { item } = usePlayback();
   const insets = useSafeAreaInsets();

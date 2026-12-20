@@ -76,6 +76,8 @@ pub const EN: SettingsStrings = SettingsStrings {
   behavior_streaming_autoplay_description: "Play related songs when a list ends (applies on restart)",
   behavior_startup_behavior_name: "Startup Behavior",
   behavior_startup_behavior_description: "Playback state when spotatui starts. Continue resumes your last session (including a saved non-Spotify track) exactly as it was; Play always starts; Pause always pauses.",
+  behavior_minimal_visualizer_name: "Minimal Visualizer",
+  behavior_minimal_visualizer_description: "Use the full terminal for the visualizer without the status panel, FPS counter, key hints or borders",
   behavior_player_bar_visualizer_name: "Player Bar Visualizer",
   behavior_player_bar_visualizer_description: "What the desktop app draws behind its player bar while this computer plays; a click on empty space in the bar changes it",
   behavior_startup_route_name: "Startup Route",

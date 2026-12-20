@@ -1,7 +1,8 @@
 {
   "platforms": ["apple", "android"],
   "apple": {
-    "modules": ["SpotatuiCoreModule"]
+    "modules": ["SpotatuiCoreModule"],
+    "appDelegateSubscribers": ["SpotatuiCoreSubscriber"]
   },
   "android": {
     "modules": ["expo.modules.spotatuicore.SpotatuiCoreModule"]

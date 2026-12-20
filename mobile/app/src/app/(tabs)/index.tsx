@@ -24,23 +24,14 @@ import { colors, fonts, gridTileWidth, TOUCH, type } from '@/theme';
 const GRID_PLAYLISTS = 5;
 
 export default function HomeScreen() {
-  const liked = useChannel('liked');
   const discoverPayload = useChannel('discover');
   const library = useChannel('library');
   const recentlyPlayed = useChannel('recently_played');
   const connected = useCoreSelect((state) => state.connected);
   const send = useSend();
-  const { item } = usePlayback();
+  const { item, shown } = usePlayback();
   const insets = useSafeAreaInsets();
-  const spotify = liked?.available ?? false;
   const discover = discoverPayload ?? null;
-  // Home asks for its data once a Spotify session is known, as the browser does.
-  const asked = useRef(false);
-  useEffect(() => {
-    if (!spotify || asked.current) return;
-    asked.current = true;
-    send({ Navigate: 'RecentlyPlayed' });
-  }, [spotify, send]);
   // Made For You is asked for once; a reconnect may ask again, as on the browser's Home.
   const askedDiscover = useRef(false);
   useEffect(() => {
@@ -66,13 +57,13 @@ export default function HomeScreen() {
   const featurePlaying = featureHere && !!item?.is_playing;
   const openAlbum = (track: TrackInfo) =>
     router.push({ pathname: '/album/[id]', params: { id: track.album_id!, name: track.album, image: track.image_url ?? '' } });
-  const openFeature = (shown: Feature) =>
-    shown.track
-      ? openAlbum(shown.track)
-      : router.push({ pathname: '/playlist/[id]', params: { id: shown.uri, name: shown.name, image: shown.image ?? '' } });
+  const openFeature = (target: Feature) =>
+    target.track
+      ? openAlbum(target.track)
+      : router.push({ pathname: '/playlist/[id]', params: { id: target.uri, name: target.name, image: target.image ?? '' } });
   return (
     <View style={styles.screen}>
-      <Backdrop uri={item?.image_url ?? feature?.image} dark />
+      <Backdrop uri={shown?.image_url ?? feature?.image} dark />
       {/* iOS adds the space of its bars. Native tabs do that only for a scroll view that is the first child, and the backdrop is first here. */}
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
@@ -85,7 +76,7 @@ export default function HomeScreen() {
         </View>
         {feature && (
           <Pressable style={styles.feature} onPress={() => openFeature(feature)} accessibilityRole="button" accessibilityLabel={`Open ${feature.name}`}>
-            <Image source={{ uri: feature.image ?? undefined }} style={StyleSheet.absoluteFill} contentFit="cover" transition={200} />
+            <Image cachePolicy="memory-disk" source={{ uri: feature.image ?? undefined }} style={StyleSheet.absoluteFill} contentFit="cover" transition={100} />
             <View style={styles.strip}>
               <View style={styles.words}>
                 <Text style={styles.featureName} numberOfLines={1}>

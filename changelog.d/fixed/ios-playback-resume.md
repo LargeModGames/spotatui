@@ -1,0 +1,1 @@
+- **Resume the right song after swiping away the iOS app**. When you reopen spotatui within two minutes with Continue enabled, it can pick up from the last saved position without counting time spent closed. Playback on another device still takes priority.

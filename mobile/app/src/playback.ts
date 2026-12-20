@@ -6,10 +6,11 @@ import { lyricsOfItem } from '@gui/roomModel';
 
 import { useChannel, useConnection, useCoreSelect } from '@/core-context';
 
-/** The playback channel; a position tick does not re-render its caller. */
+/** The playback channel; a position tick does not re-render its caller. `shown` falls back to the last song's preview. */
 export function usePlayback() {
   const playback = useChannel('playback') ?? null;
-  return { playback, item: playback?.item ?? null };
+  const item = playback?.item ?? null;
+  return { playback, item, shown: item ?? playback?.preview ?? null };
 }
 
 /** The lyrics channel when it belongs to the playing item (`lyricsOfItem`). */
