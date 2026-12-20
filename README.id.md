@@ -171,4 +171,4 @@ Privasi: lihat [kebijakan privasi](https://spotatui.com/privacy) untuk mengetahu
 
 Semua yang membantu, dengan kode maupun tidak. Untuk masuk ke daftar ini, lihat [Recognition](CONTRIBUTING.md#recognition).
 
-Proyek ini mengikuti spesifikasi [all-contributors](https://github.com/all-contributors/all-contributors). Kontribusi apapun diterima!
+Daftar kontributor lengkapnya dapat dilihat di [README bahasa Inggris](README.md#spotatui-contributors). Proyek ini mengikuti spesifikasi [all-contributors](https://github.com/all-contributors/all-contributors). Kontribusi apapun diterima!
