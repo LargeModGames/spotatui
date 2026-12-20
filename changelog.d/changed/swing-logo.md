@@ -1,0 +1,1 @@
+- **The desktop and mobile apps have a new icon** with five red and orange bars that form a play button.
