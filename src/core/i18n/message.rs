@@ -6,13 +6,14 @@ use super::Language;
   feature = "dj-core",
   all(feature = "apple-music", target_os = "macos")
 ))]
-use super::{Strings, EN, ZH_HANS, ZH_HANT};
+use super::{Strings, EN, ID, ZH_HANS, ZH_HANT};
 
 #[derive(Debug, Clone)]
 pub(crate) struct LocalizedMessage {
   english: String,
   simplified: String,
   traditional: String,
+  indonesian: String,
 }
 
 impl LocalizedMessage {
@@ -27,6 +28,7 @@ impl LocalizedMessage {
       english: render(&EN),
       simplified: render(&ZH_HANS),
       traditional: render(&ZH_HANT),
+      indonesian: render(&ID),
     }
   }
 
@@ -37,6 +39,7 @@ impl LocalizedMessage {
       english: render(&self.english),
       simplified: render(&self.simplified),
       traditional: render(&self.traditional),
+      indonesian: render(&self.indonesian),
     }
   }
 
@@ -44,6 +47,7 @@ impl LocalizedMessage {
     match language {
       Language::ZhHans => &self.simplified,
       Language::ZhHant => &self.traditional,
+      Language::Id => &self.indonesian,
       Language::Auto | Language::En => &self.english,
     }
   }
@@ -85,6 +89,7 @@ mod tests {
       assert_eq!(message.text(Language::En), english);
       assert!(!message.text(Language::ZhHans).is_empty());
       assert!(!message.text(Language::ZhHant).is_empty());
+      assert!(!message.text(Language::Id).is_empty());
     }
   }
 

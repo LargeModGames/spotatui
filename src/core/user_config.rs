@@ -5007,6 +5007,7 @@ mod language_tests {
     for language in [
       Language::Auto,
       Language::En,
+      Language::Id,
       Language::ZhHans,
       Language::ZhHant,
     ] {
@@ -5034,6 +5035,8 @@ mod language_tests {
       ("zh", Language::ZhHans),
       ("ZH-HANS", Language::ZhHans),
       ("zh_TW", Language::ZhHant),
+      ("id", Language::Id),
+      ("id_ID.UTF-8", Language::Id),
       ("fr", Language::Auto),
       ("42", Language::Auto),
       ("false", Language::Auto),
