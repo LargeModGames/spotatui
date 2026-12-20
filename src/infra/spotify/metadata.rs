@@ -1,5 +1,6 @@
 //! Catalogue metadata from extended-metadata, many items per request, cached.
 
+use super::json;
 use super::router::{retry_read, upstream_error};
 use super::session::SpotifySession;
 use librespot_core::SpotifyUri;
@@ -7,7 +8,8 @@ use librespot_metadata::{Album, Artist, Episode, Metadata, Show, Track};
 use librespot_protocol::extended_metadata::{BatchedEntityRequest, EntityRequest, ExtensionQuery};
 use librespot_protocol::extension_kind::ExtensionKind;
 use protobuf::{EnumOrUnknown, Message};
-use std::collections::HashMap;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Spotify answers larger batches, but a failed one then costs more.
@@ -49,6 +51,7 @@ pub async fn get_many<T: Kind>(
   }
   let mut found: HashMap<String, Arc<T>> = HashMap::new();
   let mut missing = Vec::new();
+  let mut seen = HashSet::new();
   {
     let cache = T::cache().lock().unwrap_or_else(|e| e.into_inner());
     for uri in uris {
@@ -56,25 +59,64 @@ pub async fn get_many<T: Kind>(
         Some(item) => {
           found.insert(uri.clone(), item.clone());
         }
-        None if !missing.contains(uri) => missing.push(uri.clone()),
+        None if seen.insert(uri) => missing.push(uri.clone()),
         None => {}
       }
     }
   }
 
-  for batch in missing.chunks(BATCH_SIZE) {
-    let fetched = fetch_batch::<T>(session, batch).await?;
-    let mut cache = T::cache().lock().unwrap_or_else(|e| e.into_inner());
-    if cache.len() + fetched.len() > CACHE_CAPACITY {
-      cache.clear();
-    }
-    for (uri, item) in fetched {
-      cache.insert(uri.clone(), item.clone());
-      found.insert(uri, item);
+  // Saved album pages can span hundreds of tracks. Bound concurrent reads.
+  for group in missing.chunks(3 * BATCH_SIZE) {
+    let batches = group
+      .chunks(BATCH_SIZE)
+      .map(|batch| fetch_batch::<T>(session, batch));
+    let results = futures::future::try_join_all(batches).await?;
+    for fetched in results {
+      let mut cache = T::cache().lock().unwrap_or_else(|e| e.into_inner());
+      if cache.len() + fetched.len() > CACHE_CAPACITY {
+        cache.clear();
+      }
+      for (uri, item) in fetched {
+        cache.insert(uri.clone(), item.clone());
+        found.insert(uri, item);
+      }
     }
   }
 
   Ok(uris.iter().map(|uri| found.get(uri).cloned()).collect())
+}
+
+/// Resolve mixed playlists and queues with one concurrent read per kind.
+pub async fn playables(
+  session: &SpotifySession,
+  uris: &[String],
+) -> anyhow::Result<HashMap<String, Value>> {
+  let tracks: Vec<_> = uris
+    .iter()
+    .filter(|uri| uri.starts_with("spotify:track:"))
+    .cloned()
+    .collect();
+  let episodes: Vec<_> = uris
+    .iter()
+    .filter(|uri| uri.starts_with("spotify:episode:"))
+    .cloned()
+    .collect();
+  let (songs, shows) = tokio::try_join!(
+    get_many::<Track>(session, &tracks),
+    get_many::<Episode>(session, &episodes)
+  )?;
+  let mut found: HashMap<String, Value> = HashMap::new();
+  for (uri, track) in tracks.into_iter().zip(songs) {
+    if let Some(track) = track {
+      found.insert(uri, json::track_full(&track));
+    }
+  }
+  for (uri, episode) in episodes.into_iter().zip(shows) {
+    if let Some(episode) = episode {
+      found.insert(uri, json::episode_full(&episode));
+    }
+  }
+  Ok(found)
 }
 
 pub async fn get_one<T: Kind>(session: &SpotifySession, uri: &str) -> anyhow::Result<Arc<T>> {

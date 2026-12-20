@@ -10,6 +10,7 @@ use librespot_core::{
   authentication::Credentials, cache::Cache, config::SessionConfig, session::Session,
 };
 use log::{info, warn};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -31,6 +32,7 @@ pub struct SpotifySession {
   api_ready: OnceCell<()>,
   client_token: Mutex<Option<tokio::task::JoinHandle<()>>>,
   observer: OnceCell<Arc<Observer>>,
+  profile: Mutex<Option<(Instant, Value)>>,
   pub(super) rootlist: Mutex<Option<Arc<super::playlists::Rootlist>>>,
   /// Profile names of playlist owners, by username.
   pub(super) owner_names: Mutex<HashMap<String, String>>,
@@ -43,6 +45,7 @@ impl SpotifySession {
       api_ready: OnceCell::new(),
       client_token: Mutex::new(client_token),
       observer: OnceCell::new(),
+      profile: Mutex::new(None),
       rootlist: Mutex::new(None),
       owner_names: Mutex::new(HashMap::new()),
     }
@@ -86,6 +89,32 @@ impl SpotifySession {
   #[cfg(test)]
   pub(super) fn install_test_observer(&self, observer: Arc<Observer>) {
     assert!(self.observer.set(observer).is_ok());
+  }
+
+  /// The sidebar and the account header request the same profile at launch.
+  pub(super) async fn user_profile(&self, username: &str) -> Option<Value> {
+    let own = if username == self.username() {
+      let profile = self.profile.lock().await;
+      if let Some((at, value)) = profile.as_ref() {
+        if at.elapsed() < Duration::from_secs(30) {
+          return Some(value.clone());
+        }
+      }
+      Some(profile)
+    } else {
+      None
+    };
+    let bytes = self
+      .session
+      .spclient()
+      .get_user_profile(username, Some(0), Some(0))
+      .await
+      .ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    if let Some(mut profile) = own {
+      *profile = Some((Instant::now(), value.clone()));
+    }
+    Some(value)
   }
 
   pub fn username(&self) -> String {
@@ -331,6 +360,17 @@ fn account_is_premium(account_type: Option<&str>) -> bool {
 mod tests {
   use super::*;
   use anyhow::anyhow;
+
+  #[tokio::test]
+  async fn the_account_header_reuses_the_signed_in_playlist_owners_profile() {
+    let session = SpotifySession::disconnected_for_test();
+    let profile = serde_json::json!({"name":"Ada","followers_count": 5});
+    *session.profile.lock().await = Some((Instant::now(), profile.clone()));
+    assert_eq!(
+      session.user_profile(&session.username()).await,
+      Some(profile)
+    );
+  }
 
   #[tokio::test]
   async fn a_cancelled_login_leaves_the_token_warmup_to_the_next_one() {

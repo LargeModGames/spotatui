@@ -2,9 +2,8 @@
 //! device keeps the account's device cluster, pushed by the dealer, in memory.
 
 use super::cast;
-use super::json;
 use super::lan::{self, CastDevice, ConnectSpeaker};
-use super::metadata::get_many;
+use super::metadata::playables;
 use super::router::{api_error, localized_api_error, query_value, upstream_error};
 use super::session::SpotifySession;
 use super::zeroconf;
@@ -14,7 +13,6 @@ use futures::StreamExt;
 use librespot_core::dealer::protocol::{Message, TransferOptions};
 use librespot_core::session::Session;
 use librespot_core::spclient::TransferRequest;
-use librespot_metadata::{Episode, Track};
 use librespot_protocol::connect::{
   Capabilities, Cluster, ClusterUpdate, Device, DeviceInfo, MemberType, PutStateReason,
   PutStateRequest,
@@ -23,7 +21,6 @@ use librespot_protocol::devices::DeviceType;
 use protobuf::{EnumOrUnknown, Message as _, MessageField};
 use reqwest::StatusCode;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,7 +45,7 @@ impl Observer {
   }
 
   pub async fn start(session: &Session) -> anyhow::Result<Arc<Self>> {
-    lan::start();
+    tokio::task::spawn_blocking(lan::start);
     let mut connection_ids =
       session
         .dealer()
@@ -109,7 +106,7 @@ impl Observer {
     Ok(observer)
   }
 
-  fn cluster(&self) -> Arc<Cluster> {
+  pub(crate) fn cluster(&self) -> Arc<Cluster> {
     Arc::clone(&self.cluster.borrow())
   }
 
@@ -283,25 +280,6 @@ fn progress_ms(cluster: &Cluster, now_ms: i64) -> i64 {
   position.max(0)
 }
 
-async fn playable(session: &SpotifySession, uri: &str) -> anyhow::Result<Option<Value>> {
-  let uris = [uri.to_string()];
-  Ok(if uri.starts_with("spotify:track:") {
-    get_many::<Track>(session, &uris)
-      .await?
-      .pop()
-      .flatten()
-      .map(|t| json::track_full(&t))
-  } else if uri.starts_with("spotify:episode:") {
-    get_many::<Episode>(session, &uris)
-      .await?
-      .pop()
-      .flatten()
-      .map(|e| json::episode_full(&e))
-  } else {
-    None
-  })
-}
-
 async fn observer(session: &SpotifySession) -> anyhow::Result<Arc<Observer>> {
   session.observer().await
 }
@@ -329,7 +307,9 @@ pub async fn playback_state(session: &SpotifySession) -> anyhow::Result<Value> {
   };
   let state = &cluster.player_state;
   let track_uri = state.track.uri.as_str();
-  let item = playable(session, track_uri).await?;
+  let item = playables(session, &[track_uri.to_string()])
+    .await?
+    .remove(track_uri);
   let kind = if track_uri.starts_with("spotify:episode:") {
     "episode"
   } else {
@@ -464,48 +444,27 @@ async fn wake_lan_device(
 pub async fn queue(session: &SpotifySession) -> anyhow::Result<Value> {
   let cluster = observer(session).await?.cluster();
   let state = &cluster.player_state;
-  let uris: Vec<String> = state
-    .next_tracks
-    .iter()
-    .map(|track| track.uri.clone())
-    .filter(|uri| uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:"))
-    .take(QUEUE_LENGTH)
+  let uris: Vec<String> = std::iter::once(state.track.uri.clone())
+    .chain(
+      state
+        .next_tracks
+        .iter()
+        .map(|track| track.uri.clone())
+        .filter(|uri| uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:"))
+        .take(QUEUE_LENGTH),
+    )
     .collect();
-  Ok(json!({
-    "currently_playing": playable(session, &state.track.uri).await?,
-    "queue": playables(session, &uris).await?,
-  }))
+  queue_items(session, &uris).await
 }
 
-/// The tracks and episodes of `uris` in order, one batched lookup per kind.
-async fn playables(session: &SpotifySession, uris: &[String]) -> anyhow::Result<Vec<Value>> {
-  let (tracks, episodes): (Vec<String>, Vec<String>) = uris
-    .iter()
-    .cloned()
-    .partition(|uri| uri.starts_with("spotify:track:"));
-  let mut found: HashMap<&str, Value> = HashMap::new();
-  for (uri, track) in tracks
-    .iter()
-    .zip(get_many::<Track>(session, &tracks).await?)
-  {
-    if let Some(track) = track {
-      found.insert(uri, json::track_full(&track));
-    }
-  }
-  for (uri, episode) in episodes
-    .iter()
-    .zip(get_many::<Episode>(session, &episodes).await?)
-  {
-    if let Some(episode) = episode {
-      found.insert(uri, json::episode_full(&episode));
-    }
-  }
-  Ok(
-    uris
-      .iter()
-      .filter_map(|uri| found.get(uri.as_str()).cloned())
-      .collect(),
-  )
+/// Keep the current slot separate even when Spotify has no metadata for it.
+async fn queue_items(session: &SpotifySession, uris: &[String]) -> anyhow::Result<Value> {
+  let found = playables(session, uris).await?;
+  let mut items = uris.iter().map(|uri| found.get(uri.as_str()));
+  Ok(json!({
+    "currently_playing": items.next().flatten(),
+    "queue": items.flatten().collect::<Vec<_>>(),
+  }))
 }
 
 /// A device that refuses a command answers 403, which the Web API words as a
@@ -849,6 +808,35 @@ mod tests {
         original
       );
     }
+  }
+
+  #[tokio::test]
+  async fn a_missing_current_track_does_not_consume_the_first_queue_item() {
+    use crate::infra::spotify::paging_tests::{self, EPISODE_NAME, TRACK_NAME};
+    paging_tests::with_filtered_pages(async {
+      let session = paging_tests::session().unwrap();
+      let track = "spotify:track:0000000000000000000004".to_string();
+      let episode = "spotify:episode:0000000000000000000004".to_string();
+      let mut uris = vec![
+        String::new(),
+        track.clone(),
+        episode,
+        "spotify:track:missing".into(),
+        track.clone(),
+      ];
+      let result = queue_items(&session, &uris).await.unwrap();
+      assert!(result["currently_playing"].is_null());
+      let queue = result["queue"].as_array().unwrap();
+      assert_eq!(queue.len(), 3);
+      assert_eq!(queue[0]["name"], TRACK_NAME);
+      assert_eq!(queue[1]["name"], EPISODE_NAME);
+      assert_eq!(queue[2], queue[0]);
+      uris[0] = track;
+      let repeated = queue_items(&session, &uris).await.unwrap();
+      assert_eq!(repeated["currently_playing"], queue[0]);
+      assert_eq!(repeated["queue"], result["queue"]);
+    })
+    .await;
   }
 
   #[test]

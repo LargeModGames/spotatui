@@ -315,6 +315,31 @@ Press `v` for the visualizer and `V` to switch between Cava, Bar Graph, Head Uni
 
 While a Spotify track plays, `v` opens **Spotify Pitch**, the visualizer of the original spotify-tui: the strength of the twelve pitch classes (C to B) as bars, with the tempo, key and time signature of the current section, from Spotify's own audio analysis. It needs no audio capture, so it also works when Spotify plays on another device.
 
+### Minimal visualizer
+
+Enable `behavior.minimal_visualizer` to use the full terminal for
+the visualizer without the capture status panel, FPS counter,
+keyboard hints or surrounding borders.
+
+```yaml
+behavior:
+  minimal_visualizer: true
+```
+
+The default is `false`. You can also change the setting under
+Settings → Behavior → Minimal Visualizer and save it without
+restarting spotatui.
+
+Press `v` to open the visualizer and `V` to cycle styles. Existing
+keyboard controls remain available while their hints are hidden.
+
+Minimal mode applies to the full-screen terminal visualizer.
+Detached panes keep their existing layout. Spotify Pitch keeps
+its note labels.
+
+If no visualization data is available, the minimal view stays
+empty. Disable minimal mode to see capture and analysis status.
+
 ### MilkDrop
 
 > **Photosensitivity warning.** MilkDrop presets can contain flashing lights and fast patterns.
@@ -414,6 +439,7 @@ These keys also go under `behavior:`. Defaults below are the built-in values whe
 | `now_playing_panel_on_startup` | `false` | Open the terminal app's now playing panel (cover, details and up next beside the content, the panel `Enter` on the playbar toggles) when spotatui starts. It still hides while searching and when the content is narrower than 90 columns. |
 | `pin_community_playlist` | `true` | Pin the spotatui community playlist to the top of your Spotify playlists. |
 | `visualizer_style` | `Cava` | Visualizer look: `Cava`, `BarGraph`, `HeadUnit`, `AnalogVu`, `Winamp`, `PhosphorScope`, `Outrun`, `RackEq` or `Cassette` (case-sensitive). Older `Classic` and `Equalizer` values are accepted as aliases for `Cava`. |
+| `minimal_visualizer` | `false` | Use the full terminal for the visualizer without the status panel, FPS counter, key hints or surrounding borders. Applies to the full-screen terminal view only. |
 | `player_bar_visualizer` | `spectrum` | What the desktop app and the browser GUI draw behind the player bar: `off`, `spectrum` or `waveform`. Linux and Windows only (Linux builds require the `audio-viz` feature). A click on empty space in the bar also changes it. Its look is set in `visualizer.yml` (see the Themes guide). |
 | `stop_after_current_track` | `false` | Pause native Spotify streaming when the current track finishes; does not apply to other sources or remote Connect devices. |
 | `draw_cover_art` | `true` | Enable rendering song/episode cover art; needs a cover-art build. |

@@ -62,11 +62,17 @@ export CFLAGS_aarch64_apple_ios="--target=arm64-apple-ios17.0 -isysroot $SDKROOT
 export CXXFLAGS_aarch64_apple_ios="$CFLAGS_aarch64_apple_ios"
 export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="$CFLAGS_aarch64_apple_ios"
 export COREAUDIO_SDK_PATH=$SDKROOT
-cargo rustc --target aarch64-apple-ios --crate-type staticlib
+cargo rustc --locked --release --target aarch64-apple-ios --crate-type staticlib
 ```
 
-The result is `target/aarch64-apple-ios/debug/libspotatui_mobile.a`. An app
+The result is `target/aarch64-apple-ios/release/libspotatui_mobile.a`. An app
 that links it calls `spotatui_start` with its Application Support and Caches
 folders and connects to the URL it returns. The app needs the `audio` background
-mode and an `AVAudioSession` in the `playback` category. The Xcode project
-itself does not build on Linux: it needs `ibtool`, `actool` and `xcodebuild`.
+mode and an `AVAudioSession` in the `playback` category.
+
+For a local iPhone rebuild on Linux, a prepared xtool 2 project can relink the
+Swift app with the release library. The tested setup uses a fresh Hermes
+bundle and reuses the compiled splash screen, asset catalog and matching
+frameworks from a previous iOS build. Check the linked frameworks and the
+Expo scene manifest before signing and installing with `xtool install --usb`.
+Changes to storyboards or asset catalogs still need Apple's build tools.

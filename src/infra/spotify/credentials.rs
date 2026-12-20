@@ -63,15 +63,21 @@ pub async fn begin_login() -> Result<PendingLogin> {
   })
 }
 pub fn streaming_credentials_are_cached() -> Result<bool> {
+  Ok(cached_streaming_login()?.is_some())
+}
+
+/// The account name of the cached streaming login.
+#[cfg(feature = "gui")]
+pub(crate) fn cached_streaming_username() -> Option<String> {
+  cached_streaming_login().ok()??.username
+}
+
+fn cached_streaming_login() -> Result<Option<Credentials>> {
   let cache_path = get_default_cache_path();
   if let Some(path) = cache_path.as_ref() {
     crate::core::paths::ensure_private_dir(path)?;
   }
-  Ok(
-    Cache::new(cache_path, None, None, None)?
-      .credentials()
-      .is_some(),
-  )
+  Ok(Cache::new(cache_path, None, None, None)?.credentials())
 }
 
 pub(crate) fn clear_cached_streaming_credentials(cache_path: &Option<PathBuf>) {

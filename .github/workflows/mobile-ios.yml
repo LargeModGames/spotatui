@@ -48,8 +48,8 @@ jobs:
       - name: Build the core
         working-directory: mobile/core
         run: |
-          cargo rustc --locked --target aarch64-apple-ios --crate-type staticlib
-          cp target/aarch64-apple-ios/debug/libspotatui_mobile.a ../app/modules/spotatui-core/ios/
+          cargo rustc --locked --release --target aarch64-apple-ios --crate-type staticlib
+          cp target/aarch64-apple-ios/release/libspotatui_mobile.a ../app/modules/spotatui-core/ios/
       - name: Generate the Xcode project
         working-directory: mobile/app
         run: |
