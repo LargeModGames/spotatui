@@ -350,8 +350,7 @@ pub struct App {
   radio_seed_id: Option<String>,
   /// Moves on every write that opens other rows in the track table, and on a radio request.
   track_table_epoch: u64,
-  /// The epoch of the last radio request; its rows land only while no other list opened.
-  radio_epoch: Option<u64>,
+  radio_request: Option<RadioRequest>,
   /// The epoch of the decoded-source list load in flight, cleared when the pump finishes it.
   source_track_table_load_epoch: Option<u64>,
   pub recommendations_context: Option<RecommendationsContext>,

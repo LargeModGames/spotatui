@@ -11,18 +11,18 @@ use crate::core::plugin_api::TrackInfo;
 
 /// Show the radio of `seed` in the track table and play it from `first`.
 pub async fn open(request: &Request, seed: Option<&str>, first: Option<TrackInfo>) -> Result<()> {
+  let seed = seed.context("no song for the radio")?;
   let open = Open::start(request).await;
   let epoch = request.liked_epoch().await;
   let result = async {
-    let target = target(request.client(), seed.context("no song for the radio")?).await?;
+    let target = target(request.client(), seed).await?;
     anyhow::Ok(request.client().watch(&target).await?.tracks.items)
   };
   let result = result.await;
   let Some(mut app) = request.library().await else {
     return Ok(());
   };
-  // Another list opened in the table while this radio was in flight.
-  if !app.radio_result_is_current() {
+  if !app.radio_is_wanted(seed) {
     return Ok(());
   }
   let songs = result?;
@@ -37,8 +37,8 @@ pub async fn open(request: &Request, seed: Option<&str>, first: Option<TrackInfo
     .filter_map(|track| track.uri.clone())
     .collect();
   app.set_track_table(tracks, TrackTableContext::RecommendedTracks);
-  let seed_track = seed.filter(|seed| map::video_id(seed).is_some());
-  app.set_radio_seed_id(seed_track.map(str::to_string));
+  let is_track = map::video_id(seed).is_some();
+  app.set_radio_seed_id(is_track.then(|| seed.to_string()));
   if open.is_last(request, &app) {
     open.show(&mut app, RouteId::Recommendations, ActiveBlock::TrackTable);
   }
@@ -153,6 +153,31 @@ mod tests {
       .unwrap();
     assert!(mock.app.lock().await.track_table.tracks.is_empty());
     assert!(starts(&mock).is_empty());
+  }
+
+  #[tokio::test]
+  async fn a_radio_that_a_later_radio_replaced_does_not_play() {
+    let mock = Mock::guest(|_, body| {
+      Ok(queue(match body["videoId"].as_str() {
+        Some("slow") => &["slow", "old"],
+        _ => &["last", "new"],
+      }))
+    })
+    .await;
+    let seeds = ["ytmusic:track:slow", "ytmusic:track:last"];
+    for seed in seeds {
+      let mut app = mock.app.lock().await;
+      app.load_recommendations_for_track_id(seed.to_string(), String::new());
+    }
+    for seed in seeds {
+      open(&mock.request(), Some(seed), None).await.unwrap();
+    }
+
+    let uris = ["ytmusic:track:last", "ytmusic:track:new"].map(str::to_string);
+    let app = mock.app.lock().await;
+    let rows: Vec<_> = app.track_table.tracks.iter().map(|track| &track.name).collect();
+    assert_eq!(rows, ["last", "new"]);
+    assert_eq!(starts(&mock), [(uris.to_vec(), Some(0))]);
   }
 
   #[tokio::test]
