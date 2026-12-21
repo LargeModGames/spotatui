@@ -171,6 +171,15 @@ pub extern "system" fn Java_expo_modules_spotatuicore_SpotatuiNative_signInToYou
   }
 }
 
+/// Ends a `signInToYouTubeMusic` that still waits; that call then throws.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_spotatuicore_SpotatuiNative_cancelYouTubeMusicSignIn(
+  _env: JNIEnv,
+  _class: JClass,
+) {
+  spotatui::cancel_youtube_music_sign_in();
+}
+
 fn throw(env: &mut JNIEnv, message: &str) {
   let _ = env.throw_new("java/lang/IllegalStateException", message);
 }

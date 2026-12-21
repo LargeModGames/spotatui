@@ -264,6 +264,12 @@ pub unsafe extern "C" fn spotatui_sign_in_youtube_music(
   }
 }
 
+/// Ends a `spotatui_sign_in_youtube_music` that still waits; that call then returns an error.
+#[unsafe(no_mangle)]
+pub extern "C" fn spotatui_cancel_youtube_music_sign_in() {
+  spotatui::cancel_youtube_music_sign_in();
+}
+
 /// Releases a string that this file returned.
 ///
 /// # Safety

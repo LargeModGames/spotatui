@@ -43,6 +43,7 @@ class YouTubeMusicSignInActivity : Activity() {
   private lateinit var progress: ProgressBar
   private var landedMs = 0L
   private var sending = false
+  private var cancelled = false
 
   private val poll =
     object : Runnable {
@@ -66,11 +67,13 @@ class YouTubeMusicSignInActivity : Activity() {
   // The app turns the predictive back gesture off, so every back press comes here.
   @Deprecated("Deprecated in Java")
   override fun onBackPressed() {
-    if (!sending && page.canGoBack()) page.goBack() else end(RESULT_CANCELED)
+    if (!sending && page.canGoBack()) page.goBack() else cancel()
   }
 
   override fun onDestroy() {
     main.removeCallbacks(poll)
+    // The launcher icon closes this page too, also while the core waits for the server.
+    if (sending) SpotatuiNative.cancelYouTubeMusicSignIn()
     clearStore()
     page.destroy()
     super.onDestroy()
@@ -105,8 +108,22 @@ class YouTubeMusicSignInActivity : Activity() {
     progress.visibility = View.VISIBLE
     thread(name = "spotatui-sign-in") {
       val error = runCatching { SpotatuiNative.signInToYouTubeMusic(cookies, userAgent) }.exceptionOrNull()
-      runOnUiThread { if (error == null) end(RESULT_OK) else end(RESULT_FAILED, error.message) }
+      runOnUiThread {
+        sending = false
+        when {
+          error == null -> end(RESULT_OK)
+          cancelled -> end(RESULT_CANCELED)
+          else -> end(RESULT_FAILED, error.message)
+        }
+      }
     }
+  }
+
+  /** The core answers a cancel at once, and [send] then ends this page with what really happened. */
+  private fun cancel() {
+    if (!sending) return end(RESULT_CANCELED)
+    cancelled = true
+    SpotatuiNative.cancelYouTubeMusicSignIn()
   }
 
   private fun end(result: Int, error: String? = null) {
@@ -135,7 +152,7 @@ class YouTubeMusicSignInActivity : Activity() {
           request.url.scheme != "https"
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-          end(RESULT_FAILED, "the sign-in page stopped")
+          if (!sending) end(RESULT_FAILED, "the sign-in page stopped")
           return true
         }
       }
@@ -150,7 +167,7 @@ class YouTubeMusicSignInActivity : Activity() {
     val bar =
       LinearLayout(this).apply {
         gravity = Gravity.CENTER_VERTICAL
-        addView(barButton("Cancel") { end(RESULT_CANCELED) })
+        addView(barButton("Cancel") { cancel() })
         addView(address, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         addView(done)
       }

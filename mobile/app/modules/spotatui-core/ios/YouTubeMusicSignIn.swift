@@ -25,6 +25,7 @@ final class YouTubeMusicSignInController: UIViewController, WKUIDelegate {
   private var timer: Timer?
   private var landed: TimeInterval = 0
   private var sending = false
+  private var cancelled = false
   private var ended = false
 
   /// `finish` is called once, after the page closed.
@@ -65,7 +66,7 @@ final class YouTubeMusicSignInController: UIViewController, WKUIDelegate {
     view.addSubview(spinner)
     navigationItem.leftBarButtonItem = UIBarButtonItem(
       systemItem: .cancel,
-      primaryAction: UIAction { [weak self] _ in self?.end(.cancelled) }
+      primaryAction: UIAction { [weak self] _ in self?.cancel() }
     )
     if let url = URL(string: Self.signInURL) {
       page.load(URLRequest(url: url))
@@ -116,6 +117,7 @@ final class YouTubeMusicSignInController: UIViewController, WKUIDelegate {
     spinner.startAnimating()
     let header = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     page.evaluateJavaScript("navigator.userAgent") { value, _ in
+      guard !self.cancelled else { return self.end(.cancelled) }
       let userAgent = value as? String ?? ""
       // An open page would get new cookies, and the server then refuses the ones that the core has.
       self.page.loadHTMLString("", baseURL: nil)
@@ -124,10 +126,21 @@ final class YouTubeMusicSignInController: UIViewController, WKUIDelegate {
         let message = error.map { String(cString: $0) }
         spotatui_free(error)
         DispatchQueue.main.async {
-          self.end(message.map { Outcome.failed($0) } ?? .signedIn)
+          if let message {
+            self.end(self.cancelled ? .cancelled : .failed(message))
+          } else {
+            self.end(.signedIn)
+          }
         }
       }
     }
+  }
+
+  /// The core answers a cancel at once, and `send` then ends this page with what really happened.
+  private func cancel() {
+    guard sending else { return end(.cancelled) }
+    cancelled = true
+    spotatui_cancel_youtube_music_sign_in()
   }
 
   private func end(_ outcome: Outcome) {

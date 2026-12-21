@@ -17,4 +17,7 @@ object SpotatuiNative {
 
   /** Blocks until YouTube Music accepted the cookies, or throws. */
   @JvmStatic external fun signInToYouTubeMusic(cookies: String, userAgent: String)
+
+  /** Makes a [signInToYouTubeMusic] that still waits throw. It does not block. */
+  @JvmStatic external fun cancelYouTubeMusicSignIn()
 }
