@@ -12,6 +12,8 @@ pub enum CommandProvider {
   YouTubeMusic,
   /// The provider of the browse source.
   Browse,
+  /// The provider of the browse source, when the user has a library there.
+  Library,
   /// Spotify Connect, or the running spotatui for a user with no Spotify login.
   Player,
 }
@@ -27,7 +29,10 @@ impl CommandProvider {
       "youtube-music" => Self::YouTubeMusic,
       "search" => Self::Browse,
       "play" => of_uri("uri"),
-      "list" if !matches.get_flag("devices") => of_uri("playlist-tracks"),
+      "list" if !matches.get_flag("devices") => match of_uri("playlist-tracks") {
+        Self::Browse => Self::Library,
+        provider => provider,
+      },
       "playback" => Self::Player,
       _ => Self::Spotify,
     }
@@ -39,16 +44,18 @@ impl CommandProvider {
       && match self {
         Self::Spotify => false,
         Self::YouTubeMusic => true,
-        Self::Browse => shown,
+        Self::Browse | Self::Library => shown,
         Self::Player => shown && !spotify_login,
       }
   }
 
   /// The browse source of the command. A YouTube Music sign-in answers when
-  /// there is no Spotify login.
+  /// there is no Spotify login, and a Spotify login has the library that a
+  /// guest of YouTube Music has not.
   pub fn browse_source(self, saved: Source, spotify_login: bool, youtube_music: bool) -> Source {
-    match self {
-      Self::Browse | Self::Player if youtube_music && !spotify_login => Source::YouTubeMusic,
+    match (self, spotify_login, youtube_music) {
+      (Self::Browse | Self::Library | Self::Player, false, true) => Source::YouTubeMusic,
+      (Self::Library, true, false) if saved == Source::YouTubeMusic => Source::Spotify,
       _ => saved,
     }
   }
@@ -121,11 +128,25 @@ mod tests {
 
   #[test]
   fn a_youtube_music_sign_in_answers_only_when_there_is_no_spotify_login() {
-    let provider = CommandProvider::Browse;
-    let source =
-      |spotify, youtube_music| provider.browse_source(Source::Radio, spotify, youtube_music);
-    assert_eq!(source(false, true), Source::YouTubeMusic);
-    assert_eq!(source(true, true), Source::Radio);
-    assert_eq!(source(false, false), Source::Radio);
+    for provider in [CommandProvider::Browse, CommandProvider::Library] {
+      let source =
+        |spotify, youtube_music| provider.browse_source(Source::Radio, spotify, youtube_music);
+      assert_eq!(source(false, true), Source::YouTubeMusic);
+      assert_eq!(source(true, true), Source::Radio);
+      assert_eq!(source(false, false), Source::Radio);
+    }
+  }
+
+  #[test]
+  fn spotify_lists_the_library_of_a_user_who_browses_youtube_music_as_a_guest() {
+    let shown = Source::YouTubeMusic;
+    for args in [["list", "--liked"], ["list", "--playlists"]] {
+      let provider = provider(&args);
+      assert_eq!(provider.browse_source(shown, true, false), Source::Spotify);
+      assert_eq!(provider.browse_source(shown, true, true), shown);
+      assert_eq!(provider.browse_source(shown, false, false), shown);
+    }
+    let search = provider(&["search", "x", "--tracks"]);
+    assert_eq!(search.browse_source(shown, true, false), shown);
   }
 }
