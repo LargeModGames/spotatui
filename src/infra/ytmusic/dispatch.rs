@@ -37,16 +37,21 @@ pub async fn answer_now(app: &Arc<Mutex<App>>, event: IoEvent) {
 pub(super) fn spawn_change_worker(
   app: &Arc<Mutex<App>>,
   service: &Arc<Service>,
-  mut queue: mpsc::UnboundedReceiver<IoEvent>,
+  mut queue: mpsc::UnboundedReceiver<(u64, IoEvent)>,
 ) {
   let app = Arc::downgrade(app);
   let service = Arc::downgrade(service);
   tokio::spawn(async move {
-    while let Some(event) = queue.recv().await {
+    while let Some((account, event)) = queue.recv().await {
       let (Some(app), Some(service)) = (app.upgrade(), service.upgrade()) else {
         return;
       };
-      answer(&Request::new(&app, &service), event).await;
+      let request = Request::of_account(&app, &service, account);
+      if request.is_current() {
+        answer(&request, event).await;
+      } else {
+        app.lock().await.is_loading = false;
+      }
     }
   });
 }
@@ -149,5 +154,35 @@ async fn run(request: &Request, event: IoEvent) -> Result<()> {
       log::warn!("[ytmusic] no answer for this request");
       Ok(())
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::super::testing::Mock;
+  use super::*;
+
+  #[tokio::test]
+  async fn a_waiting_change_does_not_go_to_the_next_account() {
+    let mock = Mock::signed_in(|_, _| Ok(serde_json::json!({}))).await;
+    let like = |id: &str| IoEvent::ToggleSaveTrack(format!("ytmusic:track:{id}"));
+    mock.service.send_change(like("old"));
+    mock.service.new_account();
+    mock.service.send_change(like("new"));
+    while !mock
+      .app
+      .lock()
+      .await
+      .liked_song_ids_set()
+      .contains("ytmusic:track:new")
+    {
+      tokio::task::yield_now().await;
+    }
+    let videos: Vec<_> = mock
+      .requests()
+      .into_iter()
+      .map(|(_, body)| body["target"]["videoId"].clone())
+      .collect();
+    assert_eq!(videos, ["new"]);
   }
 }
