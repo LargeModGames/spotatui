@@ -78,6 +78,49 @@ impl App {
     self.dispatch(IoEvent::CurrentUserSavedTracksContains(track_ids));
   }
 
+  /// Whether the read of a later page of the open playlist can start now. It
+  /// marks the page as in flight.
+  pub(crate) fn begin_playlist_tracks_prefetch(
+    &mut self,
+    playlist_id: &str,
+    offset: u32,
+    generation: u64,
+  ) -> bool {
+    self.playlist_tracks_prefetch_generation == generation
+      && self.is_playlist_track_table_active_for(playlist_id)
+      && self
+        .playlist_track_pages
+        .page_index_for_offset(offset)
+        .is_none()
+      && self.playlist_tracks_prefetch_in_flight.insert(offset)
+  }
+
+  /// End the read of the page at `offset` that an open or a scroll asked for.
+  pub(crate) fn end_playlist_tracks_read(&mut self, playlist_id: &str, offset: u32) {
+    self.playlist_tracks_prefetch_in_flight.remove(&offset);
+    if self.pending_playlist_open.as_deref() == Some(playlist_id) {
+      self.pending_playlist_open = None;
+    }
+  }
+
+  /// Show a page of the playlist that `generation` opened and return its index.
+  /// `None` when the table shows another list now.
+  pub(crate) fn store_playlist_tracks_page(
+    &mut self,
+    playlist_id: &str,
+    generation: u64,
+    page: Paged<(u32, PlayableInfo)>,
+  ) -> Option<usize> {
+    if self.playlist_tracks_prefetch_generation != generation
+      || !self.is_playlist_track_table_active_for(playlist_id)
+    {
+      return None;
+    }
+    let index = self.playlist_track_pages.upsert_page_by_offset(page);
+    self.set_playlist_tracks_to_table_continuous();
+    Some(index)
+  }
+
   /// Open a playlist's track table: navigate immediately (the cleared table is
   /// the loading state) and fetch page 1. The fetch response used to be what
   /// pushed the route, so a queued or slow fetch made Enter look dead and

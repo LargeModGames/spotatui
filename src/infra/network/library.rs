@@ -746,17 +746,6 @@ async fn contains_batch(uris: String) -> anyhow::Result<Vec<bool>> {
   spotify_get_typed_for::<Vec<bool>>("me/library/contains", &[("uris", uris)]).await
 }
 
-fn populate_liked_song_ids_from_saved_tracks(
-  liked_song_ids_set: &mut std::collections::HashSet<String>,
-  page: &Page<SavedTrack>,
-) {
-  for item in &page.items {
-    if let Some(track_id) = &item.track.id {
-      liked_song_ids_set.insert(track_id.id().to_string());
-    }
-  }
-}
-
 fn playlist_track_search_terms(query: &str) -> Vec<String> {
   query
     .split_whitespace()
@@ -798,14 +787,7 @@ pub async fn prefetch_saved_tracks_page_task(
   loop {
     let liked_state_epoch = {
       let mut app = app.lock_library(Source::Spotify).await;
-      if app.saved_tracks_prefetch_generation != generation
-        || app
-          .library()
-          .saved_tracks
-          .page_index_for_offset(offset)
-          .is_some()
-        || !app.saved_tracks_prefetch_in_flight.insert(offset)
-      {
+      if !app.begin_saved_tracks_prefetch(offset, generation) {
         return;
       }
       app.liked_state_epoch
@@ -830,13 +812,7 @@ pub async fn prefetch_saved_tracks_page_task(
     // An empty window still belongs in the cache so the table can join the
     // pages on either side of it.
     let next_offset = next_page_offset(&page, offset);
-    populate_liked_song_ids_from_saved_tracks(app_guard.liked_song_ids_set_mut(), &page);
-    let domain_page =
-      crate::infra::network::mapping::map_page(&page, |st| TrackInfo::from(&st.track));
-    app_guard
-      .saved_tracks_mut()
-      .upsert_page_by_offset(domain_page);
-    app_guard.refresh_saved_tracks_table();
+    app_guard.store_saved_tracks_page(map_page(&page, |st| TrackInfo::from(&st.track)));
     let Some(candidate_next_offset) = next_offset else {
       return;
     };
@@ -856,16 +832,10 @@ pub async fn prefetch_playlist_tracks_page_task(
   fallbacks: ExternalPlaylistFallbackCache,
 ) {
   loop {
-    let should_fetch = {
-      let mut app = app.lock_library(Source::Spotify).await;
-      app.playlist_tracks_prefetch_generation == generation
-        && app.is_playlist_track_table_active_for(playlist_id.id())
-        && app
-          .playlist_track_pages
-          .page_index_for_offset(offset)
-          .is_none()
-        && app.playlist_tracks_prefetch_in_flight.insert(offset)
-    };
+    let should_fetch = app
+      .lock_library(Source::Spotify)
+      .await
+      .begin_playlist_tracks_prefetch(playlist_id.id(), offset, generation);
 
     if !should_fetch {
       return;
@@ -900,14 +870,12 @@ pub async fn prefetch_playlist_tracks_page_task(
     let next_offset = playlist_page_next_offset(&page, offset);
     let mut app_guard = app.lock_library(Source::Spotify).await;
     app_guard.playlist_tracks_prefetch_in_flight.remove(&offset);
-    if app_guard.playlist_tracks_prefetch_generation != generation
-      || !app_guard.is_playlist_track_table_active_for(playlist_id.id())
+    if app_guard
+      .store_playlist_tracks_page(playlist_id.id(), generation, page)
+      .is_none()
     {
       return;
     }
-
-    app_guard.playlist_track_pages.upsert_page_by_offset(page);
-    app_guard.set_playlist_tracks_to_table_continuous();
     let Some(candidate_next_offset) = next_offset else {
       return;
     };
@@ -1570,22 +1538,13 @@ impl LibraryNetwork for Network {
     {
       Ok(playlist_tracks) => {
         let mut app = self.app.lock_library(Source::Spotify).await;
-        app
-          .playlist_tracks_prefetch_in_flight
-          .remove(&playlist_offset);
-        if app.pending_playlist_open.as_deref() == Some(playlist_id.id()) {
-          app.pending_playlist_open = None;
-        }
-        if app.playlist_tracks_prefetch_generation != generation
-          || !app.is_playlist_track_table_active_for(playlist_id.id())
-        {
+        app.end_playlist_tracks_read(playlist_id.id(), playlist_offset);
+        let page = playlist_tracks.into_domain();
+        let Some(playlist_tracks_index) =
+          app.store_playlist_tracks_page(playlist_id.id(), generation, page)
+        else {
           return;
-        }
-
-        let playlist_tracks_index = app
-          .playlist_track_pages
-          .upsert_page_by_offset(playlist_tracks.into_domain());
-        app.set_playlist_tracks_to_table_continuous();
+        };
 
         let next_offset = app.next_missing_playlist_tracks_offset(playlist_tracks_index);
         let generation = app.playlist_tracks_prefetch_generation;
@@ -1599,24 +1558,16 @@ impl LibraryNetwork for Network {
       }
       Err(PlaylistPageError::UnsupportedExternal) => {
         let mut app = self.app.lock_library(Source::Spotify).await;
-        app
-          .playlist_tracks_prefetch_in_flight
-          .remove(&playlist_offset);
-        if app.pending_playlist_open.as_deref() == Some(playlist_id.id()) {
-          app.pending_playlist_open = None;
-        }
+        app.end_playlist_tracks_read(playlist_id.id(), playlist_offset);
         let strings = app.strings();
         app.set_error_status_message(strings.status.infra.playlist_external_unavailable, 8);
       }
       Err(PlaylistPageError::Request(error)) => {
-        let mut app = self.app.lock_library(Source::Spotify).await;
-        app
-          .playlist_tracks_prefetch_in_flight
-          .remove(&playlist_offset);
-        if app.pending_playlist_open.as_deref() == Some(playlist_id.id()) {
-          app.pending_playlist_open = None;
-        }
-        drop(app);
+        self
+          .app
+          .lock_library(Source::Spotify)
+          .await
+          .end_playlist_tracks_read(playlist_id.id(), playlist_offset);
         self.handle_error(error).await;
       }
     }
@@ -1664,11 +1615,8 @@ impl LibraryNetwork for Network {
 
     match response {
       Ok(saved_tracks) => {
-        populate_liked_song_ids_from_saved_tracks(app.liked_song_ids_set_mut(), &saved_tracks);
-        let domain_page =
-          crate::infra::network::mapping::map_page(&saved_tracks, |st| TrackInfo::from(&st.track));
-        let saved_tracks_index = app.saved_tracks_mut().upsert_page_by_offset(domain_page);
-        app.refresh_saved_tracks_table();
+        let domain_page = map_page(&saved_tracks, |st| TrackInfo::from(&st.track));
+        let saved_tracks_index = app.store_saved_tracks_page(domain_page);
         app
           .plugin_data_generations
           .bump(crate::core::app::PluginDataKind::SavedTracks);
@@ -2104,7 +2052,7 @@ mod tests {
   use super::*;
   use chrono::{Duration as ChronoDuration, Utc};
   use rspotify::model::{artist::SimplifiedArtist, track::FullTrack};
-  use std::collections::{HashMap, HashSet};
+  use std::collections::HashMap;
 
   #[cfg(feature = "spotify-session")]
   async fn follow_filtered_library_pages<T>(
@@ -3089,12 +3037,13 @@ mod tests {
   }
 
   #[test]
-  fn populate_liked_song_ids_from_saved_tracks_uses_raw_track_ids() {
+  fn a_stored_liked_songs_page_marks_its_songs_by_their_raw_ids() {
     let page = saved_tracks_page(0, 20, false);
-    let mut liked_song_ids_set = HashSet::new();
+    let mut app = App::default();
 
-    populate_liked_song_ids_from_saved_tracks(&mut liked_song_ids_set, &page);
+    app.store_saved_tracks_page(map_page(&page, |st| TrackInfo::from(&st.track)));
 
+    let liked_song_ids_set = app.liked_song_ids_set();
     assert!(liked_song_ids_set.contains("0000000000000000000001"));
     assert!(liked_song_ids_set.contains("0000000000000000000002"));
     assert!(!liked_song_ids_set.contains("spotify:track:0000000000000000000001"));

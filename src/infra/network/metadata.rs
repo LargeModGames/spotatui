@@ -586,26 +586,9 @@ impl MetadataNetwork for Network {
     {
       Ok(res) => {
         let mut app = self.app.lock_library(Source::Spotify).await;
-        // If user reloaded while in flight, discard
-        if app.saved_artists_prefetch_generation() != generation {
-          return;
-        }
-
-        if let Some(after) = after.as_ref() {
-          // The list was reloaded after this request was queued.
-          if app.next_saved_artists_cursor().as_deref() != Some(after.id()) {
-            return;
-          }
-        }
-
-        let domain_page =
+        let page =
           crate::infra::network::mapping::map_cursor_page(&res.artists, |a| ArtistInfo::from(a));
-        let artists = &mut app.library_mut().saved_artists;
-        if after.is_none() {
-          artists.clear();
-        }
-        artists.add_pages(domain_page);
-        app.set_saved_artists_to_table_continuous();
+        app.store_saved_artists_page(generation, after.as_ref().map(|after| after.id()), page);
       }
       Err(e) => {
         let mut app = self.app.lock_library(Source::Spotify).await;

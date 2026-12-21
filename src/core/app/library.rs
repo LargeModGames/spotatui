@@ -163,17 +163,19 @@ type PlaylistSelection = (Option<String>, usize, Option<usize>);
 /// The folders of the sidebar playlists and the rows that show them.
 pub(crate) type PlaylistFolders = (Vec<PlaylistFolderNode>, Vec<PlaylistFolderItem>);
 
+type PlaylistTree = (
+  Vec<PlaylistInfo>,
+  Option<Vec<PlaylistFolderNode>>,
+  Vec<PlaylistFolderItem>,
+);
+
 /// A refresh of the playlists that has shown its first page.
 pub(crate) struct PlaylistsRefresh {
   generation: u64,
   selection_before: PlaylistSelection,
   selection_shown: PlaylistSelection,
   /// The list from before the refresh, while a later page can still fail.
-  previous: Option<(
-    Vec<PlaylistInfo>,
-    Option<Vec<PlaylistFolderNode>>,
-    Vec<PlaylistFolderItem>,
-  )>,
+  previous: Option<PlaylistTree>,
 }
 
 fn build_flat_playlist_items(playlists: &[PlaylistInfo]) -> Vec<PlaylistFolderItem> {
@@ -208,7 +210,7 @@ impl App {
     let previous = (has_more && had_playlists).then(|| {
       (
         self.all_playlists.clone(),
-        self._playlist_folder_nodes.clone(),
+        self.playlist_folder_nodes().clone(),
         self.playlist_folder_items.clone(),
       )
     });
@@ -498,6 +500,40 @@ impl App {
     lands
   }
 
+  /// Show the listening history of `read`, unless a newer read already did.
+  /// `context` and `album` are the URIs behind the newest play. `open` goes to
+  /// the screen of the history.
+  pub(crate) fn store_recently_played(
+    &mut self,
+    read: u64,
+    history: CursorPaged<TrackInfo>,
+    context: Option<String>,
+    album: Option<String>,
+    open: bool,
+  ) {
+    if self.land_recently_played_read(read) {
+      let ids: Vec<String> = history
+        .items
+        .iter()
+        .filter_map(|track| track.id.clone())
+        .collect();
+      if !ids.is_empty() {
+        self.dispatch(IoEvent::CurrentUserSavedTracksContains(ids));
+      }
+      self.recently_played = Some(history);
+      self.set_last_played_context(context);
+      self.set_last_played_album(album);
+      self.sort_recently_played_items();
+      self.bump_display(DisplayDomain::RecentlyPlayed);
+      self
+        .plugin_data_generations
+        .bump(PluginDataKind::RecentlyPlayed);
+    }
+    if open && self.library_is_shown() {
+      self.push_navigation_stack(RouteId::RecentlyPlayed, ActiveBlock::RecentlyPlayed);
+    }
+  }
+
   /// Sort the recently-played track list in place per `recently_played_sort`.
   /// `Default` keeps the API's play order (a re-fetch restores it).
   pub fn sort_recently_played_items(&mut self) {
@@ -726,6 +762,31 @@ impl App {
   pub(crate) fn saved_tracks_mut(&mut self) -> &mut ScrollableResultPages<Paged<TrackInfo>> {
     self.display_revisions.bump(DisplayDomain::LikedSongs);
     &mut self.library.saved_tracks
+  }
+
+  /// Whether the read of a later Liked Songs page can start now. It marks the
+  /// page as in flight.
+  pub(crate) fn begin_saved_tracks_prefetch(&mut self, offset: u32, generation: u64) -> bool {
+    self.saved_tracks_prefetch_generation == generation
+      && self
+        .library
+        .saved_tracks
+        .page_index_for_offset(offset)
+        .is_none()
+      && self.saved_tracks_prefetch_in_flight.insert(offset)
+  }
+
+  /// Keep a Liked Songs page, mark its songs as liked and return its index.
+  pub(crate) fn store_saved_tracks_page(&mut self, page: Paged<TrackInfo>) -> usize {
+    let ids: Vec<String> = page
+      .items
+      .iter()
+      .filter_map(|track| track.id.clone())
+      .collect();
+    self.liked_song_ids_set_mut().extend(ids);
+    let index = self.saved_tracks_mut().upsert_page_by_offset(page);
+    self.refresh_saved_tracks_table();
+    index
   }
 
   pub fn set_saved_tracks_to_table_continuous(&mut self) {
@@ -964,6 +1025,27 @@ impl App {
       .pages
       .last()
       .and_then(|page| page.cursor_after.clone())
+  }
+
+  /// Show a page of the followed artists: the first one, or the one after the
+  /// cursor `after`. A page of a list that was loaded again since is dropped.
+  pub(crate) fn store_saved_artists_page(
+    &mut self,
+    generation: usize,
+    after: Option<&str>,
+    page: CursorPaged<ArtistInfo>,
+  ) {
+    if self.saved_artists_prefetch_generation != generation
+      || (after.is_some() && self.next_saved_artists_cursor().as_deref() != after)
+    {
+      return;
+    }
+    let artists = &mut self.library_mut().saved_artists;
+    if after.is_none() {
+      artists.clear();
+    }
+    artists.add_pages(page);
+    self.set_saved_artists_to_table_continuous();
   }
 
   /// Replace `self.artists` with all cached pages and apply any pending landing selection.
