@@ -1169,11 +1169,7 @@ fn draw_add_track_to_playlist_picker_dialog(f: &mut Frame<'_>, app: &App) {
     let is_own_playlist = |playlist: &crate::core::plugin_api::PlaylistInfo| -> bool {
       // Local YouTube playlists carry no owner id — they are always the
       // user's own (no "(collab)" suffix).
-      playlist.owner_id.is_none()
-        || app
-          .user()
-          .as_ref()
-          .is_some_and(|user| Some(user.id.as_str()) == playlist.owner_id.as_deref())
+      playlist.owner_id.is_none() || app.playlist_is_own(playlist)
     };
     let items: Vec<ListItem> = picker_rows
       .iter()

@@ -1037,7 +1037,10 @@ impl App {
       PlayingItem::Spotify(PlayableItem::Episode(episode)) => Ok(Some(episode.id.uri())),
       PlayingItem::Spotify(_) | PlayingItem::Nothing => Ok(None),
       PlayingItem::QueuedSpotify(track) => track.uri.clone().ok_or(refused).map(Some),
-      PlayingItem::NotSpotify => Err(refused),
+      PlayingItem::NotSpotify => match self.playing_youtube_music_song() {
+        Some((uri, _)) => Ok(Some(uri)),
+        None => Err(refused),
+      },
     };
     match uri {
       Ok(Some(uri)) => self.dispatch(IoEvent::ToggleSaveTrack(uri)),

@@ -109,6 +109,13 @@ impl App {
     )
   }
 
+  /// The URI and the title of the YouTube Music song that plays now.
+  pub(super) fn playing_youtube_music_song(&self) -> Option<(String, String)> {
+    let snapshot = crate::infra::media_metadata::current_playback_snapshot(self)?;
+    let uri = snapshot.item_uri?;
+    (uri.starts_with("ytmusic:track:")).then_some((uri, snapshot.metadata.title))
+  }
+
   /// The track-level details the playback snapshot does not carry, for the
   /// Spotify track playing now. `None` for an episode, a decoded owner, or
   /// nothing playing. The cached context lags the native player after a skip,
@@ -1026,7 +1033,7 @@ impl App {
       });
     let liked = snapshot
       .as_ref()
-      .and_then(|snapshot| snapshot.item_id.as_ref())
+      .and_then(|snapshot| snapshot.liked_id())
       .is_some_and(|id| self.liked_song_ids_set.contains(id));
     let device = self
       .current_playback_context
