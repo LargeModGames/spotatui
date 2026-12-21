@@ -103,6 +103,8 @@ export interface Loaded {
   /** The shown library has its session. */
   library: boolean;
   liked: boolean;
+  /** The recent plays have rows; another library starts with none. */
+  recent: boolean;
   tableUri: string | null;
   albumId: string | null;
   artistId: string | null;
@@ -145,9 +147,9 @@ export function fetchFor(
   if (!fresh) {
     // Radio rows differ on every fetch, so back and forward keep the rows they had.
     const held =
-      view.page === "recent" ||
       view.page === "discover" ||
       (view.page === "liked" && loaded.liked) ||
+      (view.page === "recent" && loaded.recent) ||
       (view.page === "playlist" && loaded.tableUri === view.uri) ||
       (view.page === "album" && loaded.albumId === view.id) ||
       (view.page === "artist" && loaded.artistId === view.id) ||

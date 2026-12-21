@@ -8,6 +8,7 @@ import {
   library,
   libraryUnavailable,
   playing,
+  recentlyPlayed,
   settings,
   SIGNED_IN,
   SIGNED_OUT,
@@ -117,11 +118,18 @@ test("the YouTube Music account in Settings", async ({ page }) => {
 
 const LIKED: Action = { OpenLibrary: "LikedSongs" };
 const HOME: Action = { OpenLibrary: "Discover" };
+const RECENT: Action = { Navigate: "RecentlyPlayed" };
 
 const noHome: ServerMessage = {
   kind: "discover",
   rev: 1,
   payload: { available: true, loading: false, shelves: null },
+};
+
+const nothingRecent: ServerMessage = {
+  kind: "recently_played",
+  rev: 1,
+  payload: { tracks: [], last_context: null },
 };
 
 test("a source switch loads the open Liked Songs and the home page of the new account", async ({
@@ -167,6 +175,27 @@ test("a switch to an account with no session sends no request for the open Liked
   await push(libraryUnavailable);
   await settled();
   expect(count(LIKED)).toBe(2);
+});
+
+test("back to Recently played loads the history of the channel that is in use now", async ({
+  page,
+}) => {
+  const { count, push } = await openLive(page, [
+    ...playing,
+    ...youTubeMusic(SIGNED_IN),
+    ...settings,
+  ]);
+
+  await libraryPanel(page)
+    .getByRole("button", { name: "Recently played" })
+    .click();
+  await expect.poll(() => count(RECENT)).toBe(1);
+  await push(recentlyPlayed);
+  await page.getByText("Rolling in the Deep").first().waitFor();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await push([...youTubeMusic(SIGNED_IN, 1), nothingRecent]);
+  await page.getByRole("button", { name: "Go back" }).click();
+  await expect.poll(() => count(RECENT)).toBe(2);
 });
 
 test("a sign-in on the open home page asks for the home of the account", async ({

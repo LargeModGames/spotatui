@@ -98,6 +98,7 @@ describe("fetchFor", () => {
     spotify: true,
     library: true,
     liked: true,
+    recent: true,
     tableUri: "spotify:playlist:1",
     albumId: "a1",
     artistId: "k1",
@@ -134,6 +135,12 @@ describe("fetchFor", () => {
     expect(
       fetchFor({ page: "radio", id: "t2", name: "Other" }, false, loaded),
     ).toEqual({ RecommendFromTrackId: { id: "t2", name: "Other" } });
+  });
+
+  it("back to recent plays that another library emptied fetches them again", () => {
+    expect(
+      fetchFor({ page: "recent" }, false, { ...loaded, recent: false }),
+    ).toEqual({ Navigate: "RecentlyPlayed" });
   });
 
   it("back to an album the channel no longer holds fetches it again", () => {

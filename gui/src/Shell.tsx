@@ -179,6 +179,8 @@ export function Shell({
   );
   const shownLibrary = libraryKey(source);
   const likedLoaded = channels.liked?.payload.loaded ?? false;
+  const recentLoaded =
+    (channels.recently_played?.payload.tracks.length ?? 0) > 0;
   const tableUri = channels.track_table?.payload.uri ?? null;
   const albumId = channels.album?.payload.album?.id ?? null;
   const artistId = channels.artist?.payload.page?.id ?? null;
@@ -220,6 +222,7 @@ export function Shell({
         spotify,
         library,
         liked: likedLoaded,
+        recent: recentLoaded,
         tableUri,
         albumId,
         artistId,
@@ -244,6 +247,7 @@ export function Shell({
       spotify,
       library,
       likedLoaded,
+      recentLoaded,
       tableUri,
       albumId,
       artistId,
