@@ -2,7 +2,7 @@
 //! an app type is a full `ytmusic:` URI, so no caller can take it for a Spotify id.
 
 use ytmusic::model::{self, AlbumKind, Thumbnail, Track, TrackKind};
-use ytmusic::{AlbumId, ChannelId, PlaylistId, VideoId};
+use ytmusic::{AlbumId, ChannelId, Link, PlaylistId, VideoId};
 
 use super::account::OWNER;
 use crate::core::plugin_api::{AlbumInfo, ArtistInfo, ArtistRef, PlaylistInfo, TrackInfo};
@@ -44,6 +44,25 @@ pub fn playlist_id(uri: &str) -> Option<PlaylistId> {
 
 pub fn playlist_uri(id: &PlaylistId) -> String {
   format!("{PLAYLIST}{}", id.as_str())
+}
+
+/// The URI of a link that people share, or of a URI that names a real item.
+pub fn uri_of(text: &str) -> Option<String> {
+  let text = text.trim();
+  if text.starts_with(super::SCHEME) {
+    let track = video_id(text).map(|id| track_uri(&id));
+    return track
+      .or_else(|| album_id(text).map(|id| album_uri(&id)))
+      .or_else(|| artist_id(text).map(|id| artist_uri(&id)))
+      .or_else(|| playlist_id(text).map(|id| playlist_uri(&id)));
+  }
+  match Link::parse(text)? {
+    Link::Track { video, .. } => Some(track_uri(&video)),
+    Link::Album(id) => Some(album_uri(&id)),
+    Link::Artist(id) => Some(artist_uri(&id)),
+    Link::Playlist(id) => Some(playlist_uri(&id)),
+    Link::Podcast(_) => None,
+  }
 }
 
 pub fn cover(thumbnails: &[Thumbnail]) -> Option<String> {
