@@ -1,7 +1,7 @@
 //! The radio of a song, an artist, a playlist or an album.
 
 use anyhow::{Context, Result};
-use ytmusic::{WatchTarget, YtMusic};
+use ytmusic::{PlaylistId, WatchTarget, YtMusic};
 
 use super::catalog::Open;
 use super::map;
@@ -59,12 +59,7 @@ async fn target(client: &YtMusic, seed: &str) -> Result<WatchTarget> {
   }
   let list = match map::playlist_id(seed) {
     // A mix is a radio already.
-    Some(list) if list.is_generated() => {
-      return Ok(WatchTarget {
-        playlist_id: Some(list),
-        ..WatchTarget::default()
-      });
-    }
+    Some(list) if list.is_generated() => return Ok(mix(list)),
     Some(list) => list,
     None => {
       let id = map::album_id(seed).context("no radio for this item")?;
@@ -73,6 +68,14 @@ async fn target(client: &YtMusic, seed: &str) -> Result<WatchTarget> {
     }
   };
   Ok(WatchTarget::playlist_radio(&list))
+}
+
+/// What plays the mix `list`.
+pub(super) fn mix(list: PlaylistId) -> WatchTarget {
+  WatchTarget {
+    playlist_id: Some(list),
+    ..WatchTarget::default()
+  }
 }
 
 /// The songs that the radio of the song `after` plays next.
@@ -88,22 +91,13 @@ pub async fn more(client: &YtMusic, after: &str) -> Result<Vec<TrackInfo>> {
 
 #[cfg(test)]
 mod tests {
-  use serde_json::{json, Value};
+  use serde_json::json;
 
-  use super::super::catalog::pages::{artist, queue_row};
+  use super::super::catalog::pages::{artist, queue};
   use super::super::testing::Mock;
   use super::*;
   use crate::core::action::Action;
   use crate::infra::network::IoEvent;
-
-  fn queue(ids: &[&str]) -> Value {
-    let rows: Vec<Value> = ids.iter().map(|id| queue_row(id, None)).collect();
-    json!({ "contents": { "singleColumnMusicWatchNextResultsRenderer": { "tabbedRenderer": {
-      "watchNextTabbedResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
-        "musicQueueRenderer": { "content": { "playlistPanelRenderer": { "contents": rows } } }
-      } } }] }
-    } } } })
-  }
 
   /// The uris and the offset of each start of playback.
   fn starts(mock: &Mock) -> Vec<(Vec<String>, Option<usize>)> {

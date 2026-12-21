@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex as SyncMutex, MutexGuard};
 
 use anyhow::{Context, Result};
-use ytmusic::model::{Album, Item, Shelf, Track, TrackKind};
+use ytmusic::model::{Album, Item, Playlist, Shelf, Track, TrackKind};
 use ytmusic::{ArtistPage, ArtistSection, PlaylistId, SearchFilter, YtMusic};
 
 use super::map;
@@ -266,11 +266,33 @@ async fn linked_item(client: &YtMusic, uri: &str) -> Result<Option<Item>> {
   let album = match map::playlist_id(uri) {
     Some(list) if list.is_album_audio() => client.album_of_playlist(&list).await?,
     Some(list) => {
-      return Ok(Some(Item::Playlist(client.playlist(&list).await?.playlist)));
+      return Ok(Some(Item::Playlist(linked_playlist(client, list).await?)));
     }
     None => map::album_id(uri).context("not a YouTube Music link")?,
   };
   Ok(Some(Item::Album(client.album(&album).await?.album)))
+}
+
+/// A mix with no page of its own has the name of the song that it starts with.
+async fn linked_playlist(client: &YtMusic, list: PlaylistId) -> Result<Playlist> {
+  let error = match client.playlist(&list).await {
+    Ok(page) => return Ok(page.playlist),
+    Err(e) => e,
+  };
+  if !list.is_generated() {
+    return Err(error.into());
+  }
+  let queue = client.watch(&super::radio::mix(list.clone())).await?;
+  let first = queue.tracks.items.into_iter().next().ok_or(error)?;
+  Ok(Playlist {
+    id: list,
+    title: first.title,
+    author: first.artists.into_iter().next(),
+    description: None,
+    track_count: None,
+    thumbnails: first.thumbnails,
+    owned: None,
+  })
 }
 
 /// The value of a part that the page can do without.
@@ -824,6 +846,16 @@ pub(super) mod pages {
     } })
   }
 
+  /// The queue of a radio.
+  pub fn queue(ids: &[&str]) -> Value {
+    let rows: Vec<Value> = ids.iter().map(|id| queue_row(id, None)).collect();
+    json!({ "contents": { "singleColumnMusicWatchNextResultsRenderer": { "tabbedRenderer": {
+      "watchNextTabbedResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
+        "musicQueueRenderer": { "content": { "playlistPanelRenderer": { "contents": rows } } }
+      } } }] }
+    } } } })
+  }
+
   /// The answer to a lookup of songs by id.
   pub fn songs(rows: &[Value]) -> Value {
     let rows: Vec<Value> = rows.iter().map(|row| json!({ "content": row })).collect();
@@ -988,6 +1020,22 @@ mod tests {
     let tracks = &app.search_results().tracks.as_ref().unwrap().items;
     assert_eq!(track_uris(tracks), ["ytmusic:track:video-00001"]);
     assert_eq!(mock.requests().len(), 1);
+  }
+
+  #[tokio::test]
+  async fn a_link_to_a_mix_without_a_page_gives_the_mix() {
+    let mock = Mock::guest(|endpoint, _| match endpoint {
+      "next" => Ok(queue(&["song-1", "song-2"])),
+      _ => Ok(json!({})),
+    })
+    .await;
+    let source_rev = mock.app.lock().await.source_revision();
+    let link = "https://music.youtube.com/watch?list=RDAMVMsong-1";
+    search(&mock.request(), link, source_rev).await.unwrap();
+    let app = mock.app.lock().await;
+    let mixes = &app.search_results().playlists.as_ref().unwrap().items;
+    assert_eq!(mixes[0].uri, "ytmusic:playlist:RDAMVMsong-1");
+    assert_eq!(mixes[0].name, "song-1");
   }
 
   fn album_answer() -> Answer {
