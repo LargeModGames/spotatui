@@ -158,22 +158,7 @@ impl App {
           None,
         ));
       }
-      Action::UnfollowPlaylist(playlist_id) => {
-        let user_id = self.user().as_ref().map(|u| u.id.clone());
-        if let Some(user_id) = user_id {
-          self.dispatch(IoEvent::UserUnfollowPlaylist(user_id, playlist_id));
-        } else {
-          self.set_error_status_message(
-            self
-              .strings()
-              .status
-              .app
-              .unfollow_profile_loading
-              .to_string(),
-            4,
-          );
-        }
-      }
+      Action::UnfollowPlaylist(playlist_id) => self.unfollow_playlist(playlist_id),
       Action::DeletePlaylist(uri) => self.dispatch(IoEvent::DeleteYouTubePlaylist(uri)),
       Action::SetPlaylistPinned { uri, pinned } => self.set_playlist_pinned(&uri, pinned),
       Action::OpenPlaylistSyncPicker => self.begin_playlist_sync_picker(),

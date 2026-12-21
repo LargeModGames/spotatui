@@ -235,6 +235,18 @@ impl App {
     }
   }
 
+  /// Change the rows of a flat list at once. A refresh in flight is older than
+  /// the change, so it does not land.
+  #[cfg(feature = "youtube-music")]
+  pub(crate) fn change_flat_playlists(&mut self, change: impl FnOnce(&mut Vec<PlaylistInfo>)) {
+    let (playlist_id, _, index) = self.playlist_selection();
+    self.playlist_refresh_generation = self.playlist_refresh_generation.wrapping_add(1);
+    change(self.all_playlists_mut());
+    *self.playlist_folder_items_mut() = build_flat_playlist_items(&self.all_playlists);
+    self.restore_playlist_selection((playlist_id, 0, index));
+    self.plugin_data_generations.bump(PluginDataKind::Playlists);
+  }
+
   /// Whether no newer refresh started since `refresh`.
   pub(crate) fn is_current_playlists_refresh(&self, refresh: &PlaylistsRefresh) -> bool {
     self.playlist_refresh_generation == refresh.generation
@@ -1070,9 +1082,11 @@ impl App {
 
     self.display_revisions.bump(DisplayDomain::Artist);
 
+    // The other provider's list on the screen uses the same cursor.
     if !self.library_is_shown() {
       return;
     }
+
     let max_idx = self.artists.len().saturating_sub(1);
 
     // Resolve landing by artist ID after sorting
@@ -1313,6 +1327,48 @@ impl App {
     self.push_navigation_stack(RouteId::AlbumTracks, ActiveBlock::AlbumTracks);
   }
 
+  /// Put a changed album on top of the loaded saved albums, or take it out.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  pub(crate) fn show_saved_album(&mut self, row: SavedAlbumInfo, saved: bool) {
+    let Some(id) = row.album.id.clone() else {
+      return;
+    };
+    let pages = &mut self.library_mut().saved_albums.pages;
+    for page in pages.iter_mut() {
+      page.items.retain(|row| row.album.id.as_ref() != Some(&id));
+    }
+    if saved {
+      if let Some(page) = pages.first_mut() {
+        page.items.insert(0, row);
+      }
+      self.saved_album_ids_set_mut().insert(id);
+    } else {
+      self.saved_album_ids_set_mut().remove(&id);
+    }
+    self.sort_saved_albums();
+  }
+
+  /// Put a changed artist on top of the loaded followed artists, or take it out.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  pub(crate) fn show_followed_artist(&mut self, artist: ArtistInfo, followed: bool) {
+    let Some(id) = artist.id.clone() else {
+      return;
+    };
+    let pages = &mut self.library_mut().saved_artists.pages;
+    for page in pages.iter_mut() {
+      page.items.retain(|row| row.id.as_ref() != Some(&id));
+    }
+    if followed {
+      if let Some(page) = pages.first_mut() {
+        page.items.insert(0, artist);
+      }
+      self.followed_artist_ids_set_mut().insert(id);
+    } else {
+      self.followed_artist_ids_set_mut().remove(&id);
+    }
+    self.set_saved_artists_to_table_continuous();
+  }
+
   /// Save or unsave the item playing right now, through the ownership order.
   pub fn toggle_save_current_item(&mut self) {
     let refused = self.strings().status.app.current_source_cannot_like;
@@ -1321,7 +1377,10 @@ impl App {
       PlayingItem::Spotify(PlayableItem::Episode(episode)) => Ok(Some(episode.id.uri())),
       PlayingItem::Spotify(_) | PlayingItem::Nothing => Ok(None),
       PlayingItem::QueuedSpotify(track) => track.uri.clone().ok_or(refused).map(Some),
-      PlayingItem::NotSpotify => Err(refused),
+      PlayingItem::NotSpotify => match self.playing_youtube_music_song() {
+        Some((uri, _)) => Ok(Some(uri)),
+        None => Err(refused),
+      },
     };
     match uri {
       Ok(Some(uri)) => self.dispatch(IoEvent::ToggleSaveTrack(uri)),
@@ -2298,6 +2357,22 @@ mod tests {
 
     assert_eq!(app.view.artists_list_index, 2);
     assert_eq!(app.artists.len(), 3);
+  }
+
+  #[test]
+  fn a_change_of_the_hidden_artists_leaves_the_cursor_of_the_screen() {
+    let mut app = App::default();
+    app.view.artists_list_index = 30;
+    let artist = ArtistInfo {
+      id: Some("ytmusic:artist:a".to_string()),
+      uri: None,
+      name: "Band".to_string(),
+      image_url: None,
+    };
+    app.with_library(Source::YouTubeMusic, |app| {
+      app.show_followed_artist(artist, true);
+    });
+    assert_eq!(app.view.artists_list_index, 30);
   }
 
   #[test]

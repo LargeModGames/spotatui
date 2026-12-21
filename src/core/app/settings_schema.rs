@@ -337,6 +337,13 @@ impl App {
           crate::core::user_config::QOBUZ_QUALITY_LABELS,
         ),
       },
+      #[cfg(feature = "youtube-music")]
+      SettingItem {
+        id: "behavior.ytmusic_history".to_string(),
+        name: strings.behavior_ytmusic_history_name.to_string(),
+        description: strings.behavior_ytmusic_history_description.to_string(),
+        value: SettingValue::Bool(self.user_config.behavior.ytmusic_history),
+      },
       #[cfg(feature = "subsonic")]
       SettingItem {
         id: "behavior.subsonic_url".to_string(),
@@ -1514,6 +1521,22 @@ mod tests {
     app.apply_settings_changes();
 
     assert!(!app.user_config.behavior.minimal_visualizer);
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn the_youtube_music_history_can_be_turned_off() {
+    let mut app = App::default();
+    app.view.settings_category = SettingsCategory::Behavior;
+    app.load_settings_for_category();
+    let mut items = app.settings_items.iter_mut();
+    let item = items.find(|item| item.id == "behavior.ytmusic_history");
+    let item = item.unwrap();
+    assert_eq!(item.value, SettingValue::Bool(true));
+
+    item.value = SettingValue::Bool(false);
+    app.apply_settings_changes();
+    assert!(!app.user_config.behavior.ytmusic_history);
   }
 
   #[test]

@@ -4,7 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as SyncMutex};
+use std::sync::{Arc, Mutex as SyncMutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use tokio::sync::{mpsc, Mutex};
@@ -13,8 +14,12 @@ use ytmusic::{SetVideoId, YtMusic};
 
 use super::credentials::{self, Stored};
 use crate::core::app::{App, LibraryGuard, LockLibrary};
+use crate::core::plugin_api::PlaylistInfo;
 use crate::core::source::Source;
 use crate::infra::network::IoEvent;
+
+/// How long the lists of the server can still show the state before a change.
+const LAG: Duration = Duration::from_secs(60);
 
 /// What is known about one list of the account or the catalog.
 #[derive(Default)]
@@ -34,13 +39,18 @@ pub struct Service {
   lists: SyncMutex<HashMap<String, ListState>>,
   /// The track URIs whose rating the server told already.
   rated: SyncMutex<HashSet<String>>,
+  /// When the user changed each item, and whether it is in the library now.
+  changed: SyncMutex<HashMap<String, (Instant, bool)>>,
   /// The changes go out one after the other, in the order of the user.
-  changes: mpsc::UnboundedSender<IoEvent>,
+  changes: mpsc::UnboundedSender<(Request, IoEvent)>,
+  /// Held by a running change and by a switch of the account, so that all calls
+  /// of a change go to the account that it is for.
+  turn: Mutex<()>,
   pub(super) sign_in: super::account::SignInSlot,
 }
 
 impl Service {
-  fn start(app: &Arc<Mutex<App>>, client: YtMusic, credentials: Option<PathBuf>) -> Arc<Self> {
+  fn start(client: YtMusic, credentials: Option<PathBuf>) -> Arc<Self> {
     let (changes, queue) = mpsc::unbounded_channel();
     let service = Arc::new(Self {
       client,
@@ -48,28 +58,26 @@ impl Service {
       account: AtomicU64::new(0),
       lists: SyncMutex::default(),
       rated: SyncMutex::default(),
+      changed: SyncMutex::default(),
       changes,
+      turn: Mutex::default(),
       sign_in: Default::default(),
     });
-    super::dispatch::spawn_change_worker(app, &service, queue);
+    super::dispatch::spawn_change_worker(queue);
     service.keep_session_stored();
     service
   }
 
   /// A client that talks to a mock server and stores nothing.
   #[cfg(test)]
-  pub(crate) fn mock(
-    app: &Arc<Mutex<App>>,
-    base_url: &str,
-    session: Option<ytmusic::auth::Session>,
-  ) -> Arc<Self> {
+  pub(crate) fn mock(base_url: &str, session: Option<ytmusic::auth::Session>) -> Arc<Self> {
     let client = YtMusic::builder()
       .base_url(base_url)
       .visitor_id(Some("visitor".to_string()))
       .session(session)
       .build()
       .unwrap();
-    Self::start(app, client, None)
+    Self::start(client, None)
   }
 
   pub fn client(&self) -> &YtMusic {
@@ -109,18 +117,26 @@ impl Service {
     self.account.fetch_add(1, Ordering::SeqCst);
     self.lists().clear();
     self.rated().clear();
+    self.changed().clear();
   }
 
-  fn lists(&self) -> std::sync::MutexGuard<'_, HashMap<String, ListState>> {
+  fn lists(&self) -> MutexGuard<'_, HashMap<String, ListState>> {
     self
       .lists
       .lock()
       .unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 
-  fn rated(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+  fn rated(&self) -> MutexGuard<'_, HashSet<String>> {
     self
       .rated
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+
+  fn changed(&self) -> MutexGuard<'_, HashMap<String, (Instant, bool)>> {
+    self
+      .changed
       .lock()
       .unwrap_or_else(|poisoned| poisoned.into_inner())
   }
@@ -141,6 +157,37 @@ impl Service {
     for uri in uris {
       rated.remove(uri);
     }
+  }
+
+  /// Remember that the user put `uri` into the library, or took it out.
+  pub fn remember_change(&self, uri: &str, added: bool) {
+    let mut changed = self.changed();
+    changed.retain(|_, (at, _)| at.elapsed() < LAG);
+    changed.insert(uri.to_string(), (Instant::now(), added));
+  }
+
+  /// Whether `uri` is in the library after a change that the lists of the
+  /// server cannot show yet. Goes before what they tell.
+  pub fn recent_change(&self, uri: &str) -> Option<bool> {
+    let changed = self.changed();
+    let (at, added) = changed.get(uri)?;
+    (at.elapsed() < LAG).then_some(*added)
+  }
+
+  /// The playlists of a server list that can be older than the last changes of
+  /// the user. `shown` has the new ones that the list does not have yet.
+  pub fn with_recent_changes(
+    &self,
+    listed: Vec<PlaylistInfo>,
+    shown: &[PlaylistInfo],
+  ) -> Vec<PlaylistInfo> {
+    let is_missing = |row: &&PlaylistInfo| {
+      self.recent_change(&row.uri) == Some(true) && listed.iter().all(|other| other.uri != row.uri)
+    };
+    let mut playlists: Vec<_> = shown.iter().filter(is_missing).cloned().collect();
+    let listed = listed.into_iter();
+    playlists.extend(listed.filter(|row| self.recent_change(&row.uri) != Some(false)));
+    playlists
   }
 
   /// Remember how to read the page of `list` that starts at `offset`. `None`
@@ -198,8 +245,20 @@ impl Service {
     self.lists().remove(list);
   }
 
-  pub(super) fn send_change(&self, event: IoEvent) {
-    let _ = self.changes.send(event);
+  /// Forget the page tokens of a list that changed. The rows stay known,
+  /// because the screen shows them until a new page lands.
+  pub(super) fn forget_pages(&self, list: &str) {
+    if let Some(state) = self.lists().get_mut(list) {
+      state.tokens.clear();
+    }
+  }
+
+  pub(super) fn send_change(&self, request: Request, event: IoEvent) {
+    let _ = self.changes.send((request, event));
+  }
+
+  pub(super) async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+    self.turn.lock().await
   }
 }
 
@@ -227,7 +286,7 @@ pub async fn service(app: &Arc<Mutex<App>>) -> Option<Arc<Service>> {
     .and_then(|result| result)
   {
     Ok((client, path)) => {
-      let service = Service::start(app, client, path);
+      let service = Service::start(client, path);
       guard.set_youtube_music(Arc::clone(&service));
       Some(service)
     }
@@ -252,7 +311,8 @@ pub fn note_likes(app: &mut App, tracks: &[Track], epoch: u64) {
     if let Some(service) = &service {
       service.rated().insert(uri.clone());
     }
-    if like == LikeStatus::Liked {
+    let change = service.as_ref().and_then(|s| s.recent_change(&uri));
+    if change.unwrap_or(like == LikeStatus::Liked) {
       app.liked_song_ids_set_mut().insert(uri);
     } else {
       app.liked_song_ids_set_mut().remove(&uri);
@@ -265,6 +325,8 @@ pub struct Request {
   pub app: Arc<Mutex<App>>,
   pub service: Arc<Service>,
   account: u64,
+  /// The identity of the playlist row to remove, when the screen shows it.
+  pub(super) shown_row: Option<SetVideoId>,
 }
 
 impl Request {
@@ -273,7 +335,25 @@ impl Request {
       app: Arc::clone(app),
       service: Arc::clone(service),
       account: service.account.load(Ordering::SeqCst),
+      shown_row: None,
     }
+  }
+
+  /// The request for `event`. Other changes and pages can move the rows before
+  /// its turn, so it keeps which row the user means.
+  pub(super) async fn for_event(
+    app: &Arc<Mutex<App>>,
+    service: &Arc<Service>,
+    event: &IoEvent,
+  ) -> Self {
+    let mut request = Self::new(app, service);
+    if let IoEvent::RemoveTrackFromPlaylistAtPosition(playlist, track, position) = event {
+      let app = app.lock().await;
+      if app.shows_playlist_row(playlist, track, *position) {
+        request.shown_row = service.row(playlist, *position as u32);
+      }
+    }
+    request
   }
 
   pub fn client(&self) -> &YtMusic {
@@ -302,6 +382,7 @@ impl Request {
 mod tests {
   use super::super::testing::Mock;
   use super::*;
+  use crate::core::test_helpers::playlist_info;
   use ytmusic::VideoId;
 
   fn track(id: &str, like: Option<LikeStatus>) -> Track {
@@ -338,6 +419,42 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn an_old_rating_of_the_server_does_not_undo_a_new_like() {
+    let mock = Mock::signed_in(|_, _| Err(400)).await;
+    mock.service.remember_change("ytmusic:track:a", true);
+    mock.service.remember_change("ytmusic:track:b", false);
+    let mut app = mock.app.lock().await;
+    let epoch = app.liked_state_epoch;
+    let old_rows = [
+      track("a", Some(LikeStatus::Indifferent)),
+      track("b", Some(LikeStatus::Liked)),
+    ];
+    note_likes(&mut app, &old_rows, epoch);
+    let liked: Vec<_> = app.liked_song_ids_set().iter().cloned().collect();
+    assert_eq!(liked, ["ytmusic:track:a"]);
+  }
+
+  #[tokio::test]
+  async fn an_old_list_of_the_server_does_not_undo_a_change_of_the_playlists() {
+    let mock = Mock::signed_in(|_, _| Err(400)).await;
+    let lists = |names: &[&str]| -> Vec<PlaylistInfo> {
+      let list = |name: &&str| PlaylistInfo {
+        uri: format!("ytmusic:playlist:{name}"),
+        ..playlist_info(name, name, "ytmusic:me", false)
+      };
+      names.iter().map(list).collect()
+    };
+    for (uri, added) in [("new", true), ("saved", true), ("deleted", false)] {
+      let uri = format!("ytmusic:playlist:{uri}");
+      mock.service.remember_change(&uri, added);
+    }
+    let listed = lists(&["saved", "deleted", "from another device"]);
+    let shown = lists(&["new", "saved", "removed on another device"]);
+    let merged = mock.service.with_recent_changes(listed, &shown);
+    assert_eq!(merged, lists(&["new", "saved", "from another device"]));
+  }
+
+  #[tokio::test]
   async fn a_changed_list_forgets_its_pages_and_rows() {
     let mock = Mock::guest(|_, _| Err(400)).await;
     let service = &mock.service;
@@ -347,8 +464,10 @@ mod tests {
     assert!(service.page_token("list", 100).is_some());
     assert_eq!(service.row("list", 100), Some(row));
     assert_eq!(service.row("list", 101), None);
-    service.forget_list("list");
+    service.forget_pages("list");
     assert!(service.page_token("list", 100).is_none());
+    assert!(service.row("list", 100).is_some());
+    service.forget_list("list");
     assert_eq!(service.row("list", 100), None);
   }
 

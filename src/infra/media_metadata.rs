@@ -55,6 +55,11 @@ impl PlaybackSnapshot {
   pub fn primary_artist(&self) -> String {
     self.metadata.artists.join(", ")
   }
+
+  /// The id of the item in the liked set: the URI for an item with no Spotify id.
+  pub fn liked_id(&self) -> Option<&str> {
+    self.item_id.as_deref().or(self.item_uri.as_deref())
+  }
 }
 
 pub fn current_playback_snapshot(app: &App) -> Option<PlaybackSnapshot> {
