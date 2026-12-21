@@ -883,13 +883,22 @@
       "sort_playlists": "Sort Playlists",
       "sort_recently_played": "Recently played",
       "sort_release_date": "Release Date",
-      "sort_spotify": "Spotify",
       "sort_title": "Sort",
       "sort_tracks": "Sort Tracks",
       "source_local": "Local",
       "track_template": "Track: {name}",
       "unknown_artist": "Unknown",
-      "waiting_guests": "Waiting for guests…"
+      "waiting_guests": "Waiting for guests…",
+      "ytmusic_account_controls_template": "Enter choose | q cancel | {down}/{up} or arrows move",
+      "ytmusic_account_title": "YouTube Music Account",
+      "ytmusic_sign_in": "Sign in",
+      "ytmusic_sign_in_cancel_hint": "Esc cancels the sign-in",
+      "ytmusic_sign_in_optional": "Search and playback work with no sign-in.",
+      "ytmusic_sign_in_risk": "YouTube Music has no official interface for apps. Google can restrict an account that an app uses.",
+      "ytmusic_sign_in_title": "Sign in to YouTube Music",
+      "ytmusic_sign_in_window": "A separate browser window opens with the Google sign-in. spotatui takes over the session of that window.",
+      "ytmusic_sign_out": "Sign out",
+      "ytmusic_signed_in_as_template": "Signed in as {name}"
     },
     "recap": {
       "analytics": "Detailed Analytics",
@@ -1612,6 +1621,7 @@
       "empty_radio": "(no saved stations — search to add)",
       "empty_spotify_template": "(`{key}`: log in to Spotify)",
       "empty_subsonic_template": "(no playlists — configure server, then press `{key}`)",
+      "empty_youtube_music_template": "(`{key}`: sign in to YouTube Music)",
       "favorite_tracks": "Favorite tracks",
       "friends": "Friends",
       "internet_radio": "Internet Radio",
@@ -1631,6 +1641,7 @@
       "unknown": "Unknown",
       "youtube": "YouTube",
       "youtube_music": "YouTube Music",
+      "youtube_music_waiting": "Waiting for the sign-in in the browser",
       "youtube_playlists": "YouTube Playlists"
     },
     "status": {
@@ -3091,13 +3102,22 @@
       "sort_playlists": "播放列表排序",
       "sort_recently_played": "最近播放",
       "sort_release_date": "发行日期",
-      "sort_spotify": "Spotify",
       "sort_title": "排序",
       "sort_tracks": "曲目排序",
       "source_local": "本地",
       "track_template": "曲目：{name}",
       "unknown_artist": "未知",
-      "waiting_guests": "等待听众加入…"
+      "waiting_guests": "等待听众加入…",
+      "ytmusic_account_controls_template": "Enter 选择 | q 取消 | {down}/{up} 或方向键移动",
+      "ytmusic_account_title": "YouTube Music 账号",
+      "ytmusic_sign_in": "登录",
+      "ytmusic_sign_in_cancel_hint": "按 Esc 取消登录",
+      "ytmusic_sign_in_optional": "搜索和播放无需登录。",
+      "ytmusic_sign_in_risk": "YouTube Music 没有面向应用的官方接口，Google 可能会限制被应用使用的账号。",
+      "ytmusic_sign_in_title": "登录 YouTube Music",
+      "ytmusic_sign_in_window": "将打开一个单独的浏览器窗口进行 Google 登录，spotatui 会接管该窗口的登录会话。",
+      "ytmusic_sign_out": "退出登录",
+      "ytmusic_signed_in_as_template": "已登录为 {name}"
     },
     "recap": {
       "analytics": "详细统计",
@@ -3820,6 +3840,7 @@
       "empty_radio": "（无收藏的电台：搜索后添加）",
       "empty_spotify_template": "（未登录：按 `{key}` 选择 Spotify）",
       "empty_subsonic_template": "（无播放列表：配置服务器后按 `{key}`）",
+      "empty_youtube_music_template": "（未登录：按 `{key}` 选择 YouTube Music）",
       "favorite_tracks": "收藏的歌曲",
       "friends": "好友",
       "internet_radio": "网络电台",
@@ -3839,6 +3860,7 @@
       "unknown": "未知",
       "youtube": "YouTube",
       "youtube_music": "YouTube Music",
+      "youtube_music_waiting": "正在等待浏览器中的登录",
       "youtube_playlists": "YouTube 播放列表"
     },
     "status": {
@@ -5299,13 +5321,22 @@
       "sort_playlists": "播放清單排序",
       "sort_recently_played": "最近播放",
       "sort_release_date": "發行日期",
-      "sort_spotify": "Spotify",
       "sort_title": "排序",
       "sort_tracks": "曲目排序",
       "source_local": "本機",
       "track_template": "曲目：{name}",
       "unknown_artist": "未知",
-      "waiting_guests": "等待聽眾加入…"
+      "waiting_guests": "等待聽眾加入…",
+      "ytmusic_account_controls_template": "Enter 選擇 | q 取消 | {down}/{up} 或方向鍵移動",
+      "ytmusic_account_title": "YouTube Music 帳號",
+      "ytmusic_sign_in": "登入",
+      "ytmusic_sign_in_cancel_hint": "按 Esc 取消登入",
+      "ytmusic_sign_in_optional": "搜尋和播放不需要登入。",
+      "ytmusic_sign_in_risk": "YouTube Music 沒有提供應用程式使用的官方介面，Google 可能會限制被應用程式使用的帳號。",
+      "ytmusic_sign_in_title": "登入 YouTube Music",
+      "ytmusic_sign_in_window": "將開啟一個獨立的瀏覽器視窗進行 Google 登入，spotatui 會接管該視窗的登入工作階段。",
+      "ytmusic_sign_out": "登出",
+      "ytmusic_signed_in_as_template": "已登入為 {name}"
     },
     "recap": {
       "analytics": "詳細統計",
@@ -6028,6 +6059,7 @@
       "empty_radio": "（無收藏的電台：搜尋後加入）",
       "empty_spotify_template": "（尚未登入：按 `{key}` 選擇 Spotify）",
       "empty_subsonic_template": "（無播放清單：設定伺服器後按 `{key}`）",
+      "empty_youtube_music_template": "（尚未登入：按 `{key}` 選擇 YouTube Music）",
       "favorite_tracks": "收藏的歌曲",
       "friends": "好友",
       "internet_radio": "網路電台",
@@ -6047,6 +6079,7 @@
       "unknown": "未知",
       "youtube": "YouTube",
       "youtube_music": "YouTube Music",
+      "youtube_music_waiting": "正在等待瀏覽器中的登入",
       "youtube_playlists": "YouTube 播放清單"
     },
     "status": {
