@@ -1,3 +1,13 @@
+/* The longest source name takes the room of the header's icon. */
+.library-head:has(option[value="YouTubeMusic"]:checked) h2 svg {
+  display: none;
+}
+
+.library-source:has(option[value="YouTubeMusic"]:checked) {
+  max-width: 128px;
+  padding-right: 0;
+}
+
 .library-login button.quiet {
   border: 1px solid var(--quiet);
   background: transparent;
@@ -6,6 +16,10 @@
 
 .library-login button.quiet:hover {
   border-color: var(--text);
+}
+
+.setting-row.account-row {
+  column-gap: 12px;
 }
 
 .account-row .setting-about p {
