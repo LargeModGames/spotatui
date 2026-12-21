@@ -12,6 +12,7 @@ import type { SourcePayload } from "./bindings/SourcePayload";
 import type { SourcePlaylists } from "./bindings/SourcePlaylists";
 import type { TrackInfo } from "./bindings/TrackInfo";
 import type { TrackTablePayload } from "./bindings/TrackTablePayload";
+import { webLink } from "./format";
 import { Glyph } from "./Icon";
 import {
   clampCursor,
@@ -22,7 +23,7 @@ import {
 } from "./libraryModel";
 import "./ListPage.css";
 import type { OpenView, View } from "./nav";
-import { copyLink, playlistLink } from "./pagesModel";
+import { copyLink } from "./pagesModel";
 import "./Pages.css";
 import {
   filterTracks,
@@ -51,6 +52,7 @@ export function ListPage({
   liked,
   table,
   playlists,
+  source,
   playingUri,
   statusRev,
   statusError,
@@ -76,8 +78,7 @@ export function ListPage({
 }) {
   const playlist = view.page === "playlist" ? view : null;
   const readStrings = useStringsReader(s);
-  const link =
-    playlist?.source === "Spotify" ? playlistLink(playlist.uri) : null;
+  const link = playlist && webLink(playlist.uri);
   // The shell hands Liked Songs a fresh object each render, a playlist the view it opened.
   const shown = playlist ?? "liked";
   // The wanted row; a `j` past the end lands on the first row the next page brings.
@@ -326,7 +327,9 @@ export function ListPage({
                 ? fmt(s.load_playlist_failed, { name: title })
                 : fmt(s.loading_playlist, { name: title })
             : !available
-              ? s.liked_needs_spotify
+              ? source?.active === "YouTubeMusic"
+                ? s.needs_youtube_music
+                : s.liked_needs_spotify
               : loaded
                 ? s.no_liked_songs
                 : s.loading_liked_songs}

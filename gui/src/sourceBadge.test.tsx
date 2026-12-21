@@ -22,6 +22,7 @@ describe("SourceBadge", () => {
         `<svg class="source-icon ${source.toLowerCase()}"[^>]*aria-hidden="true" focusable="false"><(path|g) `,
       ),
     );
-    expect(html).toContain(`<span class="name">${source.toUpperCase()}</span>`);
+    const label = source === "YouTubeMusic" ? "YOUTUBE MUSIC" : source;
+    expect(html).toContain(`<span class="name">${label.toUpperCase()}</span>`);
   });
 });

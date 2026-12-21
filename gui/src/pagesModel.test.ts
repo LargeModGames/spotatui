@@ -13,7 +13,6 @@ import {
   discoverView,
   loadLatch,
   lengthLine,
-  playlistLink,
   radioRows,
   releaseLine,
   trackKey,
@@ -76,13 +75,29 @@ describe("discoverView", () => {
     image_url: `https://i.scdn.co/${uri}`,
   });
 
-  it("opens a card as a Spotify playlist that carries its cover", () => {
-    expect(discoverView(mix("a"))).toEqual({
+  it("opens a card as a playlist of its provider that carries its cover", () => {
+    expect(discoverView(mix("spotify:playlist:a"))).toEqual({
       page: "playlist",
-      uri: "a",
-      name: "a",
+      uri: "spotify:playlist:a",
+      name: "spotify:playlist:a",
       source: "Spotify",
-      image: "https://i.scdn.co/a",
+      image: "https://i.scdn.co/spotify:playlist:a",
+    });
+    expect(discoverView(mix("ytmusic:playlist:a"))).toMatchObject({
+      page: "playlist",
+      source: "YouTubeMusic",
+    });
+  });
+
+  it("opens an album or an artist of the YouTube Music home on its own page", () => {
+    expect(discoverView(mix("ytmusic:album:a"))).toEqual({
+      page: "album",
+      id: "ytmusic:album:a",
+    });
+    expect(discoverView(mix("ytmusic:artist:a"))).toEqual({
+      page: "artist",
+      id: "ytmusic:artist:a",
+      name: "ytmusic:artist:a",
     });
   });
 });
@@ -91,6 +106,7 @@ describe("album lines", () => {
   it("names the album kind", () => {
     expect(albumKind("single")).toBe("Single");
     expect(albumKind("compilation")).toBe("Compilation");
+    expect(albumKind("ep")).toBe("EP");
     expect(albumKind(null)).toBe("Album");
   });
 
@@ -211,17 +227,6 @@ describe("copyLink", () => {
     );
     expect(written).toEqual(["https://open.spotify.com/playlist/mix"]);
     expect(sent).toEqual([{ Notify: ["Copied the playlist link.", 3] }]);
-  });
-});
-
-describe("playlistLink", () => {
-  it("builds the playlist link only from a spotify:playlist: URI", () => {
-    expect(playlistLink("spotify:playlist:mix")).toBe(
-      "https://open.spotify.com/playlist/mix",
-    );
-    expect(playlistLink("spotify:playlist:")).toBeNull();
-    expect(playlistLink("youtube:playlist:mix")).toBeNull();
-    expect(playlistLink("spotify:album:al")).toBeNull();
   });
 });
 

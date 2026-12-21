@@ -3,6 +3,7 @@ import { EN, type GuiStrings, fmt } from "./i18n";
 import { useState, type KeyboardEvent } from "react";
 import type { Action } from "./bindings/Action";
 import type { AlbumInfo } from "./bindings/AlbumInfo";
+import { uriOfId, webLink } from "./format";
 import { Glyph } from "./Icon";
 import { clampCursor } from "./libraryModel";
 import type { OpenView } from "./nav";
@@ -77,6 +78,7 @@ export function AlbumPage({
   const year = yearOf(album.release_date);
   const released = releaseLine(album.release_date, s);
   const albumId = album.id;
+  const link = albumId && webLink(uriOfId("album", albumId));
   const saveLabel = saved ? s.remove_from_library : s.save_to_library;
 
   return (
@@ -138,11 +140,11 @@ export function AlbumPage({
           className="icon-action"
           aria-label={s.copy_album_link}
           title={s.copy_album_link}
-          disabled={!albumId}
+          disabled={!link}
           onClick={() =>
-            albumId &&
+            link &&
             void copyLink(
-              `https://open.spotify.com/album/${albumId}`,
+              link,
               "copied_album_link",
               send,
               navigator.clipboard,

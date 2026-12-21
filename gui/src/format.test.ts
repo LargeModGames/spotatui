@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clock, sourceOf } from "./format";
+import { clock, isAccountSource, sourceOf, uriOfId, webLink } from "./format";
 
 describe("sourceOf", () => {
   it("names the source of each scheme", () => {
@@ -17,6 +17,57 @@ describe("sourceOf", () => {
     expect(sourceOf(null)).toBeNull();
     expect(sourceOf("")).toBeNull();
     expect(sourceOf("https://example.com/song.mp3")).toBeNull();
+  });
+});
+
+describe("isAccountSource", () => {
+  it("is true for the two providers with a library of their own", () => {
+    expect(isAccountSource("Spotify")).toBe(true);
+    expect(isAccountSource("YouTubeMusic")).toBe(true);
+    expect(isAccountSource("YouTube")).toBe(false);
+    expect(isAccountSource(null)).toBe(false);
+  });
+});
+
+describe("uriOfId", () => {
+  it("completes a bare Spotify id and keeps a YouTube Music one", () => {
+    expect(uriOfId("artist", "k1")).toBe("spotify:artist:k1");
+    expect(uriOfId("artist", "ytmusic:artist:UC1")).toBe("ytmusic:artist:UC1");
+  });
+});
+
+describe("webLink", () => {
+  it("links a Spotify item to open.spotify.com", () => {
+    expect(webLink("spotify:track:t1")).toBe(
+      "https://open.spotify.com/track/t1",
+    );
+    expect(webLink("spotify:playlist:37i9dQZF1EP6YuccBxUcC1")).toBe(
+      "https://open.spotify.com/playlist/37i9dQZF1EP6YuccBxUcC1",
+    );
+  });
+
+  it("links a YouTube Music item to music.youtube.com", () => {
+    expect(webLink("ytmusic:track:dQw4w9WgXcQ")).toBe(
+      "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+    );
+    expect(webLink("ytmusic:playlist:PL_a-1")).toBe(
+      "https://music.youtube.com/playlist?list=PL_a-1",
+    );
+    expect(webLink("ytmusic:album:MPREb_1")).toBe(
+      "https://music.youtube.com/browse/MPREb_1",
+    );
+    expect(webLink("ytmusic:artist:UC1")).toBe(
+      "https://music.youtube.com/channel/UC1",
+    );
+  });
+
+  it("has no link for an item without a web page", () => {
+    for (const uri of [
+      "file:///music/rips",
+      "youtube:abc",
+      "spotify:playlist:",
+    ])
+      expect(webLink(uri)).toBeNull();
   });
 });
 
