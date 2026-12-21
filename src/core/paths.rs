@@ -176,7 +176,10 @@ pub(crate) fn ytmusic_credentials_path() -> Option<PathBuf> {
 }
 
 /// The home of the short-lived browser profile of a sign-in: `<state dir>/ytmusic-sign-in`.
-#[cfg(feature = "youtube-music")]
+#[cfg(all(
+  feature = "youtube-music",
+  not(any(target_os = "android", target_os = "ios"))
+))]
 pub(crate) fn ytmusic_sign_in_dir() -> Option<PathBuf> {
   app_state_dir().map(|dir| dir.join("ytmusic-sign-in"))
 }

@@ -19,6 +19,8 @@ mod startup;
 #[cfg(any(feature = "streaming", test))]
 mod streaming;
 
+#[cfg(all(feature = "gui", feature = "youtube-music"))]
+pub use gui::sign_in_youtube_music;
 #[cfg(feature = "gui")]
 pub use gui::{
   run_gui, run_gui_hosted, GuiHost, MediaCommand, MediaLink, MediaState, SetWindow, UpdateLink,

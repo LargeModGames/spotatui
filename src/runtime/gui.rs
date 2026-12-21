@@ -18,6 +18,8 @@ use crate::gui::protocol::ClientMessage;
 pub use crate::gui::protocol::WindowMode;
 use crate::gui::server;
 use crate::gui::visualizer::{Feed, FRAME_EVERY};
+#[cfg(feature = "youtube-music")]
+use anyhow::Context;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -79,6 +81,27 @@ pub enum MediaCommand {
   Next,
   Previous,
   SeekTo(u64),
+}
+
+#[cfg(feature = "youtube-music")]
+type RunningApp = (tokio::runtime::Handle, std::sync::Weak<Mutex<App>>);
+/// The app that this process serves, for [`sign_in_youtube_music`].
+#[cfg(feature = "youtube-music")]
+static RUNNING: std::sync::Mutex<Option<RunningApp>> = std::sync::Mutex::new(None);
+
+/// Signs in with the `Cookie` header that a web view of the host app sends to
+/// music.youtube.com. It blocks until YouTube Music accepted the session.
+#[cfg(feature = "youtube-music")]
+pub fn sign_in_youtube_music(cookies: &str, user_agent: Option<String>) -> Result<()> {
+  let running = RUNNING
+    .lock()
+    .unwrap_or_else(|poisoned| poisoned.into_inner())
+    .clone();
+  let (runtime, app) = running.context("spotatui is not running")?;
+  let app = app.upgrade().context("spotatui stopped")?;
+  runtime.block_on(crate::infra::ytmusic::account::sign_in_with_cookies(
+    &app, cookies, user_agent,
+  ))
 }
 
 /// How far the position may move from where the controls extrapolate it before it is sent again.
@@ -260,6 +283,13 @@ async fn launch_gui(host: Option<GuiHost>) -> Result<()> {
     app.lock().await.apply_visualizer_look(loaded);
   }
   boot_done.send_replace(Some(Arc::clone(&app)));
+  #[cfg(feature = "youtube-music")]
+  {
+    let running = (tokio::runtime::Handle::current(), Arc::downgrade(&app));
+    *RUNNING
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(running);
+  }
   if let Some(serving) = serving {
     serving();
   }

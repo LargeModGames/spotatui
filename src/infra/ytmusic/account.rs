@@ -1,10 +1,10 @@
 //! The YouTube Music sign-in: the browser window, the channels and the end of a session.
 
 use std::sync::{Arc, Mutex as SyncMutex};
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::sync::{oneshot, Mutex};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use ytmusic::auth::browser::{Browser, SignIn};
 use ytmusic::auth::{Identity, Session};
 
@@ -17,7 +17,8 @@ use crate::core::source::Source;
 pub const OWNER: &str = "ytmusic:me";
 
 /// Time for a password, a second factor and a channel choice.
-const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const SIGN_IN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// The way to close the open sign-in window.
 #[derive(Default)]
@@ -90,7 +91,17 @@ pub fn cancel_sign_in(request: &Request) {
   request.service.sign_in.cancel();
 }
 
+/// A phone has no browser that gives its cookies: its app calls [`sign_in_with_cookies`].
+#[cfg(any(target_os = "android", target_os = "ios"))]
+async fn browser_session(
+  app: &Arc<Mutex<App>>,
+  _cancelled: oneshot::Receiver<()>,
+) -> Result<Option<Session>> {
+  anyhow::bail!(app.lock().await.strings().status.infra.ytmusic_no_browser)
+}
+
 /// `None` when the user stopped the sign-in in the app.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn browser_session(
   app: &Arc<Mutex<App>>,
   cancelled: oneshot::Receiver<()>,
@@ -122,6 +133,24 @@ async fn browser_session(
     return Ok(None);
   }
   Ok(Some(window.finish().await?))
+}
+
+/// Signs in with the text of the `Cookie` header that a web view of a phone app
+/// sends to music.youtube.com. No error holds a part of it.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub async fn sign_in_with_cookies(
+  app: &Arc<Mutex<App>>,
+  cookies: &str,
+  user_agent: Option<String>,
+) -> Result<()> {
+  let mut session = Session::from_cookie_header(cookies)?;
+  if let Some(user_agent) = user_agent {
+    session = session.with_user_agent(user_agent);
+  }
+  let service = super::service(app)
+    .await
+    .context("YouTube Music did not start")?;
+  adopt(app, &service, session).await
 }
 
 /// Uses `session` after the server accepted it, and stores it.
@@ -341,6 +370,28 @@ mod tests {
       channels,
       [("Ann", None, true), ("Ann Band", Some("1001"), false)]
     );
+  }
+
+  #[tokio::test]
+  async fn the_cookies_of_a_web_view_sign_in() {
+    let mock = Mock::guest(service).await;
+    let cookies = "SAPISID=invented; LOGIN_INFO=invented";
+    sign_in_with_cookies(&mock.app, cookies, Some("WebView/1".to_string()))
+      .await
+      .unwrap();
+    let expected = session().with_user_agent("WebView/1");
+    assert!(mock.service.client().session() == Some(expected));
+    assert!(mock.app.lock().await.youtube_music_account().signed_in);
+  }
+
+  #[tokio::test]
+  async fn cookies_without_a_sign_in_make_no_call_and_stay_out_of_the_error() {
+    let mock = Mock::guest(service).await;
+    let result = sign_in_with_cookies(&mock.app, "SID=private-value", None).await;
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(!error.contains("private-value"), "{error}");
+    assert!(mock.requests().is_empty());
+    assert!(!mock.app.lock().await.youtube_music_account().signed_in);
   }
 
   #[tokio::test]
