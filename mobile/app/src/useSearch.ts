@@ -1,15 +1,16 @@
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 
 import type { AlbumInfo } from '@gui/bindings/AlbumInfo';
 import type { ArtistInfo } from '@gui/bindings/ArtistInfo';
-import type { BrowseItem } from '@gui/bindings/BrowseItem';
+
 import { sourceOf } from '@gui/format';
 import type { Tab } from '@gui/searchModel';
 
 import { openCollection } from '@/collections';
 import { useChannel, useSend } from '@/core-context';
 import { usePlayback } from '@/playback';
+import { useShownLibrary } from '@/youtubeMusic';
 
 /** How long the field stays still before a search starts. */
 const TYPE_PAUSE_MS = 350;
@@ -23,7 +24,8 @@ export function useSearch() {
   const [tab, setTab] = useState<Tab>('All');
   const search = useChannel('search');
   // The start page shows the followed artists, which the core fetches when a list of them is first shown.
-  const hasLibrary = useChannel('library') !== undefined;
+  const { signedOut } = useShownLibrary();
+  const hasLibrary = useChannel('library') !== undefined && !signedOut;
   useEffect(() => {
     if (hasLibrary) send({ OpenLibrary: 'Artists' });
   }, [hasLibrary, send]);
@@ -51,7 +53,7 @@ export function useSearch() {
   return { item, text, setText, query, results, tab, setTab, submit };
 }
 
-/** Spotify's Browse categories. They are asked for one time, when a Spotify session is known. */
+/** The Browse categories of the shown library. They are asked for one time, when it can answer. */
 export function useBrowseCategories() {
   const send = useSend();
   const browse = useChannel('browse');
@@ -62,10 +64,10 @@ export function useBrowseCategories() {
   return browse?.categories ?? [];
 }
 
-/** One page of Spotify's Browse, for each look. `name` and `color` come along from the tile. */
+/** One page of Browse, for each look. `name` and `color` come along from the tile. */
 export function useBrowsePage() {
   const params = useLocalSearchParams<{ id: string; name?: string; color?: string }>();
-  const uri = `spotify:page:${params.id}`;
+  const uri = params.id;
   const send = useSend();
   const { item } = usePlayback();
   const browse = useChannel('browse');
@@ -80,18 +82,8 @@ export function useBrowsePage() {
   return { item, page, failed: browse?.page_failed === uri, ask, title: page?.title ?? params.name ?? '', color: page?.color ?? (params.color || null) };
 }
 
-/** A Browse card opens the screen of its kind: a playlist, an album, or the page below this one. */
-export function openBrowseItem(entry: BrowseItem) {
-  const [, kind, id] = entry.uri.split(':');
-  if (kind === 'playlist' || kind === 'album') {
-    openCollection(kind, kind === 'playlist' ? entry.uri : id, entry.name, entry.image_url);
-  } else if (kind === 'page') {
-    router.push({ pathname: '/browse/[id]', params: { id, name: entry.name } });
-  }
-}
-
-/** Only Spotify hits have detail pages. Hits from other sources play directly. */
+/** Only Spotify and YouTube Music hits have detail pages. Hits from other sources play directly. */
 export function openHit(kind: 'artist' | 'album', hit: ArtistInfo | AlbumInfo, play: (uri: string | null) => void) {
-  if (hit.id && sourceOf(hit.uri) === 'Spotify') openCollection(kind, hit.id, hit.name, hit.image_url);
+  if (hit.id && ['Spotify', 'YouTubeMusic'].includes(sourceOf(hit.uri) ?? '')) openCollection(kind, hit.id, hit.name, hit.image_url);
   else play(hit.uri);
 }

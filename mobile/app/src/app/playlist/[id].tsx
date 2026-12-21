@@ -7,14 +7,15 @@ import { songCount } from '@gui/libraryModel';
 import { lengthLine } from '@gui/pagesModel';
 import { filterTracks, isDefaultSort, parseSort, removeAction, shownPlayRequest, SORT_OPTIONS, sortTracks, sortValue, type Sort } from '@gui/sortModel';
 
-import type { CollectionParams } from '@/collections';
+import { isYouTubeMusic, type CollectionParams } from '@/collections';
 import { Collection } from '@/components/Collection';
 import { SearchField } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
 import { SongRow } from '@/components/TrackRow';
 import { useChannel, useSend } from '@/core-context';
 import { openMenu } from '@/menu';
-import { usePlayback, usePlayContext } from '@/playback';
+import { playsFrom, usePlayback, usePlayContext } from '@/playback';
+import { useShownLibrary } from '@/youtubeMusic';
 import { Key, T } from '@/terminal/kit';
 import { useTerminal } from '@/terminal/term';
 import { colors, fonts, iconButton } from '@/theme';
@@ -35,6 +36,8 @@ export default function PlaylistScreen() {
   const [sort, setSort] = useState<Sort>(() => parseSort(null));
   const liked = id === 'liked';
   const uri = liked ? null : id;
+  const { youtube: youtubeShown } = useShownLibrary();
+  const youtube = liked ? youtubeShown : isYouTubeMusic(uri);
   useEffect(() => {
     send(liked ? { OpenLibrary: 'LikedSongs' } : { Open: { Playlist: { id, from_search: false } } });
   }, [liked, id, send]);
@@ -49,8 +52,9 @@ export default function PlaylistScreen() {
   // A playlist with no cover of its own shows the cover of its first song, as Spotify does.
   const image = info?.image_url ?? (params.image || null) ?? tracks.find((track) => track.image_url)?.image_url ?? null;
   const mine = !!uri && !!library?.editable.includes(uri) && !info?.collaborative;
-  const playsHere = liked ? !!item?.context_uri?.includes(':collection') : !!uri && item?.context_uri === uri;
-  const list = uri ? { source: 'Spotify' as const, uri } : null;
+  const playsHere =
+    playsFrom(item, tracks) || (liked ? !!item?.context_uri?.includes(':collection') : !!uri && item?.context_uri === uri);
+  const list = uri ? { source: youtube ? ('YouTubeMusic' as const) : ('Spotify' as const), uri } : null;
   const rows = useMemo(() => filterTracks(sortTracks(tracks, sort), query), [tracks, sort, query]);
   const sorted = !isDefaultSort(sort);
   const reordered = sorted || query.trim() !== '';
@@ -65,7 +69,7 @@ export default function PlaylistScreen() {
     if (action) send(action);
   };
   const playAll = () => {
-    if (reordered || (liked && !playsHere)) return playAt(0);
+    if (reordered || ((liked || youtube) && !playsHere)) return playAt(0);
     play(uri, playsHere);
   };
   const pickSort = () =>
@@ -101,7 +105,7 @@ export default function PlaylistScreen() {
       byline={owner && (term ? <T color={term.T.dim}>{owner}</T> : <Text style={styles.owner}>{owner}</Text>)}
       meta={meta}
       playing={playsHere && !!item?.is_playing && !reordered}
-      canPlay={rows.length > 0 || (!!uri && !reordered)}
+      canPlay={rows.length > 0 || (!!uri && !youtube && !reordered)}
       onPlay={playAll}
       action={term && (
         <>

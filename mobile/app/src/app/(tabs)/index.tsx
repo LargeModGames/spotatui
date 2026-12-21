@@ -6,7 +6,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
 import { asksDiscover } from '@gui/pagesModel';
 
-import { openCollection } from '@/collections';
+import { isYouTubeMusic, openCollection } from '@/collections';
 import { Glyph } from '@/components/Glyph';
 import { Icon } from '@/components/Icon';
 import { Card, DiscoverShelf, Shelf } from '@/components/Shelf';
@@ -17,6 +17,7 @@ import { usePlayback, usePlayContext } from '@/playback';
 import { Banner, Block, Item, Key, Line, T } from '@/terminal/kit';
 import { useTerminal } from '@/terminal/term';
 import { colors, fonts, iconButton, type } from '@/theme';
+import { useShownLibrary } from '@/youtubeMusic';
 
 /** Liked Songs plus five playlists fill the 2x3 grid. */
 const GRID_PLAYLISTS = 5;
@@ -31,14 +32,15 @@ export default function HomeScreen() {
   const connected = useCoreSelect((state) => state.connected);
   const send = useSend();
   const { item, shown } = usePlayback();
-  // Made For You is asked for once; a reconnect may ask again, as on the browser's Home.
-  const askedDiscover = useRef(false);
+  const { key, youtube, signedOut } = useShownLibrary();
+  // Made For You is asked for once for each library; a reconnect may ask again, as on the browser's Home.
+  const askedDiscover = useRef<string | null>(null);
   useEffect(() => {
-    if (!connected) askedDiscover.current = false;
-    if (askedDiscover.current || !asksDiscover(discover, connected)) return;
-    askedDiscover.current = true;
+    if (!connected) askedDiscover.current = null;
+    if (askedDiscover.current === key || !asksDiscover(discover, connected)) return;
+    askedDiscover.current = key;
     send({ OpenLibrary: 'Discover' });
-  }, [connected, discover, send]);
+  }, [connected, discover, key, send]);
   const playlists = playlistRows((library?.spotify ?? []).slice(0, GRID_PLAYLISTS), item?.context_uri);
   const recentTracks = recentAlbums(recentlyPlayed?.tracks ?? []);
   const made = madeForYou(discover);
@@ -55,12 +57,14 @@ export default function HomeScreen() {
     else openCollection('playlist', feature.uri, feature.name, feature.image);
   };
   const playFeature = () => feature && play(feature.uri, featureHere);
+  // The core plays no list of YouTube Music by its URI; the page of the list plays the songs.
+  const playable = !isYouTubeMusic(feature?.uri);
   const hello = greeting(new Date().getHours());
   const settings = () => router.push('/settings');
   const playLabel = `${featurePlaying ? 'Pause' : 'Play'} ${feature?.name}`;
   const featured = feature && (term ? (
     <Item name={feature.name} meta={feature.byline} playing={featureHere} onPress={openFeature} hint={`Open ${feature.name}`}>
-      <Key label={featurePlaying ? 'Pause' : 'Play'} hint={playLabel} onPress={playFeature} />
+      {playable && <Key label={featurePlaying ? 'Pause' : 'Play'} hint={playLabel} onPress={playFeature} />}
     </Item>
   ) : (
     <Pressable style={styles.feature} onPress={openFeature} accessibilityRole="button" accessibilityLabel={`Open ${feature.name}`}>
@@ -74,20 +78,25 @@ export default function HomeScreen() {
             {feature.byline}
           </Text>
         </View>
-        <Pressable style={iconButton} onPress={playFeature} accessibilityLabel={playLabel}>
-          <Glyph name={featurePlaying ? 'pause' : 'play'} size={30} />
-        </Pressable>
+        {playable && (
+          <Pressable style={iconButton} onPress={playFeature} accessibilityLabel={playLabel}>
+            <Glyph name={featurePlaying ? 'pause' : 'play'} size={30} />
+          </Pressable>
+        )}
       </View>
     </Pressable>
   ));
-  const tiles = playlists.map(({ id, ...row }) => (
+  const tiles = !signedOut && playlists.map(({ id, ...row }) => (
     <Tile key={id} {...row} liked={id === 'liked'} onPress={() => openCollection('playlist', id)} />
   ));
   const albums = recent.map((track) => (
     <Card key={track.album_id} image={track.image_url} title={track.album}
       subtitle={`${term ? 'Album · ' : ''}${track.artists.join(', ')}`} onPress={() => openAlbum(track)} />
   ));
-  const discoverShelf = forYou.length > 0 && <DiscoverShelf title={term ? 'Discover' : 'Made For You'} playlists={forYou} />;
+  // The shelves of YouTube Music's home page have their own names.
+  const discoverShelf = youtube
+    ? discover?.shelves?.map((shelf, index) => <DiscoverShelf key={`${index}-${shelf.title}`} title={shelf.title} playlists={shelf.playlists} />)
+    : forYou.length > 0 && <DiscoverShelf title={term ? 'Discover' : 'Made For You'} playlists={forYou} />;
   const cover = shown?.image_url ?? feature?.image;
   if (term) {
     // Leave room for Discover while keeping every recent album accessible.
@@ -113,7 +122,7 @@ export default function HomeScreen() {
           </Block>
         )}
         {discoverShelf}
-        <Block round title="Playlists">{tiles}</Block>
+        {tiles && <Block round title="Playlists">{tiles}</Block>}
       </TabPage>
     );
   }
@@ -126,7 +135,7 @@ export default function HomeScreen() {
         </Pressable>
       </View>
       {featured}
-      <View style={styles.grid}>{tiles}</View>
+      {tiles && <View style={styles.grid}>{tiles}</View>}
       {albums.length > 0 && <Shelf title="Recently played">{albums}</Shelf>}
       {discoverShelf}
     </TabPage>

@@ -6,7 +6,7 @@ import type { SearchPayload } from '@gui/bindings/SearchPayload';
 import { playRequest } from '@gui/libraryModel';
 import { tabHasResults, TABS, type Tab } from '@gui/searchModel';
 
-import { openCollection } from '@/collections';
+import { isYouTubeMusic, openCollection } from '@/collections';
 import { Filters, SearchField } from '@/components/Controls';
 import { Cover } from '@/components/Cover';
 import { Glyph } from '@/components/Glyph';
@@ -20,6 +20,7 @@ import { useTerminal } from '@/terminal/term';
 import { colors, fonts, type } from '@/theme';
 import { openHit, useBrowseCategories, useSearch } from '@/useSearch';
 import { useVisitedTab } from '@/useVisitedTab';
+import { useShownLibrary } from '@/youtubeMusic';
 
 /** Songs shown under All; the Songs chip shows every hit. */
 const ALL_SONGS = 4;
@@ -31,7 +32,8 @@ const ARTISTS_FIRST = 4;
 const START_TILES = 8;
 
 export default function SearchTab() {
-  return useVisitedTab() ? <SearchScreen /> : null;
+  const { key } = useShownLibrary();
+  return useVisitedTab() ? <SearchScreen key={key} /> : null;
 }
 
 function SearchScreen() {
@@ -92,7 +94,7 @@ function Start() {
   );
 }
 
-/** Spotify's Browse categories as tiles in their own colors; a tile opens the page of its category. */
+/** The Browse categories as tiles in their own colors; a tile opens the page of its category. */
 function Browse() {
   const term = useTerminal();
   const categories = useBrowseCategories();
@@ -106,7 +108,7 @@ function Browse() {
       tint={category.color}
       onPress={() => router.push({
         pathname: '/browse/[id]',
-        params: { id: category.uri.split(':')[2], name: category.title, color: category.color ?? '' },
+        params: { id: category.uri, name: category.title, color: category.color ?? '' },
       })}
     />
   ));
@@ -143,6 +145,8 @@ function Results({ results, tab }: { results: SearchPayload; tab?: Tab }) {
   const play = usePlayContext();
   if (!tab) return <Status message="No results." />;
   const top = results.artists[0];
+  // The core plays no artist of YouTube Music by its URI; the page of the artist plays the songs.
+  const playable = !isYouTubeMusic(top?.uri);
   const renderSong = (track: SearchPayload['tracks'][number], index: number) => (
     <SongRow key={`${index}-${track.uri}`} track={track} inset={20} onPress={() => {
       const action = playRequest(results.tracks, index);
@@ -204,7 +208,7 @@ function Results({ results, tab }: { results: SearchPayload; tab?: Tab }) {
       {top && (term ? (
         <Block round title="Top result">
           <Item name={top.name} meta="Artist" onPress={() => openHit('artist', top, play)}>
-            <Key label="Play" onPress={() => play(top.uri)} hint={`Play ${top.name}`} />
+            {playable && <Key label="Play" onPress={() => play(top.uri)} hint={`Play ${top.name}`} />}
           </Item>
         </Block>
       ) : (
@@ -218,9 +222,11 @@ function Results({ results, tab }: { results: SearchPayload; tab?: Tab }) {
               </Text>
               <Text style={type.small}>Artist</Text>
             </View>
-            <Pressable style={styles.playRound} onPress={() => play(top.uri)} accessibilityLabel={`Play ${top.name}`}>
-              <Glyph name="play" size={20} color={colors.onLight} />
-            </Pressable>
+            {playable && (
+              <Pressable style={styles.playRound} onPress={() => play(top.uri)} accessibilityLabel={`Play ${top.name}`}>
+                <Glyph name="play" size={20} color={colors.onLight} />
+              </Pressable>
+            )}
           </Pressable>
         </View>
       ))}

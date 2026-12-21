@@ -3,9 +3,10 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { DiscoverPlaylist } from '@gui/bindings/DiscoverPlaylist';
 
-import { openCollection } from '@/collections';
+import { openPage } from '@/collections';
 import { Cover } from '@/components/Cover';
 import type { IconName } from '@/components/Icon';
+import { makerOf } from '@/homeModel';
 import { Block, Item } from '@/terminal/kit';
 import { useTerminal } from '@/terminal/term';
 import { colors, fonts, type } from '@/theme';
@@ -33,8 +34,8 @@ export function DiscoverShelf({ title, playlists }: { title: string; playlists: 
           key={playlist.uri}
           image={playlist.image_url}
           title={playlist.name}
-          subtitle={playlist.description ?? (terminal ? 'Playlist · Spotify' : 'By Spotify')}
-          onPress={() => openCollection('playlist', playlist.uri, playlist.name, playlist.image_url)}
+          subtitle={playlist.description ?? `${terminal ? 'Playlist · ' : 'By '}${makerOf(playlist.uri)}`}
+          onPress={() => openPage(playlist.uri, playlist.name, playlist.image_url)}
         />
       ))}
     </Shelf>

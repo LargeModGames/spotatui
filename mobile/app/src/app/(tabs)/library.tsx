@@ -1,15 +1,17 @@
 import { useState, type ComponentProps } from 'react';
-import { FlatList, StyleSheet, Text, View } from 'react-native';
+import { FlatList, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { ListTarget } from '@gui/bindings/ListTarget';
 
-import { openCollection } from '@/collections';
+import { openCollection, openPage } from '@/collections';
 import { GlassScreen } from '@/components/Backdrop';
 import { BottomShade } from '@/components/BottomShade';
 import { Filters } from '@/components/Controls';
 import { MiniPlayer, TAB_SCREEN_SPACE } from '@/components/MiniPlayer';
+import { TabPage } from '@/components/TabPage';
 import { TrackRow } from '@/components/TrackRow';
+import { YouTubeMusicCard } from '@/components/YouTubeMusicCard';
 import { useChannel, useSend } from '@/core-context';
 import { playlistRows } from '@/homeModel';
 import { usePlayback, usePlayContext } from '@/playback';
@@ -17,15 +19,18 @@ import { Block, Fit, Screen, T } from '@/terminal/kit';
 import { useTerminal } from '@/terminal/term';
 import { type } from '@/theme';
 import { useVisitedTab } from '@/useVisitedTab';
+import { useShownLibrary } from '@/youtubeMusic';
 
 const FILTERS = ['Playlists', 'Albums', 'Artists', 'Podcasts'] as const;
 type Filter = (typeof FILTERS)[number];
 
 export default function LibraryTab() {
-  return useVisitedTab() ? <LibraryScreen /> : null;
+  const { key } = useShownLibrary();
+  return useVisitedTab() ? <LibraryScreen key={key} /> : null;
 }
 
 function LibraryScreen() {
+  const { youtube, signedOut } = useShownLibrary();
   const term = useTerminal();
   const send = useSend();
   const { item } = usePlayback();
@@ -39,6 +44,8 @@ function LibraryScreen() {
     // Albums, artists and shows are fetched when their list is first shown.
     if (next !== 'Playlists') send({ OpenLibrary: next });
   };
+  // The core plays no album and no artist of YouTube Music by its URI, so a row opens the page.
+  const open = (uri: string | null, name: string, image: string | null) => (youtube && uri ? openPage(uri, name, image) : play(uri));
   let rows: (ComponentProps<typeof TrackRow> & { id: string })[];
   let more: ListTarget | null = null;
   switch (filter) {
@@ -56,7 +63,7 @@ function LibraryScreen() {
         title: album.name,
         subtitle: `Album · ${album.artists.map((artist) => artist.name).join(', ')}`,
         playing: !!album.uri && item?.context_uri === album.uri,
-        onPress: () => play(album.uri),
+        onPress: () => open(album.uri, album.name, album.image_url),
       }));
       if (library?.saved_albums_has_more) more = 'SavedAlbums';
       break;
@@ -68,7 +75,7 @@ function LibraryScreen() {
         subtitle: 'Artist',
         round: true,
         fallback: 'speaker',
-        onPress: () => play(artist.uri),
+        onPress: () => open(artist.uri, artist.name, artist.image_url),
       }));
       break;
     case 'Podcasts':
@@ -82,7 +89,8 @@ function LibraryScreen() {
       if (library?.saved_shows_has_more) more = 'SavedShows';
       break;
   }
-  const filters = <Filters options={FILTERS} value={filter} onPick={pick} inset={20} />;
+  // YouTube Music has no podcasts here.
+  const filters = !signedOut && <Filters options={youtube ? FILTERS.slice(0, 3) : FILTERS} value={filter} onPick={pick} inset={20} />;
   const list = (
     <FlatList
       key={filter}
@@ -98,6 +106,7 @@ function LibraryScreen() {
     />
   );
   if (term) {
+    if (signedOut) return <TabPage><YouTubeMusicCard /></TabPage>;
     return (
       <Screen>
         <Block round title="Library">{filters}</Block>
@@ -111,7 +120,7 @@ function LibraryScreen() {
         <Text style={[type.title, styles.title]}>Your Library</Text>
         {filters}
       </View>
-      {list}
+      {signedOut ? <ScrollView contentContainerStyle={styles.card}><YouTubeMusicCard /></ScrollView> : list}
       <BottomShade />
       <MiniPlayer />
     </GlassScreen>
@@ -122,4 +131,5 @@ const styles = StyleSheet.create({
   top: { gap: 14, paddingBottom: 8 },
   title: { paddingHorizontal: 20 },
   empty: { paddingHorizontal: 20, paddingTop: 16 },
+  card: { paddingHorizontal: 20, paddingTop: 6, paddingBottom: TAB_SCREEN_SPACE + 24 },
 });

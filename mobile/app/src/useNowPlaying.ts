@@ -3,7 +3,7 @@ import { useEffect } from 'react';
 
 import { upNext } from '@gui/libraryModel';
 
-import { openCollection } from '@/collections';
+import { isYouTubeMusic, openCollection } from '@/collections';
 import { useChannel, useSend } from '@/core-context';
 import { openMenu } from '@/menu';
 import { isSpotify, usePlayback } from '@/playback';
@@ -30,8 +30,10 @@ export function useQueue() {
 /** The data and the actions of the player, for each look. */
 export function useNowPlaying() {
   const { send, playback, item, queue, next } = useQueue();
+  const youtube = isYouTubeMusic(item?.uri);
+  const known = isSpotify(item?.uri) || youtube;
   // The playback item has no ids; the queue's current song has them, in the native slot or in Spotify's queue.
-  const now = isSpotify(item?.uri) ? ([queue?.now, queue?.spotify.currently_playing?.track].find((track) => track?.uri === item?.uri) ?? null) : null;
+  const now = known ? ([queue?.now, queue?.spotify.currently_playing?.track].find((track) => track?.uri === item?.uri) ?? null) : null;
   const artists = (now?.artist_refs ?? []).flatMap(({ id, name }) => (id ? [{ id, name }] : []));
   const openAlbum = now?.album_id ? () => leaveTo('album', now.album_id, now.album, now.image_url) : undefined;
   const openArtist =
@@ -52,8 +54,8 @@ export function useNowPlaying() {
               ],
             });
   const liked = !!playback?.liked;
-  const like = isSpotify(item?.uri) ? {
-    onPress: () => send('ToggleSaveCurrentItem'),
+  const like = known ? {
+    onPress: () => send(youtube && item?.uri ? { ToggleSaveTrack: item.uri } : 'ToggleSaveCurrentItem'),
     label: liked ? 'Remove from Liked Songs' : 'Save to Liked Songs',
     liked,
   } : null;
