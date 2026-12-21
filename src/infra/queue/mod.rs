@@ -59,7 +59,10 @@ pub fn is_placeholder(track: &TrackInfo) -> bool {
 /// knows to look its metadata up. YouTube needs no lookup: its download
 /// prints the metadata.
 #[cfg(feature = "queue-download")]
-#[cfg_attr(not(any(feature = "qobuz", feature = "subsonic")), allow(dead_code))]
+#[cfg_attr(
+  not(any(feature = "progressive-playback", feature = "subsonic")),
+  allow(dead_code)
+)]
 pub fn placeholder_uri(tracks: &[TrackInfo], index: usize) -> Option<String> {
   tracks
     .get(index)

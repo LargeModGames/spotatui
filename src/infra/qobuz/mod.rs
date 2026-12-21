@@ -19,7 +19,6 @@ pub mod stream;
 mod types;
 
 use std::fmt;
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
@@ -30,78 +29,11 @@ use tokio::sync::Mutex;
 use crate::core::playlist_sync::SyncTrack;
 use crate::core::plugin_api::{ArtistRef, PlaylistInfo, SearchResults, TrackInfo};
 use crate::core::source::{MediaSource, PlaylistWriter, Searcher};
-use crate::infra::audio::LocalPlayer;
+use crate::infra::audio::progressive;
+use crate::infra::progressive_playback::OpenTrack;
 use stream::cmaf::InitSegment;
 use stream::download;
 use stream::progressive::SegmentStream;
-
-pub use stream::cmaf::StreamQuality;
-
-/// The active Qobuz playback session; the playbar reads position and pause
-/// live from `player`, like the Subsonic twin.
-pub struct QobuzPlaybackState {
-  pub player: Arc<LocalPlayer>,
-  /// Source handle, reused to download each track on Next/advance.
-  pub source: Arc<QobuzSource>,
-  /// The playing listing's tracks in order; the playbar reads `tracks[index]`.
-  pub tracks: Vec<TrackInfo>,
-  pub index: usize,
-  /// Set until the track starts to play so the tick never reads the empty
-  /// sink as end-of-track.
-  pub advancing: bool,
-  /// The current track's file, filled while it plays; `None` until playback
-  /// starts.
-  pub tempfile: Option<tempfile::NamedTempFile>,
-  /// Set when `tempfile` holds the whole track; a dropped reader leaves it partial.
-  pub complete: crate::infra::audio::progressive::Completion,
-  /// The delivered format of the current track; `None` until playback starts.
-  pub quality: Option<StreamQuality>,
-  /// Backup of the pre-shuffle order while shuffle is on.
-  pub shuffle_backup: Option<crate::infra::queue::ShuffleBackup>,
-  /// Stamp of the download in flight; a finished download with another stamp is dropped.
-  pub fetch_id: u64,
-  /// A seek and pause to apply when the next track is staged (session restore,
-  /// device recovery, the native queue's resume).
-  pub resume_at: Option<ResumePoint>,
-  /// The download task in flight; aborted when the session is replaced or restamped.
-  pub fetch: Option<tokio::task::AbortHandle>,
-}
-
-impl Drop for QobuzPlaybackState {
-  fn drop(&mut self) {
-    if let Some(fetch) = self.fetch.take() {
-      fetch.abort();
-    }
-  }
-}
-
-pub use crate::infra::queue::ResumePoint;
-
-impl QobuzPlaybackState {
-  /// The currently playing track, if `index` is in range.
-  pub fn current(&self) -> Option<&TrackInfo> {
-    self.tracks.get(self.index)
-  }
-
-  /// The current track's file, only when the download filled all of it.
-  pub fn finished_file(&self) -> Option<&std::path::Path> {
-    self
-      .tempfile
-      .as_ref()
-      .filter(|_| self.complete.load(std::sync::atomic::Ordering::Acquire))
-      .map(|t| t.path())
-  }
-
-  /// Turn in-place shuffle on or off (see `infra::queue::toggle_shuffle`).
-  pub fn set_shuffle(&mut self, on: bool) {
-    crate::infra::queue::toggle_shuffle(
-      &mut self.tracks,
-      &mut self.index,
-      &mut self.shuffle_backup,
-      on,
-    );
-  }
-}
 
 const API_BASE: &str = "https://www.qobuz.com/api.json/0.2/";
 
@@ -436,6 +368,29 @@ impl QobuzSource {
       &init,
     );
     Ok((init, segments))
+  }
+
+  /// Open the track at `uri` for the progressive session.
+  pub(crate) async fn open_track(&self, uri: &str, format_id: u8) -> Result<OpenTrack> {
+    let file = tempfile::NamedTempFile::new().context("creating temp file for Qobuz stream")?;
+    let (init, stream) = self
+      .begin_stream(track_id_from_uri(uri)?, format_id)
+      .await?;
+    let quality = init.quality();
+    Ok(OpenTrack {
+      failure: stream.failure(),
+      complete: stream.completion(),
+      reader: progressive::open(stream, &file, stream::progressive::PREFETCH_BYTES).await?,
+      file,
+      mime: if quality.flac {
+        "audio/flac"
+      } else {
+        "audio/mpeg"
+      },
+      length: init.total_bytes(),
+      fragments: None,
+      quality: Some(quality.label()),
+    })
   }
 
   // -------------------------------------------------------------------------
@@ -1461,10 +1416,9 @@ mod tests {
       total,
       init.quality().label()
     );
-    let reader =
-      crate::infra::audio::progressive::open(segments, &tmp, stream::progressive::PREFETCH_BYTES)
-        .await
-        .expect("open stream");
+    let reader = progressive::open(segments, &tmp, stream::progressive::PREFETCH_BYTES)
+      .await
+      .expect("open stream");
     let mime = if init.quality().flac {
       "audio/flac"
     } else {

@@ -342,8 +342,9 @@ pub(super) async fn start_tokio(
         && crate::infra::subsonic::dispatch::route_subsonic_event(&network.app, &io_event).await;
       #[cfg(not(feature = "subsonic"))]
       let handled_subsonic = false;
-      // Qobuz is intercepted after Subsonic. A `qobuz:` URI falls through the
-      // earlier dispatches and is caught here (see infra::qobuz::dispatch).
+      // The Qobuz browse and login events, then the playback of the progressive
+      // sources: a `qobuz:` or `ytmusic:` URI falls through the earlier
+      // dispatches and is caught here (see infra::progressive_playback).
       #[cfg(feature = "qobuz")]
       let handled_qobuz = !handled_before_sources
         && !handled_locally
@@ -351,6 +352,14 @@ pub(super) async fn start_tokio(
         && crate::infra::qobuz::dispatch::route_qobuz_event(&network.app, &io_event).await;
       #[cfg(not(feature = "qobuz"))]
       let handled_qobuz = false;
+      #[cfg(feature = "progressive-playback")]
+      let handled_progressive = !handled_before_sources
+        && !handled_locally
+        && !handled_subsonic
+        && !handled_qobuz
+        && crate::infra::progressive_playback::route_event(&network.app, &io_event).await;
+      #[cfg(not(feature = "progressive-playback"))]
+      let handled_progressive = false;
       // Internet radio is intercepted last before the Spotify network. A
       // `radio:` URI falls through both earlier dispatches and is caught here
       // (see infra::radio::dispatch). Skipped when already consumed.
@@ -359,6 +368,7 @@ pub(super) async fn start_tokio(
         && !handled_locally
         && !handled_subsonic
         && !handled_qobuz
+        && !handled_progressive
         && crate::infra::radio::dispatch::route_radio_event(&network.app, &io_event).await;
       #[cfg(not(feature = "internet-radio"))]
       let handled_radio = false;
@@ -370,6 +380,7 @@ pub(super) async fn start_tokio(
         && !handled_locally
         && !handled_subsonic
         && !handled_qobuz
+        && !handled_progressive
         && !handled_radio
         && crate::infra::youtube::dispatch::route_youtube_event(&network.app, &io_event).await;
       #[cfg(not(feature = "youtube"))]
@@ -378,6 +389,7 @@ pub(super) async fn start_tokio(
         && !handled_locally
         && !handled_subsonic
         && !handled_qobuz
+        && !handled_progressive
         && !handled_radio
         && !handled_youtube
       {

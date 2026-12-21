@@ -82,8 +82,8 @@ impl StorageProvider for TempfileStorage {
 ///
 /// The decoder looks at each fragment of a file that can seek before it plays.
 /// Until it goes back to the start, this reader shows all the audio as one
-/// unused box, so there is nothing to wait for.
-#[cfg(feature = "youtube-music")]
+/// unused box, so there is nothing to wait for. A file whose audio starts at its
+/// end is read without a change.
 pub struct QuickOpen<R> {
   inner: R,
   /// Where the first fragment starts.
@@ -94,7 +94,6 @@ pub struct QuickOpen<R> {
   was_skipped: bool,
 }
 
-#[cfg(feature = "youtube-music")]
 impl<R> QuickOpen<R> {
   pub fn new(inner: R, audio: u64, length: u64) -> Self {
     let fits = length > audio + 8 && u32::try_from(length - audio).is_ok();
@@ -109,7 +108,6 @@ impl<R> QuickOpen<R> {
   }
 }
 
-#[cfg(feature = "youtube-music")]
 impl<R: Read> Read for QuickOpen<R> {
   fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
     if self.is_hidden && self.at >= self.audio {
@@ -138,7 +136,6 @@ impl<R: Read> Read for QuickOpen<R> {
   }
 }
 
-#[cfg(feature = "youtube-music")]
 impl<R: Read + Seek> Seek for QuickOpen<R> {
   fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
     let target = match position {

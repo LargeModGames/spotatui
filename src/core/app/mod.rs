@@ -658,8 +658,8 @@ pub struct App {
   pub subsonic_playback: Option<crate::infra::subsonic::SubsonicPlaybackState>,
   /// The active Qobuz playback session, or `None` when another backend owns
   /// playback. Same decoupling contract as [`local_playback`](Self::local_playback).
-  #[cfg(feature = "qobuz")]
-  pub qobuz_playback: Option<crate::infra::qobuz::QobuzPlaybackState>,
+  #[cfg(feature = "progressive-playback")]
+  pub progressive_playback: Option<crate::infra::progressive_playback::ProgressivePlayback>,
   /// The active internet-radio playback session (multi-source Phase 5), or
   /// `None` when another backend owns playback. Same decoupling contract as
   /// [`local_playback`](Self::local_playback); unlike it there is no queue —

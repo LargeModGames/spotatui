@@ -113,11 +113,19 @@ fn play_now_source_error(
       }));
     }
   }
+  #[cfg(feature = "youtube-music")]
+  if uri.starts_with(crate::infra::ytmusic::SCHEME)
+    && crate::infra::ytmusic::video_id(uri).is_none()
+  {
+    return Some(ToolOutcome::error_localized(|strings| {
+      strings.status.infra.stream_uri_invalid("YouTube Music")
+    }));
+  }
   if uri.starts_with("qobuz:") {
     #[cfg(feature = "qobuz")]
     if crate::infra::qobuz::track_id_from_uri(uri).map_or(true, str::is_empty) {
       return Some(ToolOutcome::error_localized(|strings| {
-        strings.status.infra.qobuz_uri_invalid
+        strings.status.infra.stream_uri_invalid("Qobuz")
       }));
     }
     if !qobuz_logged_in {

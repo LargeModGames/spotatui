@@ -951,7 +951,7 @@ async fn restore_playback_session(
   #[cfg(any(
     feature = "local-files",
     feature = "subsonic",
-    feature = "qobuz",
+    feature = "progressive-playback",
     feature = "youtube"
   ))]
   use crate::core::persisted_playback::PersistedPlayback;
@@ -1022,8 +1022,17 @@ async fn restore_playback_session(
         s.shuffle_backup = shuffle;
       }
     }
-    #[cfg(feature = "qobuz")]
+    #[cfg(feature = "progressive-playback")]
     PersistedPlayback::Qobuz {
+      tracks,
+      index,
+      position_ms,
+      paused,
+      repeat,
+      shuffle_on,
+      shuffle,
+    }
+    | PersistedPlayback::YouTubeMusic {
       tracks,
       index,
       position_ms,
@@ -1039,17 +1048,17 @@ async fn restore_playback_session(
       // Seed the browse table so the start path's snapshot resolves metadata.
       app.lock().await.track_table.tracks = tracks;
       // The download runs off the pump; the seek and pause apply when it plays.
-      let resume = crate::infra::qobuz::ResumePoint {
+      let resume = crate::infra::queue::ResumePoint {
         position_ms,
         paused: resolve_paused(paused),
       };
-      crate::infra::qobuz::dispatch::start_qobuz_queue(app, &uris, index, Some(resume)).await;
+      crate::infra::progressive_playback::start_queue(app, &uris, index, Some(resume)).await;
       let mut guard = app.lock().await;
-      if guard.qobuz_playback.is_some() {
+      if guard.progressive_playback.is_some() {
         guard.decoded_repeat = repeat;
         guard.decoded_shuffle = shuffle_on;
       }
-      if let Some(s) = guard.qobuz_playback.as_mut() {
+      if let Some(s) = guard.progressive_playback.as_mut() {
         s.shuffle_backup = shuffle;
       }
     }

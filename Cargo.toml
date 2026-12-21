@@ -252,7 +252,7 @@ queue = []
 queue-download = ["audio-decode-queue", "dep:tempfile"]
 # Meta-feature (only used by sources), this ensures at least one source whose
 # tracks play while they download.
-stream-playback = ["queue-download", "queue", "reqwest/stream", "dep:stream-download", "dep:bytes"]
+progressive-playback = ["queue-download", "queue", "reqwest/stream", "dep:stream-download", "dep:bytes"]
 # Convenience alias to pull in every alternative (non-Spotify) source at once,
 # e.g. `cargo run --features all-sources`. Deliberately NOT part of `default`:
 # the release binaries enable these explicitly (see .github/workflows/cd.yml) and
@@ -273,10 +273,10 @@ youtube = ["audio-decode-queue", "queue", "queue-download"]
 youtube-video = ["youtube", "tui", "dep:tidewarp-term"]
 # YouTube Music through its web API, with the library of the signed-in account and
 # a native audio stream. No external program.
-youtube-music = ["stream-playback", "dep:ytmusic"]
+youtube-music = ["progressive-playback", "dep:ytmusic"]
 # Qobuz through its encrypted CMAF stream: each track is decrypted and rebuilt
 # as a FLAC tempfile while it plays through the shared LocalPlayer.
-qobuz = ["stream-playback", "dep:md-5", "dep:sha2", "dep:hex", "dep:base64", "dep:regex", "dep:aes", "dep:cbc", "dep:ctr", "dep:hkdf"]
+qobuz = ["progressive-playback", "dep:md-5", "dep:sha2", "dep:hex", "dep:base64", "dep:regex", "dep:aes", "dep:cbc", "dep:ctr", "dep:hkdf"]
 # Spotify Soloist as the engine behind spotatui's own Connect device: a child
 # process the user downloads from Spotify, driven over its loopback WebSocket.
 # No new crates. Opt-in at runtime through `behavior.playback_engine`.

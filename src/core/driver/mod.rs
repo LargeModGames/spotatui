@@ -564,8 +564,8 @@ impl Driver {
     decoded_device_recovery!(app, local_playback);
     #[cfg(feature = "subsonic")]
     decoded_device_recovery!(app, subsonic_playback);
-    #[cfg(feature = "qobuz")]
-    decoded_device_recovery!(app, qobuz_playback);
+    #[cfg(feature = "progressive-playback")]
+    decoded_device_recovery!(app, progressive_playback);
     #[cfg(feature = "youtube")]
     decoded_device_recovery!(app, youtube_playback);
 
@@ -736,8 +736,8 @@ impl Driver {
     decoded_auto_advance!(app, local_playback, queue);
     #[cfg(feature = "subsonic")]
     decoded_auto_advance!(app, subsonic_playback, tracks);
-    #[cfg(feature = "qobuz")]
-    decoded_auto_advance!(app, qobuz_playback, tracks);
+    #[cfg(feature = "progressive-playback")]
+    decoded_auto_advance!(app, progressive_playback, tracks);
     #[cfg(feature = "youtube")]
     decoded_auto_advance!(app, youtube_playback, tracks);
 
@@ -793,11 +793,11 @@ impl Driver {
         app.song_progress_ms = position_ms;
       }
     }
-    #[cfg(feature = "qobuz")]
+    #[cfg(feature = "progressive-playback")]
     if !spotify_queue_slot {
-      if let Some(qobuz) = app.qobuz_playback.as_ref() {
+      if let Some(session) = app.progressive_playback.as_ref() {
         source_owns_playback = true;
-        app.song_progress_ms = qobuz.player.position().as_millis();
+        app.song_progress_ms = session.player.position().as_millis();
       }
     }
     #[cfg(feature = "internet-radio")]

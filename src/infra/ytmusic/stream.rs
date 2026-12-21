@@ -8,12 +8,43 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::task::{ready, Context, Poll};
 
+use anyhow::Context as _;
 use bytes::Bytes;
 use futures::Stream;
 use stream_download::source::{ContentLength, SourceStream, StreamOutcome};
+use tempfile::NamedTempFile;
 use ytmusic::playback::ByteStream;
+use ytmusic::YtMusic;
 
-use crate::infra::audio::progressive::{Completion, Failure};
+use crate::infra::audio::progressive::{self, Completion, Failure};
+use crate::infra::progressive_playback::OpenTrack;
+
+/// Two seconds of audio, so the first sound does not wait for more.
+const PREFETCH_BYTES: u64 = 32 * 1024;
+
+/// Open the track at `uri` for the progressive session. The lookup and the
+/// audio never carry the account.
+pub async fn open_track(client: &YtMusic, uri: &str) -> anyhow::Result<OpenTrack> {
+  let id = super::video_id(uri).context("not a YouTube Music track")?;
+  let playback = client.playback(&id).await?;
+  let format = playback
+    .best_aac(None)
+    .context("no AAC audio for this track")?;
+  let file = NamedTempFile::new().context("creating temp file for the YouTube Music stream")?;
+  let audio = client.stream(&id, format);
+  let length = audio.len();
+  let stream = FileStream::new(length, move |range| audio.read(range));
+  Ok(OpenTrack {
+    failure: stream.failure(),
+    complete: stream.completion(),
+    reader: progressive::open(stream, &file, PREFETCH_BYTES).await?,
+    file,
+    mime: "audio/mp4",
+    length,
+    fragments: format.index_range.as_ref().map(|range| range.end),
+    quality: Some(format!("AAC {}", format.bitrate / 1000)),
+  })
+}
 
 /// Opens a byte range of the file. It retries and renews the address itself.
 type OpenRange = Box<dyn Fn(Range<u64>) -> ByteStream + Send + Sync>;
@@ -128,10 +159,8 @@ mod tests {
   use std::io::{Read, Seek, SeekFrom};
 
   use futures::StreamExt;
-  use tempfile::NamedTempFile;
 
   use super::*;
-  use crate::infra::audio::progressive;
 
   fn data() -> Vec<u8> {
     (0..300_000u32).map(|n| (n % 251) as u8).collect()

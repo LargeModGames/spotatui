@@ -306,9 +306,9 @@ fn source_playback_snapshot(
     ));
   }
 
-  #[cfg(feature = "qobuz")]
-  if let Some(qobuz) = app.qobuz_playback.as_ref() {
-    let track = qobuz.tracks.get(qobuz.index)?;
+  #[cfg(feature = "progressive-playback")]
+  if let Some(session) = app.progressive_playback.as_ref() {
+    let track = session.tracks.get(session.index)?;
     return Some(source_snapshot(
       track.name.clone(),
       track.artists.clone(),
@@ -316,9 +316,9 @@ fn source_playback_snapshot(
       track.duration_ms as u32,
       track.uri.clone(),
       track.image_url.clone(),
-      qobuz.player.position().as_millis(),
+      session.player.position().as_millis(),
       // Until the new stream commits, the sink still holds the old track.
-      !qobuz.player.is_paused() && !qobuz.advancing,
+      !session.player.is_paused() && !session.advancing,
       app,
     ));
   }

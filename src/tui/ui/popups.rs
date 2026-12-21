@@ -440,9 +440,9 @@ fn context_preview_lines(app: &App, max: usize) -> Vec<String> {
           _ => Vec::new(),
         }
       }
-      #[cfg(feature = "qobuz")]
-      SuspendedContext::Qobuz { resume_index, .. } => {
-        match (resume_index, app.qobuz_playback.as_ref()) {
+      #[cfg(feature = "progressive-playback")]
+      SuspendedContext::Progressive { resume_index, .. } => {
+        match (resume_index, app.progressive_playback.as_ref()) {
           (Some(i), Some(s)) => track_rows(&s.tracks, *i, max),
           _ => Vec::new(),
         }
@@ -470,8 +470,8 @@ fn context_preview_lines(app: &App, max: usize) -> Vec<String> {
     if let Some(s) = app.subsonic_playback.as_ref() {
       return track_rows(&s.tracks, s.index + 1, max);
     }
-    #[cfg(feature = "qobuz")]
-    if let Some(s) = app.qobuz_playback.as_ref() {
+    #[cfg(feature = "progressive-playback")]
+    if let Some(s) = app.progressive_playback.as_ref() {
       return track_rows(&s.tracks, s.index + 1, max);
     }
     #[cfg(feature = "youtube")]

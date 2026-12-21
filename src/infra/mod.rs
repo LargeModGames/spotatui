@@ -24,6 +24,8 @@ pub mod network;
 #[cfg(feature = "streaming")]
 pub mod player;
 pub mod playlist_sync;
+#[cfg(feature = "progressive-playback")]
+pub mod progressive_playback;
 #[cfg(feature = "qobuz")]
 pub mod qobuz;
 pub mod queue;

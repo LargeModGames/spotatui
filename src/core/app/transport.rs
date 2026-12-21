@@ -163,13 +163,13 @@ impl App {
       return;
     }
 
-    // Qobuz playback owns the session the same way: toggle its sink directly.
-    #[cfg(feature = "qobuz")]
-    if let Some(qobuz) = &self.qobuz_playback {
-      if qobuz.player.is_paused() {
-        qobuz.player.resume();
+    // A progressive session (Qobuz, YouTube Music) works the same way.
+    #[cfg(feature = "progressive-playback")]
+    if let Some(session) = &self.progressive_playback {
+      if session.player.is_paused() {
+        session.player.resume();
       } else {
-        qobuz.player.pause();
+        session.player.pause();
       }
       return;
     }

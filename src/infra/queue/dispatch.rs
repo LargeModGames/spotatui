@@ -394,8 +394,10 @@ async fn try_play_queued(app: &Arc<Mutex<App>>, track: &TrackInfo) -> bool {
     QueueItemSource::LocalFile => play_queued_local(app, track, &uri).await,
     #[cfg(feature = "subsonic")]
     QueueItemSource::Subsonic => play_queued_subsonic(app, track, &uri).await,
-    #[cfg(feature = "qobuz")]
-    QueueItemSource::Qobuz => play_queued_qobuz(app, track, &uri).await,
+    #[cfg(feature = "progressive-playback")]
+    QueueItemSource::Qobuz | QueueItemSource::YouTubeMusic => {
+      play_queued_progressive(app, track, &uri).await
+    }
     #[cfg(feature = "youtube")]
     QueueItemSource::YouTube => play_queued_youtube(app, track, &uri).await,
     #[cfg(feature = "streaming")]
@@ -491,25 +493,27 @@ async fn play_queued_subsonic(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &st
   true
 }
 
-#[cfg(feature = "qobuz")]
-async fn play_queued_qobuz(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &str) -> bool {
-  release_librespot(app, Source::Qobuz).await;
-  let Some(source) = crate::infra::qobuz::dispatch::build_playback_source(app).await else {
-    return false; // build_playback_source surfaced its own status
+#[cfg(feature = "progressive-playback")]
+async fn play_queued_progressive(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &str) -> bool {
+  use crate::infra::progressive_playback::{download_for_queue, source_of, Provider};
+  let Some(source) = source_of(uri) else {
+    return false;
+  };
+  release_librespot(app, source).await;
+  let Some(provider) = Provider::new(app, source).await else {
+    return false; // the provider surfaced its own status
   };
   let Some(player) = acquire_queue_player(app).await else {
     return false;
   };
   let fetch_id = publish_pending_decoded(app, &player, track).await;
-  let quality = app.lock().await.user_config.behavior.qobuz_quality;
-  // Fetch off the IoEvent pump, like Subsonic: a Qobuz track is a long download.
+  let quality = provider.quality(&*app.lock().await);
+  // Fetch off the IoEvent pump, like Subsonic: a track is a long download.
   let app_for_spawn = Arc::clone(app);
   let uri = uri.to_string();
   let name = track.name.clone();
   let handle = tokio::spawn(async move {
-    let result = crate::infra::qobuz::dispatch::download_for_queue(&source, &uri, quality)
-      .await
-      .map(|(tmp, label)| (tmp, Some(label)));
+    let result = download_for_queue(&provider, &uri, quality).await;
     finish_decoded_fetch(&app_for_spawn, fetch_id, result, &name).await;
   });
 
@@ -975,8 +979,8 @@ async fn suspended_context_player(app: &Arc<Mutex<App>>) -> Option<Arc<LocalPlay
   if let Some(s) = guard.subsonic_playback.as_ref() {
     return Some(Arc::clone(&s.player));
   }
-  #[cfg(feature = "qobuz")]
-  if let Some(s) = guard.qobuz_playback.as_ref() {
+  #[cfg(feature = "progressive-playback")]
+  if let Some(s) = guard.progressive_playback.as_ref() {
     return Some(Arc::clone(&s.player));
   }
   #[cfg(feature = "youtube")]
@@ -1115,11 +1119,11 @@ async fn resume_or_finish(app: &Arc<Mutex<App>>, end: QueueEnd) {
       resume_index,
       resume_position_ms,
     }) => resume_subsonic(app, resume_index, resume_position_ms, queue_player, playing).await,
-    #[cfg(feature = "qobuz")]
-    Some(SuspendedContext::Qobuz {
+    #[cfg(feature = "progressive-playback")]
+    Some(SuspendedContext::Progressive {
       resume_index,
       resume_position_ms,
-    }) => resume_qobuz(app, resume_index, resume_position_ms, queue_player, playing).await,
+    }) => resume_progressive(app, resume_index, resume_position_ms, queue_player, playing).await,
     #[cfg(feature = "youtube")]
     Some(SuspendedContext::YouTube {
       resume_index,
@@ -1220,8 +1224,8 @@ fn drain_resumes_decoded(
     Some(SuspendedContext::Local { resume_index, .. }) => resume_index.is_some(),
     #[cfg(feature = "subsonic")]
     Some(SuspendedContext::Subsonic { resume_index, .. }) => resume_index.is_some(),
-    #[cfg(feature = "qobuz")]
-    Some(SuspendedContext::Qobuz { resume_index, .. }) => resume_index.is_some(),
+    #[cfg(feature = "progressive-playback")]
+    Some(SuspendedContext::Progressive { resume_index, .. }) => resume_index.is_some(),
     #[cfg(feature = "youtube")]
     Some(SuspendedContext::YouTube { resume_index, .. }) => resume_index.is_some(),
     // A station resumes through its own start, which releases librespot.
@@ -1250,9 +1254,9 @@ fn drop_context_sharing(
       .subsonic_playback
       .take_if(|s| Arc::ptr_eq(&s.player, dead))
       .is_some(),
-    #[cfg(feature = "qobuz")]
-    Some(SuspendedContext::Qobuz { .. }) => app
-      .qobuz_playback
+    #[cfg(feature = "progressive-playback")]
+    Some(SuspendedContext::Progressive { .. }) => app
+      .progressive_playback
       .take_if(|s| Arc::ptr_eq(&s.player, dead))
       .is_some(),
     #[cfg(feature = "youtube")]
@@ -1378,8 +1382,8 @@ async fn resume_subsonic(
   }
 }
 
-#[cfg(feature = "qobuz")]
-async fn resume_qobuz(
+#[cfg(feature = "progressive-playback")]
+async fn resume_progressive(
   app: &Arc<Mutex<App>>,
   resume_index: Option<usize>,
   resume_position_ms: u64,
@@ -1391,7 +1395,7 @@ async fn resume_qobuz(
     let session = {
       let mut guard = app.lock().await;
       guard.release_decoded_sink_claim();
-      guard.qobuz_playback.take()
+      guard.progressive_playback.take()
     };
     if let Some(s) = session {
       Arc::clone(&s.player).stop_detached_holding(s);
@@ -1409,7 +1413,7 @@ async fn resume_qobuz(
   // second download. Otherwise re-download the target through play_index.
   let replay = {
     let mut guard = app.lock().await;
-    match guard.qobuz_playback.as_mut() {
+    match guard.progressive_playback.as_mut() {
       Some(s) if index == s.index && s.finished_file().is_some() => {
         s.advancing = true;
         s.finished_file()
@@ -1424,11 +1428,11 @@ async fn resume_qobuz(
   match replay {
     Some((player, path)) => {
       super::replay_file(player, path, Some(resume)).await;
-      if let Some(s) = app.lock().await.qobuz_playback.as_mut() {
+      if let Some(s) = app.lock().await.progressive_playback.as_mut() {
         s.advancing = false;
       }
     }
-    None => crate::infra::qobuz::dispatch::play_index(app, index, Some(resume)).await,
+    None => crate::infra::progressive_playback::play_index(app, index, Some(resume)).await,
   }
 }
 

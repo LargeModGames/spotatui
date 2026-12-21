@@ -194,8 +194,9 @@ pub enum SuspendedContext {
     resume_index: Option<usize>,
     resume_position_ms: u64,
   },
-  #[cfg(feature = "qobuz")]
-  Qobuz {
+  /// Qobuz or YouTube Music.
+  #[cfg(feature = "progressive-playback")]
+  Progressive {
     resume_index: Option<usize>,
     resume_position_ms: u64,
   },

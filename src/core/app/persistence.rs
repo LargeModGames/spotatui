@@ -39,8 +39,8 @@ impl App {
         resume_index,
         resume_position_ms,
       } => Some((*resume_index, *resume_position_ms)),
-      #[cfg(feature = "qobuz")]
-      crate::core::queue::SuspendedContext::Qobuz {
+      #[cfg(feature = "progressive-playback")]
+      crate::core::queue::SuspendedContext::Progressive {
         resume_index,
         resume_position_ms,
       } => Some((*resume_index, *resume_position_ms)),
@@ -60,7 +60,12 @@ impl App {
     if !self.has_persistable_playback() {
       return None;
     }
-    #[cfg(feature = "audio-decode")]
+    #[cfg(any(
+      feature = "local-files",
+      feature = "subsonic",
+      feature = "internet-radio",
+      feature = "youtube"
+    ))]
     use crate::core::persisted_playback::PersistedPlayback;
     #[cfg(feature = "youtube")]
     if let Some(s) = self.youtube_playback.as_ref() {
@@ -123,31 +128,20 @@ impl App {
         }
       }
     }
-    #[cfg(feature = "qobuz")]
-    if let Some(s) = self.qobuz_playback.as_ref() {
+    #[cfg(feature = "progressive-playback")]
+    if let Some(s) = self.progressive_playback.as_ref() {
       match self.suspended_resume() {
         Some((Some(index), position_ms)) => {
-          return Some(PersistedPlayback::Qobuz {
-            tracks: s.tracks.clone(),
-            index,
-            position_ms,
-            paused: false,
-            repeat: self.decoded_repeat,
-            shuffle_on: self.decoded_shuffle,
-            shuffle: s.shuffle_backup.clone(),
-          });
+          return Some(s.persisted(self, index, position_ms, false));
         }
         Some((None, _)) => {}
         None => {
-          return Some(PersistedPlayback::Qobuz {
-            tracks: s.tracks.clone(),
-            index: s.index,
-            position_ms: s.player.position().as_millis() as u64,
-            paused: s.player.is_paused(),
-            repeat: self.decoded_repeat,
-            shuffle_on: self.decoded_shuffle,
-            shuffle: s.shuffle_backup.clone(),
-          });
+          return Some(s.persisted(
+            self,
+            s.index,
+            s.player.position().as_millis() as u64,
+            s.player.is_paused(),
+          ));
         }
       }
     }
@@ -234,8 +228,8 @@ impl App {
       if self.subsonic_playback.is_some() && context_resumable {
         return true;
       }
-      #[cfg(feature = "qobuz")]
-      if self.qobuz_playback.is_some() && context_resumable {
+      #[cfg(feature = "progressive-playback")]
+      if self.progressive_playback.is_some() && context_resumable {
         return true;
       }
       #[cfg(feature = "local-files")]

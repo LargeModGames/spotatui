@@ -700,8 +700,8 @@ impl App {
     if self.subsonic_playback.is_some() {
       return true;
     }
-    #[cfg(feature = "qobuz")]
-    if self.qobuz_playback.is_some() {
+    #[cfg(feature = "progressive-playback")]
+    if self.progressive_playback.is_some() {
       return true;
     }
     #[cfg(feature = "internet-radio")]
@@ -737,8 +737,8 @@ impl App {
     if self.subsonic_playback.is_some() {
       return true;
     }
-    #[cfg(feature = "qobuz")]
-    if self.qobuz_playback.is_some() {
+    #[cfg(feature = "progressive-playback")]
+    if self.progressive_playback.is_some() {
       return true;
     }
     #[cfg(feature = "youtube")]
@@ -766,9 +766,14 @@ impl App {
     if keep != Some(Source::Subsonic) {
       players.extend(self.subsonic_playback.take().map(|s| Arc::clone(&s.player)));
     }
-    #[cfg(feature = "qobuz")]
-    if keep != Some(Source::Qobuz) {
-      players.extend(self.qobuz_playback.take().map(|s| Arc::clone(&s.player)));
+    #[cfg(feature = "progressive-playback")]
+    if !matches!(keep, Some(Source::Qobuz | Source::YouTubeMusic)) {
+      players.extend(
+        self
+          .progressive_playback
+          .take()
+          .map(|s| Arc::clone(&s.player)),
+      );
     }
     #[cfg(feature = "internet-radio")]
     if keep != Some(Source::Radio) {
@@ -832,8 +837,8 @@ impl App {
       if let Some(s) = &self.subsonic_playback {
         return s.advancing;
       }
-      #[cfg(feature = "qobuz")]
-      if let Some(s) = &self.qobuz_playback {
+      #[cfg(feature = "progressive-playback")]
+      if let Some(s) = &self.progressive_playback {
         return s.advancing;
       }
       #[cfg(feature = "youtube")]
@@ -899,8 +904,8 @@ impl App {
     if let Some(s) = &self.subsonic_playback {
       return Some(&s.player);
     }
-    #[cfg(feature = "qobuz")]
-    if let Some(s) = &self.qobuz_playback {
+    #[cfg(feature = "progressive-playback")]
+    if let Some(s) = &self.progressive_playback {
       return Some(&s.player);
     }
     #[cfg(feature = "internet-radio")]
@@ -939,9 +944,9 @@ impl App {
     if let Some(subsonic) = &self.subsonic_playback {
       return Some(subsonic.player.position().as_millis());
     }
-    #[cfg(feature = "qobuz")]
-    if let Some(qobuz) = &self.qobuz_playback {
-      return Some(qobuz.player.position().as_millis());
+    #[cfg(feature = "progressive-playback")]
+    if let Some(session) = &self.progressive_playback {
+      return Some(session.player.position().as_millis());
     }
     #[cfg(feature = "youtube")]
     if let Some(youtube) = &self.youtube_playback {
@@ -950,21 +955,20 @@ impl App {
     None
   }
 
-  /// The delivered Qobuz stream quality, worded like the TUI playbar: `FLAC 24/96`.
-  fn qobuz_quality_label(&self) -> Option<String> {
-    #[cfg(feature = "qobuz")]
+  /// The delivered quality of a progressive session, worded like the TUI playbar: `FLAC 24/96`.
+  fn progressive_quality_label(&self) -> Option<String> {
+    #[cfg(feature = "progressive-playback")]
     {
-      // A queue slot plays its own stream; `qobuz_playback` is then the suspended context.
+      // A queue slot plays its own stream; `progressive_playback` is then the suspended context.
       if self.queue_owns_playback() {
         return None;
       }
       self
-        .qobuz_playback
+        .progressive_playback
         .as_ref()
-        .and_then(|qobuz| qobuz.quality)
-        .map(|quality| quality.label())
+        .and_then(|session| session.quality.clone())
     }
-    #[cfg(not(feature = "qobuz"))]
+    #[cfg(not(feature = "progressive-playback"))]
     {
       None
     }
@@ -1032,7 +1036,9 @@ impl App {
       .as_ref()
       .and_then(|snapshot| snapshot.item_uri.as_deref());
     let quality = match item_uri {
-      Some(uri) if uri.starts_with("qobuz:") => self.qobuz_quality_label(),
+      Some(uri) if uri.starts_with("qobuz:") || uri.starts_with("ytmusic:") => {
+        self.progressive_quality_label()
+      }
       Some(uri) if uri.starts_with("spotify:") => self.soloist_quality_label(),
       _ => None,
     };

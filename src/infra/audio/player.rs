@@ -205,7 +205,7 @@ pub struct PreparedStream {
   cancel: Option<Box<dyn FnOnce() + Send>>,
 }
 
-#[cfg(any(feature = "internet-radio", feature = "stream-playback"))]
+#[cfg(any(feature = "internet-radio", feature = "progressive-playback"))]
 impl PreparedStream {
   /// Wake a reader blocked on the network when its player is retired.
   pub fn with_cancel(mut self, cancel: impl FnOnce() + Send + 'static) -> Self {
@@ -587,7 +587,7 @@ impl LocalPlayer {
     not(any(
       feature = "local-files",
       feature = "subsonic",
-      feature = "stream-playback"
+      feature = "progressive-playback"
     )),
     allow(dead_code)
   )]
@@ -642,7 +642,7 @@ impl LocalPlayer {
   ///
   /// **Blocking:** the probe reads from the network reader; call it off the
   /// async runtime (e.g. `spawn_blocking`) like `play_file`.
-  #[cfg(any(feature = "internet-radio", feature = "stream-playback"))]
+  #[cfg(any(feature = "internet-radio", feature = "progressive-playback"))]
   pub fn prepare_stream<R>(
     reader: R,
     mime_type: Option<&str>,
@@ -672,7 +672,10 @@ impl LocalPlayer {
   /// Play a prepared stream, replacing whatever was playing. The clear waits
   /// for the audio thread to drop the previous source: call it off the `App`
   /// lock (see `stop_detached`). Fails once the device is gone.
-  #[cfg(all(test, any(feature = "internet-radio", feature = "stream-playback")))]
+  #[cfg(all(
+    test,
+    any(feature = "internet-radio", feature = "progressive-playback")
+  ))]
   pub fn play_prepared(&self, stream: PreparedStream) -> Result<()> {
     self.stage_prepared(stream)?;
     self.resume();
@@ -681,7 +684,10 @@ impl LocalPlayer {
 
   /// [`play_prepared`](Self::play_prepared) without the final play, like
   /// [`stage_file`](Self::stage_file).
-  #[cfg(any(feature = "stream-playback", all(test, feature = "internet-radio")))]
+  #[cfg(any(
+    feature = "progressive-playback",
+    all(test, feature = "internet-radio")
+  ))]
   pub fn stage_prepared(&self, stream: PreparedStream) -> Result<()> {
     let stage = self.begin_stage();
     let sink = self.live_player()?;
@@ -773,7 +779,7 @@ impl LocalPlayer {
     not(any(
       feature = "local-files",
       feature = "subsonic",
-      feature = "stream-playback"
+      feature = "progressive-playback"
     )),
     allow(dead_code)
   )]

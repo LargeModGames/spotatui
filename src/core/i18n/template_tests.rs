@@ -1105,11 +1105,37 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
       ["SENTINEL_ERROR_中"]
     );
     check!(
-      "status_infra.qobuz_audio_unavailable",
+      "status_infra.stream_audio_unavailable",
       strings
         .status
         .infra
-        .qobuz_audio_unavailable("SENTINEL_ERROR_中"),
+        .stream_audio_unavailable("SENTINEL_SOURCE_中", "SENTINEL_ERROR_中"),
+      ["SENTINEL_SOURCE_中", "SENTINEL_ERROR_中"]
+    );
+    check!(
+      "status_infra.stream_no_tracks",
+      strings.status.infra.stream_no_tracks("SENTINEL_SOURCE_中"),
+      ["SENTINEL_SOURCE_中"]
+    );
+    check!(
+      "status_infra.stream_uri_invalid",
+      strings
+        .status
+        .infra
+        .stream_uri_invalid("SENTINEL_SOURCE_中"),
+      ["SENTINEL_SOURCE_中"]
+    );
+    check!(
+      "status_infra.stream_replay_failed",
+      strings
+        .status
+        .infra
+        .stream_replay_failed("SENTINEL_SOURCE_中"),
+      ["SENTINEL_SOURCE_中"]
+    );
+    check!(
+      "status_infra.ytmusic_failed",
+      strings.status.infra.ytmusic_failed("SENTINEL_ERROR_中"),
       ["SENTINEL_ERROR_中"]
     );
     check!(

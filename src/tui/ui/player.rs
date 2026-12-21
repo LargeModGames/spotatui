@@ -602,8 +602,8 @@ fn non_spotify_source_playback_active(app: &App) -> bool {
     return true;
   }
 
-  #[cfg(feature = "qobuz")]
-  if app.qobuz_playback.is_some() {
+  #[cfg(feature = "progressive-playback")]
+  if app.progressive_playback.is_some() {
     return true;
   }
 
@@ -1025,31 +1025,31 @@ fn draw_subsonic_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   render_local_playbar(f, app, layout_chunk, &view);
 }
 
-/// Render the playbar for an active Qobuz playback session; the download
+/// Render the playbar for an active progressive session; the download
 /// window (`advancing`) shows as a loading suffix, like the queue slot.
-#[cfg(feature = "qobuz")]
-fn draw_qobuz_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
-  let Some(qobuz) = app.qobuz_playback.as_ref() else {
+#[cfg(feature = "progressive-playback")]
+fn draw_progressive_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
+  let Some(session) = app.progressive_playback.as_ref() else {
     return;
   };
-  let track = qobuz.current();
+  let track = session.current();
   let name = track.map(|t| t.name.clone()).unwrap_or_default();
   let view = LocalPlaybarView {
-    source_label: "Qobuz",
-    name: if qobuz.advancing {
+    source_label: crate::infra::progressive_playback::source_name(session.provider.source()),
+    name: if session.advancing {
       app.strings().screens.loading_track(&name)
     } else {
       name
     },
     artists: track.map(|t| t.artists.join(", ")).unwrap_or_default(),
-    is_playing: !qobuz.player.is_paused(),
-    position_ms: qobuz.player.position().as_millis(),
+    is_playing: !session.player.is_paused(),
+    position_ms: session.player.position().as_millis(),
     duration_ms: track.map(|t| t.duration_ms).unwrap_or(0),
     volume_percent: app.runtime_state.volume_percent,
-    queue_position: (qobuz.tracks.len() > 1).then(|| (qobuz.index + 1, qobuz.tracks.len())),
+    queue_position: (session.tracks.len() > 1).then(|| (session.index + 1, session.tracks.len())),
     live: false,
     show_modes: true,
-    quality: qobuz.quality.map(|q| q.label()),
+    quality: session.quality.clone(),
   };
   render_local_playbar(f, app, layout_chunk, &view);
 }
@@ -1414,10 +1414,10 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     return;
   }
 
-  // Qobuz playback likewise renders from its own session state.
-  #[cfg(feature = "qobuz")]
-  if app.qobuz_playback.is_some() {
-    draw_qobuz_playbar(f, app, layout_chunk);
+  // A progressive session (Qobuz, YouTube Music) likewise renders from its own state.
+  #[cfg(feature = "progressive-playback")]
+  if app.progressive_playback.is_some() {
+    draw_progressive_playbar(f, app, layout_chunk);
     return;
   }
 

@@ -108,6 +108,19 @@ pub enum PersistedPlayback {
     #[serde(default)]
     shuffle: Option<crate::infra::queue::ShuffleBackup>,
   },
+  /// YouTube Music: full track metadata (from the API) plus the queue position.
+  YouTubeMusic {
+    tracks: Vec<TrackInfo>,
+    index: usize,
+    position_ms: u64,
+    paused: bool,
+    #[serde(default)]
+    repeat: crate::infra::queue::RepeatMode,
+    #[serde(default)]
+    shuffle_on: bool,
+    #[serde(default)]
+    shuffle: Option<crate::infra::queue::ShuffleBackup>,
+  },
   /// YouTube: full track metadata (from `yt-dlp`) plus the queue position.
   YouTube {
     tracks: Vec<TrackInfo>,

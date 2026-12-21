@@ -32,7 +32,7 @@ pub struct InfraStatusStrings {
   pub subsonic_audio_unavailable: &'static str,
   pub youtube_audio_unavailable: &'static str,
   pub radio_audio_unavailable: &'static str,
-  pub qobuz_audio_unavailable: &'static str,
+  pub stream_audio_unavailable: &'static str,
   pub subsonic_no_tracks: &'static str,
   pub subsonic_uri_invalid: &'static str,
   pub subsonic_replay_failed: &'static str,
@@ -87,9 +87,9 @@ pub struct InfraStatusStrings {
   pub qobuz_login_busy: &'static str,
   pub qobuz_browser_login: &'static str,
   pub qobuz_logged_in: &'static str,
-  pub qobuz_no_tracks: &'static str,
-  pub qobuz_uri_invalid: &'static str,
-  pub qobuz_replay_failed: &'static str,
+  pub stream_no_tracks: &'static str,
+  pub stream_uri_invalid: &'static str,
+  pub stream_replay_failed: &'static str,
   pub qobuz_login_url: &'static str,
   pub qobuz_login_failed: &'static str,
   pub qobuz_step_constants: &'static str,
@@ -100,6 +100,7 @@ pub struct InfraStatusStrings {
   pub qobuz_step_stream: &'static str,
   pub qobuz_operation_failed: &'static str,
   pub qobuz_no_full_stream: &'static str,
+  pub ytmusic_failed: &'static str,
   pub music_busy_playback: &'static str,
   pub music_wait_pause: &'static str,
   pub music_not_running: &'static str,
@@ -509,8 +510,23 @@ impl InfraStatusStrings {
   pub fn radio_audio_unavailable(&self, error: &str) -> String {
     super::format_template(self.radio_audio_unavailable, &[("error", error)])
   }
-  pub fn qobuz_audio_unavailable(&self, error: &str) -> String {
-    super::format_template(self.qobuz_audio_unavailable, &[("error", error)])
+  pub fn stream_audio_unavailable(&self, source: &str, error: &str) -> String {
+    super::format_template(
+      self.stream_audio_unavailable,
+      &[("source", source), ("error", error)],
+    )
+  }
+  pub fn stream_no_tracks(&self, source: &str) -> String {
+    super::format_template(self.stream_no_tracks, &[("source", source)])
+  }
+  pub fn stream_uri_invalid(&self, source: &str) -> String {
+    super::format_template(self.stream_uri_invalid, &[("source", source)])
+  }
+  pub fn stream_replay_failed(&self, source: &str) -> String {
+    super::format_template(self.stream_replay_failed, &[("source", source)])
+  }
+  pub fn ytmusic_failed(&self, error: &str) -> String {
+    super::format_template(self.ytmusic_failed, &[("error", error)])
   }
   pub fn subsonic_playlists_failed(&self, error: &str) -> String {
     super::format_template(self.subsonic_playlists_failed, &[("error", error)])
@@ -978,7 +994,7 @@ pub const EN: InfraStatusStrings = InfraStatusStrings {
   subsonic_audio_unavailable: "No audio output for Subsonic playback: {error}",
   youtube_audio_unavailable: "No audio output for YouTube playback: {error}",
   radio_audio_unavailable: "No audio output for radio playback: {error}",
-  qobuz_audio_unavailable: "No audio output for Qobuz playback: {error}",
+  stream_audio_unavailable: "No audio output for {source} playback: {error}",
   subsonic_no_tracks: "No Subsonic tracks to play",
   subsonic_uri_invalid: "Invalid Subsonic track URI",
   subsonic_replay_failed: "Cannot replay Subsonic track",
@@ -1033,9 +1049,9 @@ pub const EN: InfraStatusStrings = InfraStatusStrings {
   qobuz_login_busy: "Qobuz login already in progress…",
   qobuz_browser_login: "Qobuz: open the browser window to log in",
   qobuz_logged_in: "Qobuz: logged in",
-  qobuz_no_tracks: "No Qobuz tracks to play",
-  qobuz_uri_invalid: "Invalid Qobuz track URI",
-  qobuz_replay_failed: "Cannot replay Qobuz track",
+  stream_no_tracks: "No {source} tracks to play",
+  stream_uri_invalid: "Invalid {source} track URI",
+  stream_replay_failed: "Cannot replay {source} track",
   qobuz_login_url: "Open this URL in your browser to log in to Qobuz: {url}",
   qobuz_login_failed: "Qobuz login failed: {error}",
   qobuz_step_constants: "web player constants",
@@ -1046,6 +1062,7 @@ pub const EN: InfraStatusStrings = InfraStatusStrings {
   qobuz_step_stream: "stream",
   qobuz_operation_failed: "Qobuz: {step}: {error}",
   qobuz_no_full_stream: "Qobuz did not offer this track in full: streaming needs a paid Qobuz subscription",
+  ytmusic_failed: "YouTube Music: {error}",
   music_busy_playback: "Music is busy; retry the playback request",
   music_wait_pause: "Waiting for Music to pause before switching source",
   music_not_running: "Music is not running; choose a Music track to start it",
@@ -1318,7 +1335,7 @@ pub const ZH_HANS: InfraStatusStrings = InfraStatusStrings {
   subsonic_audio_unavailable: "Subsonic 播放无音频输出：{error}",
   youtube_audio_unavailable: "YouTube 播放无音频输出：{error}",
   radio_audio_unavailable: "电台播放无音频输出：{error}",
-  qobuz_audio_unavailable: "Qobuz 播放无音频输出：{error}",
+  stream_audio_unavailable: "{source} 播放无音频输出：{error}",
   subsonic_no_tracks: "没有可播放的 Subsonic 曲目",
   subsonic_uri_invalid: "Subsonic 曲目 URI 无效",
   subsonic_replay_failed: "无法重新播放 Subsonic 曲目",
@@ -1373,9 +1390,9 @@ pub const ZH_HANS: InfraStatusStrings = InfraStatusStrings {
   qobuz_login_busy: "Qobuz 正在登录…",
   qobuz_browser_login: "Qobuz：请打开浏览器窗口登录",
   qobuz_logged_in: "Qobuz：已登录",
-  qobuz_no_tracks: "没有可播放的 Qobuz 曲目",
-  qobuz_uri_invalid: "Qobuz 曲目 URI 无效",
-  qobuz_replay_failed: "无法重新播放 Qobuz 曲目",
+  stream_no_tracks: "没有可播放的 {source} 曲目",
+  stream_uri_invalid: "{source} 曲目 URI 无效",
+  stream_replay_failed: "无法重新播放 {source} 曲目",
   qobuz_login_url: "请在浏览器中打开此 URL 登录 Qobuz：{url}",
   qobuz_login_failed: "Qobuz 登录失败：{error}",
   qobuz_step_constants: "网页播放器参数",
@@ -1386,6 +1403,7 @@ pub const ZH_HANS: InfraStatusStrings = InfraStatusStrings {
   qobuz_step_stream: "音频流",
   qobuz_operation_failed: "Qobuz：{step}失败：{error}",
   qobuz_no_full_stream: "Qobuz 未提供这首歌的完整音频：播放需要 Qobuz 付费订阅",
+  ytmusic_failed: "YouTube Music：{error}",
   music_busy_playback: "“音乐”正忙，请重试播放请求",
   music_wait_pause: "正在等待“音乐”暂停，再切换音源",
   music_not_running: "“音乐”未运行，请选择“音乐”中的曲目来启动它",
@@ -1659,7 +1677,7 @@ pub const ZH_HANT: InfraStatusStrings = InfraStatusStrings {
   subsonic_audio_unavailable: "Subsonic 播放無音訊輸出：{error}",
   youtube_audio_unavailable: "YouTube 播放無音訊輸出：{error}",
   radio_audio_unavailable: "電台播放無音訊輸出：{error}",
-  qobuz_audio_unavailable: "Qobuz 播放無音訊輸出：{error}",
+  stream_audio_unavailable: "{source} 播放無音訊輸出：{error}",
   subsonic_no_tracks: "沒有可播放的 Subsonic 曲目",
   subsonic_uri_invalid: "Subsonic 曲目 URI 無效",
   subsonic_replay_failed: "無法重新播放 Subsonic 曲目",
@@ -1714,9 +1732,9 @@ pub const ZH_HANT: InfraStatusStrings = InfraStatusStrings {
   qobuz_login_busy: "Qobuz 正在登入…",
   qobuz_browser_login: "Qobuz：請開啟瀏覽器視窗登入",
   qobuz_logged_in: "Qobuz：已登入",
-  qobuz_no_tracks: "沒有可播放的 Qobuz 曲目",
-  qobuz_uri_invalid: "Qobuz 曲目 URI 無效",
-  qobuz_replay_failed: "無法重新播放 Qobuz 曲目",
+  stream_no_tracks: "沒有可播放的 {source} 曲目",
+  stream_uri_invalid: "{source} 曲目 URI 無效",
+  stream_replay_failed: "無法重新播放 {source} 曲目",
   qobuz_login_url: "請在瀏覽器中開啟此 URL 登入 Qobuz：{url}",
   qobuz_login_failed: "Qobuz 登入失敗：{error}",
   qobuz_step_constants: "網頁播放器參數",
@@ -1727,6 +1745,7 @@ pub const ZH_HANT: InfraStatusStrings = InfraStatusStrings {
   qobuz_step_stream: "音訊串流",
   qobuz_operation_failed: "Qobuz：{step}失敗：{error}",
   qobuz_no_full_stream: "Qobuz 未提供這首歌的完整音訊：播放需要 Qobuz 付費訂閱",
+  ytmusic_failed: "YouTube Music：{error}",
   music_busy_playback: "「音樂」忙碌中，請重試播放請求",
   music_wait_pause: "正在等待「音樂」暫停，再切換來源",
   music_not_running: "「音樂」未執行，請選擇「音樂」中的曲目來啟動它",

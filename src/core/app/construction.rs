@@ -230,8 +230,8 @@ impl Default for App {
       local_playback: None,
       #[cfg(feature = "subsonic")]
       subsonic_playback: None,
-      #[cfg(feature = "qobuz")]
-      qobuz_playback: None,
+      #[cfg(feature = "progressive-playback")]
+      progressive_playback: None,
       #[cfg(feature = "internet-radio")]
       radio_playback: None,
       #[cfg(feature = "internet-radio")]
