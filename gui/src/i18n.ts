@@ -22,6 +22,7 @@ export function fmt(
 export function sourceLabel(source: Source, s: GuiStrings = EN): string {
   if (source === "Local") return s.source_local;
   if (source === "Radio") return s.source_radio;
+  if (source === "YouTubeMusic") return "YouTube Music";
   return source;
 }
 

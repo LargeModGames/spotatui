@@ -1,14 +1,8 @@
 import { useState } from 'react';
 
-import type { Source } from '@gui/bindings/Source';
-
 import { useChannel } from '@/core-context';
 
 import SpotatuiCore from '../modules/spotatui-core/src/SpotatuiCoreModule';
-
-export function sourceName(source: Source): string {
-  return source === 'YouTubeMusic' ? 'YouTube Music' : source;
-}
 
 /** The library that the screens show. A screen with `key` as its React key starts again for another source or account. */
 export function useShownLibrary() {

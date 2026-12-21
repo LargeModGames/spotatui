@@ -4,6 +4,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import type { SettingRow } from '@gui/bindings/SettingRow';
 import type { SettingRowValue } from '@gui/bindings/SettingRowValue';
+import { sourceLabel } from '@gui/i18n';
 import { commitValue, sections, setSetting } from '@gui/settingsModel';
 
 import { GlassScreen } from '@/components/Backdrop';
@@ -16,7 +17,6 @@ import { Choice, Block, Field, Key, Line, Popup, T } from '@/terminal/kit';
 import { Page } from '@/terminal/Playbar';
 import { useTerminal } from '@/terminal/term';
 import { colors, fonts, TOUCH, type } from '@/theme';
-import { sourceName } from '@/youtubeMusic';
 
 const LOOK_HINTS: Record<string, string> = {
   glass: 'The cover is the screen',
@@ -68,7 +68,7 @@ function Sources() {
   const options = source.compiled.map((each) => {
     const on = each === source.active;
     const pick = () => !on && send({ SelectSource: each });
-    const name = sourceName(each);
+    const name = sourceLabel(each);
     return term ? (
       <Choice key={each} label={name} on={on} onPress={pick} />
     ) : (
