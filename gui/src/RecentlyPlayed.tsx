@@ -74,13 +74,13 @@ export function RecentlyPlayed({
       </div>
       {tracks.length === 0 ? (
         <p className="list-empty">
-          {recent
-            ? s.nothing_played
-            : available
-              ? s.loading_recent
-              : source === "YouTubeMusic"
-                ? s.needs_youtube_music
-                : s.recent_needs_spotify}
+          {available
+            ? recent
+              ? s.nothing_played
+              : s.loading_recent
+            : source === "YouTubeMusic"
+              ? s.needs_youtube_music
+              : s.recent_needs_spotify}
         </p>
       ) : (
         <TrackTable

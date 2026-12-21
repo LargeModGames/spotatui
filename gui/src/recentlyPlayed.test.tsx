@@ -68,12 +68,14 @@ describe("RecentlyPlayed", () => {
 });
 
 describe("RecentlyPlayed without a session", () => {
-  it("says it needs a session instead of loading forever", () => {
-    expect(render(null, false)).toContain(
-      "Recently played needs a Spotify session.",
-    );
-    expect(render(null, false, "YouTubeMusic")).toContain(
-      "Sign in to YouTube Music to see this list.",
-    );
+  it("says it needs a session, before and after the server sent its empty list", () => {
+    for (const recent of [null, []]) {
+      expect(render(recent, false)).toContain(
+        "Recently played needs a Spotify session.",
+      );
+      expect(render(recent, false, "YouTubeMusic")).toContain(
+        "Sign in to YouTube Music to see this list.",
+      );
+    }
   });
 });
