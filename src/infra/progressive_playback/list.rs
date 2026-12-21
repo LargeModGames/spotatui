@@ -274,15 +274,15 @@ mod tests {
   use super::super::{on_tick, play_index, route_event};
   use super::*;
   use crate::infra::network::IoEvent;
-  use crate::infra::ytmusic::testing::{next_watch_page, watch_page, SILENT};
+  use crate::infra::ytmusic::testing::{next_playlist_page, playlist_page, watch_page, SILENT};
 
-  const MIX: &str = "ytmusic:playlist:RDCLAKtest";
+  const LIST: &str = "ytmusic:playlist:PLtest";
 
-  /// A mix of two pages, and a radio after the song `f`.
+  /// A playlist of two pages, and a radio after the song `f`.
   async fn test_app() -> super::super::testing::SessionTest {
     session_app_with(&["old"], |endpoint, body| match endpoint {
-      "next" if body["playlistId"] == "RDCLAKtest" => Ok(watch_page(&["a", "b", "c"], Some("2"))),
-      "next" if body["continuation"] == "2" => Ok(next_watch_page(&["d", "e", "f"], None)),
+      "browse" if body["browseId"] == "VLPLtest" => Ok(playlist_page(&["a", "b", "c"], Some("2"))),
+      "browse" if body["continuation"] == "2" => Ok(next_playlist_page(&["d", "e", "f"], None)),
       "next" if body["playlistId"] == "RDAMVMf" => Ok(watch_page(&["f", "a", "g", "h"], None)),
       "browse" => Err(404),
       _ => Err(SILENT),
@@ -294,13 +294,13 @@ mod tests {
   async fn a_list_starts_at_its_offset_and_grows_to_its_end() {
     let test = test_app().await;
     let app = &test.mock.app;
-    let start = IoEvent::StartPlayback(Some(MIX.to_string()), None, Some(4));
+    let start = IoEvent::StartPlayback(Some(LIST.to_string()), None, Some(4));
     assert!(route_event(app, &start).await);
     wait_for(app, |app| names(app) == ["a", "b", "c", "d", "e", "f"]).await;
     let guard = app.lock().await;
     let session = guard.progressive_playback.as_ref().unwrap();
     assert_eq!((session.index, session.advancing), (4, true));
-    assert_eq!(session.context.as_deref(), Some(MIX));
+    assert_eq!(session.context.as_deref(), Some(LIST));
   }
 
   #[tokio::test]
@@ -308,7 +308,7 @@ mod tests {
     let test = test_app().await;
     let app = &test.mock.app;
     let track = Some(vec!["ytmusic:track:b".to_string()]);
-    let start = IoEvent::StartPlayback(Some(MIX.to_string()), track, Some(0));
+    let start = IoEvent::StartPlayback(Some(LIST.to_string()), track, Some(0));
     assert!(route_event(app, &start).await);
     assert_eq!(names(&mut *app.lock().await), ["ytmusic:track:b"]);
     let fetch = app
@@ -328,7 +328,7 @@ mod tests {
   async fn a_later_start_wins_over_a_list_that_still_loads() {
     let test = test_app().await;
     let app = &test.mock.app;
-    let start = IoEvent::StartPlayback(Some(MIX.to_string()), None, None);
+    let start = IoEvent::StartPlayback(Some(LIST.to_string()), None, None);
     assert!(route_event(app, &start).await);
     app.lock().await.note_requested_start();
     wait_for(app, |_| test.mock.requests().len() == 1).await;
@@ -364,7 +364,7 @@ mod tests {
   async fn the_end_of_a_track_does_not_cancel_a_list_that_still_loads() {
     let test = test_app().await;
     let app = &test.mock.app;
-    let start = IoEvent::StartPlayback(Some(MIX.to_string()), None, None);
+    let start = IoEvent::StartPlayback(Some(LIST.to_string()), None, None);
     assert!(route_event(app, &start).await);
     #[cfg(feature = "local-files")]
     app.lock().await.begin_decoded_start();

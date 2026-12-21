@@ -47,18 +47,15 @@ impl YouTubeSyncClient {
 }
 
 impl SyncClient for YouTubeSyncClient {
-  async fn find_playlist(&self, name: &str) -> Result<Option<String>> {
+  async fn find_playlist(&self, wanted: &str) -> Result<Option<String>> {
     let path = self.path.clone();
     let file = tokio::task::spawn_blocking(move || playlists::load(&path))
       .await
       .context("YouTube playlists task failed")??;
-    Ok(
-      file
-        .playlists
-        .iter()
-        .find(|playlist| super::same_name(&playlist.name, name))
-        .map(|playlist| playlists::uri_for_playlist_id(&playlist.id)),
-    )
+    Ok(file.playlists.iter().find_map(|playlist| {
+      let uri = playlists::uri_for_playlist_id(&playlist.id);
+      super::is_wanted(wanted, &uri, &playlist.name).then_some(uri)
+    }))
   }
 
   async fn create_playlist(&self, name: &str) -> Result<String> {
@@ -90,9 +87,9 @@ impl SyncClient for YouTubeSyncClient {
     Ok(pick_youtube(target, &found).map(|index| found[index].clone()))
   }
 
-  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<()> {
+  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>> {
     if tracks.is_empty() {
-      return Ok(());
+      return Ok(Vec::new());
     }
     let uri = playlist_uri.to_string();
     let rows: Vec<StoredTrack> = tracks.iter().map(sync_to_stored_track).collect();
@@ -105,7 +102,7 @@ impl SyncClient for YouTubeSyncClient {
       })
       .await?;
     self.app.lock().await.dispatch(IoEvent::GetYouTubePlaylists);
-    Ok(())
+    Ok(Vec::new())
   }
 
   async fn remove(&self, playlist_uri: &str, keys: &[String]) -> Result<()> {

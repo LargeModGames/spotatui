@@ -6,7 +6,9 @@ use ytmusic::{AlbumId, ChannelId, Link, PlaylistId, VideoId, WatchTarget};
 
 use super::account::OWNER;
 use crate::core::app::{BrowseItem, DiscoverPlaylist};
-use crate::core::plugin_api::{AlbumInfo, ArtistInfo, ArtistRef, PlaylistInfo, TrackInfo};
+use crate::core::plugin_api::{
+  AlbumInfo, ArtistInfo, ArtistRef, GeneratedTrackName, PlaylistInfo, TrackInfo,
+};
 
 const TRACK: &str = "ytmusic:track:";
 const ALBUM: &str = "ytmusic:album:";
@@ -153,17 +155,16 @@ pub fn row(track: &Track) -> TrackInfo {
     explicit: track.explicit,
     image_url: cover(&track.thumbnails),
     release_date: None,
-    generated_name: None,
+    generated_name: track
+      .title
+      .is_empty()
+      .then_some(GeneratedTrackName::LocalUnknown),
   }
 }
 
 /// The songs of a list, without the entries that have no video.
 pub fn tracks(tracks: &[Track]) -> Vec<TrackInfo> {
   tracks.iter().filter_map(track).collect()
-}
-
-pub fn is_video(track: &Track) -> bool {
-  track.kind == TrackKind::Video
 }
 
 pub fn album(album: &model::Album) -> AlbumInfo {
@@ -410,5 +411,11 @@ mod tests {
   #[test]
   fn a_deleted_entry_gives_no_track() {
     assert_eq!(track(&Track::default()), None);
+  }
+
+  #[test]
+  fn a_row_with_no_title_is_not_blank() {
+    let row = row(&Track::default());
+    assert_eq!(row.display_name(&crate::core::i18n::EN), "Unknown Track");
   }
 }

@@ -55,6 +55,10 @@ pub struct Mirror {
   /// Search results that can be retried but cannot authorize a removal.
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub pending_matches: BTreeMap<String, String>,
+  /// The copies that stay of each track in an unfinished removal, so that a retry
+  /// does not take one more.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub removing: BTreeMap<String, usize>,
   #[serde(default)]
   pub unmatched: Vec<Unmatched>,
   /// RFC 3339 stamp of the last finished run.
@@ -122,6 +126,7 @@ impl Mirror {
       endpoint,
       matches: BTreeMap::new(),
       pending_matches: BTreeMap::new(),
+      removing: BTreeMap::new(),
       unmatched: Vec::new(),
       last_run: None,
     }
@@ -144,6 +149,7 @@ impl Mirror {
   /// Close a run: replace the unmatched list and stamp `at` as the last run.
   pub fn finish_run(&mut self, unmatched: Vec<Unmatched>, at: String) {
     self.unmatched = unmatched;
+    self.removing.clear();
     self.last_run = Some(at);
   }
 }
@@ -158,6 +164,15 @@ impl Unmatched {
       reason,
     }
   }
+}
+
+/// Whether each account sees its own content under this URI, such as the liked
+/// songs or a mix. After a switch of the channel, a sync would replace all of it.
+pub fn is_personal_list(playlist_uri: &str) -> bool {
+  let Some(id) = playlist_uri.strip_prefix("ytmusic:playlist:") else {
+    return false;
+  };
+  matches!(id, "LM" | "SE") || (id.starts_with("RD") && !id.starts_with("RDCLAK"))
 }
 
 /// Diff one mirror against its master: what to search, add, remove and forget.
@@ -362,11 +377,20 @@ pub enum SyncReason {
   QobuzNotLoggedIn,
   #[cfg(feature = "subsonic")]
   SubsonicNotConfigured,
+  #[cfg(feature = "youtube-music")]
+  YouTubeMusicNotSignedIn,
+  #[cfg(feature = "youtube-music")]
+  YouTubeMusicSignInEnded,
+  /// See [`is_personal_list`].
+  #[cfg(feature = "youtube-music")]
+  PersonalList,
   SourceNotCompiled {
     source: Source,
     feature: &'static str,
   },
   UnsupportedSource(Source),
+  /// Two reads of the master differ, so a missing track proves nothing.
+  MasterChanged,
   Unreachable {
     source: Source,
     error: String,
@@ -384,12 +408,19 @@ impl SyncReason {
       Self::QobuzNotLoggedIn => status.sync_qobuz_not_logged_in.to_string(),
       #[cfg(feature = "subsonic")]
       Self::SubsonicNotConfigured => status.sync_subsonic_not_configured.to_string(),
+      #[cfg(feature = "youtube-music")]
+      Self::YouTubeMusicNotSignedIn => status.sync_ytmusic_not_signed_in.to_string(),
+      #[cfg(feature = "youtube-music")]
+      Self::YouTubeMusicSignInEnded => status.ytmusic_session_ended.to_string(),
+      #[cfg(feature = "youtube-music")]
+      Self::PersonalList => status.sync_ytmusic_personal_list.to_string(),
       Self::SourceNotCompiled { source, feature } => {
         status.sync_source_not_compiled(strings.sidebar.source_label(*source), feature)
       }
       Self::UnsupportedSource(source) => {
         status.sync_source_unsupported(strings.sidebar.source_label(*source))
       }
+      Self::MasterChanged => status.sync_master_changed.to_string(),
       Self::Unreachable { source, error } => {
         status.sync_source_unreachable(strings.sidebar.source_label(*source), error)
       }
@@ -549,6 +580,18 @@ mod tests {
   use super::*;
 
   #[test]
+  fn a_list_that_follows_the_account_is_no_endpoint() {
+    let is_personal = |id: &str| is_personal_list(&format!("ytmusic:playlist:{id}"));
+    for id in ["LM", "SE", "RDPN", "RDMM", "RDTMAK5uy_a"] {
+      assert!(is_personal(id), "{id}");
+    }
+    for id in ["PLgym", "RDCLAK5uy_a", "OLAK5uy_a"] {
+      assert!(!is_personal(id), "{id}");
+    }
+    assert!(!is_personal_list("youtube:playlist:LM"));
+  }
+
+  #[test]
   fn structured_sync_reasons_keep_english_diagnostics_and_follow_the_display_table() {
     use crate::core::i18n::{EN, ZH_HANS, ZH_HANT};
     let reasons = [
@@ -571,6 +614,20 @@ mod tests {
       (
         SyncReason::UnsupportedSource(Source::Local),
         "Local Files playlists cannot be synced",
+      ),
+      #[cfg(feature = "youtube-music")]
+      (
+        SyncReason::YouTubeMusicNotSignedIn,
+        "YouTube Music is not signed in",
+      ),
+      #[cfg(feature = "youtube-music")]
+      (
+        SyncReason::PersonalList,
+        "this YouTube Music list belongs to the account and cannot be synced",
+      ),
+      (
+        SyncReason::MasterChanged,
+        "the playlist changed during the run, so nothing was removed",
       ),
       (
         SyncReason::Unreachable {
