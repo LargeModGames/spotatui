@@ -174,8 +174,6 @@ pub(crate) struct PlaylistsRefresh {
   generation: u64,
   selection_before: PlaylistSelection,
   selection_shown: PlaylistSelection,
-  /// The list from before the refresh, while a later page can still fail.
-  previous: Option<PlaylistTree>,
 }
 
 fn build_flat_playlist_items(playlists: &[PlaylistInfo]) -> Vec<PlaylistFolderItem> {
@@ -207,13 +205,14 @@ impl App {
   ) -> PlaylistsRefresh {
     let selection_before = self.playlist_selection();
     let had_playlists = !self.all_playlists.is_empty();
-    let previous = (has_more && had_playlists).then(|| {
-      (
+    // After an overtaken refresh, the list on screen can be its first page only.
+    if has_more && had_playlists && self.library.playlists_before_refresh.is_none() {
+      self.library.playlists_before_refresh = Some((
         self.all_playlists.clone(),
         self.playlist_folder_nodes().clone(),
         self.playlist_folder_items.clone(),
-      )
-    });
+      ));
+    }
     self.playlist_refresh_generation = self.playlist_refresh_generation.wrapping_add(1);
     let first_items = first_page.items.clone();
     *self.playlists_mut() = Some(first_page);
@@ -231,7 +230,6 @@ impl App {
       generation: self.playlist_refresh_generation,
       selection_shown: self.playlist_selection(),
       selection_before,
-      previous,
     }
   }
 
@@ -252,6 +250,7 @@ impl App {
     if !self.is_current_playlists_refresh(&refresh) {
       return false;
     }
+    self.library.playlists_before_refresh = None;
     // A choice that the user made since the first page wins.
     let current = self.playlist_selection();
     let selection = if current == refresh.selection_shown {
@@ -279,7 +278,7 @@ impl App {
     if !self.is_current_playlists_refresh(&refresh) {
       return;
     }
-    if let Some((playlists, nodes, items)) = refresh.previous {
+    if let Some((playlists, nodes, items)) = self.library.playlists_before_refresh.take() {
       *self.all_playlists_mut() = playlists;
       *self.playlist_folder_nodes_mut() = nodes;
       *self.playlist_folder_items_mut() = items;
@@ -396,6 +395,8 @@ pub struct Library {
   pub show_episodes: ScrollableResultPages<Paged<EpisodeInfo>>,
   /// The place in the library of each saved album that came without a save date.
   album_places: std::collections::HashMap<String, u32>,
+  /// The complete playlists, while a refresh reads them again.
+  playlists_before_refresh: Option<PlaylistTree>,
 }
 
 // Is it possible to compose enums?
@@ -1463,6 +1464,27 @@ mod tests {
       app.get_playlist_display_item_at(idx - 1),
       Some(PlaylistFolderItem::Playlist { index: 1, .. })
     ));
+  }
+
+  #[test]
+  fn a_failed_refresh_after_an_overtaken_one_brings_the_complete_list_back() {
+    let mut app = App::default();
+    let playlists = ["a", "b"].map(|id| playlist_info(id, id, "me", false));
+    let first_page = || Paged {
+      items: playlists[..1].to_vec(),
+      ..Default::default()
+    };
+    let complete = app.begin_playlists_refresh(first_page(), true);
+    assert!(app.finish_playlists_refresh(complete, playlists.to_vec(), None, None));
+
+    let overtaken = app.begin_playlists_refresh(first_page(), true);
+    let failed = app.begin_playlists_refresh(first_page(), true);
+    app.abort_playlists_refresh(overtaken);
+    assert_eq!(app.all_playlists().len(), 1);
+    app.abort_playlists_refresh(failed);
+
+    assert_eq!(app.all_playlists(), &playlists);
+    assert_eq!(app.playlist_folder_items().len(), 2);
   }
 
   #[test]
