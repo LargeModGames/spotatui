@@ -43,7 +43,9 @@ Nothing is ever copied back from a mirror onto the master.
 
 Before a run removes anything, it reads the master a second time. When the two
 reads differ, or when one fails, the run removes nothing, and the next run looks
-again. A list that a source did not give completely is a failed read.
+again. A list that a source did not give completely is a failed read. When the
+answer to a removal is lost, the next run counts the copies on the mirror first,
+so it does not take your own copy too.
 
 A YouTube Music song can disappear from the service, and its entry then no
 longer tells which song it was. In a master, such an entry removes nothing from
@@ -52,13 +54,25 @@ a mirror. In a mirror, the sync searches for another version of the song.
 ## Both directions
 
 To carry changes both ways, make two links: from the first playlist to the
-second one, and from the second one back. Each link adds what its master has.
-A pair that one link knows also counts for the other, so no song is added a
-second time under another version.
+second one, and from the second one back. For the second link, press `M` on the
+second playlist and pick the source of the first one: the sync finds the first
+playlist also when the two names differ. Each link adds what its master has. A
+pair that one link knows also counts for the other, so no song is added a second
+time under another version.
 
-The links run in the order of the file, and the first one decides about a
-removal. A track that you remove from its master leaves both playlists. A track
-that you remove from the other playlist comes back.
+The links run in the order of the file, and the first one decides about
+removals:
+
+- A track that you remove from the first playlist leaves both playlists. When the
+  first link cannot remove it yet, the second link does not bring it back.
+- A track that you remove from the second playlist comes back. The second link
+  never removes anything from the first playlist, also when the first link cannot
+  put the track back.
+- A track that came from the second playlist counts for the first link from the
+  next run on. When you remove it from the first playlist before that run, it
+  comes back once.
+- When the second playlist holds a track twice, a removal takes one copy, and the
+  other copy brings the track back to the first playlist.
 
 ## How tracks are matched
 
@@ -126,11 +140,11 @@ In the sidebar, highlight the playlist that is the master and press `M`. A
 picker lists the other sources that can take a mirror: the ones compiled into
 this build, with Spotify only while a session exists, Subsonic only with a
 server configured and YouTube Music only with a sign-in. Enter looks for a
-playlist of yours with the master's name on that source and adopts it, or
-creates an empty one when there is none; then it records the link and starts a
-run. An adopted playlist keeps every track it already has: the run pairs them
-with the master by ISRC, title and duration before it searches anything, adds
-what is missing, and leaves every row that matches nothing in the master alone.
+playlist of yours on that source and adopts it: the one that a link already
+copies to the master, or else one with the master's name. When there is none, it
+creates an empty one. Then it records the link and starts a run. An adopted
+playlist keeps every track it already has: the run pairs them with the master
+by ISRC, title and duration before it searches anything, adds what is missing, and leaves every row that matches nothing in the master alone.
 A paired row follows the master
 from then on, like a row the sync added. Enter also opens the sync screen, where the run's progress shows. Press
 `m` on the same master again to add a second mirror to the same link.
@@ -200,7 +214,7 @@ A missing file means no links. A malformed file is reported and never
 overwritten, so a hand edit that went wrong stays yours to fix.
 
 You can write a link by hand. The fields a run fills in are optional (`matches`,
-`pending_matches`, `unmatched`, and `last_run`).
+`pending_matches`, `removing`, `unmatched`, and `last_run`).
 
 ```yaml
 version: 2
