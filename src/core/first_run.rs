@@ -192,6 +192,8 @@ async fn configure_source(
   match source {
     #[cfg(feature = "subsonic")]
     Source::Subsonic => configure_subsonic(user_config, onboarding).await?,
+    #[cfg(feature = "youtube-music")]
+    Source::YouTubeMusic => onboarding.info(onboarding.strings().onboarding.youtube_music_setup),
     #[cfg(feature = "youtube")]
     Source::YouTube => configure_youtube(user_config, onboarding),
     #[cfg(feature = "local-files")]
@@ -602,6 +604,31 @@ mod tests {
     assert!(!log_in);
     assert_eq!(runtime_state.active_source, Source::Radio);
     assert!(state_path.exists());
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn picking_youtube_music_asks_nothing_and_names_the_optional_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("state.yml");
+    let mut runtime_state = RuntimeState::default();
+    let onboarding = ScriptedOnboarding::with_answers(&[]);
+
+    let log_in = apply_selections(
+      vec![Source::YouTubeMusic],
+      &mut user_config_in(dir.path()),
+      &mut runtime_state,
+      Some(&state_path),
+      &onboarding,
+    )
+    .await
+    .unwrap();
+
+    assert!(!log_in);
+    assert_eq!(runtime_state.active_source, Source::YouTubeMusic);
+    assert!(!is_first_run(&state_path, None));
+    let shown = onboarding.shown.lock().unwrap();
+    assert!(shown.iter().any(|line| line.contains("no sign-in")));
   }
 
   #[test]
