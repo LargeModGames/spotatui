@@ -13,6 +13,7 @@ class SpotatuiCorePackage : Package {
     listOf(object : ReactActivityLifecycleListener {
       override fun onCreate(activity: Activity, savedInstanceState: Bundle?) {
         val app = activity.applicationContext
+        SignInStore.clearAbandoned(app)
         thread(name = "spotatui-start") {
           // The module call reuses the running core or retries on failure.
           runCatching { startCore(app) }

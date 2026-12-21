@@ -15,7 +15,6 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -23,6 +22,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -35,8 +35,6 @@ import kotlin.concurrent.thread
  */
 class YouTubeMusicSignInActivity : Activity() {
   private val main = Handler(Looper.getMainLooper())
-  // The store of the whole process. Nothing else in the app opens a web view.
-  private val store by lazy { CookieManager.getInstance() }
   private lateinit var page: WebView
   private lateinit var address: TextView
   private lateinit var done: Button
@@ -56,8 +54,15 @@ class YouTubeMusicSignInActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     buildView()
-    clearStore {
+    if (savedInstanceState != null) {
+      // The process ended behind this page, and with it the core and the caller of the page.
+      val message = "The sign-in was interrupted. Start it again."
+      Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+      return end(RESULT_CANCELED)
+    }
+    SignInStore.clear(applicationContext) {
       if (!isDestroyed) {
+        SignInStore.markInUse(applicationContext)
         page.loadUrl(SIGN_IN_URL)
         main.postDelayed(poll, POLL_MS)
       }
@@ -74,7 +79,8 @@ class YouTubeMusicSignInActivity : Activity() {
     main.removeCallbacks(poll)
     // The launcher icon closes this page too, also while the core waits for the server.
     if (sending) SpotatuiNative.cancelYouTubeMusicSignIn()
-    clearStore()
+    SignInStore.clear(applicationContext)
+    page.clearCache(true)
     page.destroy()
     super.onDestroy()
   }
@@ -94,7 +100,7 @@ class YouTubeMusicSignInActivity : Activity() {
     return "LOGIN_INFO" in names && ("SAPISID" in names || "__Secure-3PAPISID" in names)
   }
 
-  private fun cookies() = store.getCookie(MUSIC_URL).orEmpty()
+  private fun cookies() = CookieManager.getInstance().getCookie(MUSIC_URL).orEmpty()
 
   private fun send() {
     if (sending) return
@@ -129,15 +135,6 @@ class YouTubeMusicSignInActivity : Activity() {
   private fun end(result: Int, error: String? = null) {
     setResult(result, Intent().putExtra(ERROR, error))
     finish()
-  }
-
-  private fun clearStore(then: () -> Unit = {}) {
-    WebStorage.getInstance().deleteAllData()
-    page.clearCache(true)
-    store.removeAllCookies {
-      store.flush()
-      then()
-    }
   }
 
   @SuppressLint("SetJavaScriptEnabled")
