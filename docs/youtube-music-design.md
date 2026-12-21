@@ -32,14 +32,14 @@ Checked on 2026-12-21 against live answers, current sources and open issues.
 
 ## Decisions
 
-1. **One source, not two.** `Source::YouTube` becomes YouTube Music. A track keeps the URI `youtube:<video id>`, so history, saved sessions, sync links and the local playlists of existing users continue to work. Account playlists, albums and artists use `ytmusic:playlist:`, `ytmusic:album:` and `ytmusic:artist:`. `youtube:playlist:` stays the local file.
+1. **YouTube Music is a new source, and the YouTube source stays.** `Source::YouTubeMusic` is the native client with the account, the library and the fast stream. `Source::YouTube` keeps `yt-dlp`, needs no account and stays the free alternative. Its URIs, playlists, settings and saved sessions do not change, so no migration is necessary. All items of the new source use the scheme `ytmusic:` (`ytmusic:track:`, `ytmusic:playlist:`, `ytmusic:album:`, `ytmusic:artist:`). The cargo feature is `youtube-music`; `youtube` does not depend on it.
 2. **A separate crate, `ytmusic`, in its own repository.** It knows nothing about spotatui. The dependency is a path to a folder beside this repository until the crate is published. It uses reqwest 0.12, because the TLS verifier of reqwest 0.13 needs extra Java setup on Android.
 3. **Audio calls never carry the account.** A dead login does not stop playback, and the account gets no player traffic. The only known account restrictions happened with cookies on player calls.
 4. **The same screens for both providers.** The library, home, artist, album and playlist screens read provider-neutral types. The state of each provider is a separate slot that changes with the active source. Events go to a provider by the URI in the event, or by the active source when the event has no id.
 5. **Sign-in on the desktop** works as the Spotify login does: the browser opens, the user signs in, and the app continues. YouTube Music accepts no token of another app, so the sign-in uses an installed browser with a profile that the app owns. The window is a normal browser window, without a debug switch and without automation. The app sees in the history file of that profile that the sign-in is complete, closes the window, reads the YouTube cookies of the profile and removes it. Firefox comes first: Chrome on Windows can bind a session to the browser, and a copy of a bound session ends after a few hours. The app does not turn that protection off.
 6. **Sign-in in the desktop app and on phones** uses the web view of the platform.
 7. **Credentials** are in one private file. A keyring is not possible: Windows limits an entry to 2560 bytes, headless Linux has no service, and the cookies change often.
-8. **yt-dlp is gone.** Audio and video addresses come from the crate. The optional video view still uses `ffmpeg` to decode pictures.
+8. **YouTube Music never starts an external program for playback.** Its audio comes from the crate as a stream: playback starts after the first packets, and the remaining part of the file arrives during playback. Only the YouTube source uses `yt-dlp`, and only the video view uses `ffmpeg`.
 9. **AAC is the only format.** The bundled decoder has no Opus, and AAC is on both clients.
 
 ## Known limits
