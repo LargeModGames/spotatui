@@ -16,10 +16,12 @@ use crate::core::app::provider_of;
 use crate::core::plugin_api::TrackInfo;
 use crate::core::source::Source;
 use crate::infra::dj::resolve::{self, ResolveReport};
+#[cfg(feature = "youtube-music")]
+use crate::infra::dj::tools::not_connected;
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 use crate::infra::dj::{
   exec::ToolRequest,
-  tools::{not_connected, DjToolCall, QueueItem, ToolOutcome},
+  tools::{DjToolCall, QueueItem, ToolOutcome},
 };
 use crate::infra::dj::{library, DjLibrary, DjLine, DjSuggestion};
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]

@@ -29,9 +29,9 @@ Running `spotatui` with no subcommand starts the terminal UI. `spotatui --help` 
 In a build with YouTube Music, `play`, `list`, `search` and `playback` also work on YouTube Music:
 
 - A `ytmusic:` URI or a `music.youtube.com` link always goes to YouTube Music, and a `spotify:` URI to Spotify.
-- Without a URI, YouTube Music answers when it is the source that spotatui last showed, or when it is your only account. Spotify answers otherwise.
+- Without a URI, YouTube Music answers when it is the source that spotatui last showed, or when it is your only account. Spotify answers otherwise. `list` needs a library: it reads the Spotify one when you use YouTube Music without a sign-in.
 - The `--shows` and `--show` flags find nothing on YouTube Music.
-- Playback of YouTube Music needs a running spotatui with `behavior.mcp_enabled: true` (mcp-server builds), because the command itself has no player. `play` starts a list there with its first page of tracks, and `playback` offers the status, `--next`, `--like`, `--dislike` and the share flags. The other `playback` flags need a Spotify login.
+- Playback of YouTube Music needs a running spotatui with `behavior.mcp_enabled: true` (mcp-server builds), because the command itself has no player. `play` starts a list there with its first page of tracks. `playback` controls that spotatui when you have no Spotify login. Only `--device` and `--transfer` need Spotify.
 
 ## `playback` (alias `pb`)
 

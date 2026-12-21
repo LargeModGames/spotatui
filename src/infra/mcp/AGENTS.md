@@ -7,7 +7,8 @@ reconnects per line because the two processes have independent lifetimes.
 `spotatui mcp` blocks - use `spotatui mcp status` to test. A subcommand that
 needs the player calls a tool of the running spotatui with
 `player.rs::RunningPlayer`, so the keys of the tool replies are its interface
-too. The protocol
+too. A playback change that no tool offers goes there as a `PlaybackControl`,
+through a method of our own (`server.rs::CONTROL_METHOD`). The protocol
 (`src/infra/mcp/protocol.rs`) is hand-rolled: keep MCP *protocol* errors (unknown
 tool, bad args) distinct from tool *execution* errors (`isError: true`) - clients
 feed only the second back to the model.

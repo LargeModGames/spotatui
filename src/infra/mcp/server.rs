@@ -15,9 +15,12 @@
 
 use super::executor::ToolExecutor;
 use super::protocol::{self as proto, Era, MetaCheck};
-use crate::infra::dj::tools::{self, ToolCallError};
+use crate::infra::dj::tools::{self, DjToolCall, ToolCallError};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+
+/// Changes the playback for the command line. It is not part of MCP.
+pub(super) const CONTROL_METHOD: &str = "spotatui/control";
 
 /// Per-connection state. The protocol is stateless by design, so this holds only
 /// what is genuinely per-connection: the era latch, plus identity captured for
@@ -204,6 +207,23 @@ async fn handle_request<E: ToolExecutor>(
       )
     }
 
+    CONTROL_METHOD => {
+      if let Some(response) = require_era(session, params, id) {
+        return response;
+      }
+      let control = params.map_or(Value::Null, |params| params["control"].clone());
+      let call = match serde_json::from_value(control) {
+        Ok(control) => DjToolCall::Control(control),
+        Err(e) => return proto::error_response(id, proto::INVALID_PARAMS, e.to_string()),
+      };
+      let outcome = executor.call(call).await;
+      proto::result_response(
+        id,
+        &session.era,
+        proto::tool_result_body(&outcome.text, outcome.structured, outcome.is_error),
+      )
+    }
+
     // `ping` was removed in the modern revision, but the older ones a legacy
     // client can negotiate still define it: answer with an empty result.
     "ping" if matches!(&session.era, Era::Legacy(version) if version != proto::PROTOCOL_MODERN) => {
@@ -318,7 +338,7 @@ fn tool_descriptors() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::infra::dj::tools::{DjToolCall, ToolOutcome};
+  use crate::infra::dj::tools::ToolOutcome;
 
   /// Records what it was asked to run and echoes a canned answer.
   struct FakeExecutor;
@@ -377,6 +397,25 @@ mod tests {
     let tools = result["tools"].as_array().unwrap();
     assert_eq!(tools.len(), crate::infra::dj::tools::TOOLS.len());
     assert_eq!(tools[0]["name"], json!("get_listening_history"));
+  }
+
+  #[tokio::test]
+  async fn a_playback_control_takes_only_a_change_that_it_knows() {
+    let mut session = Session::default();
+    let control = |control: Value| {
+      json!({"jsonrpc": "2.0", "id": 1, "method": CONTROL_METHOD,
+             "params": {"_meta": modern_meta(), "control": control}})
+    };
+    let answer = exchange(&mut session, control(json!({"seek_to": 1000}))).await;
+    assert_eq!(answer["result"]["content"][0]["text"], "ran control");
+    for unknown in [
+      json!("save_settings"),
+      json!({"set_volume": 900}),
+      Value::Null,
+    ] {
+      let answer = exchange(&mut session, control(unknown)).await;
+      assert_eq!(answer["error"]["code"], proto::INVALID_PARAMS);
+    }
   }
 
   #[tokio::test]

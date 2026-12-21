@@ -819,7 +819,7 @@ pub(super) fn parse_track_limit(max: &str) -> Result<u32> {
 /// The position `playback --seek` jumps to, in ms. Saturates instead of
 /// overflowing, so a huge value lands past the track's end and the caller
 /// skips to the next track instead of seeking back near the start.
-fn seek_target(seconds_str: &str, current_pos: u32) -> u32 {
+pub(super) fn seek_target(seconds_str: &str, current_pos: u32) -> u32 {
   let seconds = match seconds_str.parse::<i32>() {
     Ok(s) => s.unsigned_abs(),
     Err(_) => 0,
