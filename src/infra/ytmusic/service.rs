@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as SyncMutex};
+use std::sync::{Arc, Mutex as SyncMutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use tokio::sync::{mpsc, Mutex};
@@ -15,6 +16,9 @@ use super::credentials::{self, Stored};
 use crate::core::app::{App, LibraryGuard, LockLibrary};
 use crate::core::source::Source;
 use crate::infra::network::IoEvent;
+
+/// How long the lists of the server can still show the state before a change.
+const LAG: Duration = Duration::from_secs(60);
 
 /// What is known about one list of the account or the catalog.
 #[derive(Default)]
@@ -32,6 +36,8 @@ pub struct Service {
   /// Rises with each sign-in, sign-out and channel switch.
   account: AtomicU64,
   lists: SyncMutex<HashMap<String, ListState>>,
+  /// When the user changed each item, and whether it is in the library now.
+  changed: SyncMutex<HashMap<String, (Instant, bool)>>,
   /// The changes go out one after the other, in the order of the user.
   changes: mpsc::UnboundedSender<IoEvent>,
   pub(super) catalog: super::catalog::Catalog,
@@ -46,6 +52,7 @@ impl Service {
       credentials,
       account: AtomicU64::new(0),
       lists: SyncMutex::default(),
+      changed: SyncMutex::default(),
       changes,
       catalog: Default::default(),
       sign_in: Default::default(),
@@ -107,14 +114,37 @@ impl Service {
   pub(super) fn new_account(&self) {
     self.account.fetch_add(1, Ordering::SeqCst);
     self.lists().clear();
+    self.changed().clear();
     self.catalog.forget_pages();
   }
 
-  fn lists(&self) -> std::sync::MutexGuard<'_, HashMap<String, ListState>> {
+  fn lists(&self) -> MutexGuard<'_, HashMap<String, ListState>> {
     self
       .lists
       .lock()
       .unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+
+  fn changed(&self) -> MutexGuard<'_, HashMap<String, (Instant, bool)>> {
+    self
+      .changed
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+
+  /// Remember that the user put `uri` into the library, or took it out.
+  pub fn remember_change(&self, uri: &str, added: bool) {
+    let mut changed = self.changed();
+    changed.retain(|_, (at, _)| at.elapsed() < LAG);
+    changed.insert(uri.to_string(), (Instant::now(), added));
+  }
+
+  /// Whether `uri` is in the library after a change that the lists of the
+  /// server cannot show yet. Goes before what they tell.
+  pub fn recent_change(&self, uri: &str) -> Option<bool> {
+    let changed = self.changed();
+    let (at, added) = changed.get(uri)?;
+    (at.elapsed() < LAG).then_some(*added)
   }
 
   /// Remember how to read the page of `list` that starts at `offset`.
@@ -201,12 +231,14 @@ pub fn note_likes(app: &mut App, tracks: &[Track], epoch: u64) {
   if app.liked_state_epoch != epoch {
     return;
   }
+  let service = app.youtube_music();
   for track in tracks {
     let (Some(id), Some(like)) = (&track.video_id, track.like) else {
       continue;
     };
     let uri = super::map::track_uri(id);
-    if like == LikeStatus::Liked {
+    let change = service.as_ref().and_then(|s| s.recent_change(&uri));
+    if change.unwrap_or(like == LikeStatus::Liked) {
       app.liked_song_ids_set_mut().insert(uri);
     } else {
       app.liked_song_ids_set_mut().remove(&uri);
@@ -286,6 +318,22 @@ mod tests {
     app.liked_state_epoch += 1;
     note_likes(&mut app, &[track("c", Some(LikeStatus::Liked))], epoch);
     assert_eq!(app.liked_song_ids_set().len(), 1);
+  }
+
+  #[tokio::test]
+  async fn an_old_rating_of_the_server_does_not_undo_a_new_like() {
+    let mock = Mock::signed_in(|_, _| Err(400)).await;
+    mock.service.remember_change("ytmusic:track:a", true);
+    mock.service.remember_change("ytmusic:track:b", false);
+    let mut app = mock.app.lock().await;
+    let epoch = app.liked_state_epoch;
+    let old_rows = [
+      track("a", Some(LikeStatus::Indifferent)),
+      track("b", Some(LikeStatus::Liked)),
+    ];
+    note_likes(&mut app, &old_rows, epoch);
+    let liked: Vec<_> = app.liked_song_ids_set().iter().cloned().collect();
+    assert_eq!(liked, ["ytmusic:track:a"]);
   }
 
   #[tokio::test]

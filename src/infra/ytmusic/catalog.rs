@@ -1,5 +1,6 @@
 //! The catalog: search, albums, artists, the home page and the browse pages. It works with no sign-in.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex as SyncMutex, MutexGuard};
 
@@ -353,12 +354,7 @@ async fn show_album(request: &Request, open: &Open<'_>, id: &ytmusic::AlbumId) -
   if let Some(page) = &page {
     note_likes(&mut app, &page.tracks, epoch);
     if let Some(saved) = page.saved {
-      let albums = app.saved_album_ids_set_mut();
-      if saved {
-        albums.insert(uri.clone());
-      } else {
-        albums.remove(&uri);
-      }
+      note_mark(request, app.saved_album_ids_set_mut(), &uri, saved);
     }
   }
   let Some(album) = cached.or_else(|| page.as_ref().map(album_info)) else {
@@ -374,6 +370,15 @@ async fn show_album(request: &Request, open: &Open<'_>, id: &ytmusic::AlbumId) -
     app.bump_display(DisplayDomain::Album);
   }
   Ok(())
+}
+
+/// Take over the saved or followed mark of a page, unless the user changed it a moment ago.
+fn note_mark(request: &Request, marks: &mut HashSet<String>, uri: &str, on: bool) {
+  if request.service.recent_change(uri).unwrap_or(on) {
+    marks.insert(uri.to_string());
+  } else {
+    marks.remove(uri);
+  }
 }
 
 fn album_info(page: &ytmusic::AlbumPage) -> AlbumInfo {
@@ -411,12 +416,7 @@ async fn show_artist(request: &Request, open: &Open<'_>, uri: &str) -> Result<()
       };
       note_likes(&mut app, &songs, epoch);
       if let Some(subscribed) = page.subscribed {
-        let followed = app.followed_artist_ids_set_mut();
-        if subscribed {
-          followed.insert(uri.to_string());
-        } else {
-          followed.remove(uri);
-        }
+        note_mark(request, app.followed_artist_ids_set_mut(), uri, subscribed);
       }
       let albums = albums.into_iter().chain(singles).collect();
       let artist = artist_page(uri, &page, &songs, albums);
@@ -1017,6 +1017,23 @@ mod tests {
       .unwrap();
     assert!(mock.app.lock().await.saved_album_ids_set().is_empty());
     assert_eq!(mock.requests().len(), 1);
+  }
+
+  #[tokio::test]
+  async fn a_page_does_not_undo_a_new_change_of_the_user() {
+    let mock = Mock::signed_in(|_, body| match body["browseId"].as_str() {
+      Some("UCband") => Ok(artist("Band", false, json!([]))),
+      _ => album_answer(),
+    })
+    .await;
+    let (band, record) = ("ytmusic:artist:UCband", "ytmusic:album:MPREb_a");
+    mock.service.remember_change(band, true);
+    mock.service.remember_change(record, false);
+    open_artist(&mock.request(), band).await.unwrap();
+    open_album(&mock.request(), record).await.unwrap();
+    let app = mock.app.lock().await;
+    assert!(app.followed_artist_ids_set().contains(band));
+    assert!(!app.saved_album_ids_set().contains(record));
   }
 
   #[tokio::test]
