@@ -260,8 +260,14 @@ async fn settle<F: Future<Output = ytmusic::Result<()>>>(
 }
 
 /// Change the playlists of the sidebar. A list that is on its way from the
-/// server can be older than the change, so it does not land.
+/// server can be older than the change, so it does not land. When the sidebar
+/// has only the first page of that list, it reads the list again.
 fn change_sidebar(app: &mut App, change: impl FnOnce(&mut Vec<PlaylistInfo>)) {
+  let count = app.all_playlists().len();
+  let is_whole = app
+    .playlists()
+    .as_ref()
+    .is_some_and(|first| first.next.is_none() || first.items.len() < count);
   let selected = app.get_selected_playlist_id();
   let index = app.view.selected_playlist_index;
   app.playlist_refresh_generation = app.playlist_refresh_generation.wrapping_add(1);
@@ -269,7 +275,7 @@ fn change_sidebar(app: &mut App, change: impl FnOnce(&mut Vec<PlaylistInfo>)) {
   *app.playlist_folder_items_mut() = build_flat_playlist_items(app.all_playlists());
   reconcile_playlist_selection(app, selected.as_deref(), 0, index);
   app.plugin_data_generations.bump(PluginDataKind::Playlists);
-  if app.playlists().is_none() {
+  if !is_whole {
     app.dispatch(IoEvent::GetPlaylists);
   }
 }
@@ -765,6 +771,34 @@ mod tests {
     assert_eq!(endpoints(&mock), ["browse/edit_playlist"]);
   }
 
+  fn asks_for_playlists(mock: &Mock) -> bool {
+    let is_ask =
+      |event| matches!(event, IoEvent::YtMusic(event) if matches!(*event, IoEvent::GetPlaylists));
+    mock.events.try_iter().any(is_ask)
+  }
+
+  #[tokio::test]
+  async fn a_change_between_two_pages_of_the_playlists_reads_them_again() {
+    let mock =
+      Mock::signed_in(|_, _| Ok(json!({ "playlistId": "PLnew", "status": "STATUS_SUCCEEDED" })))
+        .await;
+    show_lists(&mock).await;
+    for (rows_of_first_page, is_cut) in [(2, true), (1, false)] {
+      {
+        let mut app = mock.app.lock().await;
+        let mut items = app.all_playlists().clone();
+        items.truncate(rows_of_first_page);
+        *app.playlists_mut() = Some(Paged {
+          items,
+          next: Some("more".to_string()),
+          ..Default::default()
+        });
+      }
+      create_playlist(&mock.request(), "Road", &[]).await.unwrap();
+      assert_eq!(asks_for_playlists(&mock), is_cut, "{rows_of_first_page}");
+    }
+  }
+
   #[tokio::test]
   async fn a_playlist_stays_when_the_account_changed() {
     let mock = Mock::signed_in(|_, _| Ok(json!({}))).await;
@@ -803,9 +837,7 @@ mod tests {
     assert!(create_playlist(&mock.request(), "Road", &[]).await.is_err());
     assert_eq!(sidebar(&mock).await, ["Gym", "Theirs"]);
     assert_eq!(endpoints(&mock), ["playlist/create"]);
-    let mut events = mock.events.try_iter();
-    assert!(events.any(|event| matches!(event, IoEvent::YtMusic(event)
-      if matches!(*event, IoEvent::GetPlaylists))));
+    assert!(asks_for_playlists(&mock));
   }
 
   /// A playlist that the server really changes, with the rows that it has now.

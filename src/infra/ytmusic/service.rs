@@ -14,6 +14,7 @@ use ytmusic::{SetVideoId, YtMusic};
 
 use super::credentials::{self, Stored};
 use crate::core::app::{App, LibraryGuard, LockLibrary};
+use crate::core::plugin_api::PlaylistInfo;
 use crate::core::source::Source;
 use crate::infra::network::IoEvent;
 
@@ -142,6 +143,22 @@ impl Service {
     let changed = self.changed();
     let (at, added) = changed.get(uri)?;
     (at.elapsed() < LAG).then_some(*added)
+  }
+
+  /// The playlists of a server list that can be older than the last changes of
+  /// the user. `shown` has the new ones that the list does not have yet.
+  pub fn with_recent_changes(
+    &self,
+    listed: Vec<PlaylistInfo>,
+    shown: &[PlaylistInfo],
+  ) -> Vec<PlaylistInfo> {
+    let is_missing = |row: &&PlaylistInfo| {
+      self.recent_change(&row.uri) == Some(true) && listed.iter().all(|other| other.uri != row.uri)
+    };
+    let mut playlists: Vec<_> = shown.iter().filter(is_missing).cloned().collect();
+    let listed = listed.into_iter();
+    playlists.extend(listed.filter(|row| self.recent_change(&row.uri) != Some(false)));
+    playlists
   }
 
   /// Remember how to read the page of `list` that starts at `offset`.
@@ -317,6 +334,7 @@ impl Request {
 mod tests {
   use super::super::testing::Mock;
   use super::*;
+  use crate::core::test_helpers::playlist_info;
   use ytmusic::VideoId;
 
   fn track(id: &str, like: Option<LikeStatus>) -> Track {
@@ -363,6 +381,26 @@ mod tests {
     note_likes(&mut app, &old_rows, epoch);
     let liked: Vec<_> = app.liked_song_ids_set().iter().cloned().collect();
     assert_eq!(liked, ["ytmusic:track:a"]);
+  }
+
+  #[tokio::test]
+  async fn an_old_list_of_the_server_does_not_undo_a_change_of_the_playlists() {
+    let mock = Mock::signed_in(|_, _| Err(400)).await;
+    let lists = |names: &[&str]| -> Vec<PlaylistInfo> {
+      let list = |name: &&str| PlaylistInfo {
+        uri: format!("ytmusic:playlist:{name}"),
+        ..playlist_info(name, name, "ytmusic:me", false)
+      };
+      names.iter().map(list).collect()
+    };
+    for (uri, added) in [("new", true), ("saved", true), ("deleted", false)] {
+      let uri = format!("ytmusic:playlist:{uri}");
+      mock.service.remember_change(&uri, added);
+    }
+    let listed = lists(&["saved", "deleted", "from another device"]);
+    let shown = lists(&["new", "saved", "removed on another device"]);
+    let merged = mock.service.with_recent_changes(listed, &shown);
+    assert_eq!(merged, lists(&["new", "saved", "from another device"]));
   }
 
   #[tokio::test]
