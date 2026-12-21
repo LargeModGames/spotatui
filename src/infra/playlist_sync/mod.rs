@@ -98,7 +98,8 @@ pub(crate) trait SyncClient {
   /// that the source refused; every other track is on the playlist.
   async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>>;
 
-  /// Remove every occurrence of each key from `playlist_uri`.
+  /// Remove the last occurrence of each key from `playlist_uri`; Spotify can only
+  /// remove every one.
   async fn remove(&self, playlist_uri: &str, keys: &[String]) -> Result<()>;
 }
 
