@@ -2,7 +2,7 @@ import { EN, type GuiStrings } from "./i18n";
 import type { Action } from "./bindings/Action";
 import type { PlaybackPayload } from "./bindings/PlaybackPayload";
 import type { TrackInfo } from "./bindings/TrackInfo";
-import { sourceOf } from "./format";
+import { isAccountSource, sourceOf } from "./format";
 import { Glyph } from "./Icon";
 import type { OpenView } from "./nav";
 import { Cover } from "./ui";
@@ -31,7 +31,7 @@ export function NowPlayingPanel({
   const liked = playback?.liked ?? false;
   // The album is the only play context the panel can name.
   const heading =
-    item?.album && item.context_uri?.startsWith("spotify:album:")
+    item?.album && /^(spotify|ytmusic):album:/.test(item.context_uri ?? "")
       ? item.album
       : s.now_playing;
   return (
@@ -73,7 +73,7 @@ export function NowPlayingPanel({
                 )}
               </p>
             </div>
-            {sourceOf(item.uri) === "Spotify" && (
+            {isAccountSource(sourceOf(item.uri)) && (
               <button
                 type="button"
                 className="like"
@@ -105,10 +105,10 @@ export function NowPlayingPanel({
   );
 }
 
-/** The artist names; one with a Spotify id opens its page. */
+/** The artist names; one with an id opens its page. */
 function Artists({ track, open }: { track: TrackInfo; open: OpenView }) {
-  // Other sources carry their own artist ids, which no Spotify page can open.
-  if (track.artist_refs.length === 0 || sourceOf(track.uri) !== "Spotify")
+  // Other sources carry their own artist ids, which no artist page can open.
+  if (track.artist_refs.length === 0 || !isAccountSource(sourceOf(track.uri)))
     return <span>{track.artists.join(", ")}</span>;
   return (
     <span>

@@ -8,7 +8,7 @@ import type { DeviceInfo } from "./bindings/DeviceInfo";
 import type { PlaybackPayload } from "./bindings/PlaybackPayload";
 import type { Position } from "./connection";
 import { DevicesPopover } from "./DevicesPopover";
-import { sourceOf } from "./format";
+import { isAccountSource, sourceOf } from "./format";
 import { Glyph } from "./Icon";
 import type { VisualizerLook } from "./bindings/VisualizerLook";
 import {
@@ -91,6 +91,7 @@ export function PlayerBar({
   const elapsed = usePosition(position, playing);
   const volume = playback?.volume ?? 0;
   const source = sourceOf(item?.uri ?? null);
+  const likeable = isAccountSource(source);
   const liked = playback?.liked ?? false;
 
   const [unmuteTo, setUnmuteTo] = useState(UNMUTE_VOLUME);
@@ -174,7 +175,7 @@ export function PlayerBar({
             </span>
           )}
         </div>
-        {source === "Spotify" && (
+        {likeable && (
           <button
             type="button"
             className="like"

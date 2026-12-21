@@ -173,6 +173,22 @@ describe("removeAction", () => {
     expect(removeAction(rips, [rips.uri], positions, tracks[0], 0)).toBeNull();
   });
 
+  it("removes an editable YouTube Music playlist row at its loaded position", () => {
+    const own = {
+      source: "YouTubeMusic" as const,
+      uri: "ytmusic:playlist:mix",
+    };
+    const song = track("Song", ["Adele"], "21", 1, "ytmusic:track:abc");
+    expect(removeAction(own, [own.uri], [0, 1], song, 1)).toEqual({
+      RemoveTrackFromPlaylist: {
+        playlist: own.uri,
+        track: "ytmusic:track:abc",
+        position: 1,
+      },
+    });
+    expect(removeAction(own, [], [0, 1], song, 1)).toBeNull();
+  });
+
   it("removes a YouTube row by its video id", () => {
     const list = { source: "YouTube" as const, uri: "youtube:playlist:y1" };
     const video = {

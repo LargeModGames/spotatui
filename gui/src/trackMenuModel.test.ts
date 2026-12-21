@@ -92,6 +92,41 @@ describe("trackMenu", () => {
     });
   });
 
+  it("offers a YouTube Music song the entries of a Spotify song, with its own links", () => {
+    const song = track({
+      uri: "ytmusic:track:v1",
+      id: "ytmusic:track:v1",
+      album_id: "ytmusic:album:MPREb_1",
+      artist_refs: [{ id: "ytmusic:artist:UC1", name: "Zedd" }],
+    });
+    const own = { ...playlist, uri: "ytmusic:playlist:p1" };
+    const groups = trackMenu(song, false, [own]);
+    expect(labels(groups)).toEqual([
+      ["Add to playlist", "Save to your Liked Songs", "Add to queue"],
+      ["Go to song radio", "Go to artist", "Go to album"],
+      ["Share"],
+    ]);
+    expect(groups[1][0]).toMatchObject({
+      view: { page: "radio", id: "ytmusic:track:v1" },
+    });
+    const share = groups[2][0];
+    expect(
+      share.kind === "submenu" &&
+        share.entries.map((entry) => entry.kind === "copy" && entry.text),
+    ).toEqual([
+      "https://music.youtube.com/watch?v=v1",
+      "https://music.youtube.com/browse/MPREb_1",
+    ]);
+  });
+
+  it("offers no playlist of another account", () => {
+    const song = track({ uri: "ytmusic:track:v1", id: "ytmusic:track:v1" });
+    expect(labels(trackMenu(song, false, [playlist]))[0]).toEqual([
+      "Save to your Liked Songs",
+      "Add to queue",
+    ]);
+  });
+
   it("offers only Add to queue for a local file and nothing for a radio station", () => {
     const local = track({
       uri: "file:///music/a.flac",

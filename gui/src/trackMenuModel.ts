@@ -2,7 +2,13 @@ import { EN, type GuiStrings } from "./i18n";
 import type { Action } from "./bindings/Action";
 import type { PlaylistInfo } from "./bindings/PlaylistInfo";
 import type { TrackInfo } from "./bindings/TrackInfo";
-import { sourceOf } from "./format";
+import {
+  isAccountSong,
+  isAccountSource,
+  sourceOf,
+  uriOfId,
+  webLink,
+} from "./format";
 import type { View } from "./nav";
 
 /** One entry of a track's menu: it sends an action, opens a view, copies text or opens a submenu. */
@@ -28,9 +34,9 @@ export interface RowContext {
   remove?: Action | null;
 }
 
-/** A Spotify track the heart and the Spotify-only entries can act on. */
-export function spotifyTrack(track: TrackInfo): boolean {
-  return sourceOf(track.uri) === "Spotify" && track.id !== null;
+/** A track of an account, which the heart and the account's entries can act on. */
+export function accountTrack(track: TrackInfo): boolean {
+  return isAccountSource(sourceOf(track.uri)) && track.id !== null;
 }
 
 /** The menu of a track row, in groups the menu separates with a rule. */
@@ -42,15 +48,19 @@ export function trackMenu(
   s: GuiStrings = EN,
 ): MenuEntry[][] {
   const uri = track.uri;
-  const spotify = spotifyTrack(track);
-  const song = spotify && (uri?.startsWith("spotify:track:") ?? false);
+  const source = sourceOf(uri);
+  const account = accountTrack(track);
+  const song = account && isAccountSong(uri);
+  const targets = playlists.filter(
+    (playlist) => sourceOf(playlist.uri) === source,
+  );
   const edit: MenuEntry[] = [];
-  if (spotify && uri && playlists.length > 0)
+  if (account && uri && targets.length > 0)
     edit.push({
       id: "add-playlist",
       label: s.add_playlist,
       kind: "submenu",
-      entries: playlists.map((playlist) => ({
+      entries: targets.map((playlist) => ({
         id: playlist.uri,
         label: playlist.name,
         kind: "action",
@@ -64,14 +74,13 @@ export function trackMenu(
       kind: "action",
       action: context.remove,
     });
-  if (spotify && uri)
+  if (account && uri)
     edit.push({
       id: "save",
       label: liked ? s.remove_your_liked : s.save_your_liked,
       kind: "action",
       action: { ToggleSaveTrack: uri },
     });
-  const source = sourceOf(uri);
   if (uri && source !== "Radio" && source !== "AppleMusic")
     edit.push({
       id: "queue",
@@ -88,7 +97,7 @@ export function trackMenu(
       kind: "open",
       view: { page: "radio", id: track.id, name: track.name },
     });
-  if (spotify) {
+  if (account) {
     const artists: MenuEntry[] = track.artist_refs.flatMap((artist) =>
       artist.id
         ? [
@@ -119,20 +128,23 @@ export function trackMenu(
   }
 
   const links: MenuEntry[] = [];
-  if (song) {
+  const songLink = song && track.id && webLink(uriOfId("track", track.id));
+  if (songLink) {
     links.push({
       id: "copy-song",
       label: s.copy_song_link,
       kind: "copy",
-      text: `https://open.spotify.com/track/${track.id}`,
+      text: songLink,
       done: "copied_song_link",
     });
-    if (track.album_id)
+    const albumLink =
+      track.album_id && webLink(uriOfId("album", track.album_id));
+    if (albumLink)
       links.push({
         id: "copy-album",
         label: s.copy_album_link,
         kind: "copy",
-        text: `https://open.spotify.com/album/${track.album_id}`,
+        text: albumLink,
         done: "copied_album_link",
       });
   }

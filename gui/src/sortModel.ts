@@ -2,6 +2,7 @@ import { EN, type GuiStrings } from "./i18n";
 import type { Action } from "./bindings/Action";
 import type { Source } from "./bindings/Source";
 import type { TrackInfo } from "./bindings/TrackInfo";
+import { isAccountSource } from "./format";
 import { listPlayRequest, playRequest } from "./libraryModel";
 
 export type SortField =
@@ -121,7 +122,7 @@ export function rowKeys(tracks: TrackInfo[]): string[] {
   });
 }
 
-/** The remove action for a row of a list: an editable Spotify playlist or a YouTube one. */
+/** The remove action for a row of a list: an editable playlist of an account or a YouTube one. */
 export function removeAction(
   list: { source: Source; uri: string } | null,
   editable: string[],
@@ -142,7 +143,8 @@ export function removeAction(
         }
       : null;
   }
-  if (list.source !== "Spotify" || !editable.includes(list.uri)) return null;
+  if (!isAccountSource(list.source) || !editable.includes(list.uri))
+    return null;
   const position = positions?.[original];
   if (position === undefined || !track.uri) return null;
   return {

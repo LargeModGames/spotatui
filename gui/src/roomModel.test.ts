@@ -11,7 +11,7 @@ import {
   platter,
   playingIndex,
   sides,
-  spotifyTrackId,
+  albumTrackId,
 } from "./roomModel";
 
 const track = (name: string, seconds = 200, album = "21"): TrackInfo => ({
@@ -67,6 +67,9 @@ describe("roomModel", () => {
     expect(playingIndex(tracks, item(), "21")).toBe(1);
     expect(
       playingIndex(tracks, item({ uri: "spotify:track:relinked" }), "21"),
+    ).toBe(1);
+    expect(
+      playingIndex(tracks, item({ uri: "ytmusic:track:other-cut" }), "21"),
     ).toBe(1);
     expect(playingIndex(tracks, null, "21")).toBe(-1);
     expect(
@@ -144,10 +147,13 @@ describe("roomModel", () => {
   });
 
   it("fetches an album only for a Spotify track", () => {
-    expect(spotifyTrackId("spotify:track:4uLU6hMCjMI75M1A2tKUQC")).toBe(
+    expect(albumTrackId("spotify:track:4uLU6hMCjMI75M1A2tKUQC")).toBe(
       "4uLU6hMCjMI75M1A2tKUQC",
     );
-    expect(spotifyTrackId("spotify:episode:1")).toBeNull();
-    expect(spotifyTrackId("file:///a.flac")).toBeNull();
+    expect(albumTrackId("ytmusic:track:dQw4w9WgXcQ")).toBe(
+      "ytmusic:track:dQw4w9WgXcQ",
+    );
+    expect(albumTrackId("spotify:episode:1")).toBeNull();
+    expect(albumTrackId("file:///a.flac")).toBeNull();
   });
 });
