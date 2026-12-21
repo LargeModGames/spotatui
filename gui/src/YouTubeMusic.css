@@ -3,9 +3,15 @@
   display: none;
 }
 
+.library-tools:has(option[value="YouTubeMusic"]:checked) {
+  flex-shrink: 0;
+  gap: 4px;
+}
+
 .library-source:has(option[value="YouTubeMusic"]:checked) {
-  max-width: 128px;
-  padding-right: 0;
+  max-width: none;
+  padding: 0 0 0 4px;
+  font-size: 12px;
 }
 
 .library-login button.quiet {
