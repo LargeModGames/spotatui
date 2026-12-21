@@ -532,10 +532,13 @@ impl App {
   pub fn selected_sidebar_playlist_endpoint(&self) -> Option<crate::core::playlist_sync::Endpoint> {
     let index = self.view.selected_playlist_index?;
     let playlist = match self.active_source {
-      Source::Spotify => {
+      Source::Spotify | Source::YouTubeMusic => {
         let display_index = index.checked_sub(1)?;
         match self.get_playlist_display_item_at(display_index)? {
-          PlaylistFolderItem::Playlist { index, .. } => self.all_playlists.get(*index)?,
+          PlaylistFolderItem::Playlist { index, .. } => self
+            .all_playlists
+            .get(*index)
+            .filter(|playlist| !crate::core::playlist_sync::is_personal_list(&playlist.uri))?,
           PlaylistFolderItem::Folder(_) | PlaylistFolderItem::CommunityPin => return None,
         }
       }
@@ -546,7 +549,7 @@ impl App {
         .filter(|playlist| playlist.uri.starts_with("qobuz:playlist:"))?,
       Source::Subsonic => self.subsonic_playlists.get(index)?,
       Source::YouTube => self.youtube_playlists.get(index)?,
-      Source::YouTubeMusic | Source::Local | Source::Radio | Source::AppleMusic => return None,
+      Source::Local | Source::Radio | Source::AppleMusic => return None,
     };
     Some(crate::core::playlist_sync::Endpoint {
       source: self.active_source,

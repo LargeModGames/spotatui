@@ -84,7 +84,8 @@ impl App {
         Source::Spotify => self.spotify_connected,
         Source::Subsonic => subsonic_configured,
         Source::Qobuz | Source::YouTube | Source::Local | Source::Radio => true,
-        Source::YouTubeMusic | Source::AppleMusic => false,
+        Source::YouTubeMusic => self.youtube_music_account.signed_in,
+        Source::AppleMusic => false,
       })
       .collect()
   }
@@ -164,8 +165,11 @@ impl App {
 #[cfg(test)]
 mod tests {
   use crate::core::app::test_support::*;
+  use crate::core::app::{App, PlaylistFolderItem};
   use crate::core::playlist_sync::{Endpoint, Link, LinkReport, SyncReport};
+  use crate::core::plugin_api::PlaylistInfo;
   use crate::core::source::Source;
+  use crate::core::test_helpers::playlist_info;
 
   fn endpoint(source: Source, uri: &str) -> Endpoint {
     Endpoint {
@@ -246,6 +250,47 @@ mod tests {
 
     assert!(!sources.contains(&Source::Spotify));
     assert!(!sources.contains(&Source::Subsonic));
+  }
+
+  #[test]
+  fn the_picker_offers_youtube_music_only_with_a_sign_in() {
+    let mut app = make_app_simple();
+    app.pending_playlist_sync_master = Some(endpoint(Source::Spotify, "spotify:playlist:9"));
+    let offers = |app: &App| {
+      app
+        .playlist_sync_picker_sources()
+        .contains(&Source::YouTubeMusic)
+    };
+    assert!(!offers(&app));
+
+    app.youtube_music_account.signed_in = true;
+    assert_eq!(offers(&app), cfg!(feature = "youtube-music"));
+  }
+
+  #[test]
+  fn a_youtube_music_playlist_can_be_a_master_and_the_liked_songs_cannot() {
+    let mut app = make_app_simple();
+    app.active_source = Source::YouTubeMusic;
+    for (index, id) in ["PLgym", "LM"].into_iter().enumerate() {
+      app.all_playlists.push(PlaylistInfo {
+        uri: format!("ytmusic:playlist:{id}"),
+        ..playlist_info(id, "Gym", "ytmusic:me", false)
+      });
+      app
+        .playlist_folder_items
+        .push(PlaylistFolderItem::Playlist {
+          index,
+          current_id: 0,
+        });
+    }
+    // Row 0 adds a playlist.
+    app.view.selected_playlist_index = Some(1);
+    let master = app.selected_sidebar_playlist_endpoint().unwrap();
+    assert_eq!(master.source, Source::YouTubeMusic);
+    assert_eq!(master.playlist_uri, "ytmusic:playlist:PLgym");
+
+    app.view.selected_playlist_index = Some(2);
+    assert_eq!(app.selected_sidebar_playlist_endpoint(), None);
   }
 
   #[test]
