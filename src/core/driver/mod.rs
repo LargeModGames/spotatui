@@ -62,8 +62,12 @@ fn track_identity(snapshot: &crate::infra::media_metadata::PlaybackSnapshot) -> 
   )
 }
 
-/// The base62 id that gets Spotify's own lyrics; `None` keeps the LRCLIB lookup.
-fn spotify_lyrics_id(item_uri: Option<&str>) -> Option<String> {
+/// What gets the own lyrics of a source: the base62 id of a Spotify track or the
+/// URI of a YouTube Music track. `None` keeps the LRCLIB lookup.
+fn source_lyrics_id(item_uri: Option<&str>) -> Option<String> {
+  if let Some(uri) = item_uri.filter(|uri| uri.starts_with("ytmusic:track:")) {
+    return Some(uri.to_string());
+  }
   let id = item_uri?.strip_prefix("spotify:track:")?;
   (id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| id.to_string())
 }
@@ -83,7 +87,7 @@ fn request_track_lyrics(
       title,
       artists,
       duration_secs,
-      spotify_lyrics_id(item_uri),
+      source_lyrics_id(item_uri),
     ));
   } else {
     app.set_lyrics(crate::core::app::LyricsStatus::NotFound, None, false);
@@ -1079,9 +1083,15 @@ mod tests {
   #[test]
   fn a_spotify_track_uri_gives_a_lyrics_id() {
     assert_eq!(
-      spotify_lyrics_id(Some("spotify:track:0DiWol3AO6WpXZgp0goxAV")).as_deref(),
+      source_lyrics_id(Some("spotify:track:0DiWol3AO6WpXZgp0goxAV")).as_deref(),
       Some("0DiWol3AO6WpXZgp0goxAV")
     );
+  }
+
+  #[test]
+  fn a_youtube_music_track_asks_for_its_lyrics_by_uri() {
+    let uri = Some("ytmusic:track:dQw4w9WgXcQ");
+    assert_eq!(source_lyrics_id(uri).as_deref(), uri);
   }
 
   #[test]
@@ -1095,7 +1105,7 @@ mod tests {
       Some("youtube:FGBhQbmPwH8"),
       None,
     ] {
-      assert_eq!(spotify_lyrics_id(uri), None, "{uri:?}");
+      assert_eq!(source_lyrics_id(uri), None, "{uri:?}");
     }
   }
 
