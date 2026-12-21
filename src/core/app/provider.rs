@@ -18,6 +18,13 @@ pub(crate) fn account_playlist_uri(id: &str) -> String {
   format!("spotify:playlist:{id}")
 }
 
+/// The last part of the URI of an account playlist. `None` for another URI.
+pub(crate) fn account_playlist_uri_id(uri: &str) -> Option<&str> {
+  uri
+    .strip_prefix("spotify:playlist:")
+    .or_else(|| uri.strip_prefix("ytmusic:playlist:"))
+}
+
 /// One channel of the YouTube Music sign-in.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
