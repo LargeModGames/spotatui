@@ -12,11 +12,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub(super) fn boot_options(matches: &ArgMatches) -> BootOptions {
+  let provider = matches
+    .subcommand()
+    .map(|(cmd, matches)| cli::CommandProvider::of(cmd, matches));
   BootOptions {
     system_language: None,
     config_path: matches.get_one::<String>("config").map(PathBuf::from),
     tick_rate: matches.get_one::<u64>("tick-rate").copied(),
     subcommand: matches.subcommand_name().map(str::to_owned),
+    provider: provider.unwrap_or(cli::CommandProvider::Spotify),
     reconfigure_auth: matches.get_flag("reconfigure-auth"),
     play_file: matches.get_one::<String>("play-file").cloned(),
     no_update: cfg!(feature = "self-update") && matches.get_flag("no-update"),
@@ -26,7 +30,11 @@ pub(super) fn boot_options(matches: &ArgMatches) -> BootOptions {
 pub(super) fn build_clap_app() -> ClapApp {
   // `mut` is only exercised by the feature-gated subcommand additions below.
   #[cfg_attr(
-    not(any(feature = "scripting", feature = "mcp-server")),
+    not(any(
+      feature = "scripting",
+      feature = "mcp-server",
+      feature = "youtube-music"
+    )),
     allow(unused_mut)
   )]
   let mut clap_app = add_self_update_cli(
@@ -113,6 +121,11 @@ publicly.",
   #[cfg(feature = "mcp-server")]
   {
     clap_app = clap_app.subcommand(cli::mcp_subcommand());
+  }
+
+  #[cfg(feature = "youtube-music")]
+  {
+    clap_app = clap_app.subcommand(cli::youtube_music_subcommand());
   }
 
   clap_app

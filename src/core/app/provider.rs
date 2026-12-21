@@ -292,7 +292,7 @@ impl App {
   }
 
   /// Address an account or catalog request to the provider that answers it.
-  pub(super) fn address_to_provider(&self, event: IoEvent) -> IoEvent {
+  pub(crate) fn address_to_provider(&self, event: IoEvent) -> IoEvent {
     if event.is_for_youtube_music(self.library_source) {
       IoEvent::YtMusic(Box::new(event))
     } else {

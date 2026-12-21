@@ -289,10 +289,11 @@ enum SpotifyAuthMode {
 }
 
 /// Interactive only when the user just asked for Spotify (`--reconfigure-auth`,
-/// or Spotify picked on the first run). Most subcommands need a session; `sync`
-/// and a UI launch do not.
+/// or Spotify picked on the first run). Most subcommands need a session; `sync`,
+/// one that YouTube Music answers and a UI launch do not.
 fn spotify_auth_mode(
   subcommand: Option<&str>,
+  youtube_music: bool,
   reconfigure_auth: bool,
   picked_spotify: bool,
 ) -> SpotifyAuthMode {
@@ -301,6 +302,7 @@ fn spotify_auth_mode(
   } else {
     match subcommand {
       Some("sync") | None => SpotifyAuthMode::CachedOrNone,
+      Some(_) if youtube_music => SpotifyAuthMode::CachedOrNone,
       Some(_) => SpotifyAuthMode::CachedOrFail,
     }
   }
@@ -428,6 +430,8 @@ pub(super) struct BootOptions {
   pub(super) config_path: Option<PathBuf>,
   pub(super) tick_rate: Option<u64>,
   pub(super) subcommand: Option<String>,
+  /// The account provider that answers the subcommand.
+  pub(super) provider: crate::cli::CommandProvider,
   pub(super) reconfigure_auth: bool,
   pub(super) play_file: Option<String>,
   pub(super) no_update: bool,
@@ -647,8 +651,25 @@ pub(super) async fn boot(
   }
   // A build without Spotify support has nothing to log in to.
   let picked_spotify = picked_spotify && cfg!(feature = "spotify-session");
+  #[cfg(feature = "youtube-music")]
+  let youtube_music_sign_in = crate::infra::ytmusic::account::is_signed_in();
+  #[cfg(not(feature = "youtube-music"))]
+  let youtube_music_sign_in = false;
+  let mut youtube_music = false;
+  if options.subcommand.is_some() {
+    let spotify_login = SpotifyLogin::cached().is_some();
+    runtime_state.active_source = options.provider.browse_source(
+      runtime_state.active_source,
+      spotify_login,
+      youtube_music_sign_in,
+    );
+    youtube_music = options
+      .provider
+      .is_youtube_music(runtime_state.active_source, spotify_login);
+  }
   let auth_mode = spotify_auth_mode(
     options.subcommand.as_deref(),
+    youtube_music,
     reconfigure_auth,
     picked_spotify,
   );
@@ -864,6 +885,7 @@ mod tests {
       config_path: None,
       tick_rate: None,
       subcommand: subcommand.map(str::to_string),
+      provider: crate::cli::CommandProvider::Spotify,
       reconfigure_auth: false,
       play_file: None,
       no_update: true,
@@ -1389,11 +1411,49 @@ mod tests {
 
     for (subcommand, reconfigure_auth, picked_spotify, expected) in cases {
       assert_eq!(
-        spotify_auth_mode(subcommand, reconfigure_auth, picked_spotify),
+        spotify_auth_mode(subcommand, false, reconfigure_auth, picked_spotify),
         expected,
         "subcommand={subcommand:?} reconfigure_auth={reconfigure_auth} picked_spotify={picked_spotify}"
       );
     }
+    assert_eq!(
+      spotify_auth_mode(Some("search"), true, false, false),
+      SpotifyAuthMode::CachedOrNone
+    );
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_subcommand_that_youtube_music_answers_boots_without_a_spotify_login() {
+    if !crate::core::test_helpers::in_isolated_process(
+      "runtime::bootstrap::tests::a_subcommand_that_youtube_music_answers_boots_without_a_spotify_login",
+      "config",
+    ) {
+      return;
+    }
+    use crate::cli::CommandProvider::{Browse, Spotify, YouTubeMusic};
+    use crate::core::source::Source;
+    let state = crate::core::state::default_state_path().unwrap();
+    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+      let mut lock = None;
+      for (saved, provider, boots) in [
+        (Source::Spotify, YouTubeMusic, true),
+        (Source::Spotify, Browse, false),
+        (Source::YouTubeMusic, Browse, true),
+        (Source::YouTubeMusic, Spotify, false),
+      ] {
+        crate::core::state::save(&state, &PersistedRuntimeState::active_source(saved)).unwrap();
+        let options = super::BootOptions {
+          provider,
+          ..boot_options(Some("play"))
+        };
+        let onboarding = std::sync::Arc::new(ScriptedOnboarding::non_interactive(&[]));
+        let result = super::boot(options, onboarding, &mut lock).await;
+        assert_eq!(result.is_ok(), boots, "{saved:?} {provider:?}");
+      }
+    });
   }
 
   /// A subcommand without a session must fail with a way out; the unit-test
