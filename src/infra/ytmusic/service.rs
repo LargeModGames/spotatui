@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex as SyncMutex};
 
 use anyhow::Result;
 use tokio::sync::{mpsc, Mutex};
-use ytmusic::model::Continuation;
+use ytmusic::model::{Continuation, LikeStatus, Track};
 use ytmusic::{SetVideoId, YtMusic};
 
 use super::credentials::{self, Stored};
@@ -193,6 +193,24 @@ pub async fn service(app: &Arc<Mutex<App>>) -> Option<Arc<Service>> {
   }
 }
 
+/// Take over the ratings that came with `tracks`, unless the user changed one after `epoch`.
+pub fn note_likes(app: &mut App, tracks: &[Track], epoch: u64) {
+  if app.liked_state_epoch != epoch {
+    return;
+  }
+  for track in tracks {
+    let (Some(id), Some(like)) = (&track.video_id, track.like) else {
+      continue;
+    };
+    let uri = super::map::track_uri(id);
+    if like == LikeStatus::Liked {
+      app.liked_song_ids_set_mut().insert(uri);
+    } else {
+      app.liked_song_ids_set_mut().remove(&uri);
+    }
+  }
+}
+
 /// One request of the app, bound to the account that it started with.
 pub struct Request {
   pub app: Arc<Mutex<App>>,
@@ -218,10 +236,67 @@ impl Request {
     self.service.account.load(Ordering::SeqCst) == self.account
   }
 
+  /// Changes with each like and unlike. Read it before a call, for [`note_likes`].
+  pub async fn liked_epoch(&self) -> u64 {
+    self.app.lock().await.liked_state_epoch
+  }
+
   /// Locks the app with the YouTube Music library in its live fields. `None`
   /// after a sign-out or a channel switch: the answer belongs to nobody then.
   pub async fn library(&self) -> Option<LibraryGuard<'_>> {
     let guard = self.app.lock_library(Source::YouTubeMusic).await;
     self.is_current().then_some(guard)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::super::testing::Mock;
+  use super::*;
+  use ytmusic::VideoId;
+
+  fn track(id: &str, like: Option<LikeStatus>) -> Track {
+    Track {
+      video_id: Some(VideoId::new(id).unwrap()),
+      like,
+      ..Default::default()
+    }
+  }
+
+  #[tokio::test]
+  async fn ratings_are_taken_over_until_the_user_changes_one() {
+    let mock = Mock::signed_in(|_, _| Err(400)).await;
+    let epoch = mock.request().liked_epoch().await;
+    let mut app = mock.app.lock().await;
+    app
+      .liked_song_ids_set_mut()
+      .insert("ytmusic:track:b".to_string());
+    let rows = [
+      track("a", Some(LikeStatus::Liked)),
+      track("b", Some(LikeStatus::Indifferent)),
+      track("c", None),
+    ];
+    note_likes(&mut app, &rows, epoch);
+    let liked: Vec<_> = app.liked_song_ids_set().iter().cloned().collect();
+    assert_eq!(liked, ["ytmusic:track:a"]);
+
+    app.liked_state_epoch += 1;
+    note_likes(&mut app, &[track("c", Some(LikeStatus::Liked))], epoch);
+    assert_eq!(app.liked_song_ids_set().len(), 1);
+  }
+
+  #[tokio::test]
+  async fn a_changed_list_forgets_its_pages_and_rows() {
+    let mock = Mock::guest(|_, _| Err(400)).await;
+    let service = &mock.service;
+    let row = SetVideoId::new("row").unwrap();
+    service.remember_page("list", 100, Some(Continuation::from_token("next")));
+    service.remember_rows("list", 100, [Some(&row), None]);
+    assert!(service.page_token("list", 100).is_some());
+    assert_eq!(service.row("list", 100), Some(row));
+    assert_eq!(service.row("list", 101), None);
+    service.forget_list("list");
+    assert!(service.page_token("list", 100).is_none());
+    assert_eq!(service.row("list", 100), None);
   }
 }
