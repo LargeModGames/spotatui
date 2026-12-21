@@ -613,11 +613,7 @@ async fn play_queued_spotify(
   player.activate();
   if let Err(e) = player.load_uri_at(uri, true, position) {
     // Unpublish so the failed slot can't shadow the next item (or the resume).
-    {
-      let mut guard = app.lock().await;
-      guard.queue_now = None;
-      guard.native_is_playing = Some(false);
-    }
+    app.lock().await.drop_failed_spotify_slot();
     set_status(
       app,
       crate::infra::app_strings(app)

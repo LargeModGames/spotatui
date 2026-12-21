@@ -121,6 +121,20 @@ impl App {
     position
   }
 
+  /// Clear a slot that did not load. A restored song goes back to the queue with its saved position.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn drop_failed_spotify_slot(&mut self) {
+    self.native_is_playing = Some(false);
+    let slot = self.queue_now.take();
+    let resume = self.loading_queue_resume.take();
+    if let (Some(QueueNowPlaying::Spotify { track }), Some(resume)) = (slot, resume) {
+      // The saved record holds the suspended context.
+      self.queue_suspended = None;
+      self.native_queue_mut().insert(0, track);
+      self.pending_queue_resume = Some(resume);
+    }
+  }
+
   /// Send startup's own playback requests. Only a user's request discards the saved position.
   #[cfg(feature = "streaming")]
   pub(crate) fn keep_queue_restore(&mut self, send: impl FnOnce(&mut Self)) {
@@ -191,6 +205,7 @@ impl App {
     let track = self.pop_native_queue().expect("checked queue head");
     self.start_spotify_queue_slot(track, position, playing);
     resume.position_ms = position;
+    resume.paused = !playing;
     self.loading_queue_resume = Some(resume.clone());
     self.set_native_playback_intent(playing);
     if resume.context_uri.is_some() || resume.resume_track_uri.is_some() {
@@ -624,28 +639,71 @@ mod tests {
   }
 
   #[cfg(feature = "streaming")]
-  #[test]
-  fn a_pause_while_a_restored_song_loads_is_saved() {
-    use crate::core::user_config::StartupBehavior;
+  fn app_with_a_loading_song(
+    behavior: crate::core::user_config::StartupBehavior,
+    paused: bool,
+  ) -> App {
     let mut app = App::default();
     app.set_native_account("listener".into());
-    let resume = crate::core::persisted_playback::SpotifyQueueResume {
-      account: "listener".into(),
-      position_ms: 700,
-      paused: false,
-      context_uri: None,
-      resume_track_uri: None,
-    };
     app.restore_session_queue(crate::core::persisted_playback::SessionQueue {
-      waiting: Arc::new(vec![queue_track(Some("spotify:track:queued"), "Queued")]),
-      resume: Some(resume),
+      waiting: Arc::new(vec![
+        queue_track(Some("spotify:track:queued"), "Queued"),
+        queue_track(Some("spotify:track:next"), "Next"),
+      ]),
+      resume: Some(crate::core::persisted_playback::SpotifyQueueResume {
+        account: "listener".into(),
+        position_ms: 700,
+        paused,
+        context_uri: Some("spotify:playlist:original".into()),
+        resume_track_uri: None,
+      }),
       ..Default::default()
     });
-    assert!(app.resume_saved_queue(StartupBehavior::Continue, |_, _, _| Ok(())));
+    assert!(app.resume_saved_queue(behavior, |_, _, _| Ok(())));
+    app
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_failed_reload_returns_only_a_restored_song_to_the_queue() {
+    let names = |app: &App| -> Vec<String> {
+      let queue = app.native_queue().iter();
+      queue.map(|track| track.name.clone()).collect()
+    };
+    let behavior = crate::core::user_config::StartupBehavior::Continue;
+    let mut app = app_with_a_loading_song(behavior, false);
+    let before = app.current_persisted_session().unwrap().queue;
+    app.drop_failed_spotify_slot();
+    assert!(!app.queue_owns_playback());
+    assert!(app.queue_suspended.is_none());
+    assert_eq!(names(&app), ["Queued", "Next"]);
+    let after = app.current_persisted_session().unwrap().queue;
+    assert_eq!(after.resume, before.resume);
+
+    let song = app.pop_native_queue().unwrap();
+    app.start_spotify_queue_slot(song, 0, true);
+    app.drop_failed_spotify_slot();
+    assert!(!app.queue_owns_playback());
+    assert_eq!(names(&app), ["Next"]);
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn the_saved_state_of_a_loading_song_follows_startup_and_the_user() {
+    use crate::core::user_config::StartupBehavior;
     let saved = |app: &App| {
       let resume = app.current_persisted_session().unwrap().queue.resume;
       resume.map(|resume| (resume.position_ms, resume.paused))
     };
+    for (behavior, saved_paused, paused) in [
+      (StartupBehavior::Pause, false, true),
+      (StartupBehavior::Play, true, false),
+      (StartupBehavior::Continue, true, true),
+    ] {
+      let app = app_with_a_loading_song(behavior, saved_paused);
+      assert_eq!(saved(&app), Some((700, paused)));
+    }
+    let mut app = app_with_a_loading_song(StartupBehavior::Continue, false);
     app.set_spotify_slot_intent(false);
     assert_eq!(saved(&app), Some((700, true)));
     app.halt_native_after_unavailable(app.strings().status.infra.native_load_blocked);
