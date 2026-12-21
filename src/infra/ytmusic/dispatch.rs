@@ -69,11 +69,8 @@ fn is_change(event: &IoEvent) -> bool {
 
 async fn answer(request: &Request, event: IoEvent) {
   if let Err(e) = run(request, event).await {
-    let ended = e
-      .downcast_ref::<ytmusic::Error>()
-      .is_some_and(ytmusic::Error::needs_sign_in);
     super::report_error(&mut *request.app.lock().await, &e);
-    if ended {
+    if super::needs_sign_in(&e) {
       account::check_session(request).await;
     }
   }

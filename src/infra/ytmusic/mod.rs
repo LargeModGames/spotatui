@@ -34,6 +34,13 @@ pub async fn track_info(client: &YtMusic, uri: &str) -> Result<TrackInfo> {
     .context("no such track on YouTube Music")
 }
 
+/// Whether the session ended or the request needs one.
+fn needs_sign_in(error: &anyhow::Error) -> bool {
+  error
+    .downcast_ref::<ytmusic::Error>()
+    .is_some_and(ytmusic::Error::needs_sign_in)
+}
+
 /// Shows a failed request as one status message.
 pub fn report_error(app: &mut App, error: &anyhow::Error) {
   log::warn!("[ytmusic] {error:#}");
