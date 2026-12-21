@@ -1,0 +1,1 @@
+- **The mobile app has a Terminal look**: Settings > Look changes the app from Glass Deck to a look made of the blocks of the TUI, with a mono cell grid, the playbar, track tables and popups. Theme Preset sets its colors from the same presets as the TUI, and Amber is the default on a phone.

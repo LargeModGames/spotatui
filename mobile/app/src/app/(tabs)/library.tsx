@@ -1,6 +1,5 @@
-import { router } from 'expo-router';
 import { useState } from 'react';
-import { FlatList, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { FlatList, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { AlbumInfo } from '@gui/bindings/AlbumInfo';
@@ -10,14 +9,17 @@ import type { PlaylistInfo } from '@gui/bindings/PlaylistInfo';
 import type { ShowInfo } from '@gui/bindings/ShowInfo';
 import { songCount } from '@gui/libraryModel';
 
-import { Backdrop } from '@/components/Backdrop';
+import { openCollection } from '@/collections';
+import { GlassScreen } from '@/components/Backdrop';
 import { BottomShade } from '@/components/BottomShade';
-import { Chip } from '@/components/Controls';
+import { Filters } from '@/components/Controls';
 import { MiniPlayer, TAB_SCREEN_SPACE } from '@/components/MiniPlayer';
 import { TrackRow } from '@/components/TrackRow';
 import { useChannel, useCoreSelect, useSend } from '@/core-context';
-import { usePlayback } from '@/playback';
-import { colors, type } from '@/theme';
+import { usePlayback, usePlayContext } from '@/playback';
+import { Block, Fit, Screen, T } from '@/terminal/kit';
+import { useTerminal } from '@/terminal/term';
+import { type } from '@/theme';
 import { useVisitedTab } from '@/useVisitedTab';
 
 const FILTERS = ['Playlists', 'Albums', 'Artists', 'Podcasts'] as const;
@@ -29,13 +31,14 @@ export default function LibraryTab() {
 }
 
 function LibraryScreen() {
+  const term = useTerminal();
   const send = useSend();
   const { item } = usePlayback();
   const insets = useSafeAreaInsets();
   const [filter, setFilter] = useState<Filter>('Playlists');
   const library = useChannel('library');
   const likedCount = useCoreSelect((state) => state.channels.liked?.payload.total);
-  const play = (uri: string | null) => uri && send({ PlayContext: { uri, offset: null } });
+  const play = usePlayContext();
   const pick = (next: Filter) => {
     setFilter(next);
     // Albums, artists and shows are fetched when their list is first shown.
@@ -70,7 +73,7 @@ function LibraryScreen() {
           title={row.name}
           subtitle={`Playlist · ${row.track_count ? songCount(row.track_count) : row.owner}`}
           playing={item?.context_uri === row.uri}
-          onPress={() => router.push({ pathname: '/playlist/[id]', params: { id: row.uri } })}
+          onPress={() => openCollection('playlist', row.uri)}
         />
       );
     }
@@ -92,50 +95,57 @@ function LibraryScreen() {
     }
     return <TrackRow inset={20} image={row.image_url} title={row.name} subtitle="Artist" round fallback="speaker" onPress={playRow} />;
   };
+  const filters = <Filters options={FILTERS} value={filter} onPick={pick} inset={20} />;
+  const list = (
+    <FlatList
+      key={filter}
+      data={rows}
+      renderItem={render}
+      keyExtractor={(row, index) => ('owner' in row ? row.uri : `${index}-${row.uri}`)}
+      ListHeaderComponent={
+        filter === 'Playlists' ? (
+          <TrackRow
+            inset={20}
+            image={null}
+            fallback="heart"
+            title="Liked Songs"
+            subtitle={likedCount ? `Playlist · ${songCount(likedCount)}` : 'Playlist'}
+            playing={!!item?.context_uri?.includes(':collection')}
+            onPress={() => openCollection('playlist', 'liked')}
+          />
+        ) : null
+      }
+      contentInsetAdjustmentBehavior={term ? 'never' : 'automatic'}
+      contentContainerStyle={term ? undefined : { paddingTop: 6, paddingBottom: TAB_SCREEN_SPACE + 24 }}
+      snapToInterval={term ? term.row * 2 : undefined}
+      getItemLayout={term ? (_, index) => ({ length: term.row * 2, offset: term.row * 2 * (filter === 'Playlists' ? index + 1 : index), index }) : undefined}
+      onEndReached={() => more && send({ LoadMore: more })}
+      ListEmptyComponent={filter === 'Playlists' ? null : term ? <T color={term.T.dim}>Nothing here yet.</T> : <Text style={[type.small, styles.empty]}>Nothing here yet.</Text>}
+    />
+  );
+  if (term) {
+    return (
+      <Screen>
+        <Block round title="Library">{filters}</Block>
+        <Block round grow title={filter}><Fit rows={2}>{list}</Fit></Block>
+      </Screen>
+    );
+  }
   return (
-    <View style={styles.screen}>
-      <Backdrop uri={item?.image_url} dark />
+    <GlassScreen uri={item?.image_url ?? null}>
       <View style={[styles.top, { paddingTop: insets.top + 6 }]}>
         <Text style={[type.title, styles.title]}>Your Library</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-          {FILTERS.map((each) => (
-            <Chip key={each} label={each} on={filter === each} onPress={() => pick(each)} />
-          ))}
-        </ScrollView>
+        {filters}
       </View>
-      <FlatList
-        data={rows}
-        renderItem={render}
-        keyExtractor={(row, index) => ('owner' in row ? row.uri : `${index}-${row.uri}`)}
-        ListHeaderComponent={
-          filter === 'Playlists' ? (
-            <TrackRow
-              inset={20}
-              image={null}
-              fallback="heart"
-              title="Liked Songs"
-              subtitle={likedCount ? `Playlist · ${songCount(likedCount)}` : 'Playlist'}
-              playing={!!item?.context_uri?.includes(':collection')}
-              onPress={() => router.push({ pathname: '/playlist/[id]', params: { id: 'liked' } })}
-            />
-          ) : null
-        }
-        // iOS adds the space of its bars; see the Home screen.
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={{ paddingTop: 6, paddingBottom: TAB_SCREEN_SPACE + 24 }}
-        onEndReached={() => more && send({ LoadMore: more })}
-        ListEmptyComponent={filter === 'Playlists' ? null : <Text style={[type.small, styles.empty]}>Nothing here yet.</Text>}
-      />
+      {list}
       <BottomShade />
       <MiniPlayer />
-    </View>
+    </GlassScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
   top: { gap: 14, paddingBottom: 8 },
   title: { paddingHorizontal: 20 },
-  chips: { gap: 8, paddingHorizontal: 20 },
   empty: { paddingHorizontal: 20, paddingTop: 16 },
 });

@@ -1,4 +1,3 @@
-import { router } from 'expo-router';
 import { useEffect, useState, type ReactElement, type ReactNode, type Ref } from 'react';
 import {
   Animated,
@@ -14,13 +13,17 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Backdrop, CoverHero } from '@/components/Backdrop';
+import { CoverHero, GlassScreen } from '@/components/Backdrop';
 import { BottomShade } from '@/components/BottomShade';
+import { BackButton } from '@/components/Controls';
 import { Glass } from '@/components/Glass';
 import { Glyph } from '@/components/Glyph';
 import { Icon } from '@/components/Icon';
 import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
-import { colors, fonts, TOUCH } from '@/theme';
+import { useShuffle } from '@/playback';
+import { TermCollection } from '@/terminal/Collection';
+import { useTerminal } from '@/terminal/term';
+import { colors, fonts } from '@/theme';
 
 // Animated inspects arrays and nested objects for animated values. Let the
 // FlatList read the rows after that pass, forwarding its native scroll ref.
@@ -38,31 +41,7 @@ const LIFT = 44;
 // shadow outside its bounds or the layer clips the top and side fades.
 const SHADOW = Platform.OS === 'android' ? 72 : 0;
 
-/**
- * An album or a playlist. The cover is the top of the screen, and a glass sheet holds
- * the name, the play buttons and the rows. On a scroll the sheet goes up and fills the
- * screen: the cover stays only as the blurred background, and a bar keeps the name
- * and a play button.
- */
-export function Collection<T>({
-  image,
-  art,
-  title,
-  byline,
-  meta,
-  action,
-  playing,
-  canPlay,
-  onPlay,
-  shuffle,
-  onShuffle,
-  tools,
-  data,
-  renderItem,
-  keyExtractor,
-  onEndReached,
-  footer,
-}: {
+export interface CollectionProps<T> {
   image: string | null;
   /** Shown as the top of the screen when there is no cover. */
   art?: ReactElement;
@@ -73,15 +52,24 @@ export function Collection<T>({
   playing: boolean;
   canPlay: boolean;
   onPlay: () => void;
-  shuffle: boolean;
-  onShuffle: () => void;
   tools?: ReactNode;
+  ranked?: boolean;
   data: T[];
   renderItem: ListRenderItem<T>;
   keyExtractor: (item: T, index: number) => string;
   onEndReached?: () => void;
   footer?: ReactElement | null;
-}) {
+}
+
+export function Collection<T>(props: CollectionProps<T>) {
+  return useTerminal() ? <TermCollection {...props} /> : <GlassCollection {...props} />;
+}
+
+/** The sheet scrolls over the cover. The bar keeps the name and play button in reach. */
+function GlassCollection<T>({
+  image, art, title, byline, meta, action, playing, canPlay, onPlay, tools, data, renderItem, keyExtractor, onEndReached, footer,
+}: CollectionProps<T>) {
+  const { shuffle, toggleShuffle } = useShuffle();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const [scrollY] = useState(() => new Animated.Value(0));
@@ -100,8 +88,7 @@ export function Collection<T>({
   const heroOpacity = scrollY.interpolate({ inputRange: [0, top * 0.8], outputRange: [1, 0], ...clamp });
   const barOpacity = scrollY.interpolate({ inputRange: [top - bar - 30, top - bar + 10], outputRange: [0, 1], ...clamp });
   return (
-    <View style={styles.screen}>
-      <Backdrop uri={image} dark />
+    <GlassScreen uri={image}>
       <Animated.View style={[styles.hero, { height: hero, opacity: heroOpacity }]} pointerEvents="none">
         {image ? <CoverHero uri={image} height={hero} /> : art}
       </Animated.View>
@@ -133,7 +120,7 @@ export function Collection<T>({
               {action}
             </View>
             {byline}
-            {!!meta && <Text style={styles.meta}>{meta}</Text>}
+            {!!meta && <Text style={styles.meta}>{meta.toUpperCase()}</Text>}
             <View style={styles.cta}>
               <Pressable
                 style={[styles.pill, styles.play]}
@@ -146,7 +133,7 @@ export function Collection<T>({
               </Pressable>
               <Pressable
                 style={[styles.pill, styles.shuffle]}
-                onPress={onShuffle}
+                onPress={toggleShuffle}
                 accessibilityRole="button"
                 accessibilityLabel="Shuffle"
                 accessibilityState={{ selected: shuffle }}>
@@ -162,9 +149,7 @@ export function Collection<T>({
       <BottomShade />
       <Animated.View pointerEvents="none" style={[styles.barBack, { height: bar, opacity: barOpacity }]} />
       <View style={[styles.bar, { paddingTop: insets.top + 2 }]} pointerEvents="box-none">
-        <Pressable style={styles.icon} onPress={() => router.back()} accessibilityLabel="Back">
-          <Icon name="back" size={24} />
-        </Pressable>
+        <BackButton />
         <Animated.Text style={[styles.barTitle, { opacity: barOpacity }]} numberOfLines={1}>
           {title}
         </Animated.Text>
@@ -179,12 +164,11 @@ export function Collection<T>({
         </Animated.View>
       </View>
       <MiniPlayer edge />
-    </View>
+    </GlassScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
   hero: { position: 'absolute', top: 0, left: 0, right: 0 },
   shade: {
     position: 'absolute',
@@ -217,7 +201,6 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.glassBorder,
   },
   bar: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', paddingLeft: 6, paddingRight: 14, gap: 4 },
-  icon: { width: TOUCH, height: TOUCH, alignItems: 'center', justifyContent: 'center' },
   barTitle: { flex: 1, textAlign: 'center', fontFamily: fonts.bold, fontSize: 16, letterSpacing: -0.16, color: colors.text },
   barPlay: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.text },
 });

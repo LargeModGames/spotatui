@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, Mutex, OnceLock};
 use unicode_width::UnicodeWidthStr;
 
-use super::util::get_color;
+use super::util::{get_color, main_highlight_state};
 use crate::tui::theme::ThemeExt;
 
 #[derive(Clone, PartialEq)]
@@ -58,9 +58,12 @@ pub fn draw_home(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     .layout(&Layout::vertical([Constraint::Length(7), Constraint::Length(93)]).margin(2));
 
   let current_route = app.get_current_route();
-  let highlight_state = (
-    current_route.active_block == ActiveBlock::Home,
-    current_route.hovered_block == ActiveBlock::Home,
+  let highlight_state = main_highlight_state(
+    app,
+    (
+      current_route.active_block == ActiveBlock::Home,
+      current_route.hovered_block == ActiveBlock::Home,
+    ),
   );
 
   let welcome = Block::default()

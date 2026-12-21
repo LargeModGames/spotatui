@@ -2,6 +2,7 @@ use crate::core::app::{self, ActiveBlock, App, RouteId};
 use crate::core::driver::{Driver, TickEnv};
 use crate::core::pane::Pane;
 use crate::core::user_config::UserConfig;
+use crate::infra::network::sync::PartyStatus;
 use crate::infra::network::IoEvent;
 use crate::tui::event::{self, Key};
 use crate::tui::handlers;
@@ -87,6 +88,18 @@ fn friends_captures_key_before_back(app: &App) -> bool {
     && (app.view.friend_add_dialog_visible || !app.view.friend_search_input.is_empty())
 }
 
+/// The Party popup's join code and guest name take text: while either holds
+/// input in the entry states, a typed `q` is the letter, not "back". The idle
+/// menu and a running party keep `q`.
+fn party_captures_key_before_back(app: &App) -> bool {
+  app.get_current_route().active_block == ActiveBlock::Party
+    && matches!(
+      app.party_status(),
+      PartyStatus::Disconnected | PartyStatus::Connecting
+    )
+    && (!app.view.party_input.is_empty() || !app.view.party_join_name.is_empty())
+}
+
 /// Blocks that must see the configurable back key *before* the runner acts on it
 /// themselves. Ordering is the whole point, so this is one predicate rather than
 /// two conditions spelled out at the call site: a screen that is missing here has
@@ -97,6 +110,9 @@ fn key_reaches_handlers_before_back(app: &App, key: Key) -> bool {
     return true;
   }
   if friends_captures_key_before_back(app) {
+    return true;
+  }
+  if party_captures_key_before_back(app) {
     return true;
   }
   if modal_captures_key_before_back(app) {
@@ -1197,5 +1213,75 @@ mod tests {
 
     assert!(!dispatch_key(app.user_config.keys.back, &mut app));
     assert_eq!(app.get_current_route().id, RouteId::Home);
+  }
+
+  #[test]
+  fn typing_q_into_the_party_code_types_it() {
+    let mut app = app();
+    app.push_navigation_stack(RouteId::Party, ActiveBlock::Party);
+
+    dispatch_key(Key::Char('2'), &mut app);
+    dispatch_key(Key::Char('q'), &mut app);
+
+    assert!(app.view.party_input.contains(&'Q'));
+    assert_eq!(app.get_current_route().id, RouteId::Party);
+  }
+
+  #[test]
+  fn typing_q_into_the_party_guest_name_types_it() {
+    let mut app = app();
+    app.push_navigation_stack(RouteId::Party, ActiveBlock::Party);
+
+    dispatch_key(Key::Char('2'), &mut app);
+    for c in "ABCDEF".chars() {
+      dispatch_key(Key::Char(c), &mut app);
+    }
+    dispatch_key(Key::Char('q'), &mut app);
+
+    assert_eq!(app.view.party_join_name, vec!['q']);
+    assert_eq!(app.get_current_route().id, RouteId::Party);
+  }
+
+  #[test]
+  fn q_on_the_idle_party_menu_goes_back() {
+    let mut app = app();
+    app.push_navigation_stack(RouteId::Party, ActiveBlock::Party);
+
+    dispatch_key(Key::Char('q'), &mut app);
+
+    assert_ne!(app.get_current_route().id, RouteId::Party);
+  }
+
+  #[test]
+  fn typing_while_a_party_connects_does_not_keep_q_captured_once_joined() {
+    let mut app = app();
+    app.push_navigation_stack(RouteId::Party, ActiveBlock::Party);
+    app.set_party_status(PartyStatus::Connecting);
+
+    dispatch_key(Key::Char('x'), &mut app);
+
+    assert!(app.view.party_input.is_empty());
+    assert!(app.view.party_join_name.is_empty());
+
+    app.set_party_status(PartyStatus::Joined);
+    dispatch_key(Key::Char('q'), &mut app);
+
+    assert_ne!(app.get_current_route().id, RouteId::Party);
+  }
+
+  #[test]
+  fn the_back_key_while_a_party_connects_clears_entry_and_closes_the_popup() {
+    let mut app = app();
+    app.push_navigation_stack(RouteId::Party, ActiveBlock::Party);
+    dispatch_key(Key::Char('2'), &mut app);
+    dispatch_key(Key::Char('a'), &mut app);
+    app.set_party_status(PartyStatus::Connecting);
+
+    dispatch_key(app.user_config.keys.back, &mut app);
+
+    assert_ne!(app.get_current_route().id, RouteId::Party);
+    assert!(app.view.party_input.is_empty());
+    assert_eq!(app.view.party_input_idx, 0);
+    assert!(app.view.party_join_name.is_empty());
   }
 }

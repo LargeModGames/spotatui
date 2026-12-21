@@ -18,7 +18,7 @@
     "android": {
       "package": "com.largemodgames.spotatui",
       "adaptiveIcon": {
-        "backgroundColor": "#121212",
+        "backgroundColor": "#101014",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
@@ -32,10 +32,11 @@
     "plugins": [
       "expo-router",
       ["expo-font", { "fonts": ["./assets/fonts"] }],
+      ["expo-navigation-bar", { "enforceContrast": false, "style": "light" }],
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#000000",
+          "backgroundColor": "#101014",
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 76
         }

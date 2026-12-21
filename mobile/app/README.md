@@ -1,8 +1,20 @@
 # spotatui mobile
 
-The Android app: an Expo app that runs the spotatui core in its own process
+The Expo app for Android and iOS runs the spotatui core in its own process
 (`../core`, loaded through the local module `modules/spotatui-core`) and talks
 to it over the same loopback protocol as the browser GUI (`gui/src`).
+
+## Choose a look
+
+The app opens in **Glass Deck** by default. Choose **Settings > Look > Terminal**
+for a 40-column grid with track tables, a playbar and a tab row. Change the
+colors under **Settings > Theme Preset**. New phone installs start with Amber.
+
+<p>
+  <img src="../screenshots/terminal-home.png" width="30%" alt="Terminal Home with recently played albums and the playbar">
+  <img src="../screenshots/terminal-playlist.png" width="30%" alt="Terminal playlist with Find, Sort and per-track menus">
+  <img src="../screenshots/terminal-player.png" width="30%" alt="Terminal player showing cover art, lyrics and playback controls">
+</p>
 
 ## Build and run on a device
 

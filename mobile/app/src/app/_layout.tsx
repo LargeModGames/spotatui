@@ -2,6 +2,7 @@ import { DarkTheme, Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import type { Connection } from '@gui/connection';
 import { showsOnboarding } from '@gui/connection';
@@ -9,6 +10,7 @@ import { showsOnboarding } from '@gui/connection';
 import { Onboarding } from '@/components/Onboarding';
 import { connect, initialConnection } from '@/core';
 import { CoreProvider, useConnectionSend, useCoreSelect } from '@/core-context';
+import { TermProvider, useTerminal } from '@/terminal/term';
 import { colors, TOUCH, type } from '@/theme';
 
 const navTheme = {
@@ -42,42 +44,47 @@ export default function RootLayout() {
       ) : (
         <CoreProvider connection={connection}>
           <Gate>
-            <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }}>
-              <Stack.Screen name="(tabs)" />
-              {/* A swipe to the right on a song row adds it to the queue, so these screens go back from the left edge only. */}
-              <Stack.Screen name="playlist/[id]" options={EDGE_BACK} />
-              <Stack.Screen name="artist/[id]" options={EDGE_BACK} />
-              <Stack.Screen name="album/[id]" options={EDGE_BACK} />
-              <Stack.Screen name="browse/[id]" />
-              <Stack.Screen name="settings" />
-              <Stack.Screen name="now-playing" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
-              <Stack.Screen name="lyrics" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
-              <Stack.Screen name="queue" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
-              <Stack.Screen
-                name="menu"
-                options={{
-                  presentation: 'formSheet',
-                  sheetAllowedDetents: Platform.OS === 'ios' ? [0.5, 1] : 'fitToContents',
-                  sheetCornerRadius: 24,
-                  contentStyle: { backgroundColor: colors.sheet },
-                }}
-              />
-              <Stack.Screen
-                name="devices"
-                options={{
-                  presentation: 'formSheet',
-                  sheetAllowedDetents: Platform.OS === 'ios' ? [0.5, 1] : 'fitToContents',
-                  sheetCornerRadius: 24,
-                  contentStyle: { backgroundColor: colors.sheet },
-                }}
-              />
-            </Stack>
+            <TermProvider>
+              <Screens />
+            </TermProvider>
           </Gate>
         </CoreProvider>
       )}
     </ThemeProvider>
   );
 }
+
+/** The screens of the app. The Terminal look gets its grid and its colors here, and its menus are popups. */
+function Screens() {
+  const terminal = useTerminal();
+  return (
+    <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: terminal?.T.bg ?? colors.background } }}>
+      <Stack.Screen name="(tabs)" />
+      {/* A swipe to the right on a song row adds it to the queue, so these screens go back from the left edge only. */}
+      <Stack.Screen name="playlist/[id]" options={EDGE_BACK} />
+      <Stack.Screen name="artist/[id]" options={EDGE_BACK} />
+      <Stack.Screen name="album/[id]" options={EDGE_BACK} />
+      <Stack.Screen name="browse/[id]" />
+      <Stack.Screen name="settings" />
+      <Stack.Screen name="now-playing" options={FULL_SCREEN} />
+      <Stack.Screen name="lyrics" options={FULL_SCREEN} />
+      <Stack.Screen name="queue" options={FULL_SCREEN} />
+      <Stack.Screen name="menu" options={terminal ? POPUP : SHEET} />
+      <Stack.Screen name="devices" options={terminal ? POPUP : SHEET} />
+    </Stack>
+  );
+}
+
+const FULL_SCREEN = { presentation: 'fullScreenModal', animation: 'slide_from_bottom' } as const;
+
+const SHEET = {
+  presentation: 'formSheet',
+  sheetAllowedDetents: Platform.OS === 'ios' ? [0.5, 1] : 'fitToContents',
+  sheetCornerRadius: 24,
+  contentStyle: { backgroundColor: colors.sheet },
+} as const;
+
+const POPUP = { presentation: 'transparentModal', animation: 'fade', contentStyle: { backgroundColor: 'transparent' } } as const;
 
 /** The app once the core has booted; before that its connection state or first-launch questions. */
 function Gate({ children }: { children: ReactNode }) {
@@ -88,7 +95,7 @@ function Gate({ children }: { children: ReactNode }) {
   if (expired) return <Message text="The connection to spotatui was refused or closed." />;
   if (!connected) return <Message text="Connecting…" />;
   if (onboarding) return <Onboarding view={onboarding} onReply={(reply) => send({ type: 'onboarding', reply })} />;
-  return children;
+  return <GestureHandlerRootView>{children}</GestureHandlerRootView>;
 }
 
 function Message({ text, onRetry }: { text: string; onRetry?: () => void }) {

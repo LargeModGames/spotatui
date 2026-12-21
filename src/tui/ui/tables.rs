@@ -731,6 +731,7 @@ fn draw_table(
   offset: usize, // Index of `items[0]` within the full backing collection
   highlight_state: (bool, bool),
 ) {
+  let highlight_state = super::util::main_highlight_state(app, highlight_state);
   let selected_style = get_color(highlight_state, app.user_config.theme)
     .add_modifier(Modifier::REVERSED | app.user_config.behavior.emphasis(Modifier::BOLD));
 

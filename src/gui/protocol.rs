@@ -20,9 +20,9 @@ use crate::core::plugin_api::{
 };
 use crate::core::sort::{pinned_first, present_pins};
 use crate::core::source::Source;
-use crate::core::theme::{resolve, Color, Palette, Theme, ThemeField};
+use crate::core::theme::{resolve, Color, Palette, Theme, ThemeField, ThemePreset};
 use crate::core::update::{UpdateAsk, UpdateStatus};
-use crate::core::user_config::KeyBindings;
+use crate::core::user_config::{KeyBindings, IS_PHONE};
 use crate::core::visualizer_look::VisualizerLook;
 use crate::gui::covers::CoverLinks;
 use crate::gui::onboarding::{OnboardingReply, OnboardingView};
@@ -352,6 +352,8 @@ const GUI_SETTINGS: &[(&str, &str)] = &[
   ("behavior.stop_after_current_track", "playback"),
   ("behavior.keepawake_enabled", "playback"),
   ("behavior.enable_media_keys", "playback"),
+  ("behavior.mobile_look", "interface"),
+  ("theme.preset", "interface"),
   ("behavior.language", "interface"),
   // Same gate as `gui::visualizer::AVAILABLE`.
   #[cfg(any(
@@ -1344,7 +1346,10 @@ fn channel_update(
     },
     DisplayDomain::Theme => ServerMessage::Theme {
       rev,
-      payload: theme_colors(&app.user_config.theme),
+      payload: theme_colors(
+        &app.user_config.theme,
+        IS_PHONE.then_some(app.user_config.current_preset),
+      ),
     },
     DisplayDomain::Playback => ServerMessage::Playback {
       rev,
@@ -1551,12 +1556,12 @@ fn show(app: &App) -> ShowPayload {
 }
 
 fn settings(app: &App) -> Vec<SettingRow> {
-  settings_for(app, cfg!(any(target_os = "android", target_os = "ios")))
+  settings_for(app, IS_PHONE)
 }
 
 fn settings_for(app: &App, phone: bool) -> Vec<SettingRow> {
   use crate::core::app::SettingValue;
-  let items = app.behavior_setting_items();
+  let items = app.direct_setting_items(phone);
   GUI_SETTINGS
     .iter()
     .filter(|(_, group)| *group != "updates" || app.update_status().is_some())
@@ -1566,6 +1571,21 @@ fn settings_for(app: &App, phone: bool) -> Vec<SettingRow> {
       let item = items
         .iter()
         .find(|item| item.id == *id && app.setting_offered(item))?;
+      let choice = |value: &str, options: Vec<String>| SettingRowValue::Choice {
+        value: value.to_string(),
+        labels: options
+          .iter()
+          .map(|option| {
+            app
+              .strings()
+              .gui
+              .sort_option_label(id, option)
+              .unwrap_or_else(|| app.strings().settings.option_label(id, option))
+              .to_string()
+          })
+          .collect(),
+        options,
+      };
       let value = match &item.value {
         // An account token: the page learns only that one is saved.
         SettingValue::String(value) if *id == "behavior.sync_token" => SettingRowValue::Secret {
@@ -1576,25 +1596,20 @@ fn settings_for(app: &App, phone: bool) -> Vec<SettingRow> {
         SettingValue::String(value) => SettingRowValue::Text {
           value: value.clone(),
         },
-        SettingValue::Cycle(value, options) => SettingRowValue::Choice {
-          value: value.clone(),
-          options: options.iter().map(|option| option.to_string()).collect(),
-          labels: options
-            .iter()
-            .map(|option| {
-              app
-                .strings()
-                .gui
-                .sort_option_label(id, option)
-                .unwrap_or_else(|| app.strings().settings.option_label(id, option))
-                .to_string()
-            })
-            .collect(),
-        },
+        SettingValue::Cycle(value, options) => choice(
+          value,
+          options.iter().map(|option| option.to_string()).collect(),
+        ),
         SettingValue::Secret(value) => SettingRowValue::Secret {
           set: !value.is_empty(),
         },
-        SettingValue::Color(_) | SettingValue::Key(_) | SettingValue::Preset(_) => return None,
+        SettingValue::Preset(value) => choice(
+          value,
+          ThemePreset::standalone()
+            .map(|preset| preset.name().to_string())
+            .collect(),
+        ),
+        SettingValue::Color(_) | SettingValue::Key(_) => return None,
       };
       Some(SettingRow {
         id: item.id.clone(),
@@ -2171,16 +2186,20 @@ fn playback(app: &App) -> PlaybackPayload {
   }
 }
 
-fn theme_colors(theme: &Theme) -> BTreeMap<String, Option<[u8; 3]>> {
+/// A phone needs concrete RGB values even for roles left to the terminal.
+fn theme_colors(
+  theme: &Theme,
+  phone_preset: Option<ThemePreset>,
+) -> BTreeMap<String, Option<[u8; 3]>> {
   let palette = Palette::default();
   ThemeField::ALL
     .into_iter()
     .map(|field| {
-      let color = theme.get(field);
-      (
-        field.name().to_string(),
-        (color != Color::Reset).then(|| resolve(color, &palette)),
-      )
+      let rgb = match theme.get(field) {
+        Color::Reset => phone_preset.map(|preset| preset.reset_color(field)),
+        color => Some(resolve(color, &palette)),
+      };
+      (field.name().to_string(), rgb)
     })
     .collect()
 }
@@ -4403,6 +4422,52 @@ mod tests {
     assert!(json.contains(r#""kind":"secret""#), "{json}");
     assert!(json.contains(r#""set":true"#), "{json}");
     assert!(!json.contains("account-token"), "{json}");
+  }
+
+  #[test]
+  fn only_a_phone_offers_its_look_and_the_theme_preset() {
+    let (app, _rx) = app();
+    let row = |phone, id: &str| {
+      settings_for(&app, phone)
+        .into_iter()
+        .find(|row| row.id == id)
+    };
+
+    assert!(row(false, "behavior.mobile_look").is_none());
+    assert!(row(false, "theme.preset").is_none());
+    let look = serde_json::to_value(row(true, "behavior.mobile_look").unwrap()).unwrap();
+    assert_eq!(look["group"], "interface");
+    assert_eq!(look["value"]["value"], "glass");
+    assert_eq!(
+      look["value"]["labels"],
+      serde_json::json!(["Glass Deck", "Terminal"])
+    );
+    let preset = serde_json::to_value(row(true, "theme.preset").unwrap()).unwrap();
+    assert_eq!(preset["description"], "The colors of the Terminal look");
+    let options = preset["value"]["options"].as_array().unwrap();
+    assert!(options.contains(&serde_json::json!("Amber")));
+    assert!(!options.contains(&serde_json::json!("Terminal (ANSI)")));
+    assert!(!options.contains(&serde_json::json!("Custom")));
+  }
+
+  #[test]
+  fn every_phone_preset_fills_reset_colors_without_changing_explicit_colors() {
+    for preset in ThemePreset::standalone() {
+      let theme = preset.to_theme();
+      let colors = theme_colors(&theme, Some(preset));
+      for (role, desktop) in theme_colors(&theme, None) {
+        assert!(colors[&role].is_some(), "{preset:?} {role}");
+        if desktop.is_some() {
+          assert_eq!(colors[&role], desktop, "{preset:?} {role}");
+        }
+      }
+    }
+    let theme = ThemePreset::Dracula.to_theme();
+    let colors = theme_colors(&theme, Some(ThemePreset::Dracula));
+    assert_eq!(colors["background"], Some([40, 42, 54]));
+    assert_eq!(colors["playbar_background"], Some([40, 42, 54]));
+    assert_eq!(colors["selected"], Some([139, 233, 253]));
+    assert_eq!(theme_colors(&theme, None)["background"], None);
   }
 
   #[test]

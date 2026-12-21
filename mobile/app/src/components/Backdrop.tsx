@@ -1,23 +1,26 @@
 import MaskedView from '@react-native-masked-view/masked-view';
 import { Image } from 'expo-image';
+import type { ReactNode } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 
 import { colors } from '@/theme';
 
-/**
- * The cover as the screen: a blurred copy fills it, and with `hero` the sharp cover
- * is across the top and fades into that copy. `dark` is the stronger veil for lists.
- */
-export function Backdrop({ uri, hero = 0, dark }: { uri: string | null | undefined; hero?: number; dark?: boolean }) {
+/** A Glass Deck screen. Lists darken the cover, and the player keeps the top of it sharp. */
+export function GlassScreen({ uri, hero = 0, children }: { uri?: string | null; hero?: number; children: ReactNode }) {
   return (
-    <View style={styles.fill} pointerEvents="none">
-      {!!uri && (
-        <View style={styles.lift}>
-          <Image cachePolicy="memory-disk" source={{ uri }} style={styles.blur} blurRadius={50} contentFit="cover" transition={300} />
+    <View style={styles.screen}>
+      {uri !== undefined && (
+        <View style={styles.fill} pointerEvents="none">
+          {!!uri && (
+            <View style={styles.lift}>
+              <Image cachePolicy="memory-disk" source={{ uri }} style={styles.blur} blurRadius={50} contentFit="cover" transition={300} />
+            </View>
+          )}
+          {hero > 0 && <CoverHero uri={uri} height={hero} />}
+          <View style={[styles.fill, hero > 0 ? styles.veil : styles.veilDark]} />
         </View>
       )}
-      {hero > 0 && <CoverHero uri={uri} height={hero} />}
-      <View style={[styles.fill, dark ? styles.veilDark : styles.veil]} />
+      {children}
     </View>
   );
 }
@@ -33,6 +36,7 @@ export function CoverHero({ uri, height }: { uri: string | null | undefined; hei
 }
 
 const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.background },
   fill: { ...StyleSheet.absoluteFill, backgroundColor: colors.background, overflow: 'hidden' },
   // A dark cover gives a dark blur, so the blur is made a little brighter and stronger in color.
   // iOS draws only the brightness filter, and a list with another filter draws nothing there.
