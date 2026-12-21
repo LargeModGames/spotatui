@@ -53,6 +53,16 @@ describe("openAction", () => {
         source: "Local",
       }),
     ).toEqual({ Open: { SourcePlaylist: "file:///music" } });
+    expect(
+      openAction({
+        page: "playlist",
+        uri: "ytmusic:playlist:1",
+        name: "Mix",
+        source: "YouTubeMusic",
+      }),
+    ).toEqual({
+      Open: { Playlist: { id: "ytmusic:playlist:1", from_search: false } },
+    });
   });
 
   it("an artist opens with its name, and a page with no fetch sends nothing", () => {
@@ -84,8 +94,11 @@ describe("openAction", () => {
 
 describe("fetchFor", () => {
   const loaded: Loaded = {
+    source: "Spotify",
     spotify: true,
+    library: true,
     liked: true,
+    recent: true,
     tableUri: "spotify:playlist:1",
     albumId: "a1",
     artistId: "k1",
@@ -126,6 +139,12 @@ describe("fetchFor", () => {
     });
   });
 
+  it("back to recent plays that another library emptied fetches them again", () => {
+    expect(
+      fetchFor({ page: "recent" }, false, { ...loaded, recent: false }),
+    ).toEqual({ Navigate: "RecentlyPlayed" });
+  });
+
   it("back to an album the channel no longer holds fetches it again", () => {
     expect(fetchFor({ page: "album", id: "a2" }, false, loaded)).toEqual({
       Open: { Album: { id: "a2", from_search: false } },
@@ -137,7 +156,7 @@ describe("fetchFor", () => {
   });
 
   it("sends no Spotify fetch without a session, but a local list still opens", () => {
-    const offline = { ...loaded, spotify: false };
+    const offline = { ...loaded, spotify: false, library: false };
     expect(fetchFor({ page: "home" }, true, offline)).toBeNull();
     expect(
       fetchFor({ page: "artist", id: "k1", name: "Kygo" }, true, offline),
@@ -149,5 +168,36 @@ describe("fetchFor", () => {
         offline,
       ),
     ).toEqual({ Open: { SourcePlaylist: "file:///m" } });
+  });
+
+  it("opens the YouTube Music catalog with no session, but not a library list", () => {
+    const signedOut: Loaded = {
+      ...loaded,
+      source: "YouTubeMusic",
+      spotify: false,
+      library: false,
+    };
+    const fetched = (view: View) => fetchFor(view, true, signedOut) !== null;
+    expect(fetched({ page: "discover" })).toBe(true);
+    expect(fetched({ page: "album", id: "ytmusic:album:a" })).toBe(true);
+    expect(fetched({ page: "artist", id: "ytmusic:artist:a", name: "A" })).toBe(
+      true,
+    );
+    expect(fetched({ page: "radio", id: "ytmusic:track:a", name: "A" })).toBe(
+      true,
+    );
+    expect(fetched({ page: "album", id: "a1" })).toBe(false);
+    expect(fetched({ page: "liked" })).toBe(false);
+    expect(fetched({ page: "recent" })).toBe(false);
+  });
+
+  it("a YouTube Music session opens no Spotify page", () => {
+    const signedIn: Loaded = {
+      ...loaded,
+      source: "YouTubeMusic",
+      spotify: false,
+    };
+    expect(fetchFor({ page: "liked" }, true, signedIn)).not.toBeNull();
+    expect(fetchFor({ page: "album", id: "a1" }, true, signedIn)).toBeNull();
   });
 });

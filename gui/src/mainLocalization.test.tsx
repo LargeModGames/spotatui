@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { SIGNED_OUT } from "../e2e/fixtures";
 import type { Action } from "./bindings/Action";
 import type { EpisodeInfo } from "./bindings/EpisodeInfo";
 import type { SourcePlaylists } from "./bindings/SourcePlaylists";
@@ -102,7 +103,11 @@ describe("main additions in the shared languages", () => {
           s={s}
           playlists={lists}
           artists={[]}
-          source={{ active: "Spotify", compiled: ["Spotify"] }}
+          source={{
+            active: "Spotify",
+            compiled: ["Spotify"],
+            youtube_music: SIGNED_OUT,
+          }}
           sync={null}
           view={{ page: "home" }}
           open={noop}
@@ -250,6 +255,7 @@ describe("main additions in the shared languages", () => {
           s={s}
           recent={null}
           available
+          source="Spotify"
           playingUri={null}
           active
           open={noop}

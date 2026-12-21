@@ -5,6 +5,7 @@ import type { DiscoverPayload } from "./bindings/DiscoverPayload";
 import type { DiscoverPlaylist } from "./bindings/DiscoverPlaylist";
 import type { TrackInfo } from "./bindings/TrackInfo";
 import type { TrackTablePayload } from "./bindings/TrackTablePayload";
+import { sourceOf } from "./format";
 import { playRequest, step } from "./libraryModel";
 import type { View } from "./nav";
 
@@ -22,20 +23,21 @@ export function asksDiscover(
   );
 }
 
-/** The playlist page a Made For You card opens. */
+/** The playlist page a Discover card opens. */
 export function discoverView(playlist: DiscoverPlaylist): View {
   return {
     page: "playlist",
     uri: playlist.uri,
     name: playlist.name,
-    source: "Spotify",
+    source: sourceOf(playlist.uri) ?? "Spotify",
     image: playlist.image_url,
   };
 }
 
-/** "Album", "Single" or "Compilation" from the lowercased album type. */
+/** "Album", "Single", "EP" or "Compilation" from the lowercased album type. */
 export function albumKind(type: string | null, s: GuiStrings = EN): string {
   if (type === "single") return s.single;
+  if (type === "ep") return s.ep;
   if (type === "compilation") return s.compilation;
   return s.album;
 }
@@ -104,14 +106,6 @@ export function radioRows(
   seed: string,
 ): TrackInfo[] | null {
   return table && table.radio === seed ? table.tracks : null;
-}
-
-/** The open.spotify.com link of a Spotify playlist URI; null for any other URI. */
-export function playlistLink(uri: string): string | null {
-  const prefix = "spotify:playlist:";
-  if (!uri.startsWith(prefix)) return null;
-  const id = uri.slice(prefix.length);
-  return id ? `https://open.spotify.com/playlist/${id}` : null;
 }
 
 /** Copy a link and report it in a toast, the way the track menu does. */

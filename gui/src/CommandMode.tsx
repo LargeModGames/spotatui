@@ -21,7 +21,7 @@ import {
   pushRecent,
   rowsFor,
   saveRecent,
-  spotifyLink,
+  pastedLink,
   type Row,
   type Verb,
 } from "./commandModel";
@@ -74,7 +74,7 @@ export function CommandMode({
     (verb) => verb !== "source" || compiled.length > 1,
   );
   const parsed = parse(input);
-  const link = spotifyLink(input);
+  const link = pastedLink(input, compiled);
   // Rows show only for results that answer this query, not for any later search update.
   const answered =
     sent !== null &&
@@ -108,7 +108,7 @@ export function CommandMode({
   };
 
   const run = (playNow: boolean) => {
-    if (link) return finish(link);
+    if (link) return finish(link.action);
     // Kept out of the history, so a recalled entry never stops spotatui.
     if (parsed.verb === "quit") {
       onQuit();
@@ -188,7 +188,9 @@ export function CommandMode({
   };
 
   const help = link
-    ? s.play_spotify_link
+    ? link.source === "YouTubeMusic"
+      ? s.play_youtube_music_link
+      : s.play_spotify_link
     : parsed.verb
       ? `${commands(s)[parsed.verb].usage} · ${commands(s)[parsed.verb].what}`
       : parsed.arg

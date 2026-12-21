@@ -17,6 +17,43 @@ export function sourceOf(uri: string | null): Source | null {
   return PREFIXES.find(([prefix]) => uri.startsWith(prefix))?.[1] ?? null;
 }
 
+/** A provider with a library of its own: liked songs, saved albums and playlists that play as a context. */
+export function isAccountSource(
+  source: Source | null,
+): source is "Spotify" | "YouTubeMusic" {
+  return source === "Spotify" || source === "YouTubeMusic";
+}
+
+/** A song of an account, not an episode. */
+export function isAccountSong(uri: string | null): uri is string {
+  return /^(spotify|ytmusic):track:/.test(uri ?? "");
+}
+
+/** The URI of an item id: Spotify ids are bare, YouTube Music ids are URIs already. */
+export function uriOfId(
+  kind: "track" | "album" | "artist",
+  id: string,
+): string {
+  return id.includes(":") ? id : `spotify:${kind}:${id}`;
+}
+
+const YOUTUBE_MUSIC_PATHS: Record<string, string> = {
+  track: "watch?v=",
+  playlist: "playlist?list=",
+  album: "browse/",
+  artist: "channel/",
+};
+
+/** The web page of a Spotify or YouTube Music item; null for any other URI. */
+export function webLink(uri: string): string | null {
+  const [, scheme, kind, id] =
+    /^(spotify|ytmusic):(track|playlist|album|artist):(.+)$/.exec(uri) ?? [];
+  if (!id) return null;
+  return scheme === "spotify"
+    ? `https://open.spotify.com/${kind}/${id}`
+    : `https://music.youtube.com/${YOUTUBE_MUSIC_PATHS[kind]}${id}`;
+}
+
 /** A duration as `m:ss`, or `h:mm:ss` from one hour. */
 export function clock(ms: number): string {
   const total = Math.floor(Math.max(0, ms) / 1000);

@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { Source } from "./bindings/Source";
 import type { TrackInfo } from "./bindings/TrackInfo";
 import { RecentlyPlayed } from "./RecentlyPlayed";
 
@@ -20,11 +21,16 @@ const track = (name: string): TrackInfo => ({
   release_date: null,
 });
 
-const render = (recent: TrackInfo[] | null, available = true) =>
+const render = (
+  recent: TrackInfo[] | null,
+  available = true,
+  source: Source = "Spotify",
+) =>
   renderToStaticMarkup(
     <RecentlyPlayed
       recent={recent}
       available={available}
+      source={source}
       playingUri="spotify:track:Stay"
       active
       open={() => {}}
@@ -61,10 +67,15 @@ describe("RecentlyPlayed", () => {
   });
 });
 
-describe("RecentlyPlayed without Spotify", () => {
-  it("says it needs a session instead of loading forever", () => {
-    expect(render(null, false)).toContain(
-      "Recently played needs a Spotify session.",
-    );
+describe("RecentlyPlayed without a session", () => {
+  it("says it needs a session, before and after the server sent its empty list", () => {
+    for (const recent of [null, []]) {
+      expect(render(recent, false)).toContain(
+        "Recently played needs a Spotify session.",
+      );
+      expect(render(recent, false, "YouTubeMusic")).toContain(
+        "Sign in to YouTube Music to see this list.",
+      );
+    }
   });
 });

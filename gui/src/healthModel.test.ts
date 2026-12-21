@@ -5,6 +5,7 @@ import {
   lastSync,
   reasonText,
   selectedIndex,
+  syncColumns,
   unmatchedTotal,
 } from "./healthModel";
 
@@ -45,6 +46,17 @@ describe("healthModel", () => {
     expect(cellFor(link, "Subsonic").role).toBe("never");
     expect(cellFor(link, "YouTube").role).toBe("synced");
     expect(cellFor({ ...link, mirrors: [] }, "Qobuz").role).toBe("none");
+  });
+
+  it("shows YouTube Music only in a table with a copy there", () => {
+    expect(syncColumns([link])).not.toContain("YouTubeMusic");
+    const mirror = { ...link.mirrors[0], source: "YouTubeMusic" as const };
+    expect(syncColumns([link, { ...link, mirrors: [mirror] }])).toContain(
+      "YouTubeMusic",
+    );
+    expect(syncColumns([{ ...link, source: "YouTubeMusic" }])).toContain(
+      "YouTubeMusic",
+    );
   });
 
   it("adds up the unmatched tracks and words the reasons as the terminal does", () => {

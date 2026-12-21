@@ -9,6 +9,7 @@ import type { QueuePayload } from "./bindings/QueuePayload";
 import type { Source } from "./bindings/Source";
 import type { SourcePlaylists } from "./bindings/SourcePlaylists";
 import type { TrackInfo } from "./bindings/TrackInfo";
+import { isAccountSource } from "./format";
 import type { OpenView, View } from "./nav";
 import type { MenuEntry } from "./trackMenuModel";
 
@@ -17,7 +18,7 @@ export interface SidebarRow {
   uri: string;
   name: string;
   count: number | null;
-  /** Local Spotify pin membership, including copies inside folders. */
+  /** Local pin membership, including copies inside folders. */
   pinned: boolean;
   /** The cover; optional so a hand-made row needs none. */
   image?: string | null;
@@ -67,7 +68,7 @@ export function playlistsFor(
   const uncounted = new Set(
     source === "AppleMusic" ? playlists.apple_music_uncounted : [],
   );
-  const pinned = new Set(source === "Spotify" ? playlists.pinned : []);
+  const pinned = new Set(isAccountSource(source) ? playlists.pinned : []);
   return playlists[PLAYLIST_KEYS[source]].map((playlist) => {
     const row = sidebarRow(playlist, pinned.has(playlist.uri));
     return uncounted.has(row.uri) ? { ...row, count: null } : row;
@@ -118,19 +119,19 @@ export function openRow(source: Source, row: SidebarRow): Action | null {
     return row.uri.startsWith("radio:")
       ? { PlayUris: { uris: [row.uri], offset: null } }
       : null;
-  if (source === "Spotify")
+  if (isAccountSource(source))
     return { Open: { Playlist: { id: row.uri, from_search: false } } };
   return { Open: { SourcePlaylist: row.uri } };
 }
 
-/** Play an opened list from `cursor`: a Spotify playlist as its context, a source list as URIs. */
+/** Play an opened list from `cursor`: an account's playlist as its context, a source list as URIs. */
 export function listPlayRequest(
   source: Source,
   listUri: string,
   tracks: TrackInfo[],
   cursor: number,
 ): Action | null {
-  if (source !== "Spotify") return playRequest(tracks, cursor);
+  if (!isAccountSource(source)) return playRequest(tracks, cursor);
   const track = tracks[cursor]?.uri;
   return track ? { PlayTrackInContext: { context: listUri, track } } : null;
 }
@@ -176,7 +177,7 @@ export function sidebarRow(playlist: PlaylistInfo, pinned = false): SidebarRow {
 
 /** Whether the sidebar offers "Create playlist" for a source. */
 export function createsPlaylists(source: Source | null): boolean {
-  return source === "Spotify" || source === "YouTube";
+  return isAccountSource(source) || source === "YouTube";
 }
 
 /** The request that creates a playlist named `name`; null for a blank name or another source. */
@@ -186,7 +187,7 @@ export function createPlaylistAction(
 ): Action | null {
   const trimmed = name.trim();
   if (!trimmed) return null;
-  if (source === "Spotify")
+  if (isAccountSource(source))
     return { CreatePlaylist: { name: trimmed, track_uris: [] } };
   if (source === "YouTube") return { CreateYouTubePlaylist: trimmed };
   return null;
@@ -254,7 +255,7 @@ export function playlistRemoval(
   s: GuiStrings = EN,
 ): PlaylistRemoval | null {
   const { uri, name } = row;
-  if (source !== "YouTube" && source !== "Spotify") return null;
+  if (source !== "YouTube" && !isAccountSource(source)) return null;
   const info = playlists.spotify.find((playlist) => playlist.uri === uri);
   const owned =
     playlists.editable.includes(uri) && !(info?.collaborative ?? false);

@@ -19,6 +19,6 @@ query: string | null, tracks: Array<TrackInfo>, artists: Array<ArtistInfo>, albu
  */
 shows: Array<ShowInfo>, 
 /**
- * The Spotify track ids among `tracks` that are in Liked Songs.
+ * The track ids among `tracks` that are in Liked Songs.
  */
 liked: Array<string>, };

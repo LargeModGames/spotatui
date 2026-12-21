@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SearchPayload } from "./bindings/SearchPayload";
+import type { Source } from "./bindings/Source";
 import type { TrackInfo } from "./bindings/TrackInfo";
 import {
   actionFor,
@@ -10,7 +11,7 @@ import {
   parse,
   pushRecent,
   rowsFor,
-  spotifyLink,
+  pastedLink,
 } from "./commandModel";
 
 const track = (name: string, uri: string): TrackInfo => ({
@@ -102,6 +103,9 @@ describe("complete", () => {
     expect(complete("source you", ["Spotify", "YouTube"], [])).toBe(
       "source YouTube",
     );
+    expect(complete("source youtube m", ["YouTube", "YouTubeMusic"], [])).toBe(
+      "source YouTubeMusic",
+    );
   });
 });
 
@@ -180,26 +184,51 @@ describe("rows and actions", () => {
     expect(
       directAction(parse("source youtube"), ["Spotify", "YouTube"]),
     ).toEqual({ SelectSource: "YouTube" });
+    expect(
+      directAction(parse("source youtube music"), ["YouTube", "YouTubeMusic"]),
+    ).toEqual({ SelectSource: "YouTubeMusic" });
   });
 });
 
-describe("spotifyLink", () => {
+describe("pastedLink", () => {
+  const play = (text: string, compiled: Source[] = ["Spotify"]) =>
+    pastedLink(text, compiled)?.action ?? null;
+
   it("plays a pasted track or album link without a search", () => {
-    expect(spotifyLink("spotify:track:4uLU6hMCjMI75M1A2tKUQC")).toEqual({
+    expect(play("spotify:track:4uLU6hMCjMI75M1A2tKUQC")).toEqual({
       PlayUris: {
         uris: ["spotify:track:4uLU6hMCjMI75M1A2tKUQC"],
         offset: null,
       },
     });
     expect(
-      spotifyLink("https://open.spotify.com/album/1A2GTWGtFfWp7KSQTwWOyo?si=x"),
+      play("https://open.spotify.com/album/1A2GTWGtFfWp7KSQTwWOyo?si=x"),
     ).toEqual({
       PlayContext: {
         uri: "spotify:album:1A2GTWGtFfWp7KSQTwWOyo",
         offset: null,
       },
     });
-    expect(spotifyLink("adele")).toBeNull();
+    expect(play("adele")).toBeNull();
+  });
+
+  it("plays a music.youtube.com link in a build with YouTube Music", () => {
+    const compiled: Source[] = ["Spotify", "YouTubeMusic"];
+    const song = "https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=x";
+    expect(play(song, compiled)).toEqual({
+      PlayUris: { uris: ["ytmusic:track:dQw4w9WgXcQ"], offset: null },
+    });
+    for (const [link, uri] of [
+      ["playlist?list=PL_a-1", "ytmusic:playlist:PL_a-1"],
+      ["playlist?si=x&list=VLPL_a-1", "ytmusic:playlist:PL_a-1"],
+      ["browse/MPREb_1", "ytmusic:album:MPREb_1"],
+      ["channel/UC1?feature=share", "ytmusic:artist:UC1"],
+    ])
+      expect(play(`https://music.youtube.com/${link}`, compiled)).toEqual({
+        PlayContext: { uri, offset: null },
+      });
+    expect(play("https://music.youtube.com/explore", compiled)).toBeNull();
+    expect(play(song)).toBeNull();
   });
 });
 

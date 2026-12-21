@@ -4,7 +4,7 @@ import type { SessionPlay } from "./bindings/SessionPlay";
 import type { Source } from "./bindings/Source";
 import type { TrackInfo } from "./bindings/TrackInfo";
 import type { Position } from "./connection";
-import { sourceOf } from "./format";
+import { isAccountSource, sourceOf } from "./format";
 
 /** The playback position at page-clock time `page`, carried on from the last server position. */
 export function positionAt(
@@ -91,12 +91,12 @@ export function markers(plays: SessionPlay[]): Marker[] {
 
 /**
  * Replay from a play to the newest one of the same source. A start plays every
- * URI through the source of the first, and only Spotify and Local files can
+ * URI through the source of the first, and only an account and Local files can
  * start from a URI alone.
  */
 export function replayRun(plays: SessionPlay[], index: number): Action | null {
   const source = sourceOf(plays[index]?.uri ?? null);
-  if (source !== "Spotify" && source !== "Local") return null;
+  if (!isAccountSource(source) && source !== "Local") return null;
   const uris: string[] = [];
   for (const play of plays.slice(index)) {
     if (!play.uri || sourceOf(play.uri) !== source) break;

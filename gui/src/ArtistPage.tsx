@@ -2,6 +2,7 @@ import { EN, type GuiStrings, fmt } from "./i18n";
 import { useState, type KeyboardEvent } from "react";
 import type { Action } from "./bindings/Action";
 import type { ArtistPayload } from "./bindings/ArtistPayload";
+import { uriOfId } from "./format";
 import { clampCursor, playRequest } from "./libraryModel";
 import type { OpenView } from "./nav";
 import "./Pages.css";
@@ -88,7 +89,9 @@ export function ArtistPage({
           label={fmt(s.play_named, { name: page.name })}
           large
           onClick={() =>
-            send({ PlayContext: { uri: `spotify:artist:${id}`, offset: null } })
+            send({
+              PlayContext: { uri: uriOfId("artist", id), offset: null },
+            })
           }
         />
         <button

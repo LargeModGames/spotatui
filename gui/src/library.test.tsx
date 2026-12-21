@@ -1,6 +1,7 @@
 import { EN } from "./i18n";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { SIGNED_IN, SIGNED_OUT } from "../e2e/fixtures";
 import type { Action } from "./bindings/Action";
 import type { LikedSongs } from "./bindings/LikedSongs";
 import type { PlaylistSyncPayload } from "./bindings/PlaylistSyncPayload";
@@ -34,6 +35,7 @@ const track = (name: string, uri: string): TrackInfo => ({
 const local: SourcePayload = {
   active: "Local",
   compiled: ["Spotify", "Local"],
+  youtube_music: SIGNED_OUT,
 };
 
 const liked: LikedSongs = {
@@ -170,6 +172,7 @@ describe("LibraryPanel", () => {
     const spotifyOnly: SourcePayload = {
       active: "Spotify",
       compiled: ["Spotify"],
+      youtube_music: SIGNED_OUT,
     };
     const home: View = { page: "home" };
     expect(panel(spotifyOnly, home, null, true)).toContain("Log in to Spotify");
@@ -177,6 +180,39 @@ describe("LibraryPanel", () => {
       "Log in to Spotify",
     );
     expect(panel(local, home, null, true)).not.toContain("Log in to Spotify");
+  });
+
+  it("offers the library of a signed-in YouTube Music account like Spotify's", () => {
+    const html = panel({
+      active: "YouTubeMusic",
+      compiled: ["YouTubeMusic"],
+      youtube_music: SIGNED_IN,
+    });
+    expect(html).toContain(">Albums<");
+    expect(html).toContain(">Artists<");
+    expect(html).not.toContain(">Podcasts<");
+    expect(html).toContain('title="Recently played"');
+    expect(html).toContain('aria-label="Sort playlists"');
+    expect(html).toContain('<option value="spotify" selected="">YouTube Music');
+    expect(html).toContain('aria-label="Create playlist"');
+    expect(html).not.toContain(">Sign in<");
+  });
+
+  it("offers the YouTube Music sign-in only while that source is active and signed out", () => {
+    const signedOut: SourcePayload = {
+      active: "YouTubeMusic",
+      compiled: ["Spotify", "YouTubeMusic"],
+      youtube_music: SIGNED_OUT,
+    };
+    const home: View = { page: "home" };
+    const html = panel(signedOut, home, null, true);
+    expect(html).toContain(">Sign in<");
+    expect(html).not.toContain("Log in to Spotify");
+    expect(html).not.toContain(">Albums<");
+    expect(html).not.toContain('aria-label="Create playlist"');
+    expect(
+      panel({ ...signedOut, active: "Spotify" }, home, null, true),
+    ).not.toContain(">Sign in<");
   });
 
   it("the login button asks the server to select Spotify", () => {
@@ -192,9 +228,13 @@ describe("LibraryPanel", () => {
   it("selects the active source when several sources are compiled", () => {
     expect(panel(local)).toContain('aria-label="Source"');
     expect(panel(local)).toMatch(/<option value="Local" selected="">/);
-    expect(panel({ active: "Local", compiled: ["Local"] })).not.toContain(
-      'aria-label="Source"',
-    );
+    expect(
+      panel({
+        active: "Local",
+        compiled: ["Local"],
+        youtube_music: SIGNED_OUT,
+      }),
+    ).not.toContain('aria-label="Source"');
   });
 
   it("lists stations as radio stations", () => {

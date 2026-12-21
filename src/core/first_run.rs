@@ -585,25 +585,27 @@ mod tests {
   #[cfg(feature = "internet-radio")]
   #[tokio::test]
   async fn picking_only_a_free_source_starts_without_a_spotify_login() {
-    let dir = tempfile::tempdir().unwrap();
-    let state_path = dir.path().join("state.yml");
-    let mut user_config = user_config_in(dir.path());
-    let mut runtime_state = RuntimeState::default();
-    let onboarding = ScriptedOnboarding::with_answers(&[]);
+    for source in [Source::Radio, Source::YouTubeMusic] {
+      let dir = tempfile::tempdir().unwrap();
+      let state_path = dir.path().join("state.yml");
+      let mut user_config = user_config_in(dir.path());
+      let mut runtime_state = RuntimeState::default();
+      let onboarding = ScriptedOnboarding::with_answers(&[]);
 
-    let log_in = apply_selections(
-      vec![Source::Radio],
-      &mut user_config,
-      &mut runtime_state,
-      Some(&state_path),
-      &onboarding,
-    )
-    .await
-    .unwrap();
+      let log_in = apply_selections(
+        vec![source],
+        &mut user_config,
+        &mut runtime_state,
+        Some(&state_path),
+        &onboarding,
+      )
+      .await
+      .unwrap();
 
-    assert!(!log_in);
-    assert_eq!(runtime_state.active_source, Source::Radio);
-    assert!(state_path.exists());
+      assert!(!log_in);
+      assert_eq!(runtime_state.active_source, source);
+      assert!(state_path.exists());
+    }
   }
 
   #[cfg(feature = "youtube-music")]

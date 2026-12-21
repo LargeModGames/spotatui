@@ -1,5 +1,6 @@
 import type { Action } from "./bindings/Action";
 import type { Source } from "./bindings/Source";
+import { isAccountSource } from "./format";
 
 /** What the main view shows. A list page names the list it shows. */
 export type View =
@@ -74,7 +75,7 @@ export function openAction(view: View, fresh = true): Action | null {
     case "liked":
       return { OpenLibrary: "LikedSongs" };
     case "playlist":
-      return view.source === "Spotify"
+      return isAccountSource(view.source)
         ? { Open: { Playlist: { id: view.uri, from_search: false } } }
         : { Open: { SourcePlaylist: view.uri } };
     case "album":
@@ -100,8 +101,13 @@ export function openAction(view: View, fresh = true): Action | null {
 
 /** What the channels already hold, so a revisited page can skip its fetch. */
 export interface Loaded {
+  source: Source | null;
   spotify: boolean;
+  /** The shown library has its session. */
+  library: boolean;
   liked: boolean;
+  /** The recent plays have rows; another library starts with none. */
+  recent: boolean;
   tableUri: string | null;
   albumId: string | null;
   artistId: string | null;
@@ -110,29 +116,43 @@ export interface Loaded {
   radioId: string | null;
 }
 
+/** Whether the session a view needs is there. YouTube Music opens its catalog without one. */
+export function canFetch(
+  view: View,
+  { source, spotify, library }: Pick<Loaded, "source" | "spotify" | "library">,
+): boolean {
+  switch (view.page) {
+    case "liked":
+    case "recent":
+      return library;
+    case "discover":
+      return library || source === "YouTubeMusic";
+    case "album":
+    case "artist":
+    case "show":
+    case "radio":
+      return spotify || view.id.startsWith("ytmusic:");
+    case "playlist":
+      return spotify || view.source !== "Spotify";
+    default:
+      return true;
+  }
+}
+
 /** The fetch to send when a view shows: a new open always fetches, back and
- * forward only when the channel holds another item; Spotify data needs a session. */
+ * forward only when the channel holds another item. */
 export function fetchFor(
   view: View,
   fresh: boolean,
   loaded: Loaded,
 ): Action | null {
-  const spotifyOnly =
-    view.page === "liked" ||
-    view.page === "album" ||
-    view.page === "artist" ||
-    view.page === "show" ||
-    view.page === "radio" ||
-    view.page === "recent" ||
-    view.page === "discover" ||
-    (view.page === "playlist" && view.source === "Spotify");
-  if (spotifyOnly && !loaded.spotify) return null;
+  if (!canFetch(view, loaded)) return null;
   if (!fresh) {
     // Radio rows differ on every fetch, so back and forward keep the rows they had.
     const held =
-      view.page === "recent" ||
       view.page === "discover" ||
       (view.page === "liked" && loaded.liked) ||
+      (view.page === "recent" && loaded.recent) ||
       (view.page === "playlist" && loaded.tableUri === view.uri) ||
       (view.page === "album" && loaded.albumId === view.id) ||
       (view.page === "artist" && loaded.artistId === view.id) ||

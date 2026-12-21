@@ -7,7 +7,7 @@ pub(crate) mod mobile_home;
 use crate::core::action::Action;
 use crate::core::app::{
   AnnouncementLevel, App, BrowseCategory, BrowsePage, DiscoverShelf, DisplayDomain,
-  DisplayRevisions, SessionPlay,
+  DisplayRevisions, SessionPlay, YouTubeMusicAccount,
 };
 use crate::core::first_run::compiled_in_sources;
 use crate::core::gui_layout::GuiLayout;
@@ -160,7 +160,7 @@ pub(crate) enum ServerMessage {
     rev: u64,
     payload: RecentlyPlayedPayload,
   },
-  /// The liked Spotify track ids among the rows the page can show: the track
+  /// The liked track ids among the rows the page can show: the track
   /// table, the album, the artist's top tracks, recently played and Liked Songs.
   LikedMarks {
     rev: u64,
@@ -537,8 +537,14 @@ pub(crate) struct SoloistPairingGuide {
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct SourcePayload {
   active: Source,
+  /// The number of the shown YouTube Music library: another one after each sign-in,
+  /// sign-out and channel change. Absent while the Spotify library shows.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  library_epoch: Option<u64>,
   /// The sources compiled into this build, in display order.
   compiled: Vec<Source>,
+  youtube_music: YouTubeMusicAccount,
 }
 
 /// Liked Songs cached from the top with no gap; `LoadMore(SavedTracks)` fetches the next page.
@@ -546,10 +552,10 @@ pub(crate) struct SourcePayload {
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct LikedSongs {
   tracks: Vec<TrackInfo>,
-  /// The library's total as Spotify reports it; 0 before the first page.
+  /// The library's total as the account reports it; 0 before the first page.
   total: u32,
   has_more: bool,
-  /// False without a Spotify session: the list cannot load.
+  /// False without a session for the shown library: the list cannot load.
   available: bool,
   /// False until the first page landed; an empty list before that is still loading.
   loaded: bool,
@@ -588,8 +594,10 @@ pub(crate) enum LibraryNode {
 #[derive(Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct SourcePlaylists {
+  /// The playlists of the shown account: YouTube Music's while it is the source, else Spotify's.
+  /// The pins, albums, artists, folders and `editable` below belong to the same account.
   spotify: Vec<PlaylistInfo>,
-  /// Loaded Spotify playlist URIs, in local pin order.
+  /// Loaded playlist URIs, in local pin order.
   pinned: Vec<String>,
   local: Vec<PlaylistInfo>,
   subsonic: Vec<PlaylistInfo>,
@@ -602,11 +610,11 @@ pub(crate) struct SourcePlaylists {
   apple_music_uncounted: Vec<String>,
   /// Stations are playable rows (`radio:<url>`), not playlists.
   radio: Vec<TrackInfo>,
-  /// Spotify's saved albums cached so far; `OpenLibrary(Albums)` fetches them.
+  /// The saved albums cached so far; `OpenLibrary(Albums)` fetches them.
   saved_albums: Vec<AlbumInfo>,
   /// `LoadMore(SavedAlbums)` fetches the next page.
   saved_albums_has_more: bool,
-  /// Spotify's followed artists cached so far; `OpenLibrary(Artists)` fetches them.
+  /// The followed artists cached so far; `OpenLibrary(Artists)` fetches them.
   followed_artists: Vec<ArtistInfo>,
   /// `LoadMore(SavedArtists)` fetches the next page.
   followed_artists_has_more: bool,
@@ -616,7 +624,7 @@ pub(crate) struct SourcePlaylists {
   saved_shows_has_more: bool,
   /// The ids of the saved shows among every show the app has seen.
   saved_show_ids: Vec<String>,
-  /// The URIs of the Spotify playlists the user can add tracks to.
+  /// The URIs of the playlists the user can add tracks to.
   editable: Vec<String>,
   /// The Spotify playlists in their folders; `null` without the rootlist, so the flat list stands.
   folders: Option<Vec<LibraryNode>>,
@@ -637,7 +645,7 @@ pub(crate) struct SearchPayload {
   playlists: Vec<PlaylistInfo>,
   /// Podcast shows; only a Spotify search finds them.
   shows: Vec<ShowInfo>,
-  /// The Spotify track ids among `tracks` that are in Liked Songs.
+  /// The track ids among `tracks` that are in Liked Songs.
   liked: Vec<String>,
 }
 
@@ -1212,7 +1220,9 @@ fn channel_message(
       rev,
       payload: SourcePayload {
         active: app.active_source,
+        library_epoch: app.shown_youtube_music_library(),
         compiled: compiled_in_sources(),
+        youtube_music: app.youtube_music_account().clone(),
       },
     },
     DisplayDomain::Library => ServerMessage::Library {
@@ -1683,11 +1693,16 @@ fn search(app: &App) -> SearchPayload {
 fn liked(app: &App) -> LikedSongs {
   let (tracks, _, has_more) = app.saved_tracks_prefix();
   let pages = &app.library().saved_tracks.pages;
+  let sessions = app.sessions();
   LikedSongs {
     tracks,
     total: pages.first().map_or(0, |page| page.total),
     has_more,
-    available: app.spotify_connected,
+    available: if app.active_source == Source::YouTubeMusic {
+      sessions.youtube_music
+    } else {
+      sessions.spotify
+    },
     loaded: !pages.is_empty(),
   }
 }
@@ -2929,6 +2944,95 @@ mod tests {
     assert_eq!(
       app.display_revisions().get(DisplayDomain::Search),
       marked.get(DisplayDomain::Search)
+    );
+  }
+
+  #[test]
+  fn a_liked_youtube_music_result_is_marked() {
+    let (mut app, _rx) = app();
+    let mut track = crate::core::test_helpers::queued_track("ytmusic:track:abc", "One");
+    track.id = track.uri.clone();
+    app.set_search_results(crate::core::app::SearchResult {
+      tracks: Some(Paged {
+        items: vec![track],
+        ..Default::default()
+      }),
+      ..Default::default()
+    });
+    app
+      .liked_song_ids_set_mut()
+      .insert("ytmusic:track:abc".to_string());
+    app.note_display_changes();
+
+    let search = &pushed(&resync(&app, None), "search")["payload"];
+
+    assert_eq!(search["liked"], serde_json::json!(["ytmusic:track:abc"]));
+  }
+
+  #[test]
+  fn a_youtube_music_sign_in_reaches_the_page_and_opens_liked_songs() {
+    use crate::core::app::{YouTubeMusicAccount, YouTubeMusicChannel};
+    let (mut app, _rx) = app();
+    let dir = tempfile::tempdir().unwrap();
+    app.state_path = Some(dir.path().join("state.yml"));
+    app.set_active_source(Source::YouTubeMusic);
+    let before = app.display_revisions();
+    assert_eq!(
+      pushed(&resync(&app, None), "liked")["payload"]["available"],
+      false
+    );
+
+    app.set_youtube_music_account(YouTubeMusicAccount {
+      signed_in: true,
+      signing_in: false,
+      channels: vec![YouTubeMusicChannel {
+        id: None,
+        name: "Sam".to_string(),
+        handle: Some("@sam".to_string()),
+        image_url: None,
+        selected: true,
+      }],
+    });
+
+    let messages = diff(&before, &app, Language::En);
+    let account = &pushed(&messages, "source")["payload"]["youtube_music"];
+    assert_eq!(account["signed_in"], true);
+    assert_eq!(account["channels"][0]["name"], "Sam");
+    assert_eq!(pushed(&messages, "liked")["payload"]["available"], true);
+  }
+
+  #[test]
+  fn an_emptied_youtube_music_library_reaches_the_page_as_another_one() {
+    let (mut app, _rx) = app();
+    let dir = tempfile::tempdir().unwrap();
+    app.state_path = Some(dir.path().join("state.yml"));
+    let source = |messages: &[ServerMessage]| pushed(messages, "source")["payload"].clone();
+    app.clear_youtube_music_library();
+    assert!(source(&resync(&app, None)).get("library_epoch").is_none());
+
+    app.set_active_source(Source::YouTubeMusic);
+    let first = source(&resync(&app, None))["library_epoch"].clone();
+    assert!(first.is_u64());
+    let before = app.display_revisions();
+    app.clear_youtube_music_library();
+
+    let messages = diff(&before, &app, Language::En);
+    assert_ne!(source(&messages)["library_epoch"], first);
+  }
+
+  #[test]
+  fn liked_songs_of_the_spotify_library_ignore_the_youtube_music_sign_in() {
+    use crate::core::app::YouTubeMusicAccount;
+    let (mut app, _rx) = app();
+    app.spotify_connected = false;
+    app.set_youtube_music_account(YouTubeMusicAccount {
+      signed_in: true,
+      ..Default::default()
+    });
+
+    assert_eq!(
+      pushed(&resync(&app, None), "liked")["payload"]["available"],
+      false
     );
   }
 
