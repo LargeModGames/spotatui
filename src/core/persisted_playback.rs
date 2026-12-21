@@ -110,6 +110,8 @@ pub enum PersistedPlayback {
   },
   /// YouTube Music: full track metadata (from the API) plus the queue position.
   YouTubeMusic {
+    #[serde(default)]
+    context: Option<String>,
     tracks: Vec<TrackInfo>,
     index: usize,
     position_ms: u64,

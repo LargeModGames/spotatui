@@ -259,13 +259,27 @@ impl App {
     self.decoded_sink_claim = Some(source);
   }
 
-  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  #[cfg(any(
+    feature = "local-files",
+    feature = "internet-radio",
+    feature = "youtube-music"
+  ))]
   pub(crate) fn begin_decoded_start(&mut self) -> u64 {
     self.decoded_start_generation = self.decoded_start_generation.wrapping_add(1);
     self.decoded_start_generation
   }
 
-  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  /// The number of the last start. A start that must wait compares it when it is ready.
+  #[cfg(feature = "youtube-music")]
+  pub(crate) fn last_decoded_start(&self) -> u64 {
+    self.decoded_start_generation
+  }
+
+  #[cfg(any(
+    feature = "local-files",
+    feature = "internet-radio",
+    feature = "youtube-music"
+  ))]
   pub(crate) fn decoded_start_is_current(&self, generation: u64) -> bool {
     self.decoded_start_generation == generation && !self.apple_music_owns_playback()
   }

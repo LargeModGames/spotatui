@@ -300,7 +300,11 @@ pub(super) async fn start_tokio(
         radio_restore = RadioRestore::new();
       }
       // A new explicit start can overtake a local startup restore off the pump.
-      #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+      #[cfg(any(
+        feature = "local-files",
+        feature = "internet-radio",
+        feature = "youtube-music"
+      ))]
       if start_playback_uri(&io_event).is_some() || matches!(io_event, IoEvent::AdvanceNativeQueue)
       {
         network.app.lock().await.begin_decoded_start();

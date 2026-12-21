@@ -737,7 +737,10 @@ impl Driver {
     #[cfg(feature = "subsonic")]
     decoded_auto_advance!(app, subsonic_playback, tracks);
     #[cfg(feature = "progressive-playback")]
-    decoded_auto_advance!(app, progressive_playback, tracks);
+    {
+      crate::infra::progressive_playback::on_tick(app);
+      decoded_auto_advance!(app, progressive_playback, tracks);
+    }
     #[cfg(feature = "youtube")]
     decoded_auto_advance!(app, youtube_playback, tracks);
 
