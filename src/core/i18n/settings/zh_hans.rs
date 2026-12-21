@@ -27,6 +27,8 @@ pub const ZH_HANS: SettingsStrings = SettingsStrings {
   behavior_status_message_ttl_percent_description: "将状态消息显示时长调整为原时长的 10%–1000%",
   behavior_qobuz_quality_name: "Qobuz 音质",
   behavior_qobuz_quality_description: "Qobuz 曲目的流媒体音质（高解析度文件较大）",
+  behavior_ytmusic_history_name: "YouTube Music 历史记录",
+  behavior_ytmusic_history_description: "将你听过的歌曲加入 YouTube Music 账号的历史记录",
   behavior_playback_poll_seconds_name: "播放状态刷新间隔（秒）",
   behavior_playback_poll_seconds_description: "定期刷新播放状态的间隔秒数",
   behavior_table_scroll_padding_name: "列表滚动留白",
