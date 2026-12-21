@@ -74,6 +74,10 @@ removals:
 - When the second playlist holds a track twice, a removal takes one copy, and the
   other copy brings the track back to the first playlist.
 
+A track that an earlier link still has to put back on a playlist counts as
+present there. So a write that fails in one link removes nothing through the next
+one. Remove a link that you no longer use, because its tracks count too.
+
 ## How tracks are matched
 
 For each master track the sync searches the mirror source and takes the first
@@ -144,7 +148,8 @@ playlist of yours on that source and adopts it: the one that a link already
 copies to the master, or else one with the master's name. When there is none, it
 creates an empty one. Then it records the link and starts a run. An adopted
 playlist keeps every track it already has: the run pairs them with the master
-by ISRC, title and duration before it searches anything, adds what is missing, and leaves every row that matches nothing in the master alone.
+by ISRC, title and duration before it searches anything, adds what is missing,
+and leaves every row that matches nothing in the master alone.
 A paired row follows the master
 from then on, like a row the sync added. Enter also opens the sync screen, where the run's progress shows. Press
 `m` on the same master again to add a second mirror to the same link.
