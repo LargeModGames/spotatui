@@ -157,6 +157,234 @@ impl App {
   }
 }
 
+/// The selected playlist of the sidebar, the open folder and the selected row.
+type PlaylistSelection = (Option<String>, usize, Option<usize>);
+
+/// The folders of the sidebar playlists and the rows that show them.
+pub(crate) type PlaylistFolders = (Vec<PlaylistFolderNode>, Vec<PlaylistFolderItem>);
+
+/// A refresh of the playlists that has shown its first page.
+pub(crate) struct PlaylistsRefresh {
+  generation: u64,
+  selection_before: PlaylistSelection,
+  selection_shown: PlaylistSelection,
+  /// The list from before the refresh, while a later page can still fail.
+  previous: Option<(
+    Vec<PlaylistInfo>,
+    Option<Vec<PlaylistFolderNode>>,
+    Vec<PlaylistFolderItem>,
+  )>,
+}
+
+fn build_flat_playlist_items(playlists: &[PlaylistInfo]) -> Vec<PlaylistFolderItem> {
+  playlists
+    .iter()
+    .enumerate()
+    .map(|(index, _)| PlaylistFolderItem::Playlist {
+      index,
+      current_id: 0,
+    })
+    .collect()
+}
+
+impl App {
+  fn playlist_selection(&self) -> PlaylistSelection {
+    (
+      self.get_selected_playlist_id(),
+      self.current_playlist_folder_id,
+      self.view.selected_playlist_index,
+    )
+  }
+
+  /// Show the first page of a playlist refresh at once, unless the selected
+  /// playlist is on a later page. `has_more` tells that later pages follow.
+  pub(crate) fn begin_playlists_refresh(
+    &mut self,
+    first_page: Paged<PlaylistInfo>,
+    has_more: bool,
+  ) -> PlaylistsRefresh {
+    let selection_before = self.playlist_selection();
+    let had_playlists = !self.all_playlists.is_empty();
+    let previous = (has_more && had_playlists).then(|| {
+      (
+        self.all_playlists.clone(),
+        self._playlist_folder_nodes.clone(),
+        self.playlist_folder_items.clone(),
+      )
+    });
+    self.playlist_refresh_generation = self.playlist_refresh_generation.wrapping_add(1);
+    let first_items = first_page.items.clone();
+    *self.playlists_mut() = Some(first_page);
+    let selected_is_in_first_page = selection_before.0.is_some()
+      && first_items
+        .iter()
+        .any(|playlist| playlist.id == selection_before.0);
+    if !had_playlists || selection_before.0.is_none() || selected_is_in_first_page {
+      *self.playlist_folder_items_mut() = build_flat_playlist_items(&first_items);
+      *self.all_playlists_mut() = first_items;
+      self.plugin_data_generations.bump(PluginDataKind::Playlists);
+      self.restore_playlist_selection(selection_before.clone());
+    }
+    PlaylistsRefresh {
+      generation: self.playlist_refresh_generation,
+      selection_shown: self.playlist_selection(),
+      selection_before,
+      previous,
+    }
+  }
+
+  /// Whether no newer refresh started since `refresh`.
+  pub(crate) fn is_current_playlists_refresh(&self, refresh: &PlaylistsRefresh) -> bool {
+    self.playlist_refresh_generation == refresh.generation
+  }
+
+  /// Show the complete list. Without `folders` it is flat. `rootlist_account`
+  /// names the account whose missing pins go, when the folders are complete.
+  pub(crate) fn finish_playlists_refresh(
+    &mut self,
+    refresh: PlaylistsRefresh,
+    playlists: Vec<PlaylistInfo>,
+    folders: Option<PlaylistFolders>,
+    rootlist_account: Option<&str>,
+  ) -> bool {
+    if !self.is_current_playlists_refresh(&refresh) {
+      return false;
+    }
+    // A choice that the user made since the first page wins.
+    let current = self.playlist_selection();
+    let selection = if current == refresh.selection_shown {
+      refresh.selection_before
+    } else {
+      current
+    };
+    let (nodes, items) = match folders {
+      Some((nodes, items)) => (Some(nodes), items),
+      None => (None, build_flat_playlist_items(&playlists)),
+    };
+    *self.all_playlists_mut() = playlists;
+    self.plugin_data_generations.bump(PluginDataKind::Playlists);
+    *self.playlist_folder_items_mut() = items;
+    if let Some(nodes) = &nodes {
+      self.prune_playlist_pins(nodes, rootlist_account);
+    }
+    *self.playlist_folder_nodes_mut() = nodes;
+    self.restore_playlist_selection(selection);
+    true
+  }
+
+  /// End a refresh whose later page failed: a complete old list comes back.
+  pub(crate) fn abort_playlists_refresh(&mut self, refresh: PlaylistsRefresh) {
+    if !self.is_current_playlists_refresh(&refresh) {
+      return;
+    }
+    if let Some((playlists, nodes, items)) = refresh.previous {
+      *self.all_playlists_mut() = playlists;
+      *self.playlist_folder_nodes_mut() = nodes;
+      *self.playlist_folder_items_mut() = items;
+      self.restore_playlist_selection(refresh.selection_before);
+    }
+    let message = self.strings().status.infra.playlist_refresh_partial;
+    self.set_status_message(message, 8);
+  }
+
+  /// Put the sidebar cursor back on a playlist, or near its old row when it is gone.
+  fn restore_playlist_selection(
+    &mut self,
+    (preferred_playlist_id, preferred_folder_id, preferred_selected_index): PlaylistSelection,
+  ) {
+    if self.playlist_folder_items.is_empty() {
+      self.current_playlist_folder_id = 0;
+      self.view.selected_playlist_index = None;
+      return;
+    }
+
+    let folder_has_visible = |folder_id: usize| {
+      self.playlist_folder_items.iter().any(|item| match item {
+        PlaylistFolderItem::Folder(folder) => folder.current_id == folder_id,
+        PlaylistFolderItem::Playlist { current_id, .. } => *current_id == folder_id,
+        PlaylistFolderItem::CommunityPin => false,
+      })
+    };
+
+    self.current_playlist_folder_id = if folder_has_visible(preferred_folder_id) {
+      preferred_folder_id
+    } else {
+      0
+    };
+
+    if let Some(playlist_id) = preferred_playlist_id.as_deref() {
+      let visible_playlist_index = self
+        .get_playlist_display_items()
+        .into_iter()
+        .enumerate()
+        .find_map(|(display_idx, item)| match item {
+          PlaylistFolderItem::Playlist { index, .. } => self
+            .all_playlists
+            .get(*index)
+            .filter(|playlist| playlist.id.as_deref() == Some(playlist_id))
+            .map(|_| display_idx),
+          PlaylistFolderItem::Folder(_) | PlaylistFolderItem::CommunityPin => None,
+        });
+
+      if let Some(display_idx) = visible_playlist_index {
+        // Sidebar rows are offset by the leading "+ Add Playlist" row.
+        self.view.selected_playlist_index = Some(display_idx + 1);
+        return;
+      }
+
+      let mut target_folder: Option<usize> = None;
+      for item in &self.playlist_folder_items {
+        if let PlaylistFolderItem::Playlist { index, current_id } = item {
+          if let Some(playlist) = self.all_playlists.get(*index) {
+            if playlist.id.as_deref() == Some(playlist_id) {
+              target_folder = Some(*current_id);
+              break;
+            }
+          }
+        }
+      }
+
+      if let Some(folder_id) = target_folder {
+        self.current_playlist_folder_id = folder_id;
+        let display_idx = self
+          .get_playlist_display_items()
+          .into_iter()
+          .enumerate()
+          .find_map(|(idx, item)| match item {
+            PlaylistFolderItem::Playlist { index, .. } => self
+              .all_playlists
+              .get(*index)
+              .filter(|playlist| playlist.id.as_deref() == Some(playlist_id))
+              .map(|_| idx),
+            PlaylistFolderItem::Folder(_) | PlaylistFolderItem::CommunityPin => None,
+          });
+        if let Some(idx) = display_idx {
+          // Sidebar rows are offset by the leading "+ Add Playlist" row.
+          self.view.selected_playlist_index = Some(idx + 1);
+          return;
+        }
+      }
+    }
+
+    // Sidebar rows run 0..=count: row 0 is "+ Add Playlist", items follow, so a
+    // preferred row clamps to `count` (the last item), not `count - 1`.
+    let visible_count = self.get_playlist_display_count();
+    if visible_count == 0 {
+      self.current_playlist_folder_id = 0;
+      let root_count = self.get_playlist_display_count();
+      self.view.selected_playlist_index = if root_count == 0 {
+        None
+      } else {
+        Some(preferred_selected_index.unwrap_or(0).min(root_count))
+      };
+      return;
+    }
+
+    self.view.selected_playlist_index =
+      Some(preferred_selected_index.unwrap_or(0).min(visible_count));
+  }
+}
+
 #[derive(Clone, Default)]
 pub struct Library {
   pub saved_tracks: ScrollableResultPages<Paged<TrackInfo>>,
@@ -1083,6 +1311,56 @@ impl App {
 mod tests {
   use super::*;
   use crate::core::app::test_support::*;
+
+  #[test]
+  fn reconcile_restores_selection_against_folders_first_order() {
+    // Root order: P0, folderA, P1, folderB. Restore selection to P1.
+    let mut app = App::default();
+    // Keep this test about folder-first ordering; the community pin is covered
+    // by its own tests.
+    app.user_config.behavior.pin_community_playlist = false;
+    *app.all_playlists_mut() = vec![
+      playlist_info("00000000000000000000p0", "P0", "me", false),
+      playlist_info("00000000000000000000p1", "P1", "me", false),
+    ];
+    *app.playlist_folder_items_mut() = vec![
+      PlaylistFolderItem::Playlist {
+        index: 0,
+        current_id: 0,
+      },
+      PlaylistFolderItem::Folder(PlaylistFolder {
+        generated_name: false,
+        name: "A".to_string(),
+        current_id: 0,
+        target_id: 1,
+      }),
+      PlaylistFolderItem::Playlist {
+        index: 1,
+        current_id: 0,
+      },
+      PlaylistFolderItem::Folder(PlaylistFolder {
+        generated_name: false,
+        name: "B".to_string(),
+        current_id: 0,
+        target_id: 2,
+      }),
+    ];
+    app.user_config.behavior.group_folders_first = true;
+
+    app.restore_playlist_selection((Some("00000000000000000000p1".to_string()), 0, None));
+
+    // Sorted display view is [A, B, P0, P1]; P1 is display index 3, which maps
+    // to sidebar row 4 (row 0 is the leading "+ Add Playlist" entry).
+    let idx = app
+      .view
+      .selected_playlist_index
+      .expect("selection restored");
+    assert_eq!(idx, 4);
+    assert!(matches!(
+      app.get_playlist_display_item_at(idx - 1),
+      Some(PlaylistFolderItem::Playlist { index: 1, .. })
+    ));
+  }
 
   #[test]
   fn an_older_history_read_lands_only_until_a_newer_one_lands() {

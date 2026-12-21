@@ -7,7 +7,7 @@ use super::requests::{
 use super::{IoEvent, Network};
 use crate::core::app::{
   ActiveBlock, App, LockLibrary, PlaylistFolder, PlaylistFolderItem, PlaylistFolderNode,
-  PlaylistFolderNodeType, RouteId,
+  PlaylistFolderNodeType, PlaylistsRefresh, RouteId,
 };
 use crate::core::pagination::Paged;
 use crate::core::plugin_api::{PlayableInfo, PlaylistInfo, ShowInfo, TrackInfo};
@@ -1353,20 +1353,12 @@ async fn fetch_all_playlist_tracks_and_sort_task(
 /// and the librespot rootlist folder structure, then publish the complete list
 /// (unless a newer refresh superseded this one). A page failure here keeps the
 /// already-published pages instead of error-routing the UI.
-#[allow(clippy::too_many_arguments)]
 async fn finish_playlists_fetch(
   app: Arc<Mutex<App>>,
   mut all_playlists: Vec<PlaylistInfo>,
   has_more: bool,
   limit: u32,
-  generation: u64,
-  original_selection: (Option<String>, usize, Option<usize>),
-  page_one_selection: (Option<String>, usize, Option<usize>),
-  previous_complete: (
-    Vec<PlaylistInfo>,
-    Option<Vec<PlaylistFolderNode>>,
-    Vec<PlaylistFolderItem>,
-  ),
+  refresh: PlaylistsRefresh,
 ) {
   let mut pagination_error = None;
   if has_more {
@@ -1374,7 +1366,7 @@ async fn finish_playlists_fetch(
     loop {
       {
         let app = app.lock_library(Source::Spotify).await;
-        if app.playlist_refresh_generation != generation {
+        if !app.is_current_playlists_refresh(&refresh) {
           return;
         }
       }
@@ -1412,24 +1404,10 @@ async fn finish_playlists_fetch(
 
   if let Some(error) = pagination_error {
     log::warn!("playlist refresh incomplete: {error}");
-    let mut app = app.lock_library(Source::Spotify).await;
-    if app.playlist_refresh_generation != generation {
-      return;
-    }
-    let (previous_playlists, previous_nodes, previous_items) = previous_complete;
-    if !previous_playlists.is_empty() {
-      *app.all_playlists_mut() = previous_playlists;
-      *app.playlist_folder_nodes_mut() = previous_nodes;
-      *app.playlist_folder_items_mut() = previous_items;
-      reconcile_playlist_selection(
-        &mut app,
-        original_selection.0.as_deref(),
-        original_selection.1,
-        original_selection.2,
-      );
-    }
-    let strings = app.strings();
-    app.set_status_message(strings.status.infra.playlist_refresh_partial, 8);
+    app
+      .lock_library(Source::Spotify)
+      .await
+      .abort_playlists_refresh(refresh);
     return;
   }
 
@@ -1477,63 +1455,26 @@ async fn finish_playlists_fetch(
     &mut app,
     all_playlists,
     folder_nodes,
-    rootlist_complete,
-    rootlist_account.as_deref(),
-    generation,
-    original_selection,
-    page_one_selection,
+    rootlist_account.as_deref().filter(|_| rootlist_complete),
+    refresh,
   );
 }
 
-#[allow(clippy::too_many_arguments)]
+/// `rootlist_account` is the account of a complete rootlist.
 fn publish_playlists_refresh(
   app: &mut App,
   all_playlists: Vec<PlaylistInfo>,
   folder_nodes: Option<Vec<PlaylistFolderNode>>,
-  rootlist_complete: bool,
   rootlist_account: Option<&str>,
-  generation: u64,
-  original_selection: (Option<String>, usize, Option<usize>),
-  page_one_selection: (Option<String>, usize, Option<usize>),
+  refresh: PlaylistsRefresh,
 ) {
-  let folder_items = if let Some(ref nodes) = folder_nodes {
-    structurize_playlist_folders(nodes, &all_playlists)
-  } else {
-    build_flat_playlist_items(&all_playlists)
-  };
-
-  if app.playlist_refresh_generation != generation {
-    return;
+  let folders = folder_nodes.map(|nodes| {
+    let items = structurize_playlist_folders(&nodes, &all_playlists);
+    (nodes, items)
+  });
+  if app.finish_playlists_refresh(refresh, all_playlists, folders, rootlist_account) {
+    maybe_prompt_community_pin(app);
   }
-  // Restore the original selection only if the user has not navigated since
-  // page 1 was published. Otherwise their newer choice wins.
-  let current_selection = (
-    app.get_selected_playlist_id(),
-    app.current_playlist_folder_id,
-    app.view.selected_playlist_index,
-  );
-  let preferred = if current_selection == page_one_selection {
-    original_selection
-  } else {
-    current_selection
-  };
-
-  *app.all_playlists_mut() = all_playlists;
-  app
-    .plugin_data_generations
-    .bump(crate::core::app::PluginDataKind::Playlists);
-  *app.playlist_folder_nodes_mut() = folder_nodes;
-  *app.playlist_folder_items_mut() = folder_items;
-
-  if rootlist_complete {
-    if let Some(nodes) = app.playlist_folder_nodes().clone() {
-      app.prune_playlist_pins(&nodes, rootlist_account);
-    }
-  }
-
-  reconcile_playlist_selection(app, preferred.0.as_deref(), preferred.1, preferred.2);
-
-  maybe_prompt_community_pin(app);
 }
 
 /// Offer the one-time community-pin hide prompt once the full playlist list is
@@ -1585,82 +1526,19 @@ impl LibraryNetwork for Network {
     };
 
     // Convert to source-agnostic domain types at the network boundary.
-    let first_items: Vec<PlaylistInfo> = first_page
-      .items
-      .iter()
-      .map(PlaylistInfo::from_simplified)
-      .collect();
     let has_more = first_page.next.is_some() && !first_page.items.is_empty();
-    let mapped_first = map_page(&first_page, PlaylistInfo::from_simplified);
-
-    let (generation, original_selection, page_one_selection, previous_complete) = {
-      let mut app = self.app.lock_library(Source::Spotify).await;
-      // The user can keep browsing while the first page is in flight.
-      let original_selection = (
-        app.get_selected_playlist_id(),
-        app.current_playlist_folder_id,
-        app.view.selected_playlist_index,
-      );
-      let had_previous_complete = !app.all_playlists().is_empty();
-      // Snapshot the existing complete list only when background pagination can
-      // fail partway (`has_more`) and there is something worth restoring. A
-      // single-page refresh or a first-ever load never uses this, so skip the
-      // clone in the common case.
-      let previous_complete = if has_more && had_previous_complete {
-        (
-          app.all_playlists().clone(),
-          app.playlist_folder_nodes().clone(),
-          app.playlist_folder_items().clone(),
-        )
-      } else {
-        (Vec::new(), None, Vec::new())
-      };
-      app.playlist_refresh_generation = app.playlist_refresh_generation.wrapping_add(1);
-      *app.playlists_mut() = Some(mapped_first);
-      let selected_is_in_first_page = original_selection.0.as_ref().is_some_and(|selected| {
-        first_items
-          .iter()
-          .any(|playlist| playlist.id.as_deref() == Some(selected.as_str()))
-      });
-      if !had_previous_complete || original_selection.0.is_none() || selected_is_in_first_page {
-        *app.all_playlists_mut() = first_items.clone();
-        app
-          .plugin_data_generations
-          .bump(crate::core::app::PluginDataKind::Playlists);
-        *app.playlist_folder_items_mut() = build_flat_playlist_items(&first_items);
-        reconcile_playlist_selection(
-          &mut app,
-          original_selection.0.as_deref(),
-          original_selection.1,
-          original_selection.2,
-        );
-      }
-      let page_one_selection = (
-        app.get_selected_playlist_id(),
-        app.current_playlist_folder_id,
-        app.view.selected_playlist_index,
-      );
-      (
-        app.playlist_refresh_generation,
-        original_selection,
-        page_one_selection,
-        previous_complete,
-      )
-    };
+    let first_page = map_page(&first_page, PlaylistInfo::from_simplified);
+    let first_items = first_page.items.clone();
+    // The user can keep browsing while the first page is in flight.
+    let refresh = self
+      .app
+      .lock_library(Source::Spotify)
+      .await
+      .begin_playlists_refresh(first_page, has_more);
 
     let app = Arc::clone(&self.app);
     tokio::spawn(async move {
-      finish_playlists_fetch(
-        app,
-        first_items,
-        has_more,
-        limit,
-        generation,
-        original_selection,
-        page_one_selection,
-        previous_complete,
-      )
-      .await;
+      finish_playlists_fetch(app, first_items, has_more, limit, refresh).await;
     });
   }
 
@@ -2313,17 +2191,14 @@ mod tests {
       },
     )
     .unwrap();
-    let generation = app.playlist_refresh_generation;
+    let refresh = app.begin_playlists_refresh(Paged::default(), false);
 
     publish_playlists_refresh(
       &mut app,
       vec![playlist],
       Some(Vec::new()),
-      true,
       Some("account-a"),
-      generation,
-      (None, 0, None),
-      (None, 0, None),
+      refresh,
     );
 
     assert!(app.is_playlist_pinned(&uri));
@@ -2363,16 +2238,16 @@ mod tests {
         },
       )
       .unwrap();
-      let generation = app.playlist_refresh_generation + u64::from(stale);
+      let refresh = app.begin_playlists_refresh(Paged::default(), false);
+      if stale {
+        app.begin_playlists_refresh(Paged::default(), false);
+      }
       publish_playlists_refresh(
         &mut app,
         Vec::new(),
         nodes_present.then(Vec::new),
-        complete,
-        account,
-        generation,
-        (None, 0, None),
-        (None, 0, None),
+        account.filter(|_| complete),
+        refresh,
       );
       assert_eq!(
         !app.is_playlist_pinned(&uri),
@@ -2718,7 +2593,7 @@ mod tests {
     use crate::core::test_helpers::playlist_info;
     let mut app = App::default();
     app.user_config.behavior.pin_community_playlist = false;
-    let generation = app.playlist_refresh_generation;
+    let refresh = app.begin_playlists_refresh(Paged::default(), false);
     let before = app.display_revisions().get(DisplayDomain::Library);
     let app = Arc::new(Mutex::new(app));
 
@@ -2727,10 +2602,7 @@ mod tests {
       vec![playlist_info("00000000000000000000p1", "P1", "me", false)],
       false,
       50,
-      generation,
-      (None, 0, None),
-      (None, 0, None),
-      (Vec::new(), None, Vec::new()),
+      refresh,
     )
     .await;
 
@@ -2934,59 +2806,6 @@ mod tests {
     assert!(app.track_table.tracks.is_empty());
     assert_eq!(app.saved_tracks_prefix().0.len(), 4);
     assert_eq!(app.library().saved_tracks.index, 1);
-  }
-
-  #[test]
-  fn reconcile_restores_selection_against_folders_first_order() {
-    use crate::core::app::{App, PlaylistFolder, PlaylistFolderItem};
-    use crate::core::test_helpers::playlist_info;
-
-    // Root order: P0, folderA, P1, folderB. Restore selection to P1.
-    let mut app = App::default();
-    // Keep this test about folder-first ordering; the community pin is covered
-    // by its own tests.
-    app.user_config.behavior.pin_community_playlist = false;
-    *app.all_playlists_mut() = vec![
-      playlist_info("00000000000000000000p0", "P0", "me", false),
-      playlist_info("00000000000000000000p1", "P1", "me", false),
-    ];
-    *app.playlist_folder_items_mut() = vec![
-      PlaylistFolderItem::Playlist {
-        index: 0,
-        current_id: 0,
-      },
-      PlaylistFolderItem::Folder(PlaylistFolder {
-        generated_name: false,
-        name: "A".to_string(),
-        current_id: 0,
-        target_id: 1,
-      }),
-      PlaylistFolderItem::Playlist {
-        index: 1,
-        current_id: 0,
-      },
-      PlaylistFolderItem::Folder(PlaylistFolder {
-        generated_name: false,
-        name: "B".to_string(),
-        current_id: 0,
-        target_id: 2,
-      }),
-    ];
-    app.user_config.behavior.group_folders_first = true;
-
-    reconcile_playlist_selection(&mut app, Some("00000000000000000000p1"), 0, None);
-
-    // Sorted display view is [A, B, P0, P1]; P1 is display index 3, which maps
-    // to sidebar row 4 (row 0 is the leading "+ Add Playlist" entry).
-    let idx = app
-      .view
-      .selected_playlist_index
-      .expect("selection restored");
-    assert_eq!(idx, 4);
-    assert!(matches!(
-      app.get_playlist_display_item_at(idx - 1),
-      Some(PlaylistFolderItem::Playlist { index: 1, .. })
-    ));
   }
 
   #[test]
@@ -3696,114 +3515,6 @@ where
     .await;
   resolved.sort_unstable_by_key(|(position, _)| *position);
   resolved.into_iter().map(|(_, item)| item).collect()
-}
-
-fn build_flat_playlist_items(playlists: &[PlaylistInfo]) -> Vec<PlaylistFolderItem> {
-  playlists
-    .iter()
-    .enumerate()
-    .map(|(index, _)| PlaylistFolderItem::Playlist {
-      index,
-      current_id: 0,
-    })
-    .collect()
-}
-
-fn reconcile_playlist_selection(
-  app: &mut App,
-  preferred_playlist_id: Option<&str>,
-  preferred_folder_id: usize,
-  preferred_selected_index: Option<usize>,
-) {
-  if app.playlist_folder_items().is_empty() {
-    app.current_playlist_folder_id = 0;
-    app.view.selected_playlist_index = None;
-    return;
-  }
-
-  let folder_has_visible = |folder_id: usize, app: &App| {
-    app.playlist_folder_items().iter().any(|item| match item {
-      PlaylistFolderItem::Folder(folder) => folder.current_id == folder_id,
-      PlaylistFolderItem::Playlist { current_id, .. } => *current_id == folder_id,
-      PlaylistFolderItem::CommunityPin => false,
-    })
-  };
-
-  app.current_playlist_folder_id = if folder_has_visible(preferred_folder_id, app) {
-    preferred_folder_id
-  } else {
-    0
-  };
-
-  if let Some(playlist_id) = preferred_playlist_id {
-    let visible_playlist_index = app
-      .get_playlist_display_items()
-      .into_iter()
-      .enumerate()
-      .find_map(|(display_idx, item)| match item {
-        PlaylistFolderItem::Playlist { index, .. } => app
-          .all_playlists()
-          .get(*index)
-          .filter(|playlist| playlist.id.as_deref() == Some(playlist_id))
-          .map(|_| display_idx),
-        PlaylistFolderItem::Folder(_) | PlaylistFolderItem::CommunityPin => None,
-      });
-
-    if let Some(display_idx) = visible_playlist_index {
-      // Sidebar rows are offset by the leading "+ Add Playlist" row.
-      app.view.selected_playlist_index = Some(display_idx + 1);
-      return;
-    }
-
-    let mut target_folder: Option<usize> = None;
-    for item in app.playlist_folder_items() {
-      if let PlaylistFolderItem::Playlist { index, current_id } = item {
-        if let Some(playlist) = app.all_playlists().get(*index) {
-          if playlist.id.as_deref() == Some(playlist_id) {
-            target_folder = Some(*current_id);
-            break;
-          }
-        }
-      }
-    }
-
-    if let Some(folder_id) = target_folder {
-      app.current_playlist_folder_id = folder_id;
-      let display_idx = app
-        .get_playlist_display_items()
-        .into_iter()
-        .enumerate()
-        .find_map(|(idx, item)| match item {
-          PlaylistFolderItem::Playlist { index, .. } => app
-            .all_playlists()
-            .get(*index)
-            .filter(|playlist| playlist.id.as_deref() == Some(playlist_id))
-            .map(|_| idx),
-          PlaylistFolderItem::Folder(_) | PlaylistFolderItem::CommunityPin => None,
-        });
-      if let Some(idx) = display_idx {
-        // Sidebar rows are offset by the leading "+ Add Playlist" row.
-        app.view.selected_playlist_index = Some(idx + 1);
-        return;
-      }
-    }
-  }
-
-  // Sidebar rows run 0..=count: row 0 is "+ Add Playlist", items follow, so a
-  // preferred row clamps to `count` (the last item), not `count - 1`.
-  let visible_count = app.get_playlist_display_count();
-  if visible_count == 0 {
-    app.current_playlist_folder_id = 0;
-    let root_count = app.get_playlist_display_count();
-    app.view.selected_playlist_index = if root_count == 0 {
-      None
-    } else {
-      Some(preferred_selected_index.unwrap_or(0).min(root_count))
-    };
-    return;
-  }
-
-  app.view.selected_playlist_index = Some(preferred_selected_index.unwrap_or(0).min(visible_count));
 }
 
 #[cfg(feature = "streaming")]
