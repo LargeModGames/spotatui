@@ -502,6 +502,13 @@ impl App {
     lands
   }
 
+  /// Ask which of the shown tracks are liked.
+  pub(super) fn check_liked_tracks(&mut self, ids: Vec<String>) {
+    if !ids.is_empty() {
+      self.dispatch(IoEvent::CurrentUserSavedTracksContains(ids));
+    }
+  }
+
   /// Show the listening history of `read`, unless a newer read already did.
   /// `context` and `album` are the URIs behind the newest play. `open` goes to
   /// the screen of the history.
@@ -519,9 +526,7 @@ impl App {
         .iter()
         .filter_map(|track| track.id.clone())
         .collect();
-      if !ids.is_empty() {
-        self.dispatch(IoEvent::CurrentUserSavedTracksContains(ids));
-      }
+      self.check_liked_tracks(ids);
       self.recently_played = Some(history);
       self.set_last_played_context(context);
       self.set_last_played_album(album);

@@ -1017,6 +1017,24 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_list_with_no_song_sends_no_request_to_spotify() {
+    let mock = Mock::signed_in(|_, _| first_songs(vec![deleted("s1")], None)).await;
+    open_list(&mock).await;
+    let request = mock.request();
+    playlist_page(&request, LIST, 0).await.unwrap();
+    mock.app.lock().await.pending_playlist_track_search = Some("nothing".to_string());
+    search_playlist(&request, LIST, "nothing").await.unwrap();
+
+    let app = mock.app.lock().await;
+    assert!(app.track_table.tracks.is_empty());
+    assert!(app.is_playlist_track_filter_active());
+    assert!(mock
+      .events
+      .try_iter()
+      .all(|event| matches!(event, IoEvent::YtMusic(_))));
+  }
+
+  #[tokio::test]
   async fn a_failed_search_ends() {
     let mock = Mock::signed_in(|_, body| match target(body) {
       "three" => Err(400),

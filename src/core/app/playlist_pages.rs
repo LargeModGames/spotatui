@@ -75,7 +75,7 @@ impl App {
     self.playlist_offset = 0;
     self.replace_track_table_tracks(tracks);
     self.playlist_track_positions = Some(positions);
-    self.dispatch(IoEvent::CurrentUserSavedTracksContains(track_ids));
+    self.check_liked_tracks(track_ids);
   }
 
   /// Whether the read of a later page of the open playlist can start now. It
@@ -488,7 +488,7 @@ impl App {
     self.view.track_table_index = 0;
     self.track_table.tracks = tracks;
     self.playlist_track_positions = Some(positions);
-    self.dispatch(IoEvent::CurrentUserSavedTracksContains(track_ids));
+    self.check_liked_tracks(track_ids);
     true
   }
 
@@ -882,12 +882,6 @@ mod tests {
       app.playlist_tracks.as_ref().map(|page| page.offset),
       Some(20)
     );
-    match rx.recv().unwrap() {
-      IoEvent::CurrentUserSavedTracksContains(track_ids) => {
-        assert!(track_ids.is_empty());
-      }
-      _ => panic!("unexpected event"),
-    }
     assert!(rx.try_recv().is_err());
   }
 
