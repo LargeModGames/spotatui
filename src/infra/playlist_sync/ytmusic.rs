@@ -5,7 +5,9 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use tokio::sync::Mutex;
 use ytmusic::model::{Item, Privacy, Track, TrackKind};
-use ytmusic::{Duplicates, Error, PlaylistEdit, PlaylistId, SearchFilter, SetVideoId, VideoId};
+use ytmusic::{
+  Duplicates, Error, PlaylistEdit, PlaylistId, SearchFilter, SetVideoId, VideoId, YtMusic,
+};
 
 use super::{PlaylistRead, SyncClient};
 use crate::core::app::App;
@@ -32,6 +34,8 @@ const FULL_AFTER: usize = 5;
 /// The playlists of the signed-in YouTube Music account as a sync endpoint.
 pub(crate) struct YouTubeMusicClient {
   request: Request,
+  /// The guest side of the client, for the searches.
+  catalog: YtMusic,
 }
 
 /// Every entry of a playlist, and whether the account can edit it.
@@ -48,6 +52,7 @@ impl YouTubeMusicClient {
     }
     Ok(Self {
       request: Request::new(app, &service),
+      catalog: service.client().guest(),
     })
   }
 
@@ -259,8 +264,8 @@ impl SyncClient for YouTubeMusicClient {
 
   async fn resolve(&self, target: &SyncTrack) -> Result<Option<SyncTrack>> {
     let query = super::catalog_query(target);
-    let client = self.request.client();
-    let page = match client.search(&query, SearchFilter::Songs).await {
+    // Hundreds of searches must not fill the search history of the account.
+    let page = match self.catalog.search(&query, SearchFilter::Songs).await {
       Ok(page) => page,
       Err(e) => return Err(self.explain(e).await),
     };
