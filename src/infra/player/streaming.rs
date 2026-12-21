@@ -1263,11 +1263,6 @@ impl StreamingPlayer {
     self.load_uri_at(uri, true, 0)
   }
 
-  /// Restore a paused queue slot after recovery.
-  pub async fn load_uri_paused(&self, uri: &str) -> Result<()> {
-    self.load_uri_at(uri, false, 0)
-  }
-
   /// Send the position with the direct load. A separate seek could run
   /// during decoder startup or expose the beginning of a resumed track.
   pub(crate) fn load_uri_at(&self, uri: &str, playing: bool, position_ms: u32) -> Result<()> {

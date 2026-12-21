@@ -48,12 +48,5 @@
     "web": "expo start --web",
     "lint": "expo lint"
   },
-  "expo": {
-    "autolinking": {
-      "android": {
-        "exclude": ["react-native-reanimated", "react-native-worklets"]
-      }
-    }
-  },
   "private": true
 }

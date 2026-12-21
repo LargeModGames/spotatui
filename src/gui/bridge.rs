@@ -353,6 +353,9 @@ where
     protocol::onboarding(views.borrow_and_update().clone()),
   ];
   outgoing.extend(resync(&apps, link.startup.as_deref(), Some(language)).await);
+  // One full list per revision: a repeated request would rebuild the same rows under the app lock.
+  let mut liked_answered = None;
+  let mut marks_answered = None;
   loop {
     // A new or resynced page needs an anchor even if playback stays paused.
     if !outgoing.is_empty() {
@@ -433,13 +436,21 @@ where
           Ok(ClientMessage::RefreshLikedMarks) => {
             let app = apps.borrow().clone();
             if let Some(app) = app {
-              outgoing.push(protocol::liked_marks(&*app.lock().await, &mut protocol::LikedCursor::default()));
+              let app = app.lock().await;
+              let rev = app.display_revisions().get(DisplayDomain::LikedMarks);
+              if marks_answered.replace(rev) != Some(rev) {
+                outgoing.push(protocol::liked_marks(&app, &mut protocol::LikedCursor::default()));
+              }
             }
           }
           Ok(ClientMessage::RefreshLiked) => {
             let app = apps.borrow().clone();
             if let Some(app) = app {
-              outgoing.push(protocol::liked_snapshot(&*app.lock().await));
+              let app = app.lock().await;
+              let rev = app.display_revisions().get(DisplayDomain::LikedSongs);
+              if liked_answered.replace(rev) != Some(rev) {
+                outgoing.push(protocol::liked_snapshot(&app));
+              }
             }
           }
           Ok(message) => {
@@ -894,6 +905,41 @@ pub(crate) mod tests {
           }
         }
       }
+    })
+    .await
+    .unwrap();
+  }
+
+  #[tokio::test]
+  async fn a_repeated_liked_request_gets_one_full_answer_per_revision() {
+    let app = shared_app();
+    let (link, _publisher, _inbox) = booted(app.clone());
+    let mut client = connected(link).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+      while next_json(&mut client).await["kind"] != "welcome" {}
+      let mut answers = Vec::new();
+      for _ in 0..2 {
+        for ask in [
+          "refresh_liked",
+          "refresh_liked",
+          "refresh_liked_marks",
+          "refresh_liked_marks",
+          "changelog",
+        ] {
+          let frame = format!(r#"{{"type":"{ask}"}}"#);
+          client.send(WsMessage::text(frame)).await.unwrap();
+        }
+        loop {
+          let message = next_json(&mut client).await;
+          match message["kind"].as_str().unwrap() {
+            "changelog" => break,
+            kind @ ("liked" | "liked_marks") => answers.push(kind.to_owned()),
+            _ => {}
+          }
+        }
+        app.lock().await.saved_tracks_mut();
+      }
+      assert_eq!(answers, ["liked", "liked_marks", "liked"]);
     })
     .await
     .unwrap();

@@ -1181,9 +1181,12 @@ async fn handle_player_events(
       }
       PlayerEvent::Seeked {
         play_request_id: _,
-        track_id: _,
+        track_id,
         position_ms,
       } => {
+        if report_is_from_another_song(&*app.lock().await, &track_id) {
+          continue;
+        }
         #[cfg(all(feature = "macos-media", target_os = "macos"))]
         if let Some(ref macos_media) = macos_media_manager {
           macos_media.set_position(position_ms as u64);
@@ -1322,6 +1325,7 @@ async fn handle_player_events(
         // this mitigation is unverified without a real Spotify session.
         let reload_uri = app.spotify_queue_guard_reload_uri(&playing_id);
         let slot_desired_playing = app.queue_slot_desired_playing;
+        let slot_position = app.queue_slot_load_position();
         let end_of_track_transition_advanced = pending_end_of_track
           .as_deref()
           .is_some_and(|previous| app.native_transition_has_advanced(previous));
@@ -1331,7 +1335,7 @@ async fn handle_player_events(
         }
         if let Some(uri) = reload_uri {
           info!("spirc advanced off the queued track; reissuing {}", uri);
-          reissue_published_queue_slot(&player, &uri, slot_desired_playing).await;
+          reissue_published_queue_slot(&player, &uri, slot_desired_playing, slot_position);
         }
       }
       PlayerEvent::Stopped { .. } => {
@@ -1393,7 +1397,7 @@ async fn handle_player_events(
         // Full `lock().await`, not `try_lock`: this arm decides whether the
         // native queue takes over, and a dropped decision here strands the
         // queue (nothing advances, nothing continues).
-        let mut reissue_queue_slot: Option<(String, bool)> = None;
+        let mut reissue_queue_slot: Option<(String, bool, u32)> = None;
         let mut end_decision = "ensure-playback-continues";
         let should_ensure_playback = {
           let mut app = app.lock().await;
@@ -1415,7 +1419,11 @@ async fn handle_player_events(
             // instead of letting the advance below consume the never-played
             // item; the guard's reload budget bounds the retries.
             end_decision = "reissue-queue-slot";
-            reissue_queue_slot = Some((uri, app.queue_slot_desired_playing));
+            reissue_queue_slot = Some((
+              uri,
+              app.queue_slot_desired_playing,
+              app.queue_slot_load_position(),
+            ));
             false
           } else if app.handle_native_spotify_track_end() {
             end_decision = "native-queue-takeover";
@@ -1441,12 +1449,12 @@ async fn handle_player_events(
         };
         info!("end of track {}: {}", previous_track_id, end_decision);
 
-        if let Some((uri, desired_playing)) = reissue_queue_slot {
+        if let Some((uri, desired_playing, position_ms)) = reissue_queue_slot {
           info!(
             "queue slot did not start before the previous track ended; reissuing {}",
             uri
           );
-          reissue_published_queue_slot(&player, &uri, desired_playing).await;
+          reissue_published_queue_slot(&player, &uri, desired_playing, position_ms);
         }
 
         if should_ensure_playback {
@@ -1749,31 +1757,30 @@ fn stop_disarms_watchdog(session_lost: bool) -> bool {
 /// Reissue the published Spotify queue slot, honoring its desired-playing
 /// state: a slot the user paused is reloaded silently so a stale Spirc event
 /// cannot restart it.
-async fn reissue_published_queue_slot(
+fn reissue_published_queue_slot(
   player: &Arc<StreamingPlayer>,
   uri: &str,
   desired_playing: bool,
+  position_ms: u32,
 ) {
-  let result = if desired_playing {
-    player.play_uri(uri).await
-  } else {
-    player.load_uri_paused(uri).await
-  };
-  if let Err(e) = result {
+  if let Err(e) = player.load_uri_at(uri, desired_playing, position_ms) {
     info!("failed to reissue queued Spotify track: {}", e);
   }
 }
 
 /// An old report can still be queued when the next slot resets its clock.
+fn report_is_from_another_song(app: &App, track: &librespot_core::SpotifyUri) -> bool {
+  app
+    .spotify_queue_uri()
+    .is_some_and(|uri| uri != track.to_string())
+}
+
 fn apply_position_report(
   app: &mut App,
   track: &librespot_core::SpotifyUri,
   position_ms: u32,
 ) -> bool {
-  if app
-    .spotify_queue_uri()
-    .is_some_and(|uri| uri != track.to_string())
-  {
+  if report_is_from_another_song(app, track) {
     return false;
   }
   // A report decoded before a local seek must not pull the clock back.
@@ -3831,6 +3838,7 @@ mod tests {
     let current = SpotifyUri::from_uri("spotify:track:0000000000000000000002").unwrap();
     let mut app = App::default();
     app.start_spotify_queue_slot(queued_track(&current.to_string(), "Current"), 0, true);
+    assert!(super::report_is_from_another_song(&app, &old));
     assert!(!super::apply_position_report(&mut app, &old, 60_000));
     assert_eq!(app.native_position_ms(Instant::now()), Some(0));
     assert!(super::apply_position_report(&mut app, &current, 3_000));

@@ -88,6 +88,34 @@ impl App {
     self.anchor_native_position(position, false);
   }
 
+  /// Where a reload of the published slot must start: the saved position until
+  /// the player confirms a restored song, else the beginning.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn queue_slot_load_position(&self) -> u32 {
+    self
+      .loading_queue_resume
+      .as_ref()
+      .map_or(0, |resume| resume.position_ms)
+  }
+
+  /// Publish the current slot again for a new backend and return its load position.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn replay_spotify_queue_slot(&mut self, track: TrackInfo) -> u32 {
+    let position = self.queue_slot_load_position();
+    let resume = self.loading_queue_resume.take();
+    self.start_spotify_queue_slot(track, position, true);
+    self.loading_queue_resume = resume;
+    position
+  }
+
+  /// Send startup's own playback requests. Only a user's request discards the saved position.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn keep_queue_restore(&mut self, send: impl FnOnce(&mut Self)) {
+    let resume = self.pending_queue_resume.take();
+    send(self);
+    self.pending_queue_resume = resume;
+  }
+
   #[cfg(feature = "streaming")]
   pub(crate) fn spotify_queue_uri(&self) -> Option<&str> {
     match self.queue_now.as_ref()? {
@@ -109,7 +137,7 @@ impl App {
     load: impl FnOnce(&str, bool, u32) -> anyhow::Result<()>,
   ) -> bool {
     use crate::core::user_config::StartupBehavior;
-    let Some(resume) = self.pending_queue_resume.take() else {
+    let Some(mut resume) = self.pending_queue_resume.take() else {
       return false;
     };
     if resume.account.is_empty()
@@ -149,6 +177,7 @@ impl App {
     }
     let track = self.pop_native_queue().expect("checked queue head");
     self.start_spotify_queue_slot(track, position, playing);
+    resume.position_ms = position;
     self.loading_queue_resume = Some(resume.clone());
     self.set_native_playback_intent(playing);
     if resume.context_uri.is_some() || resume.resume_track_uri.is_some() {
@@ -579,6 +608,36 @@ mod tests {
       .unwrap();
     assert_eq!(saved.position_ms, 250);
     assert!(saved.paused);
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn startup_requests_keep_the_saved_position_until_the_user_acts() {
+    let mut app = App::default();
+    app.restore_session_queue(crate::core::persisted_playback::SessionQueue {
+      waiting: Arc::new(vec![queue_track(Some("spotify:track:queued"), "Queued")]),
+      resume: Some(crate::core::persisted_playback::SpotifyQueueResume {
+        account: "listener".into(),
+        position_ms: 700,
+        paused: false,
+        context_uri: None,
+        resume_track_uri: None,
+      }),
+      ..Default::default()
+    });
+    app.keep_queue_restore(|app| {
+      app.dispatch(IoEvent::TransferPlaybackToDevice("native".into(), true));
+      app.dispatch(IoEvent::StartPlayback(None, None, None));
+    });
+    let saved = app.current_persisted_session().unwrap().queue.resume;
+    assert_eq!(saved.unwrap().position_ms, 700);
+    app.dispatch(IoEvent::StartPlayback(None, None, None));
+    assert!(app
+      .current_persisted_session()
+      .unwrap()
+      .queue
+      .resume
+      .is_none());
   }
 
   #[test]

@@ -131,7 +131,9 @@ pub(crate) fn deferred_streaming_startup(ctx: DeferredStreamingContext) {
     // recovery claimed it while init was running.
     let mut app = app.lock().await;
     if finish_startup_pending(&mut app, startup_generation, started) {
-      app.run_spotify_startup_behavior(remaining_behavior, initial_shuffle_enabled);
+      app.keep_queue_restore(|app| {
+        app.run_spotify_startup_behavior(remaining_behavior, initial_shuffle_enabled)
+      });
       // A StartPlayback parked during init replays now — against the native
       // backend when it exists, else through the normal Connect path.
       app.replay_pending_start_playback();
@@ -313,6 +315,7 @@ async fn deferred_streaming_startup_inner(
       devices.as_ref().map(|payload| payload.devices.as_slice()),
       &device_id,
     );
+  let devices_known = devices.is_some();
   if let Some(devices) = devices {
     app_mut.set_devices(devices);
   }
@@ -331,7 +334,10 @@ async fn deferred_streaming_startup_inner(
       return None;
     }
   }
-  app_mut.cancel_queue_restore();
+  // A failed lookup does not prove a conflict: keep the saved position for the next launch.
+  if devices_known {
+    app_mut.cancel_queue_restore();
+  }
   if let Some(message) = startup_decision.status_message {
     app_mut.set_status_message(message, 5);
   }
@@ -342,7 +348,7 @@ async fn deferred_streaming_startup_inner(
     if resume_here {
       streaming_player.play_after_transfer();
     }
-    app_mut.dispatch(event.into_io_event());
+    app_mut.keep_queue_restore(|app| app.dispatch(event.into_io_event()));
     if resume_here {
       app_mut.dispatch(IoEvent::Shuffle(ctx.initial_shuffle_enabled));
       return None;

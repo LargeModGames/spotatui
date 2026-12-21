@@ -251,7 +251,7 @@ pub struct App {
   /// and holds tracks from any source.
   native_queue: Arc<Vec<TrackInfo>>,
   /// The first queue row was playing at shutdown. Valid only until a queue
-  /// edit, a newer playback request or the initial native device decision.
+  /// edit, a newer playback request or a startup check of the Connect devices.
   #[cfg(feature = "streaming")]
   pending_queue_resume: Option<crate::core::persisted_playback::SpotifyQueueResume>,
   /// Keep the original checkpoint until the player confirms the restored slot.

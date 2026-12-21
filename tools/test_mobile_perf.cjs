@@ -17,6 +17,9 @@ function load(file, imports, globals) {
   return exports;
 }
 
+const { shownAt } = load("../../../gui/src/connection.ts", { "./store": {}, "./format": {} });
+const { upNext } = load("../../../gui/src/libraryModel.ts", { "./i18n": { EN: {} } });
+
 test("startup begins before mount and preserves an early failure for retry", async () => {
   let starts = 0;
   const codes = [];
@@ -77,6 +80,7 @@ for (const playing of [true, false]) {
         useEffect: (effect) => cleanups.push(effect()),
       },
       "react-native": { AppState },
+      "@gui/connection": { shownAt },
       "@/core-context": {
         useConnection: () => connection,
         useCoreSelect: (select) => select(connection.getState()),
@@ -121,6 +125,7 @@ test("opaque screens stop hidden clocks, sheets keep the visible screen running"
       useEffect: (run) => effects.push(run()),
     },
     "react-native": { AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) } },
+    "@gui/connection": { shownAt },
     "@/core-context": { useConnection: () => connection, useCoreSelect: () => false },
   }, { performance: { now: () => 0 } });
   player.useElapsed();
@@ -139,9 +144,14 @@ test("opaque screens stop hidden clocks, sheets keep the visible screen running"
 
 test("the track menu offers editable playlists in library order, including collaborative entries", () => {
   const destinations = [];
-  const { openTrackMenu } = load("trackMenu.ts", {
-    "expo-router": {},
+  let library;
+  const { useTrackMenu } = load("trackMenu.ts", {
     "react-native": {},
+    "@/collections": {},
+    "@/core-context": {
+      useChannel: (name) => (name === "library" ? library : undefined),
+      useSend: () => () => {},
+    },
     "@gui/trackMenuModel": {
       trackMenu(_track, _liked, playlists) {
         destinations.push(Array.from(playlists, (playlist) => playlist.uri));
@@ -151,16 +161,12 @@ test("the track menu offers editable playlists in library order, including colla
     "@/menu": { openMenu() {} },
   });
   const track = { name: "One", artists: [] };
-  openTrackMenu(track, false, undefined, () => {});
-  openTrackMenu(
-    track,
-    true,
-    {
-      spotify: [{ uri: "a" }, { uri: "b" }, { uri: "c", collaborative: true }],
-      editable: ["c", "a", "missing", "a"],
-    },
-    () => {},
-  );
+  useTrackMenu().open(track);
+  library = {
+    spotify: [{ uri: "a" }, { uri: "b" }, { uri: "c", collaborative: true }],
+    editable: ["c", "a", "missing", "a"],
+  };
+  useTrackMenu(true).open(track);
   assert.deepEqual(destinations, [[], ["a", "c"]]);
 });
 
@@ -181,8 +187,8 @@ test("the Library passes through each channel list and keeps Liked Songs above o
     react: { useState: () => [filter, () => {}] },
     "react-native": { FlatList: "FlatList", StyleSheet: { create: (rules) => rules } },
     "react-native-safe-area-context": { useSafeAreaInsets: () => ({ top: 0 }) },
-    "expo-router": { router: { push: (target) => sent.push(target.params.id) } },
     "@gui/libraryModel": { songCount: (count) => count + " songs" },
+    "@/collections": { openCollection: (_kind, id) => sent.push(id) },
     "@/components/Backdrop": {},
     "@/components/BottomShade": {},
     "@/components/Controls": {},
@@ -191,9 +197,11 @@ test("the Library passes through each channel list and keeps Liked Songs above o
     "@/core-context": {
       useChannel: (name) => name === "library" && library,
       useCoreSelect: (select) => select({ channels: { liked: { payload: { total: 70 } } } }),
-      useSend: () => (action) => sent.push(action.LoadMore ?? action.PlayContext.uri),
+      useSend: () => (action) => sent.push(action.LoadMore),
     },
-    "@/playback": { usePlayback: () => ({ item: null }) },
+    "@/playback": { usePlayback: () => ({ item: null }), usePlayContext: () => (uri) => sent.push(uri) },
+    "@/terminal/kit": {},
+    "@/terminal/term": { useTerminal: () => null },
     "@/theme": { colors: {}, type: {} },
     "@/useVisitedTab": { useVisitedTab: () => true },
   });
@@ -233,16 +241,27 @@ test("virtual queue keeps native positions across duplicate URIs and leaves Spot
   const sent = [];
   const jsx = (type, props) => ({ type, props });
   let spotify = true;
+  const { useQueue } = load("useNowPlaying.ts", {
+    "expo-router": { useIsFocused: () => true },
+    react: { useEffect: (run) => run() },
+    "@gui/libraryModel": { upNext },
+    "@/collections": {},
+    "@/core-context": { useChannel: () => queue, useSend: () => (action) => sent.push(action) },
+    "@/menu": {},
+    "@/playback": { usePlayback: () => ({ item: song }), isSpotify: () => spotify },
+  });
   const { default: Queue } = load("app/queue.tsx", {
     "react/jsx-runtime": { jsx, jsxs: jsx },
-    react: { useEffect: (run) => run() },
     "react-native": { SectionList: "SectionList", StyleSheet: { create: (rules) => rules } },
     "react-native-safe-area-context": { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
+    "@/components/Backdrop": {},
     "@/components/Controls": {},
     "@/components/Icon": {},
     "@/components/TrackRow": {},
-    "@/core-context": { useChannel: () => queue, useSend: () => (action) => sent.push(action) },
-    "@/playback": { usePlayback: () => ({ item: song }), isSpotify: () => spotify, playingFrom: () => ({}) },
+    "@/terminal/kit": {},
+    "@/terminal/Playbar": {},
+    "@/terminal/term": { useTerminal: () => null },
+    "@/useNowPlaying": { useQueue },
     "@/theme": { colors: {}, fonts: {}, type: {}, TOUCH: 44 },
   });
   const list = () => Queue().props.children.find((child) => child.type === "SectionList").props;
