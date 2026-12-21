@@ -540,7 +540,8 @@ impl App {
   fn current_playlist_removal_target(&self) -> Option<(String, String)> {
     let playlist_id = self.current_playlist_track_table_id()?;
     let playlist_name = self
-      .all_playlists
+      .playlist_shelf(provider_of(&playlist_id))
+      .playlists
       .iter()
       .find(|playlist| playlist.id.as_deref() == Some(playlist_id.as_str()))
       .map(|playlist| playlist.name.clone())
@@ -808,6 +809,23 @@ mod tests {
     app.unfollow_playlist("ytmusic:playlist:PL1".to_string());
     assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(event))
       if matches!(&*event, IoEvent::UserUnfollowPlaylist(user, _) if user == "ytmusic:me")));
+  }
+
+  #[test]
+  fn a_song_can_leave_an_open_playlist_of_the_hidden_provider() {
+    let (mut app, _rx) = app_with_two_libraries();
+    app.reset_playlist_tracks_view(
+      "ytmusic:playlist:PL1".to_string(),
+      TrackTableContext::MyPlaylists,
+    );
+    let mut song = crate::core::app::test_support::queue_track(Some(TUBE_SONG), "Song");
+    song.id = song.uri.clone();
+    app.track_table.tracks = vec![song];
+    app.playlist_track_positions = Some(vec![4]);
+    app.begin_remove_track_from_playlist_flow();
+    let pending = app.pending_playlist_track_removal.as_ref().unwrap();
+    assert_eq!(pending.playlist_name, "YouTube Music");
+    assert_eq!(pending.position, 4);
   }
 
   #[test]
