@@ -30,10 +30,9 @@ export function useQueue() {
 /** The data and the actions of the player, for each look. */
 export function useNowPlaying() {
   const { send, playback, item, queue, next } = useQueue();
-  const youtube = isYouTubeMusic(item?.uri);
-  const known = isSpotify(item?.uri) || youtube;
-  // The playback item has no ids; the queue's current song has them, in the native slot or in Spotify's queue.
-  const now = known ? ([queue?.now, queue?.spotify.currently_playing?.track].find((track) => track?.uri === item?.uri) ?? null) : null;
+  const known = isSpotify(item?.uri) || isYouTubeMusic(item?.uri);
+  // The playback item has no ids; the song of a YouTube Music list has them, or the native slot, or Spotify's queue.
+  const now = known ? ([item?.song, queue?.now, queue?.spotify.currently_playing?.track].find((track) => track?.uri === item?.uri) ?? null) : null;
   const artists = (now?.artist_refs ?? []).flatMap(({ id, name }) => (id ? [{ id, name }] : []));
   const openAlbum = now?.album_id ? () => leaveTo('album', now.album_id, now.album, now.image_url) : undefined;
   const openArtist =
@@ -55,7 +54,7 @@ export function useNowPlaying() {
             });
   const liked = !!playback?.liked;
   const like = known ? {
-    onPress: () => send(youtube && item?.uri ? { ToggleSaveTrack: item.uri } : 'ToggleSaveCurrentItem'),
+    onPress: () => send('ToggleSaveCurrentItem'),
     label: liked ? 'Remove from Liked Songs' : 'Save to Liked Songs',
     liked,
   } : null;
