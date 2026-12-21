@@ -385,6 +385,7 @@ const GUI_SETTINGS: &[(&str, &str)] = &[
   ("behavior.local_music_path", "sources"),
   ("behavior.ytdlp_path", "sources"),
   ("behavior.qobuz_quality", "sources"),
+  ("behavior.ytmusic_history", "sources"),
   ("behavior.disable_auto_update", "updates"),
   ("behavior.auto_update_delay", "updates"),
 ];

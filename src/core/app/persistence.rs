@@ -136,12 +136,8 @@ impl App {
         }
         Some((None, _)) => {}
         None => {
-          return Some(s.persisted(
-            self,
-            s.index,
-            s.player.position().as_millis() as u64,
-            s.player.is_paused(),
-          ));
+          let point = s.restore_point();
+          return Some(s.persisted(self, s.index, point.position_ms, point.paused));
         }
       }
     }

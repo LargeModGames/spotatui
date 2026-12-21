@@ -258,6 +258,15 @@ Environment variables: `SPOTATUI_QOBUZ_TOKEN` overrides the saved token. `SPOTAT
 
 Each track plays while it downloads: the encrypted stream is decrypted and rebuilt as a temporary file in the delivered format (FLAC, or MP3 at quality 5), playback starts after the first segments arrive, and a seek past the downloaded part continues the download from there.
 
+## YouTube Music
+
+When you are signed in and a song counts as played (half of it, or four minutes), spotatui adds it to the listening history of the account, which the recommendations use. To keep the plays out of that history:
+
+```yaml
+behavior:
+  ytmusic_history: false
+```
+
 ## Apple Music
 
 macOS only (`apple-music` feature, in the macOS release binaries). Unlike the other sources, the audio does not go through spotatui: the Music app plays the songs with your own Apple Music login and library, and spotatui is its remote. Music starts in the background and never comes to the front. The first time, macOS asks if your terminal may control Music; allow it (or later under **System Settings > Privacy & Security > Automation**).

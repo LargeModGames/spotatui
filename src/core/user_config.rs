@@ -903,6 +903,7 @@ pub struct BehaviorConfigString {
   pub soloist_path: Option<String>,
   pub soloist_audio_quality: Option<SoloistQuality>,
   pub qobuz_quality: Option<u8>,
+  pub ytmusic_history: Option<bool>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub radio_stations: Option<Vec<RadioStationConfig>>,
   // --- Phase 2: icons / glyphs / labels (defaults = today's glyphs) ---
@@ -1126,6 +1127,8 @@ pub struct BehaviorConfig {
   /// Qobuz stream quality: 5 (MP3 320), 6 (FLAC 16/44.1), 7 (FLAC 24/96),
   /// 27 (FLAC 24/192). Default 6.
   pub qobuz_quality: u8,
+  /// Add finished YouTube Music plays to the history of the account.
+  pub ytmusic_history: bool,
   /// User-authored stations shown alongside stations saved at runtime.
   /// In-app favorite/remove actions mutate `state.yml`, not this list.
   pub radio_stations: Vec<RadioStationConfig>,
@@ -1629,6 +1632,7 @@ impl UserConfig {
         soloist_path: None,
         soloist_audio_quality: SoloistQuality::Lossless,
         qobuz_quality: QOBUZ_QUALITY_DEFAULT,
+        ytmusic_history: true,
         radio_stations: Vec::new(),
         // --- Phase 2: icons / glyphs / labels (defaults = today's glyphs) ---
         gauge_filled_icon: "⣿".to_string(),
@@ -2320,6 +2324,9 @@ impl UserConfig {
     if let Some(qobuz_quality) = behavior_config.qobuz_quality {
       self.behavior.qobuz_quality = qobuz_quality_or_default(qobuz_quality);
     }
+    if let Some(ytmusic_history) = behavior_config.ytmusic_history {
+      self.behavior.ytmusic_history = ytmusic_history;
+    }
 
     // ===== Phase 2: icons / glyphs / labels =====
     // Width-restricted glyphs (column math depends on them) are validated to
@@ -2863,6 +2870,7 @@ impl UserConfig {
       soloist_path: self.behavior.soloist_path.clone(),
       soloist_audio_quality: Some(self.behavior.soloist_audio_quality),
       qobuz_quality: Some(self.behavior.qobuz_quality),
+      ytmusic_history: Some(self.behavior.ytmusic_history),
       radio_stations: if self.behavior.radio_stations.is_empty() {
         None
       } else {

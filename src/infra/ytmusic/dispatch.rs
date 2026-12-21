@@ -7,46 +7,39 @@ use std::sync::Arc;
 use anyhow::Result;
 use tokio::sync::{mpsc, Mutex};
 
-use super::service::{service, Request, Service};
+use super::service::{service, Request};
 use super::{account, catalog, edits, library, radio};
 use crate::core::app::{App, YouTubeMusicRequest};
 use crate::infra::network::IoEvent;
 
-/// Take one request from the pump. Reads run beside each other. Changes run in
-/// their own order, so a like and an unlike of one song cannot change places.
+/// Take one request from the pump, which waits for no answer. Reads run beside
+/// each other. Changes run in the order of the calls to this function, so a like
+/// and an unlike of one song cannot change places.
 pub async fn route(app: &Arc<Mutex<App>>, event: IoEvent) {
   let Some(service) = service(app).await else {
     app.lock().await.is_loading = false;
     return;
   };
+  let request = Request::for_event(app, &service, &event).await;
   if is_change(&event) {
-    service.send_change(event);
-    return;
+    service.send_change(request, event);
+  } else {
+    tokio::spawn(async move { answer(&request, event).await });
   }
-  let request = Request::new(app, &service);
-  tokio::spawn(async move { answer(&request, event).await });
 }
 
 /// Answers one request and waits for the end, for the command line.
 pub async fn answer_now(app: &Arc<Mutex<App>>, event: IoEvent) {
   if let Some(service) = service(app).await {
-    answer(&Request::new(app, &service), event).await;
+    let request = Request::for_event(app, &service, &event).await;
+    answer(&request, event).await;
   }
 }
 
-pub(super) fn spawn_change_worker(
-  app: &Arc<Mutex<App>>,
-  service: &Arc<Service>,
-  mut queue: mpsc::UnboundedReceiver<IoEvent>,
-) {
-  let app = Arc::downgrade(app);
-  let service = Arc::downgrade(service);
+pub(super) fn spawn_change_worker(mut queue: mpsc::UnboundedReceiver<(Request, IoEvent)>) {
   tokio::spawn(async move {
-    while let Some(event) = queue.recv().await {
-      let (Some(app), Some(service)) = (app.upgrade(), service.upgrade()) else {
-        return;
-      };
-      answer(&Request::new(&app, &service), event).await;
+    while let Some((request, event)) = queue.recv().await {
+      answer(&request, event).await;
     }
   });
 }
@@ -67,13 +60,25 @@ fn is_change(event: &IoEvent) -> bool {
   )
 }
 
+/// Runs one change to its end, unless the account changed before its turn.
+async fn change(request: &Request, event: IoEvent) -> Result<()> {
+  let _turn = request.service.turn().await;
+  if request.is_current() {
+    run(request, event).await
+  } else {
+    Ok(())
+  }
+}
+
 async fn answer(request: &Request, event: IoEvent) {
-  if let Err(e) = run(request, event).await {
-    let ended = e
-      .downcast_ref::<ytmusic::Error>()
-      .is_some_and(ytmusic::Error::needs_sign_in);
+  let result = if is_change(&event) {
+    change(request, event).await
+  } else {
+    run(request, event).await
+  };
+  if let Some(e) = result.err().filter(|_| request.is_current()) {
     super::report_error(&mut *request.app.lock().await, &e);
-    if ended {
+    if super::needs_sign_in(&e) {
       account::check_session(request).await;
     }
   }
@@ -149,5 +154,79 @@ async fn run(request: &Request, event: IoEvent) -> Result<()> {
       log::warn!("[ytmusic] no answer for this request");
       Ok(())
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::super::testing::{account_menu, Mock};
+  use super::*;
+  use serde_json::{json, Value};
+
+  /// A user with a second channel, `1001`, and one artist page.
+  async fn mock() -> Mock {
+    Mock::signed_in(|endpoint, _| match endpoint {
+      "account/account_menu" => Ok(account_menu("Ann")),
+      "browse" => Ok(json!({ "header": { "musicImmersiveHeaderRenderer": {
+        "title": { "runs": [{ "text": "Band" }] },
+        "subscriptionButton": { "subscribeButtonRenderer": { "channelId": "UCband" } },
+      } } })),
+      _ => Ok(json!({})),
+    })
+    .await
+  }
+
+  fn other_channel() -> IoEvent {
+    let id = Some("1001".to_string());
+    IoEvent::YtMusicAccount(YouTubeMusicRequest::UseChannel { id })
+  }
+
+  /// The channel and the body of each call to `endpoint`.
+  fn sent(mock: &Mock, endpoint: &str) -> Vec<(Value, Value)> {
+    let calls = mock.requests().into_iter();
+    let calls = calls.filter(|(name, _)| name == endpoint);
+    calls
+      .map(|(_, body)| (body["context"]["user"]["onBehalfOfUser"].clone(), body))
+      .collect()
+  }
+
+  #[tokio::test]
+  async fn a_change_of_two_calls_goes_to_one_channel() {
+    let mock = mock().await;
+    let artists = vec!["ytmusic:artist:UCpage".to_string()];
+    route(&mock.app, IoEvent::UserFollowArtists(artists)).await;
+    while mock.requests().is_empty() {
+      tokio::task::yield_now().await;
+    }
+    answer_now(&mock.app, other_channel()).await;
+    mock.after_changes().await;
+    let follows = sent(&mock, "subscription/subscribe");
+    assert_eq!(follows.len(), 1);
+    assert_eq!(follows[0].0, Value::Null);
+  }
+
+  #[tokio::test]
+  async fn a_change_that_waits_during_a_switch_does_not_go_to_the_new_channel() {
+    let mock = mock().await;
+    let like = IoEvent::ToggleSaveTrack("ytmusic:track:old".to_string());
+    tokio::join!(
+      answer_now(&mock.app, other_channel()),
+      route(&mock.app, like)
+    );
+    mock.after_changes().await;
+    let likes = sent(&mock, "like/like");
+    assert_eq!(likes.len(), 1);
+    assert_eq!(likes[0].1["target"]["videoId"], "last");
+    assert_eq!(likes[0].0, "1001");
+  }
+
+  #[tokio::test]
+  async fn a_failure_of_the_old_account_shows_no_message() {
+    let mock = Mock::signed_in(|_, _| Err(400)).await;
+    let request = mock.request();
+    mock.service.new_account();
+    answer(&request, IoEvent::GetUser).await;
+    let app = mock.app.lock().await;
+    assert_eq!(app.status_message(), None);
   }
 }

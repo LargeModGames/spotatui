@@ -44,6 +44,16 @@ pub(super) fn names(app: &mut App) -> Vec<String> {
   })
 }
 
+/// A service that refuses each song except `good`, which gets no answer.
+pub(super) fn only_good_plays(endpoint: &str, body: &Value) -> Answer {
+  match endpoint {
+    "player" if body["videoId"] != "good" => Ok(serde_json::json!({
+      "playabilityStatus": { "status": "UNPLAYABLE", "reason": "Video unavailable" }
+    })),
+    _ => Err(SILENT),
+  }
+}
+
 pub(crate) async fn session_app(tracks: &[&str]) -> SessionTest {
   session_app_with(tracks, |_, _| Err(SILENT)).await
 }
@@ -76,6 +86,8 @@ pub(super) async fn session_app_with(
     context: None,
     list: super::next_fetch_id(),
     growing: false,
+    wants_row: false,
+    suspended: false,
     ahead: Ahead::Idle,
     failures: 0,
   });

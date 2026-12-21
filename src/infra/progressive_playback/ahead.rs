@@ -62,6 +62,10 @@ impl ProgressivePlayback {
     self.complete = next.complete;
     self.quality = next.quality;
     self.failures = 0;
+    // A restart that waits was for the track before.
+    if let Some(start) = &mut self.resume_at {
+      start.position_ms = 0;
+    }
     true
   }
 
@@ -95,6 +99,10 @@ pub fn on_tick(app: &mut App) {
     return;
   }
   let next = advance_index(s.index, s.tracks.len(), repeat, true).filter(|_| is_alone);
+  if is_alone && next.is_none() && s.growing && s.player.is_finished() {
+    s.wait_for_rows();
+    return;
+  }
   let is_due = match &s.ahead {
     Ahead::Idle => match next {
       Some(_) => s.is_near_end(),
@@ -138,7 +146,7 @@ pub(super) async fn prepare(app: &Arc<Mutex<App>>) {
   let app = Arc::clone(app);
   let Some(index) = advance_index(s.index, s.tracks.len(), repeat, true) else {
     #[cfg(feature = "youtube-music")]
-    super::list::spawn_radio(app, s);
+    super::list::spawn_radio(&app, s);
     return;
   };
   let Some(uri) = super::playable_uri(&provider, s.tracks.get(index)) else {
@@ -187,7 +195,7 @@ pub(super) async fn prepare(app: &Arc<Mutex<App>>) {
 }
 
 #[cfg(all(test, feature = "youtube-music"))]
-mod tests {
+pub(super) mod tests {
   use super::super::testing::{session_app, tone, track, wait_for};
   use super::*;
 
@@ -219,7 +227,7 @@ mod tests {
   }
 
   /// Puts the track at `index` behind the playing one.
-  fn wait_behind(app: &mut App, index: usize) {
+  pub(in super::super) fn wait_behind(app: &mut App, index: usize) {
     let session = app.progressive_playback.as_mut().unwrap();
     let queued = session.player.queue_next(tone(0.5, 44_100)).unwrap();
     session.ahead = Ahead::Waiting(NextTrack {
@@ -246,6 +254,26 @@ mod tests {
     let session = app.progressive_playback.as_ref().unwrap();
     assert_eq!(session.quality.as_deref(), Some("AAC 128"));
     assert!(matches!(session.ahead, Ahead::Idle) && !session.advancing);
+  }
+
+  #[tokio::test]
+  async fn a_restart_of_the_track_before_does_not_move_the_next_one() {
+    let test = session_app(&["a", "b"]).await;
+    wait_behind(&mut *test.mock.app.lock().await, 1);
+    test.play_out();
+    let restart = crate::infra::queue::ResumePoint {
+      position_ms: 900,
+      paused: true,
+    };
+    wait_for(&test.mock.app, |app| {
+      let session = app.progressive_playback.as_mut().unwrap();
+      session.resume_at = Some(restart);
+      session.take_started()
+    })
+    .await;
+    let app = test.mock.app.lock().await;
+    let start = app.progressive_playback.as_ref().unwrap().restore_point();
+    assert_eq!((start.position_ms, start.paused), (0, true));
   }
 
   #[tokio::test]

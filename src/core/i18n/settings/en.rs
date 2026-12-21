@@ -36,6 +36,8 @@ pub const EN: SettingsStrings = SettingsStrings {
   behavior_status_message_ttl_percent_description: "Scale status message duration from 10% to 1000%",
   behavior_qobuz_quality_name: "Qobuz Quality",
   behavior_qobuz_quality_description: "Stream quality for Qobuz tracks (hi-res files are large)",
+  behavior_ytmusic_history_name: "YouTube Music History",
+  behavior_ytmusic_history_description: "Add the songs you hear to the history of your YouTube Music account",
   behavior_playback_poll_seconds_name: "Playback Poll Seconds",
   behavior_playback_poll_seconds_description: "Seconds between regular playback refreshes",
   behavior_table_scroll_padding_name: "Table Scroll Padding",

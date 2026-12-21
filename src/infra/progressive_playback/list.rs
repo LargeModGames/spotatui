@@ -6,11 +6,14 @@ use std::time::Duration;
 
 use tokio::sync::Mutex;
 
-use super::{report_invalid_uri, start_queue, start_tracks, Ahead, ProgressivePlayback};
+use super::{go_on, report_invalid_uri, start_queue, start_tracks, Ahead, ProgressivePlayback};
 use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
+use crate::core::queue::SuspendedContext;
 use crate::core::source::Source;
-use crate::infra::queue::{extend_queue, RepeatMode};
+use crate::infra::queue::{
+  dispatch::clear_queue_playback, extend_queue, resume_index_after_queue, RepeatMode, SuspendCause,
+};
 use crate::infra::ytmusic::{self, Songs};
 
 /// Between two pages of a list, so a long one leaves room for other requests.
@@ -28,10 +31,12 @@ pub(super) async fn start(
   offset: Option<usize>,
 ) {
   let Some(service) = ytmusic::service(app).await else {
+    app.lock().await.end_suspended_session();
     return;
   };
   let Some(songs) = Songs::of(service.client(), uri) else {
     report_invalid_uri(app, Source::YouTubeMusic).await;
+    app.lock().await.end_suspended_session();
     return;
   };
   if let Some(track) = track {
@@ -41,7 +46,7 @@ pub(super) async fn start(
     return;
   }
   let app = Arc::clone(app);
-  let number = app.lock().await.last_decoded_start();
+  let number = app.lock().await.last_requested_start();
   tokio::spawn(async move { start_from(&app, songs, offset, number).await });
 }
 
@@ -54,8 +59,9 @@ async fn start_from(app: &Arc<Mutex<App>>, mut songs: Songs, offset: Option<usiz
       Ok(None) => break,
       Err(e) => {
         let mut guard = app.lock().await;
-        if guard.decoded_start_is_current(number) {
+        if guard.requested_start_is_current(number) {
           ytmusic::report_error(&mut guard, &e);
+          guard.end_suspended_session();
         }
         return;
       }
@@ -68,7 +74,11 @@ async fn start_from(app: &Arc<Mutex<App>>, mut songs: Songs, offset: Option<usiz
   if shuffle && offset.is_none() && !tracks.is_empty() {
     index = rand::random_range(0..tracks.len());
   }
-  let is_wanted = move |app: &App| app.decoded_start_is_current(number);
+  let is_wanted = move |app: &App| app.requested_start_is_current(number);
+  // The track before this start can end during the load, and a queued one then plays.
+  if !tracks.is_empty() && is_wanted(&*app.lock().await) {
+    clear_queue_playback(app).await;
+  }
   let source = Source::YouTubeMusic;
   if let Some(list) = start_tracks(app, source, tracks, index, None, is_wanted).await {
     spawn_loader(app, list, songs, None).await;
@@ -98,59 +108,99 @@ async fn spawn_loader(
   }
   tokio::spawn(async move {
     while let Some(page) = next_page(&mut songs).await {
-      let mut guard = app.lock().await;
-      let Some(s) = guard.list_session(list) else {
-        return;
-      };
       let page = page.into_iter().flatten();
-      match head.take() {
+      let is_live = change_rows(&app, list, |s| match head.take() {
         Some(mut rows) => {
           rows.extend(page);
           head = s.put_into(rows);
         }
         None => s.extend(page, true),
+      })
+      .await;
+      if !is_live {
+        return;
       }
-      drop(guard);
       if head.is_none() {
         tokio::time::sleep(PAGE_PAUSE).await;
       }
     }
-    if let Some(s) = app.lock().await.list_session(list) {
+    change_rows(&app, list, |s| {
       // The list does not hold the track that plays: it follows it.
       s.extend(head.into_iter().flatten(), true);
       s.growing = false;
-    }
+    })
+    .await;
   });
 }
 
 /// The next page, or `None` at the end and when the list cannot be read.
 async fn next_page(songs: &mut Songs) -> Option<Rows> {
-  for attempt in 1..=TRIES {
+  for attempt in 0..TRIES {
+    pause_before(attempt).await;
     match songs.next_page().await {
       Ok(page) => return page,
       Err(e) => log::warn!("[ytmusic] a page of the playing list failed: {e:#}"),
     }
-    pause_after(attempt).await;
   }
   None
 }
 
-async fn pause_after(attempt: u32) {
-  tokio::time::sleep(PAGE_PAUSE * 4u32.pow(attempt)).await;
+async fn pause_before(attempt: u32) {
+  if attempt > 0 {
+    tokio::time::sleep(PAGE_PAUSE * 4u32.pow(attempt)).await;
+  }
 }
 
-/// Add the radio of the last track, so playback goes on.
-pub(super) fn spawn_radio(app: Arc<Mutex<App>>, session: &ProgressivePlayback) {
-  let Some(client) = session.provider.youtube_music() else {
+/// Change the rows of the session `list`, and what depends on them: the row that
+/// the session resumes after the native queue, and a wait for the next row.
+/// False when the session is gone.
+async fn change_rows(
+  app: &Arc<Mutex<App>>,
+  list: u64,
+  change: impl FnOnce(&mut ProgressivePlayback),
+) -> bool {
+  let mut guard = app.lock().await;
+  let repeat = guard.decoded_repeat;
+  let session = guard.progressive_playback.as_mut();
+  let Some(s) = session.filter(|s| s.list == list) else {
+    return false;
+  };
+  let (row, count) = (s.index, s.tracks.len());
+  change(s);
+  let (new_row, new_count) = (s.index, s.tracks.len());
+  if let Some(SuspendedContext::Progressive {
+    resume_index,
+    resume_position_ms,
+  }) = &mut guard.queue_suspended
+  {
+    // A skip in a list of one row that repeats also has the row itself here.
+    let is_skip = count == 1 && repeat == RepeatMode::Context && *resume_position_ms == 0;
+    *resume_index = if *resume_index == Some(row) && !is_skip {
+      Some(new_row)
+    } else {
+      resume_index_after_queue(new_row, new_count, repeat, SuspendCause::ManualSkip)
+    };
+  }
+  go_on(app, &mut guard);
+  true
+}
+
+/// Add the radio of the last track that played, so playback goes on.
+pub(super) fn spawn_radio(app: &Arc<Mutex<App>>, session: &mut ProgressivePlayback) {
+  let Some(client) = session.provider.youtube_music().cloned() else {
     return;
   };
-  let Some(after) = session.current().and_then(|track| track.uri.clone()) else {
+  let played = session.index.saturating_sub(session.failures.into());
+  let Some(after) = session.tracks.get(played).and_then(|t| t.uri.clone()) else {
     return;
   };
-  let (client, list) = (client.clone(), session.list);
+  session.ahead = Ahead::Asked;
+  session.growing = true;
+  let (app, list) = (Arc::clone(app), session.list);
   tokio::spawn(async move {
     let mut radio = Vec::new();
-    for attempt in 1..=TRIES {
+    for attempt in 0..TRIES {
+      pause_before(attempt).await;
       match ytmusic::more(&client, &after).await {
         Ok(tracks) => {
           radio = tracks;
@@ -158,9 +208,8 @@ pub(super) fn spawn_radio(app: Arc<Mutex<App>>, session: &ProgressivePlayback) {
         }
         Err(e) => log::warn!("[ytmusic] no radio after the last track: {e:#}"),
       }
-      pause_after(attempt).await;
     }
-    if let Some(s) = app.lock().await.list_session(list) {
+    change_rows(&app, list, |s| {
       let known: std::collections::HashSet<_> =
         s.tracks.iter().filter_map(|t| t.uri.clone()).collect();
       let is_new = |track: &TrackInfo| track.uri.as_ref().is_some_and(|uri| !known.contains(uri));
@@ -169,7 +218,9 @@ pub(super) fn spawn_radio(app: Arc<Mutex<App>>, session: &ProgressivePlayback) {
       if s.tracks.len() > before {
         s.ahead = Ahead::Idle;
       }
-    }
+      s.growing = false;
+    })
+    .await;
   });
 }
 
@@ -192,6 +243,7 @@ impl ProgressivePlayback {
   }
 
   fn extend(&mut self, tracks: impl IntoIterator<Item = TrackInfo>, mix: bool) {
+    self.take_started();
     let backup = &mut self.shuffle_backup;
     extend_queue(&mut self.tracks, self.index, backup, tracks, mix);
     self.check_ahead();
@@ -217,8 +269,9 @@ impl ProgressivePlayback {
 
 #[cfg(test)]
 mod tests {
-  use super::super::testing::{names, session_app_with, wait_for};
-  use super::super::{on_tick, route_event};
+  use super::super::ahead::tests::wait_behind;
+  use super::super::testing::{names, only_good_plays, session_app_with, track, wait_for};
+  use super::super::{on_tick, play_index, route_event};
   use super::*;
   use crate::infra::network::IoEvent;
   use crate::infra::ytmusic::testing::{next_watch_page, watch_page, SILENT};
@@ -231,6 +284,7 @@ mod tests {
       "next" if body["playlistId"] == "RDCLAKtest" => Ok(watch_page(&["a", "b", "c"], Some("2"))),
       "next" if body["continuation"] == "2" => Ok(next_watch_page(&["d", "e", "f"], None)),
       "next" if body["playlistId"] == "RDAMVMf" => Ok(watch_page(&["f", "a", "g", "h"], None)),
+      "browse" => Err(404),
       _ => Err(SILENT),
     })
     .await
@@ -276,7 +330,7 @@ mod tests {
     let app = &test.mock.app;
     let start = IoEvent::StartPlayback(Some(MIX.to_string()), None, None);
     assert!(route_event(app, &start).await);
-    app.lock().await.begin_decoded_start();
+    app.lock().await.note_requested_start();
     wait_for(app, |_| test.mock.requests().len() == 1).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(names(&mut *app.lock().await), ["old"]);
@@ -289,7 +343,7 @@ mod tests {
     {
       let mut guard = app.lock().await;
       let session = guard.progressive_playback.as_mut().unwrap();
-      session.tracks = ["a", "f"].map(super::super::testing::track).to_vec();
+      session.tracks = ["a", "f"].map(track).to_vec();
       session.index = 1;
       guard.decoded_repeat = RepeatMode::Context;
       on_tick(&mut guard);
@@ -307,14 +361,154 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn the_end_of_a_track_does_not_cancel_a_list_that_still_loads() {
+    let test = test_app().await;
+    let app = &test.mock.app;
+    let start = IoEvent::StartPlayback(Some(MIX.to_string()), None, None);
+    assert!(route_event(app, &start).await);
+    #[cfg(feature = "local-files")]
+    app.lock().await.begin_decoded_start();
+    app.lock().await.queue_suspended = Some(SuspendedContext::Progressive {
+      resume_index: None,
+      resume_position_ms: 0,
+    });
+    wait_for(app, |app| names(app).len() == 6).await;
+    assert!(app.lock().await.queue_suspended.is_none());
+  }
+
+  #[tokio::test]
+  async fn an_unavailable_track_waits_for_the_rest_of_its_list() {
+    let test = session_app_with(&["b"], only_good_plays).await;
+    let app = &test.mock.app;
+    let mut guard = app.lock().await;
+    let session = guard.progressive_playback.as_mut().unwrap();
+    session.growing = true;
+    let list = session.list;
+    drop(guard);
+    play_index(app, 0, None).await;
+    wait_for(app, |app| {
+      app.progressive_playback.as_ref().unwrap().wants_row
+    })
+    .await;
+    let rows = ["a", "b", "good"].map(track).to_vec();
+    let is_live = change_rows(app, list, |s| assert!(s.put_into(rows).is_none())).await;
+    let guard = app.lock().await;
+    let session = guard.progressive_playback.as_ref().unwrap();
+    assert!(is_live && session.fetch.is_some() && !session.wants_row);
+    assert_eq!(session.current().unwrap().name, "good");
+  }
+
+  #[tokio::test]
+  async fn the_radio_goes_on_after_an_unavailable_last_track() {
+    let test = session_app_with(&["f", "gone"], |endpoint, body| match endpoint {
+      "next" if body["playlistId"] == "RDAMVMf" => Ok(watch_page(&["f", "good"], None)),
+      _ => only_good_plays(endpoint, body),
+    })
+    .await;
+    let app = &test.mock.app;
+    play_index(app, 1, None).await;
+    wait_for(app, |app| names(app) == ["f", "gone", "good"]).await;
+    wait_for(app, |app| {
+      app.progressive_playback.as_ref().unwrap().index == 2
+    })
+    .await;
+  }
+
+  #[tokio::test]
+  async fn a_list_with_no_more_songs_ends_the_session_that_waits() {
+    let test = test_app().await;
+    let app = &test.mock.app;
+    let list = {
+      let mut guard = app.lock().await;
+      guard.user_config.behavior.streaming_autoplay = false;
+      guard.claim_decoded_sink(Source::YouTubeMusic);
+      let session = guard.progressive_playback.as_mut().unwrap();
+      session.growing = true;
+      session.wait_for_rows();
+      session.list
+    };
+    assert!(change_rows(app, list, |_| ()).await);
+    assert!(app.lock().await.progressive_playback.is_some());
+    test.play_out();
+    assert!(change_rows(app, list, |s| s.growing = false).await);
+    let guard = app.lock().await;
+    assert!(guard.progressive_playback.is_none() && !guard.decoded_sink_claimed());
+  }
+
+  #[tokio::test]
+  async fn rows_that_arrive_under_the_queue_move_the_row_to_resume() {
+    let test = test_app().await;
+    let app = &test.mock.app;
+    let resume = |app: &App| match app.queue_suspended {
+      Some(SuspendedContext::Progressive { resume_index, .. }) => resume_index,
+      _ => panic!("no suspended session"),
+    };
+    let rows = || ["a", "b", "old", "c"].map(track).to_vec();
+    let mut guard = app.lock().await;
+    let list = guard.progressive_playback.as_ref().unwrap().list;
+    guard.suspend_active_decoded_context_mid_track();
+    assert_eq!(resume(&guard), Some(0));
+    drop(guard);
+    change_rows(app, list, |s| assert!(s.put_into(rows()).is_none())).await;
+    assert_eq!(resume(&*app.lock().await), Some(2));
+
+    let mut guard = app.lock().await;
+    let session = guard.progressive_playback.as_mut().unwrap();
+    session.tracks = vec![track("old")];
+    session.index = 0;
+    guard.suspend_active_decoded_context_for_skip(SuspendCause::ManualSkip);
+    assert_eq!(resume(&guard), None);
+    drop(guard);
+    change_rows(app, list, |s| assert!(s.put_into(rows()).is_none())).await;
+    assert_eq!(resume(&*app.lock().await), Some(3));
+  }
+
+  #[tokio::test]
+  async fn a_failed_start_ends_the_session_that_the_queue_left_silent() {
+    let test = test_app().await;
+    let app = &test.mock.app;
+    let start = IoEvent::StartPlayback(Some("ytmusic:playlist:PLgone".to_string()), None, None);
+    assert!(route_event(app, &start).await);
+    wait_for(app, |_| test.mock.requests().len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(app.lock().await.progressive_playback.is_some(), "it plays");
+
+    app
+      .lock()
+      .await
+      .progressive_playback
+      .as_mut()
+      .unwrap()
+      .leave_sink();
+    assert!(route_event(app, &start).await);
+    wait_for(app, |app| app.progressive_playback.is_none()).await;
+  }
+
+  #[tokio::test]
+  async fn a_page_after_a_start_with_no_gap_keeps_the_new_track() {
+    let test = test_app().await;
+    let mut guard = test.mock.app.lock().await;
+    let session = guard.progressive_playback.as_mut().unwrap();
+    session.tracks = ["a", "b"].map(track).to_vec();
+    session.set_shuffle(true);
+    let next = session.tracks[1].name.clone();
+    wait_behind(&mut guard, 1);
+    test.play_out();
+    drop(guard);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut guard = test.mock.app.lock().await;
+    let session = guard.progressive_playback.as_mut().unwrap();
+    session.extend(["c", "d", "e", "f", "g", "h"].map(track), true);
+    assert_eq!(session.current().unwrap().name, next);
+  }
+
+  #[tokio::test]
   async fn a_list_that_arrives_under_shuffle_keeps_the_playing_track() {
     let test = test_app().await;
     let mut guard = test.mock.app.lock().await;
     let session = guard.progressive_playback.as_mut().unwrap();
     session.set_shuffle(true);
-    let rows: Vec<_> = ["a", "b", "old", "c"]
-      .map(super::super::testing::track)
-      .to_vec();
+    let rows: Vec<_> = ["a", "b", "old", "c"].map(track).to_vec();
     assert!(session.put_into(rows).is_none());
     assert_eq!(session.current().unwrap().name, "old");
     session.set_shuffle(false);

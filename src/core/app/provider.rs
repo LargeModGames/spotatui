@@ -90,6 +90,22 @@ pub(super) struct ParkedLibrary {
   last_played_album: Option<String>,
 }
 
+/// The account provider of an item, by its id or URI.
+pub(super) fn provider_of(id: &str) -> Source {
+  if id.starts_with("ytmusic:") {
+    Source::YouTubeMusic
+  } else {
+    Source::Spotify
+  }
+}
+
+/// The playlists of one account provider, live or parked.
+pub(super) struct PlaylistShelf<'a> {
+  pub user: Option<&'a UserInfo>,
+  pub playlists: &'a [PlaylistInfo],
+  pub folder_items: &'a [PlaylistFolderItem],
+}
+
 /// The account provider whose library a browse source shows.
 pub(super) fn library_of(source: Source) -> Source {
   match source {
@@ -140,6 +156,23 @@ impl App {
   /// Whether the shown provider has a home page. YouTube Music has one with no sign-in.
   pub(super) fn catalog_available(&self) -> bool {
     self.library_source == Source::YouTubeMusic || self.spotify_connected
+  }
+
+  /// The playlists of `source`, for a reader that cannot use [`Self::with_library`].
+  pub(super) fn playlist_shelf(&self, source: Source) -> PlaylistShelf<'_> {
+    if source == self.library_source {
+      return PlaylistShelf {
+        user: self.user.as_ref(),
+        playlists: &self.all_playlists,
+        folder_items: &self.playlist_folder_items,
+      };
+    }
+    let parked = &self.parked_library;
+    PlaylistShelf {
+      user: parked.user.as_ref(),
+      playlists: &parked.all_playlists,
+      folder_items: &parked.playlist_folder_items,
+    }
   }
 
   /// Run `work` with the library of `source` in the live fields.

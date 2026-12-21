@@ -9,6 +9,7 @@ mod edits;
 mod library;
 pub mod map;
 mod radio;
+pub mod report;
 mod service;
 mod songs;
 pub mod stream;
@@ -35,6 +36,13 @@ pub async fn track_info(client: &YtMusic, uri: &str) -> Result<TrackInfo> {
     .first()
     .and_then(map::track)
     .context("no such track on YouTube Music")
+}
+
+/// Whether the session ended or the request needs one.
+fn needs_sign_in(error: &anyhow::Error) -> bool {
+  error
+    .downcast_ref::<ytmusic::Error>()
+    .is_some_and(ytmusic::Error::needs_sign_in)
 }
 
 /// Shows a failed request as one status message.

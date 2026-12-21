@@ -45,6 +45,8 @@ pub struct SettingsStrings {
   pub behavior_status_message_ttl_percent_description: &'static str,
   pub behavior_qobuz_quality_name: &'static str,
   pub behavior_qobuz_quality_description: &'static str,
+  pub behavior_ytmusic_history_name: &'static str,
+  pub behavior_ytmusic_history_description: &'static str,
   pub behavior_playback_poll_seconds_name: &'static str,
   pub behavior_playback_poll_seconds_description: &'static str,
   pub behavior_table_scroll_padding_name: &'static str,
@@ -473,6 +475,10 @@ impl SettingsStrings {
       "behavior.qobuz_quality" => (
         self.behavior_qobuz_quality_name,
         self.behavior_qobuz_quality_description,
+      ),
+      "behavior.ytmusic_history" => (
+        self.behavior_ytmusic_history_name,
+        self.behavior_ytmusic_history_description,
       ),
       "behavior.playback_poll_seconds" => (
         self.behavior_playback_poll_seconds_name,

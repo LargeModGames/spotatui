@@ -124,7 +124,7 @@ impl App {
     }
   }
 
-  /// The account track ids among the search results that are in Liked Songs.
+  /// The track ids among the search results that are in Liked Songs.
   pub(crate) fn search_liked_ids(&self) -> Vec<String> {
     self
       .search_results

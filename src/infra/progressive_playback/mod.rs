@@ -82,9 +82,12 @@ pub struct ProgressivePlayback {
   pub context: Option<String>,
   /// The start that this session belongs to: a list that still loads compares it.
   list: u64,
-  /// More rows of the list are on the way.
-  #[cfg(feature = "youtube-music")]
+  /// More rows are on the way, of the list or of the radio.
   growing: bool,
+  /// The last row is over, and playback goes on when the next one arrives.
+  wants_row: bool,
+  /// The native queue has the sink.
+  pub suspended: bool,
   ahead: Ahead,
   /// The tracks in a row that could not play.
   failures: u8,
@@ -148,12 +151,63 @@ impl ProgressivePlayback {
   }
 
   /// The queue takes the sink: no track of this session may still arrive there.
-  pub fn leave_sink(&mut self) {
+  /// Returns the current row and where to resume it.
+  pub fn leave_sink(&mut self) -> (usize, ResumePoint) {
+    self.take_started();
+    let point = self.restore_point();
     if let Some(fetch) = self.fetch.take() {
       fetch.abort();
     }
+    self.fetch_id = next_fetch_id();
     self.ahead = Ahead::Idle;
+    self.resume_at = None;
+    self.wants_row = false;
     self.advancing = true;
+    self.suspended = true;
+    (self.index, point)
+  }
+
+  /// Until the track plays, the sink still has the one before it.
+  fn is_loading(&self) -> bool {
+    self.tempfile.is_none()
+  }
+
+  /// Where the current track starts when it loads, or where it is.
+  pub(crate) fn restore_point(&self) -> ResumePoint {
+    self.resume_at.unwrap_or_else(|| match self.is_loading() {
+      true => ResumePoint::default(),
+      false => ResumePoint {
+        position_ms: self.player.position().as_millis() as u64,
+        paused: self.player.is_paused(),
+      },
+    })
+  }
+
+  /// Paused as the user sees it: how a track that loads will start, or the sink.
+  pub(crate) fn is_paused(&self) -> bool {
+    match self.resume_at {
+      Some(start) => start.paused,
+      None => !self.is_loading() && self.player.is_paused(),
+    }
+  }
+
+  /// Pause or resume. During a load it also decides how the new track starts.
+  pub(crate) fn set_paused(&mut self, paused: bool) {
+    if self.is_loading() || self.resume_at.is_some() {
+      self.resume_at.get_or_insert_default().paused = paused;
+    }
+    if paused {
+      self.player.pause();
+    } else {
+      self.player.resume();
+    }
+  }
+
+  fn wait_for_rows(&mut self) {
+    self.tempfile = None;
+    self.fetch = None;
+    self.advancing = true;
+    self.wants_row = true;
   }
 
   /// Turn in-place shuffle on or off (see `infra::queue::toggle_shuffle`).
@@ -210,13 +264,7 @@ pub async fn route_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
       true
     }
     // Bare "resume current": ours only while this session exists.
-    IoEvent::StartPlayback(None, None, None) => match player(app).await {
-      Some(p) => {
-        p.resume();
-        true
-      }
-      None => false,
-    },
+    IoEvent::StartPlayback(None, None, None) => set_paused(app, false).await,
     // Any other start is a foreign play: relinquish the device, then let the
     // normal dispatch run.
     IoEvent::StartPlayback(..) => {
@@ -234,20 +282,10 @@ pub async fn route_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
       teardown(app).await;
       false
     }
-    IoEvent::PausePlayback => match player(app).await {
-      Some(p) => {
-        p.pause();
-        true
-      }
-      None => false,
-    },
+    IoEvent::PausePlayback => set_paused(app, true).await,
     IoEvent::Seek(position_ms) => match player(app).await {
       Some(p) => {
-        // A seek past the downloaded part waits for that segment: off the pump.
-        let position = Duration::from_millis(*position_ms as u64);
-        tokio::task::spawn_blocking(move || {
-          let _ = p.seek(position);
-        });
+        p.seek_detached(Duration::from_millis(*position_ms as u64));
         true
       }
       None => false,
@@ -272,6 +310,13 @@ pub async fn route_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
     IoEvent::Repeat(state) => app.lock().await.set_decoded_repeat_from_state(*state),
     _ => false,
   }
+}
+
+/// Pause or resume the session. False when there is none.
+async fn set_paused(app: &Arc<Mutex<App>>, paused: bool) -> bool {
+  let mut guard = app.lock().await;
+  let session = guard.progressive_playback.as_mut();
+  session.map(|s| s.set_paused(paused)).is_some()
 }
 
 async fn set_error(app: &Arc<Mutex<App>>, message: String) {
@@ -466,136 +511,117 @@ async fn fail_fetch(app: &Arc<Mutex<App>>, fetch_id: u64, provider: &Provider, e
     log::warn!("[progressive] stream: {err:#}");
     return;
   }
-  let step = guard.progressive_playback.as_mut().and_then(|s| {
-    let is_step = provider.is_unavailable(&err) && s.failures < MAX_FAILURES;
-    let next = advance_index(s.index, s.tracks.len(), RepeatMode::Off, true).filter(|_| is_step)?;
+  let is_unavailable = provider.is_unavailable(&err);
+  provider.report(&mut guard, err);
+  let session = guard.progressive_playback.as_mut();
+  if let Some(s) = session.filter(|s| is_unavailable && s.failures < MAX_FAILURES) {
     s.failures += 1;
-    Some(next)
-  });
-  if let Some(next) = step {
-    provider.report(&mut guard, err);
-    if begin_index(app, &mut guard, next, None).is_ok() {
-      return;
+    s.wait_for_rows();
+    if let Some(start) = &mut s.resume_at {
+      start.position_ms = 0;
     }
-    drop(guard);
-    teardown(app).await;
+    go_on(app, &mut guard);
     return;
   }
-  let session = guard.progressive_playback.take();
-  provider.report(&mut guard, err);
-  drop(guard);
-  if let Some(s) = session {
-    Arc::clone(&s.player).stop_detached();
+  if let Some(s) = guard.progressive_playback.take() {
+    Arc::clone(&s.player).stop_detached_holding(s);
   }
 }
 
-/// Play the prepared stream and finalize the session. The previous track is
-/// cleared off the `App` lock first (the sink clear waits for the audio
-/// thread, which a stalled stream holds), then the session is checked again
-/// under the lock so a concurrent skip (which restamps `fetch_id`) cannot
-/// interleave. A stale stream is dropped, which cancels its download.
-async fn commit_fetch(app: &Arc<Mutex<App>>, fetch_id: u64, track: ReadyTrack) {
-  let claimed = {
-    let guard = app.lock().await;
-    // The native queue owns the sink: the session stays for its resume.
-    if guard.queue_owns_playback() {
-      return;
-    }
-    guard
-      .progressive_playback
-      .as_ref()
-      .filter(|s| s.fetch_id == fetch_id)
-      // A pause pressed during the fetch window applies to the previous
-      // track's sink; a fresh player starts paused, so only a session that
-      // already played something counts.
-      .map(|s| {
-        (
-          Arc::clone(&s.player),
-          s.tempfile.is_some() && s.player.is_paused(),
-        )
-      })
-  };
-  let Some((player, was_paused)) = claimed else {
-    return;
-  };
-  let stop_player = Arc::clone(&player);
-  if tokio::task::spawn_blocking(move || stop_player.stop())
-    .await
-    .is_err()
-  {
+/// Start the row after one that is over, for a session that waits for it (see
+/// [`ProgressivePlayback::wants_row`]). At the end of the list, the radio goes on
+/// or the session ends.
+fn go_on(app: &Arc<Mutex<App>>, guard: &mut App) {
+  if guard.queue_owns_playback() {
     return;
   }
-  // Claim the session under the lock, stage off it: the clear inside
-  // `stage_prepared` waits on the audio thread, and the runner takes this
-  // lock on every frame.
-  let (resume, volume) = {
+  let repeat = guard.decoded_repeat;
+  #[cfg(feature = "youtube-music")]
+  let autoplay = guard.user_config.behavior.streaming_autoplay;
+  let Some(s) = guard.progressive_playback.as_mut().filter(|s| s.wants_row) else {
+    return;
+  };
+  // A list that still grows does not repeat yet.
+  let repeat = if s.growing { RepeatMode::Off } else { repeat };
+  let next = advance_index(s.index, s.tracks.len(), repeat, true).filter(|&next| next != s.index);
+  if let Some(next) = next {
+    let start = s.resume_at.take();
+    if begin_index(app, guard, next, start).is_ok() {
+      return;
+    }
+  } else if s.growing {
+    return;
+  } else {
+    #[cfg(feature = "youtube-music")]
+    if autoplay && matches!(s.ahead, Ahead::Idle) && s.wants_radio(repeat) {
+      list::spawn_radio(app, s);
+      return;
+    }
+  }
+  guard.release_decoded_sink_claim();
+  if let Some(s) = guard.progressive_playback.take() {
+    Arc::clone(&s.player).stop_detached_holding(s);
+  }
+}
+
+/// Play the prepared stream and finalize the session. The stage runs off the
+/// `App` lock, because its clear waits for the audio thread, and the runner
+/// takes this lock on every frame. The track sounds only after the session is
+/// checked again, so a skip or a queue takeover in between leaves it silent.
+async fn commit_fetch(app: &Arc<Mutex<App>>, fetch_id: u64, track: ReadyTrack) {
+  let claimed = {
     let mut guard = app.lock().await;
     let volume = guard.runtime_state.volume_percent;
-    let Some(s) = guard
-      .progressive_playback
-      .as_mut()
-      .filter(|s| s.fetch_id == fetch_id)
-    else {
-      return;
-    };
-    s.tempfile = Some(track.file);
-    s.complete = track.complete;
-    s.quality = track.quality;
-    s.fetch = None;
-    (s.resume_at.take(), volume)
+    // The native queue owns the sink: the session stays for its resume.
+    let is_ours = !guard.queue_owns_playback();
+    let session = guard.progressive_playback.as_mut();
+    session
+      .filter(|s| is_ours && s.fetch_id == fetch_id)
+      .map(|s| {
+        s.fetch = None;
+        let position_ms = s.resume_at.map_or(0, |start| start.position_ms);
+        let stage = s.player.begin_stage();
+        (Arc::clone(&s.player), stage, position_ms, volume)
+      })
   };
-  let paused = was_paused || resume.is_some_and(|r| r.paused);
-  let stage_player = Arc::clone(&player);
+  let Some((player, stage, position_ms, volume)) = claimed else {
+    return;
+  };
   let prepared = track.stream;
   let staged = tokio::task::spawn_blocking(move || {
-    stage_player.stage_prepared(prepared)?;
-    stage_player.set_volume(volume);
-    if !paused {
-      stage_player.resume();
+    player.stage_prepared_at(stage, prepared)?;
+    player.set_volume(volume);
+    if position_ms > 0 {
+      // It waits for that part of the download.
+      let _ = player.seek(Duration::from_millis(position_ms));
     }
     Ok::<(), anyhow::Error>(())
   })
   .await;
-  let staged = match staged {
-    Ok(Ok(())) => true,
-    Ok(Err(e)) => {
-      log::warn!("[progressive] stage: {e:#}");
-      false
-    }
-    Err(e) => {
-      log::warn!("[progressive] stage task: {e}");
-      false
-    }
-  };
+  let staged = staged.map_err(anyhow::Error::from).flatten();
   let mut guard = app.lock().await;
-  let Some(s) = guard
-    .progressive_playback
-    .as_mut()
-    .filter(|s| s.fetch_id == fetch_id)
-  else {
+  let session = guard.progressive_playback.as_mut();
+  let Some(s) = session.filter(|s| s.fetch_id == fetch_id) else {
     return;
   };
-  if !staged {
+  s.tempfile = Some(track.file);
+  s.complete = track.complete;
+  s.quality = track.quality;
+  if let Err(e) = staged {
+    log::warn!("[progressive] stage: {e:#}");
     // The device went under the stage, and the dropped stream left the file
-    // partial: the replay fetches it again, with the same pause. The advance
+    // partial: the replay fetches it again, with the same start. The advance
     // latch stays on until it plays.
-    s.resume_at = Some(ResumePoint {
-      position_ms: resume.map_or(0, |r| r.position_ms),
-      paused,
-    });
+    s.resume_at.get_or_insert_default();
     guard.dispatch_decoded_followup(IoEvent::ReplayCurrentTrack);
     return;
+  }
+  if !s.resume_at.take().is_some_and(|start| start.paused) {
+    s.player.resume();
   }
   s.advancing = false;
   s.failures = 0;
   announce(&mut guard);
-  drop(guard);
-  // The restore seek waits for that part of the download: off the App lock.
-  if let Some(position_ms) = resume.map(|r| r.position_ms).filter(|&ms| ms > 0) {
-    tokio::task::spawn_blocking(move || {
-      let _ = player.seek(Duration::from_millis(position_ms));
-    });
-  }
 }
 
 /// Name the track that starts.
@@ -633,6 +659,24 @@ pub(crate) async fn start_queue(
 /// since; it is asked before the sink changes hands and before the session is
 /// published. Returns the number of the new list.
 async fn start_tracks(
+  app: &Arc<Mutex<App>>,
+  source: Source,
+  tracks: Vec<TrackInfo>,
+  start_idx: usize,
+  resume: Option<ResumePoint>,
+  is_wanted: impl Fn(&App) -> bool,
+) -> Option<u64> {
+  let list = publish(app, source, tracks, start_idx, resume, &is_wanted).await;
+  if list.is_none() {
+    let mut guard = app.lock().await;
+    if is_wanted(&guard) {
+      guard.end_suspended_session();
+    }
+  }
+  list
+}
+
+async fn publish(
   app: &Arc<Mutex<App>>,
   source: Source,
   tracks: Vec<TrackInfo>,
@@ -692,8 +736,9 @@ async fn start_tracks(
     fetch: None,
     context: None,
     list: next_fetch_id(),
-    #[cfg(feature = "youtube-music")]
     growing: false,
+    wants_row: false,
+    suspended: false,
     ahead: Ahead::Idle,
     failures: 0,
   };
@@ -727,7 +772,7 @@ async fn skip(app: &Arc<Mutex<App>>, direction: Direction) -> bool {
     }
     // Queue boundary: clear the guard so auto-advance is not wedged off. A
     // pending first download keeps it (the sink is still empty).
-    None => s.advancing &= s.tempfile.is_none(),
+    None => s.advancing &= s.is_loading(),
   }
   true
 }
@@ -833,9 +878,23 @@ fn begin_index(
   s.resume_at = resume;
   s.index = target;
   s.advancing = true;
+  s.wants_row = false;
+  s.suspended = false;
   s.fetch_id = next_fetch_id();
   spawn_fetch(app, s, uri, quality);
   Ok(())
+}
+
+impl App {
+  /// End a session that the native queue left silent, when the start that took
+  /// the queue's place failed. Its player can already be in use by a later start.
+  fn end_suspended_session(&mut self) {
+    let session = self.progressive_playback.as_ref();
+    if !self.queue_owns_playback() && session.is_some_and(|s| s.suspended) {
+      self.progressive_playback = None;
+      self.release_decoded_sink_claim();
+    }
+  }
 }
 
 /// End the session, releasing the output device and the tempfile. The player
@@ -855,14 +914,8 @@ mod tests {
   #[cfg(feature = "youtube-music")]
   #[tokio::test]
   async fn a_track_that_nobody_can_play_is_stepped_over() {
-    let gone = |endpoint: &str, body: &serde_json::Value| match endpoint {
-      "player" if body["videoId"] != "good" => Ok(serde_json::json!({
-        "playabilityStatus": { "status": "UNPLAYABLE", "reason": "Video unavailable" }
-      })),
-      _ => Err(crate::infra::ytmusic::testing::SILENT),
-    };
     let list = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
-    let test = testing::session_app_with(&list, gone).await;
+    let test = testing::session_app_with(&list, testing::only_good_plays).await;
     test.play_out();
     let app = &test.mock.app;
     {
@@ -888,6 +941,90 @@ mod tests {
       .collect();
     let expected = ["b", "c", "e", "f", "g", "good", "h"];
     assert_eq!(ids.iter().collect::<Vec<_>>(), expected);
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_paused_start_stays_paused_when_its_track_is_gone() {
+    let test = testing::session_app_with(&["a", "gone", "good"], testing::only_good_plays).await;
+    let app = &test.mock.app;
+    let start = ResumePoint {
+      position_ms: 90_000,
+      paused: true,
+    };
+    play_index(app, 1, Some(start)).await;
+    testing::wait_for(app, |app| {
+      app.progressive_playback.as_ref().unwrap().index == 2
+    })
+    .await;
+    let guard = app.lock().await;
+    let start = guard.progressive_playback.as_ref().unwrap().restore_point();
+    assert_eq!((start.position_ms, start.paused), (0, true));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_list_that_repeats_goes_on_after_an_unavailable_last_track() {
+    let test = testing::session_app_with(&["good", "gone"], testing::only_good_plays).await;
+    let app = &test.mock.app;
+    app.lock().await.decoded_repeat = RepeatMode::Context;
+    play_index(app, 1, None).await;
+    testing::wait_for(app, |app| {
+      app.progressive_playback.as_ref().unwrap().index == 0
+    })
+    .await;
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_pause_during_a_load_decides_how_the_track_starts() {
+    let test = testing::session_app(&["a", "b"]).await;
+    let app = &test.mock.app;
+    test.play_out();
+    assert!(route_event(app, &IoEvent::NextTrack).await);
+    let mut guard = app.lock().await;
+    let is_paused = |app: &App| app.progressive_playback.as_ref().unwrap().is_paused();
+    assert!(!is_paused(&guard));
+    guard.toggle_playback();
+    assert!(is_paused(&guard));
+    guard.toggle_playback();
+    assert!(!is_paused(&guard));
+    drop(guard);
+    assert!(route_event(app, &IoEvent::PausePlayback).await);
+    let guard = app.lock().await;
+    let session = guard.progressive_playback.as_ref().unwrap();
+    assert!(session.resume_at.unwrap().paused);
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_track_that_loads_is_saved_and_suspended_at_its_own_start() {
+    let test = testing::session_app(&["a", "b"]).await;
+    let app = &test.mock.app;
+    test.play_out();
+    testing::wait_for(app, |app| {
+      let session = app.progressive_playback.as_ref().unwrap();
+      session.player.position() > Duration::from_millis(100)
+    })
+    .await;
+    play_index(app, 1, None).await;
+    let mut guard = app.lock().await;
+    let saved = guard.current_persisted_session().unwrap().playback;
+    let Some(PersistedPlayback::YouTubeMusic {
+      index, position_ms, ..
+    }) = saved
+    else {
+      panic!("no session was saved");
+    };
+    assert_eq!((index, position_ms), (1, 0));
+    guard.suspend_active_decoded_context_mid_track();
+    assert!(matches!(
+      guard.queue_suspended,
+      Some(crate::core::queue::SuspendedContext::Progressive {
+        resume_index: Some(1),
+        resume_position_ms: 0,
+      })
+    ));
   }
 
   #[test]

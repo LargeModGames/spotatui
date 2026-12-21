@@ -132,20 +132,32 @@ struct Sink {
   retired: bool,
   /// Wakes a source that waits for the network: of the playing track, then of the next one.
   cancels: Vec<Cancel>,
+  /// The format of the last track in the sink.
+  #[cfg(feature = "progressive-playback")]
+  format: Option<Format>,
 }
+
+#[cfg(feature = "progressive-playback")]
+type Format = (rodio::ChannelCount, rodio::SampleRate);
 
 type Cancel = Box<dyn FnOnce() + Send>;
 
 impl Sink {
   fn new(output: Arc<Output>) -> Self {
-    let player = Player::connect_new(&output.mixer);
-    player.pause();
     Self {
-      player: Arc::new(player),
+      player: Self::connect(&output),
       output,
       retired: false,
       cancels: Vec::new(),
+      #[cfg(feature = "progressive-playback")]
+      format: None,
     }
+  }
+
+  fn connect(output: &Output) -> Arc<Player> {
+    let player = Player::connect_new(&output.mixer);
+    player.pause();
+    Arc::new(player)
   }
 }
 
@@ -210,6 +222,11 @@ pub struct PreparedStream {
 
 #[cfg(any(feature = "internet-radio", feature = "progressive-playback"))]
 impl PreparedStream {
+  #[cfg(feature = "progressive-playback")]
+  fn format(&self) -> Format {
+    (self.source.channels(), self.source.sample_rate())
+  }
+
   /// Wake a reader blocked on the network when its player is retired.
   pub fn with_cancel(mut self, cancel: impl FnOnce() + Send + 'static) -> Self {
     self.cancel = Some(Box::new(cancel));
@@ -493,17 +510,31 @@ impl LocalPlayer {
   }
 
   /// Clear the sink for `stage`, unless a later stage started since it began.
-  fn clear_for_stage(&self, stage: u64, sink: &Arc<Player>) -> Result<()> {
+  /// The next track gets a new rodio player: a track that ended before it did a
+  /// seek or a clear leaves that order in its player, for the track after it.
+  fn clear_for_stage(&self, stage: u64, sink: &Arc<Player>) -> Result<Arc<Player>> {
     let _transition = self.stage_transition.lock().unwrap();
     if self.stage_generation.load(Ordering::SeqCst) != stage {
       anyhow::bail!("superseded by a later track");
     }
     self.cancel_streams();
     let clearing = Arc::clone(sink);
-    if self.bounded(move || clearing.clear()).is_none() {
+    let cleared = self.bounded(move || {
+      clearing.clear();
+      // Replaces the order of a seek that still waits, which ends that wait.
+      let _ = clearing.try_seek(Duration::ZERO);
+    });
+    if cleared.is_none() {
       anyhow::bail!("audio output device stopped responding");
     }
-    Ok(())
+    let mut current = self.sink.lock().unwrap();
+    if !Arc::ptr_eq(sink, &current.player) {
+      anyhow::bail!("audio output device changed");
+    }
+    let next = Sink::connect(&current.output);
+    next.set_volume(volume_gain(self.volume_percent.load(Ordering::Relaxed)));
+    current.player = Arc::clone(&next);
+    Ok(next)
   }
 
   /// Wake the sources that a clear is about to drop. The audio thread cannot
@@ -528,9 +559,13 @@ impl LocalPlayer {
       if !Arc::ptr_eq(sink, &current.player) {
         anyhow::bail!("audio output device changed");
       }
+      #[cfg(feature = "progressive-playback")]
+      {
+        current.format = Some(stream.format());
+      }
       current.cancels.extend(stream.cancel);
     }
-    // The clear paused the sink; `append` leaves it so.
+    // The sink is paused; `append` leaves it so.
     sink.append(stream.source);
     Ok(())
   }
@@ -767,7 +802,7 @@ impl LocalPlayer {
     // `play_index`'s failure arm relies on the sink draining here so the runner
     // tick's `is_finished()` fires and auto-advance skips past the bad file
     // instead of dead-ending on a stale, still-playing track.
-    self.clear_for_stage(stage, &sink)?;
+    let sink = self.clear_for_stage(stage, &sink)?;
 
     // On decode error we return with the sink already empty (no old track
     // playing); on success we append the new source below. The decode is
@@ -845,9 +880,9 @@ impl LocalPlayer {
 
   /// [`play_prepared`](Self::play_prepared) without the final play, like
   /// [`stage_file`](Self::stage_file).
-  #[cfg(any(
-    feature = "progressive-playback",
-    all(test, feature = "internet-radio")
+  #[cfg(all(
+    test,
+    any(feature = "internet-radio", feature = "progressive-playback")
   ))]
   pub fn stage_prepared(&self, stream: PreparedStream) -> Result<()> {
     self.stage_prepared_at(self.begin_stage(), stream)
@@ -861,18 +896,24 @@ impl LocalPlayer {
   ))]
   pub(crate) fn stage_prepared_at(&self, stage: u64, stream: PreparedStream) -> Result<()> {
     let sink = self.live_player()?;
-    self.clear_for_stage(stage, &sink)?;
+    let sink = self.clear_for_stage(stage, &sink)?;
     self.append_for_stage(stage, &sink, stream)
   }
 
   /// Put a prepared stream behind the playing track. The caller must know that
-  /// the playing track is the one that it comes after.
+  /// the playing track is the one that it comes after. Fails for another format:
+  /// rodio plays the first samples of the stream in the format of the track before it.
   #[cfg(feature = "progressive-playback")]
   pub fn queue_next(&self, stream: PreparedStream) -> Result<QueuedTrack> {
     let mut sink = self.sink.lock().unwrap();
     anyhow::ensure!(
       !sink.retired && !sink.output.lost.load(Ordering::Relaxed),
       "audio output device disconnected"
+    );
+    let format = stream.format();
+    anyhow::ensure!(
+      sink.format.is_none_or(|playing| playing == format),
+      "the next track has another format"
     );
     let state = Arc::new(AtomicU8::new(QueuedTrack::WAITS));
     // Only the last stream still plays; the ones before it ended.
@@ -924,6 +965,15 @@ impl LocalPlayer {
     let stage = self.begin_stage();
     let Ok(sink) = self.live_player() else { return };
     let _ = self.clear_for_stage(stage, &sink);
+  }
+
+  /// Seek on the blocking pool and return at once: a seek past the downloaded
+  /// part of a track waits for the network.
+  #[cfg(feature = "audio-decode-queue")]
+  pub fn seek_detached(self: std::sync::Arc<Self>, position: Duration) {
+    tokio::task::spawn_blocking(move || {
+      let _ = self.seek(position);
+    });
   }
 
   /// Stop on the blocking pool and return at once. `stop` waits for the audio
@@ -1238,6 +1288,21 @@ pub(super) mod tests {
 
   #[cfg(feature = "youtube-music")]
   #[test]
+  fn a_track_of_another_format_does_not_wait_in_the_sink() {
+    let (player, _mixer) = LocalPlayer::on_mixer();
+    player.stage_prepared(tone(0.25, 5_000)).unwrap();
+    let mut stereo = tone(0.0, 0);
+    stereo.source = Box::new(rodio::buffer::SamplesBuffer::new(
+      std::num::NonZeroU16::new(2).unwrap(),
+      std::num::NonZeroU32::new(44_100).unwrap(),
+      vec![0.5; 100],
+    ));
+    assert!(player.queue_next(stereo).is_err());
+    assert!(player.queue_next(tone(0.5, 100)).is_ok());
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
   fn a_queued_track_that_is_taken_back_stays_silent() {
     let (player, mixer) = LocalPlayer::on_mixer();
     stage_on_empty(&player, tone(0.25, 5_000));
@@ -1269,8 +1334,7 @@ pub(super) mod tests {
 
   /// A source that waits for the network until its cancel runs.
   #[cfg(feature = "youtube-music")]
-  #[test]
-  fn a_track_change_does_not_wait_for_a_stalled_stream() {
+  fn stalled() -> PreparedStream {
     struct Stalled(mpsc::Receiver<()>);
     impl Iterator for Stalled {
       type Item = f32;
@@ -1293,14 +1357,54 @@ pub(super) mod tests {
         None
       }
     }
-    let (player, mixer) = LocalPlayer::on_mixer();
     let (wake, stalled) = mpsc::channel();
-    let stream = PreparedStream {
+    PreparedStream {
       source: Box::new(Stalled(stalled)),
       cancel: None,
     }
-    .with_cancel(move || drop(wake));
-    player.stage_prepared(stream).unwrap();
+    .with_cancel(move || drop(wake))
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_track_after_a_stalled_one_plays_in_full() {
+    for _ in 0..20 {
+      let (player, mixer) = LocalPlayer::on_mixer();
+      let player = Arc::new(player);
+      player.stage_prepared(stalled()).unwrap();
+      player.resume();
+      let device = std::thread::spawn(move || {
+        let started = Instant::now();
+        let mut heard =
+          mixer.skip_while(|sample| *sample != 0.5 && started.elapsed() < AUDIO_THREAD_POLL);
+        heard
+          .by_ref()
+          .take(88_200)
+          .filter(|sample| *sample == 0.5)
+          .count()
+      });
+      std::thread::sleep(Duration::from_millis(5));
+      let seeking = Arc::clone(&player);
+      let seek = std::thread::spawn(move || seeking.seek(Duration::from_secs(1)));
+      let stalled = player.player();
+      while Arc::strong_count(&stalled) < 4 {
+        std::thread::yield_now();
+      }
+      drop(stalled);
+      std::thread::sleep(Duration::from_millis(5));
+      player.stage_prepared(tone(0.5, 88_200)).unwrap();
+      player.resume();
+      let heard = device.join().unwrap();
+      assert!(heard > 87_000, "{heard} of 88200 samples");
+      let _ = seek.join().unwrap();
+    }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_track_change_does_not_wait_for_a_stalled_stream() {
+    let (player, mixer) = LocalPlayer::on_mixer();
+    player.stage_prepared(stalled()).unwrap();
     player.resume();
     let (heard, device) = mpsc::channel();
     std::thread::spawn(move || {

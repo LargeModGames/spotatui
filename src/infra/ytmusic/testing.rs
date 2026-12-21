@@ -55,7 +55,7 @@ impl Mock {
     account.signed_in = session.is_some();
     app.set_youtube_music_account(account);
     let app = Arc::new(Mutex::new(app));
-    let service = Service::mock(&app, &url, session);
+    let service = Service::mock(&url, session);
     app.lock().await.set_youtube_music(Arc::clone(&service));
     Self {
       app,
@@ -68,6 +68,21 @@ impl Mock {
 
   pub fn request(&self) -> Request {
     Request::new(&self.app, &self.service)
+  }
+
+  /// Waits until the changes that the user asked for until now are over.
+  pub async fn after_changes(&self) {
+    const LAST: &str = "ytmusic:track:last";
+    let is_liked = async || self.app.lock().await.liked_song_ids_set().contains(LAST);
+    let before = is_liked().await;
+    super::dispatch::route(&self.app, IoEvent::ToggleSaveTrack(LAST.to_string())).await;
+    let done = async {
+      while is_liked().await == before {
+        tokio::task::yield_now().await;
+      }
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(20), done).await;
+    result.expect("the changes did not end");
   }
 
   /// The endpoint and the body of each call until now.
