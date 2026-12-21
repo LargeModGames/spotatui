@@ -1184,21 +1184,11 @@ async fn handle_player_events(
         track_id,
         position_ms,
       } => {
-        if report_is_from_another_song(&*app.lock().await, &track_id) {
-          continue;
-        }
-        #[cfg(all(feature = "macos-media", target_os = "macos"))]
-        if let Some(ref macos_media) = macos_media_manager {
-          macos_media.set_position(position_ms as u64);
-        }
-
-        #[cfg(all(feature = "windows-media", target_os = "windows"))]
-        if let Some(ref windows_media) = windows_media_manager {
-          windows_media.set_position(position_ms as u64);
-        }
-
         {
           let mut app = app.lock().await;
+          if report_is_from_another_song(&app, &track_id) {
+            continue;
+          }
           app.seek_ms = None;
           // A newer local seek already moved the clock; a Seeked for an older target must not pull it back.
           if !app.native_seek_settling() {
@@ -1211,6 +1201,16 @@ async fn handle_player_events(
             ctx.progress = Some(TimeDelta::milliseconds(position_ms as i64));
           }
           app.instant_since_last_current_playback_poll = std::time::Instant::now();
+        }
+
+        #[cfg(all(feature = "macos-media", target_os = "macos"))]
+        if let Some(ref macos_media) = macos_media_manager {
+          macos_media.set_position(position_ms as u64);
+        }
+
+        #[cfg(all(feature = "windows-media", target_os = "windows"))]
+        if let Some(ref windows_media) = windows_media_manager {
+          windows_media.set_position(position_ms as u64);
         }
       }
       PlayerEvent::TrackChanged { audio_item } => {

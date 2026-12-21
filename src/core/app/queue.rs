@@ -88,6 +88,19 @@ impl App {
     self.anchor_native_position(position, false);
   }
 
+  /// Record the user's pause or resume of the Spotify slot, also while a restored song loads.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn set_spotify_slot_intent(&mut self, playing: bool) {
+    self.native_is_playing = Some(playing);
+    // Teardown overwrites `native_is_playing`; the slot's own desired state
+    // must survive a full recovery so replay doesn't restart a paused track.
+    self.queue_slot_desired_playing = playing;
+    self.set_native_playback_intent(playing);
+    if let Some(resume) = &mut self.loading_queue_resume {
+      resume.paused = !playing;
+    }
+  }
+
   /// Where a reload of the published slot must start: the saved position until
   /// the player confirms a restored song, else the beginning.
   #[cfg(feature = "streaming")]
@@ -608,6 +621,37 @@ mod tests {
       .unwrap();
     assert_eq!(saved.position_ms, 250);
     assert!(saved.paused);
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_pause_while_a_restored_song_loads_is_saved() {
+    use crate::core::user_config::StartupBehavior;
+    let mut app = App::default();
+    app.set_native_account("listener".into());
+    let resume = crate::core::persisted_playback::SpotifyQueueResume {
+      account: "listener".into(),
+      position_ms: 700,
+      paused: false,
+      context_uri: None,
+      resume_track_uri: None,
+    };
+    app.restore_session_queue(crate::core::persisted_playback::SessionQueue {
+      waiting: Arc::new(vec![queue_track(Some("spotify:track:queued"), "Queued")]),
+      resume: Some(resume),
+      ..Default::default()
+    });
+    assert!(app.resume_saved_queue(StartupBehavior::Continue, |_, _, _| Ok(())));
+    let saved = |app: &App| {
+      let resume = app.current_persisted_session().unwrap().queue.resume;
+      resume.map(|resume| (resume.position_ms, resume.paused))
+    };
+    app.set_spotify_slot_intent(false);
+    assert_eq!(saved(&app), Some((700, true)));
+    app.halt_native_after_unavailable(app.strings().status.infra.native_load_blocked);
+    assert_eq!(saved(&app), Some((700, true)));
+    app.set_spotify_slot_intent(true);
+    assert_eq!(saved(&app), Some((700, false)));
   }
 
   #[cfg(feature = "streaming")]

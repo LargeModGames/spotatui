@@ -240,11 +240,7 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
         player.pause();
       }
       let mut guard = app.lock().await;
-      guard.native_is_playing = Some(false);
-      // Teardown overwrites `native_is_playing`; the slot's own desired state
-      // must survive a full recovery so replay doesn't restart a paused track.
-      guard.queue_slot_desired_playing = false;
-      guard.set_native_playback_intent(false);
+      guard.set_spotify_slot_intent(false);
       Some(true)
     }
     IoEvent::StartPlayback(None, None, None) => {
@@ -252,9 +248,7 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
         player.play();
       }
       let mut guard = app.lock().await;
-      guard.native_is_playing = Some(true);
-      guard.queue_slot_desired_playing = true;
-      guard.set_native_playback_intent(true);
+      guard.set_spotify_slot_intent(true);
       // After a failed reacquire the parked slot has no player: Space retries.
       guard.reacquire_parked_backend_for_queue_slot();
       Some(true)
@@ -275,9 +269,7 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
         resumed = true;
       }
       let mut guard = app.lock().await;
-      guard.native_is_playing = Some(true);
-      guard.queue_slot_desired_playing = true;
-      guard.set_native_playback_intent(true);
+      guard.set_spotify_slot_intent(true);
       guard.reacquire_parked_backend_for_queue_slot();
       // With a player the press is delivered; clear it so it cannot re-dispatch
       // or block native restore. Without one, the request is the only thing
