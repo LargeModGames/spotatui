@@ -323,6 +323,8 @@ pub struct App {
   library_source: Source,
   parked_library: ParkedLibrary,
   youtube_music_account: YouTubeMusicAccount,
+  /// Rises each time the YouTube Music library starts empty for another account.
+  youtube_music_library_epoch: u64,
   #[cfg(feature = "youtube-music")]
   youtube_music: Option<Arc<crate::infra::ytmusic::Service>>,
   pub playlist_offset: u32,

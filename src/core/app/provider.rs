@@ -105,6 +105,13 @@ impl App {
     self.library_source == library_of(self.active_source)
   }
 
+  /// The number of the shown YouTube Music library; `None` while Spotify's shows.
+  #[cfg(feature = "gui")]
+  pub(crate) fn shown_youtube_music_library(&self) -> Option<u64> {
+    let shown = library_of(self.active_source) == Source::YouTubeMusic;
+    shown.then_some(self.youtube_music_library_epoch)
+  }
+
   pub(crate) fn youtube_music_account(&self) -> &YouTubeMusicAccount {
     &self.youtube_music_account
   }
@@ -212,6 +219,7 @@ impl App {
       };
       app.exchange_library(&mut empty);
     });
+    self.youtube_music_library_epoch = self.youtube_music_library_epoch.wrapping_add(1);
     let is_other = |id: &String| !id.starts_with("ytmusic:");
     self.liked_song_ids_set.retain(is_other);
     self.liked_lookup_pending.retain(is_other);
@@ -223,6 +231,7 @@ impl App {
       self.leave_library_screens(shows_saved_tracks);
     }
     for domain in [
+      DisplayDomain::Source,
       DisplayDomain::Library,
       DisplayDomain::LikedSongs,
       DisplayDomain::RecentlyPlayed,
