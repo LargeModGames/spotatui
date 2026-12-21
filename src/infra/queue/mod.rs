@@ -384,6 +384,30 @@ pub fn toggle_shuffle<T>(
   }
 }
 
+/// Add `more` to a queue that grows while it plays. With `mix`, a shuffled
+/// queue gets them at random places after the track at `index`.
+#[cfg(feature = "youtube-music")]
+pub fn extend_queue<T>(
+  items: &mut Vec<T>,
+  index: usize,
+  backup: &mut Option<ShuffleBackup>,
+  more: impl IntoIterator<Item = T>,
+  mix: bool,
+) {
+  for item in more {
+    let original = items.len();
+    let place = if mix && backup.is_some() {
+      rand::random_range((index + 1).min(original)..=original)
+    } else {
+      original
+    };
+    items.insert(place, item);
+    if let Some(backup) = backup {
+      backup.perm.insert(place.min(backup.perm.len()), original);
+    }
+  }
+}
+
 /// Shuffle `items` in place, moving the track at `current` to the front and
 /// randomizing the rest. This is the seam for a future native shuffle
 /// algorithm: change the permutation built here and every source picks it up.
@@ -955,5 +979,24 @@ mod tests {
     toggle_shuffle(&mut queue, &mut index, &mut backup, false);
     assert_eq!(queue, original);
     assert_eq!(queue[index], played);
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_shuffled_queue_that_grew_still_restores_its_order() {
+    let mut queue = vec![0, 1, 2, 3];
+    let mut index = 2;
+    let mut backup = None;
+    toggle_shuffle(&mut queue, &mut index, &mut backup, true);
+    index = 1;
+    let played = queue[..=index].to_vec();
+    extend_queue(&mut queue, index, &mut backup, 4..40, true);
+    assert_eq!(queue[..=index], played, "a played row moved");
+    assert_ne!(queue[4..], (4..40).collect::<Vec<_>>(), "not mixed");
+    extend_queue(&mut queue, index, &mut backup, 40..42, false);
+    assert_eq!(queue[40..], [40, 41]);
+    toggle_shuffle(&mut queue, &mut index, &mut backup, false);
+    assert_eq!(queue, (0..42).collect::<Vec<_>>());
+    assert_eq!(queue[index], played[1]);
   }
 }
