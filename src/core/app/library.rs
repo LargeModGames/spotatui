@@ -394,6 +394,8 @@ pub struct Library {
   pub saved_shows: ScrollableResultPages<Paged<ShowInfo>>,
   pub saved_artists: ScrollableResultPages<CursorPaged<ArtistInfo>>,
   pub show_episodes: ScrollableResultPages<Paged<EpisodeInfo>>,
+  /// The place in the library of each saved album that came without a save date.
+  album_places: std::collections::HashMap<String, u32>,
 }
 
 // Is it possible to compose enums?
@@ -629,8 +631,16 @@ impl App {
 
     let sort_state = self.album_sort;
 
+    let library = self.library_mut();
+    let places = &library.album_places;
+    // The library arrives newest saved first, with or without the dates.
+    let added = |a: &SavedAlbumInfo| {
+      let place = a.album.id.as_ref().and_then(|id| places.get(id));
+      (a.added_at.clone(), std::cmp::Reverse(place))
+    };
+
     // Sort library.saved_albums pages
-    for page in &mut self.library_mut().saved_albums.pages {
+    for page in &mut library.saved_albums.pages {
       match sort_state.field {
         SortField::Name => sort_by_key_with_order(&mut page.items, sort_state.order, |a| {
           a.album.name.to_lowercase()
@@ -642,19 +652,14 @@ impl App {
             .map(|artist| artist.name.to_lowercase())
             .unwrap_or_default()
         }),
-        SortField::DateAdded => {
-          sort_by_key_with_order(&mut page.items, sort_state.order, |a| a.added_at.clone())
-        }
+        SortField::DateAdded => sort_by_key_with_order(&mut page.items, sort_state.order, added),
         // Spotify dates are `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, so the strings
         // order chronologically; an album without one sorts first.
         SortField::ReleaseDate => sort_by_key_with_order(&mut page.items, sort_state.order, |a| {
           a.album.release_date.clone()
         }),
-        // The library arrives newest saved first, whatever order the user
-        // picked since, so Default is always descending by `added_at`.
-        SortField::Default => sort_by_key_with_order(&mut page.items, SortOrder::Descending, |a| {
-          a.added_at.clone()
-        }),
+        // Whatever order the user picked since, Default is the newest first.
+        SortField::Default => sort_by_key_with_order(&mut page.items, SortOrder::Descending, added),
         _ => {}
       }
     }
@@ -1065,6 +1070,9 @@ impl App {
 
     self.display_revisions.bump(DisplayDomain::Artist);
 
+    if !self.library_is_shown() {
+      return;
+    }
     let max_idx = self.artists.len().saturating_sub(1);
 
     // Resolve landing by artist ID after sorting
@@ -1155,10 +1163,17 @@ impl App {
         self.saved_album_ids_set_mut().insert(id.to_string());
       }
     }
-    let albums = &mut self.library_mut().saved_albums;
+    let library = self.library_mut();
     if first {
-      *albums = ScrollableResultPages::new();
+      library.saved_albums = ScrollableResultPages::new();
+      library.album_places.clear();
     }
+    for (place, saved_album) in (page.offset..).zip(&page.items) {
+      if let (Some(id), true) = (&saved_album.album.id, saved_album.added_at.is_empty()) {
+        library.album_places.insert(id.clone(), place);
+      }
+    }
+    let albums = &mut library.saved_albums;
     match albums
       .pages
       .iter()
@@ -1280,9 +1295,10 @@ impl App {
     };
     // The library cache embeds only the first page of each album's
     // tracklist (50 tracks max); refetch longer albums in full.
-    let cached_is_complete = album
-      .total_tracks
-      .is_none_or(|total| album.tracks.len() as u32 >= total);
+    let cached_is_complete = match album.total_tracks {
+      Some(total) => album.tracks.len() as u32 >= total,
+      None => !album.tracks.is_empty(),
+    };
     if !cached_is_complete {
       // GetAlbum sets the Full context and pushes AlbumTracks itself.
       self.dispatch(IoEvent::GetAlbum(album_id));
@@ -1698,6 +1714,39 @@ mod tests {
       .filter_map(|a| a.album.id.as_deref())
       .collect();
     assert_eq!(ids, ["new", "mid", "old", "undated"]);
+  }
+
+  #[test]
+  fn albums_without_a_save_date_sort_by_their_place_in_the_library() {
+    let mut app = App::default();
+    app.store_saved_albums_page(saved_album_page(0, &["newest", "middle"], true), true);
+    app.store_saved_albums_page(saved_album_page(2, &["older", "oldest"], false), false);
+    let order = |app: &App| {
+      let pages = &app.library.saved_albums.pages;
+      let ids = pages.iter().flat_map(|page| &page.items);
+      ids
+        .map(|saved| saved.album.id.clone().unwrap())
+        .collect::<Vec<_>>()
+    };
+
+    app.apply_sort_field(SortContext::SavedAlbums, SortField::DateAdded);
+    assert_eq!(order(&app), ["middle", "newest", "oldest", "older"]);
+    app.apply_sort_field(SortContext::SavedAlbums, SortField::Default);
+    assert_eq!(order(&app), ["newest", "middle", "older", "oldest"]);
+  }
+
+  #[test]
+  fn a_saved_album_with_no_known_length_is_read_before_it_opens() {
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.store_saved_albums_page(saved_album_page(0, &["ytmusic:album:a"], false), true);
+
+    app.open_saved_album("ytmusic:album:a".to_string());
+
+    assert!(
+      matches!(rx.try_recv(), Ok(IoEvent::YtMusic(event)) if matches!(&*event, IoEvent::GetAlbum(id) if id == "ytmusic:album:a"))
+    );
+    assert_ne!(app.get_current_route().id, RouteId::AlbumTracks);
   }
 
   fn saved_album_ids(app: &App) -> Vec<&str> {
@@ -2234,6 +2283,21 @@ mod tests {
 
     assert!(app.saved_artists_prefetch_in_flight.is_none());
     assert!(app.pending_artist_selection.is_none());
+  }
+
+  #[test]
+  fn artists_of_the_library_in_the_background_keep_the_cursor_of_the_screen() {
+    let mut app = App::default();
+    app.set_active_source(Source::YouTubeMusic);
+    app.store_saved_artists_page(0, None, saved_artist_page(&["a1", "a2", "a3"], false));
+    app.view.artists_list_index = 2;
+
+    app.with_library(Source::Spotify, |app| {
+      app.store_saved_artists_page(0, None, saved_artist_page(&["b1"], false));
+    });
+
+    assert_eq!(app.view.artists_list_index, 2);
+    assert_eq!(app.artists.len(), 3);
   }
 
   #[test]
