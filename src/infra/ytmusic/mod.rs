@@ -15,6 +15,8 @@ mod service;
 mod songs;
 pub mod stream;
 #[cfg(test)]
+pub(crate) mod test_answers;
+#[cfg(test)]
 pub(crate) mod testing;
 
 use anyhow::{Context, Result};
@@ -22,9 +24,13 @@ use ytmusic::YtMusic;
 
 use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
+#[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+pub use edits::set_like;
 pub use lyrics::lyrics;
 pub use map::video_id;
 pub use radio::more;
+#[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+pub use service::note_likes;
 pub use service::{service, Request, Service};
 pub use songs::{is_list, Songs};
 

@@ -9,14 +9,15 @@ pub struct QueueState {
 }
 
 impl App {
-  /// Add an item to the Spotify Web API queue of the active device.
+  /// Add an item to the Spotify Web API queue of the active device. A YouTube
+  /// Music track goes to the queue of spotatui, once its title is known.
   pub(crate) fn add_to_spotify_queue(&mut self, uri: String) {
     if self.apple_music_owns_playback() || uri.starts_with("applemusic:") {
       self.set_status_message(self.strings().status.app.music_cannot_queue, 4);
       return;
     }
     // No device holds a Spotify queue while the native backend is parked.
-    if self.native_parked_owns_context() {
+    if provider_of(&uri) == Source::Spotify && self.native_parked_owns_context() {
       self.refuse_parked_gesture();
     } else {
       self.dispatch(IoEvent::AddItemToQueue(uri));

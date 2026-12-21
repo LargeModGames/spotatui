@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tokio::sync::{mpsc, Mutex};
 
 use super::service::{service, Request};
@@ -36,6 +36,13 @@ pub async fn answer_now(app: &Arc<Mutex<App>>, event: IoEvent) {
   }
 }
 
+/// Answers one read for a caller that shows its failure itself.
+#[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+pub async fn try_answer(app: &Arc<Mutex<App>>, event: IoEvent) -> Result<()> {
+  let service = service(app).await.context("YouTube Music did not start")?;
+  run(&Request::new(app, &service), event).await
+}
+
 pub(super) fn spawn_change_worker(mut queue: mpsc::UnboundedReceiver<(Request, IoEvent)>) {
   tokio::spawn(async move {
     while let Some((request, event)) = queue.recv().await {
@@ -45,6 +52,10 @@ pub(super) fn spawn_change_worker(mut queue: mpsc::UnboundedReceiver<(Request, I
 }
 
 fn is_change(event: &IoEvent) -> bool {
+  #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+  if matches!(event, IoEvent::DjToolCall(_)) {
+    return true;
+  }
   matches!(
     event,
     IoEvent::ToggleSaveTrack(_)
@@ -57,6 +68,7 @@ fn is_change(event: &IoEvent) -> bool {
       | IoEvent::AddTrackToPlaylist(..)
       | IoEvent::RemoveTrackFromPlaylistAtPosition(..)
       | IoEvent::CreateNewPlaylist(..)
+      | IoEvent::AddItemToQueue(_)
   )
 }
 
@@ -97,6 +109,20 @@ async fn run(request: &Request, event: IoEvent) -> Result<()> {
       YouTubeMusicRequest::UseChannel { id } => account::use_channel(request, id).await,
     },
     IoEvent::GetUser => account::user(request).await,
+    #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+    IoEvent::DjIndexLibrary => {
+      crate::infra::network::Network::new(None, &request.app)
+        .dj_index_library(crate::core::source::Source::YouTubeMusic)
+        .await;
+      Ok(())
+    }
+
+    #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+    IoEvent::DjToolCall(call) => {
+      let mut network = crate::infra::network::Network::new(None, &request.app);
+      network.run_dj_tool_call(*call).await;
+      Ok(())
+    }
 
     IoEvent::GetPlaylists => library::playlists(request).await,
     IoEvent::GetPlaylistItems(uri, offset) => library::playlist_page(request, &uri, offset).await,
@@ -133,6 +159,12 @@ async fn run(request: &Request, event: IoEvent) -> Result<()> {
       radio::open(request, seed.as_deref(), *first).await
     }
     IoEvent::GetRecommendationsForTrackId(uri, _) => radio::open(request, Some(&uri), None).await,
+
+    IoEvent::AddItemToQueue(uri) => {
+      let track = super::track_info(request.client(), &uri).await?;
+      request.app.lock().await.add_track_to_native_queue(track);
+      Ok(())
+    }
 
     IoEvent::ToggleSaveTrack(uri) => edits::toggle_like(request, &uri).await,
     IoEvent::CurrentUserSavedAlbumAdd(uri) => edits::save_album(request, &uri, true).await,

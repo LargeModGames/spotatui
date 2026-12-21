@@ -266,6 +266,7 @@ async fn launch_gui(host: Option<GuiHost>) -> Result<()> {
     config_path: None,
     tick_rate: None,
     subcommand: None,
+    provider: crate::cli::CommandProvider::Spotify,
     reconfigure_auth: false,
     play_file: None,
     no_update: true,

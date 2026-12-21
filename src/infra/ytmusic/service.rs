@@ -2,7 +2,6 @@
 //! between two calls: the session file, the page tokens and the row identities.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -12,7 +11,7 @@ use tokio::sync::{mpsc, Mutex};
 use ytmusic::model::{Continuation, LikeStatus, Track};
 use ytmusic::{SetVideoId, YtMusic};
 
-use super::credentials::{self, Stored};
+use super::credentials::SessionFile;
 use crate::core::app::{App, LibraryGuard, LockLibrary};
 use crate::core::source::Source;
 use crate::infra::network::IoEvent;
@@ -32,7 +31,7 @@ struct ListState {
 pub struct Service {
   client: YtMusic,
   /// `None` stores nothing, for tests.
-  credentials: Option<PathBuf>,
+  credentials: Option<SessionFile>,
   /// Rises with each sign-in, sign-out and channel switch.
   account: AtomicU64,
   lists: SyncMutex<HashMap<String, ListState>>,
@@ -50,7 +49,7 @@ pub struct Service {
 }
 
 impl Service {
-  fn start(client: YtMusic, credentials: Option<PathBuf>) -> Arc<Self> {
+  fn start(client: YtMusic, credentials: Option<SessionFile>) -> Arc<Self> {
     let (changes, queue) = mpsc::unbounded_channel();
     let service = Arc::new(Self {
       client,
@@ -94,20 +93,23 @@ impl Service {
         let Some(service) = service.upgrade() else {
           return;
         };
-        service.store_session().await;
+        service.store(SessionFile::store_cookies).await;
       }
     });
   }
 
-  pub(super) async fn store_session(&self) {
-    let Some(path) = self.credentials.clone() else {
-      return;
-    };
-    let stored = Stored {
-      session: self.client.session(),
-      visitor_id: self.client.visitor_id(),
-    };
-    let result = tokio::task::spawn_blocking(move || credentials::write(&path, &stored)).await;
+  /// Stores the account that the user chose: after a sign-in, a sign-out or a switch.
+  pub(super) async fn store_session(self: &Arc<Self>) {
+    self.store(SessionFile::store_account).await;
+  }
+
+  async fn store(self: &Arc<Self>, write: fn(&SessionFile, &YtMusic) -> Result<()>) {
+    let service = Arc::clone(self);
+    let result = tokio::task::spawn_blocking(move || match &service.credentials {
+      Some(file) => write(file, &service.client),
+      None => Ok(()),
+    })
+    .await;
     if let Ok(Err(e)) = result {
       log::warn!("[ytmusic] cannot store the session: {e:#}");
     }
@@ -265,14 +267,15 @@ pub async fn service(app: &Arc<Mutex<App>>) -> Option<Arc<Service>> {
   if let Some(service) = app.lock().await.youtube_music() {
     return Some(service);
   }
-  let opened = tokio::task::spawn_blocking(|| -> Result<(YtMusic, Option<PathBuf>)> {
+  let opened = tokio::task::spawn_blocking(|| -> Result<(YtMusic, Option<SessionFile>)> {
     let path = crate::core::paths::ytmusic_credentials_path();
-    let stored = path.as_deref().map(credentials::read).unwrap_or_default();
+    let (file, stored) = path.map(SessionFile::open).unzip();
+    let stored = stored.unwrap_or_default();
     let client = YtMusic::builder()
       .session(stored.session)
       .visitor_id(stored.visitor_id)
       .build()?;
-    Ok((client, path))
+    Ok((client, file))
   })
   .await;
   let mut guard = app.lock().await;
@@ -283,8 +286,8 @@ pub async fn service(app: &Arc<Mutex<App>>) -> Option<Arc<Service>> {
     .map_err(anyhow::Error::from)
     .and_then(|result| result)
   {
-    Ok((client, path)) => {
-      let service = Service::start(client, path);
+    Ok((client, file)) => {
+      let service = Service::start(client, file);
       guard.set_youtube_music(Arc::clone(&service));
       Some(service)
     }

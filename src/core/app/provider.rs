@@ -109,7 +109,7 @@ pub(super) struct ParkedLibrary {
 }
 
 /// The account provider of an item, by its id or URI.
-pub(super) fn provider_of(id: &str) -> Source {
+pub(crate) fn provider_of(id: &str) -> Source {
   if id.starts_with("ytmusic:") {
     Source::YouTubeMusic
   } else {
@@ -214,6 +214,17 @@ impl App {
     }
   }
 
+  /// Whether a tool looks up names on YouTube Music too: while it is the browse
+  /// source, or with no Spotify session when the user signed in to it or no
+  /// other catalogue is compiled in.
+  #[cfg(feature = "dj-core")]
+  pub(crate) fn tools_search_youtube_music(&self) -> bool {
+    let sessions = self.sessions();
+    cfg!(feature = "youtube-music")
+      && (self.active_source == Source::YouTubeMusic
+        || (!sessions.spotify && (sessions.youtube_music || !cfg!(feature = "youtube"))))
+  }
+
   /// Whether the shown provider has a home page. YouTube Music has one with no sign-in.
   pub(super) fn catalog_available(&self) -> bool {
     self.library_source == Source::YouTubeMusic || self.spotify_connected
@@ -313,6 +324,10 @@ impl App {
     self.followed_artist_ids_set.retain(is_other);
     self.saved_album_ids_set.retain(is_other);
     self.liked_state_epoch = self.liked_state_epoch.wrapping_add(1);
+    #[cfg(feature = "dj-core")]
+    {
+      self.dj.youtube_music_library = None;
+    }
     if self.library_source == Source::YouTubeMusic {
       let shows_saved_tracks = self.track_table.context == Some(TrackTableContext::SavedTracks);
       self.leave_library_screens(shows_saved_tracks);
@@ -389,7 +404,7 @@ impl App {
   }
 
   /// Address an account or catalog request to the provider that answers it.
-  pub(super) fn address_to_provider(&self, event: IoEvent) -> IoEvent {
+  pub(crate) fn address_to_provider(&self, event: IoEvent) -> IoEvent {
     if event.is_for_youtube_music(self.library_source) {
       IoEvent::YtMusic(Box::new(event))
     } else {

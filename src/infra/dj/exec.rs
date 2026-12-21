@@ -103,29 +103,37 @@ impl AppExecutor {
       "a call needs the network that its tool table entry rules out"
     );
 
-    // Anything that needs no Spotify client is answered here and now.
-    if !call.needs_network() {
-      let outcome = match tools::execute_app_only(&self.app, &call, turn).await {
-        Some(outcome) => outcome,
-        None => Network::answer_dj_tool_call_without_spotify(&self.app, call, turn).await,
+    let changes_youtube_music = call.changes_youtube_music();
+    // Anything else that needs no Spotify client is answered here and now.
+    if !call.needs_network() && !changes_youtube_music {
+      let answer = async {
+        match tools::execute_app_only(&self.app, &call, turn).await {
+          Some(outcome) => outcome,
+          None => Network::answer_dj_tool_call_without_spotify(&self.app, call, turn).await,
+        }
       };
+      // YouTube Music calls go out to its service.
+      let outcome = tokio::time::timeout(TOOL_TIMEOUT, answer)
+        .await
+        .unwrap_or_else(|_| ToolOutcome::timed_out());
       if announce && !outcome.is_error {
         self.announce(&outcome).await;
       }
       return outcome;
     }
 
-    // The pump checks the current login before routing catalogue work.
+    // The pump checks the current login before routing catalogue work, and puts
+    // a change of YouTube Music behind the ones that wait.
     let (tx, rx) = oneshot::channel();
     let request = ToolRequest::new(call, tx, turn);
     let deadline = request.deadline;
+    let mut event = IoEvent::DjToolCall(Box::new(request));
+    if changes_youtube_music {
+      event = IoEvent::YtMusic(Box::new(event));
+    }
     // Sent straight down the channel rather than through `App::dispatch`, which
     // would set the global `is_loading` spinner for the duration of the call.
-    if self
-      .io_tx
-      .send(IoEvent::DjToolCall(Box::new(request)))
-      .is_err()
-    {
+    if self.io_tx.send(event).is_err() {
       return ToolOutcome::error_localized(|strings| strings.status.tools.shutting_down);
     }
 

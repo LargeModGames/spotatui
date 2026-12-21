@@ -1,5 +1,6 @@
 use clap::{builder::ArgPredicate, Arg, ArgAction, ArgGroup, Command};
 
+use crate::core::app::youtube_music_uri;
 use crate::infra::network::ids;
 use crate::infra::network::search::SPOTIFY_SEARCH_LIMIT;
 
@@ -26,7 +27,7 @@ Example: spotatui pb -s -f 'playing on %d at %v%'",
 }
 
 /// Refuses a URI `play --uri` cannot start, so it fails before boot.
-fn parse_spotify_uri(uri: &str) -> Result<String, String> {
+fn parse_play_uri(uri: &str) -> Result<String, String> {
   const OTHER_SOURCES: [&str; 6] = [
     "file",
     "subsonic",
@@ -42,8 +43,14 @@ fn parse_spotify_uri(uri: &str) -> Result<String, String> {
     "spotify:playlist:",
     "spotify:show:",
   ];
-  let expected = "expected a spotify:track:, spotify:album:, spotify:artist:, \
-spotify:playlist: or spotify:show: URI";
+  let expected = if cfg!(feature = "youtube-music") {
+    "expected a spotify:track:, spotify:album:, spotify:artist:, \
+spotify:playlist: or spotify:show: URI, or the link or ytmusic: URI of a YouTube Music \
+track, album, artist or playlist"
+  } else {
+    "expected a spotify:track:, spotify:album:, spotify:artist:, \
+spotify:playlist: or spotify:show: URI"
+  };
   if let Some(kind) = PLAYABLE.into_iter().find(|kind| uri.starts_with(*kind)) {
     let id = &uri[kind.len()..];
     if id.trim().is_empty() {
@@ -58,6 +65,9 @@ spotify:playlist: or spotify:show: URI";
       return Err(format!("invalid Spotify ID in {kind} URI"));
     }
     return Ok(uri.to_string());
+  }
+  if let Some(uri) = youtube_music_uri(uri) {
+    return Ok(uri);
   }
   match uri.split_once(':') {
     Some((scheme, _)) if OTHER_SOURCES.contains(&scheme) => Err(format!(
@@ -74,11 +84,19 @@ fn parse_volume(value: &str) -> Result<String, String> {
   }
 }
 
-/// Reads a playlist URI or `open.spotify.com` link as a `spotify:playlist:` URI,
-/// so `list --playlist-tracks` refuses anything else before boot.
+/// Reads a playlist URI or link as the URI of a playlist, so
+/// `list --playlist-tracks` refuses anything else before boot.
 fn parse_playlist_uri(input: &str) -> Result<String, String> {
-  let expected = "expected a spotify:playlist: URI or an open.spotify.com/playlist/ link";
+  let expected = if cfg!(feature = "youtube-music") {
+    "expected a spotify:playlist: or ytmusic:playlist: URI, or the link of a playlist on \
+open.spotify.com or music.youtube.com"
+  } else {
+    "expected a spotify:playlist: URI or an open.spotify.com/playlist/ link"
+  };
   let input = input.trim();
+  if let Some(uri) = youtube_music_uri(input).filter(|uri| uri.starts_with("ytmusic:playlist:")) {
+    return Ok(uri);
+  }
   let id = if let Some(id) = input.strip_prefix("spotify:playlist:") {
     id
   } else {
@@ -141,11 +159,15 @@ fn parse_search_limit(value: &str) -> Result<String, String> {
 /// Clap sees the kind of a `--name` search through its category flags, but the
 /// kind of a URI is only in the string.
 pub(super) fn check_play_uri_flags(uri: &str, queue: bool, random: bool) -> Result<(), String> {
-  if queue && !uri.starts_with("spotify:track:") {
-    return Err("--queue works only with a spotify:track: URI".to_string());
+  let scheme = match uri.starts_with("ytmusic:") {
+    true => "ytmusic",
+    false => "spotify",
+  };
+  if queue && !uri.starts_with(&format!("{scheme}:track:")) {
+    return Err(format!("--queue works only with a {scheme}:track: URI"));
   }
-  if random && !uri.starts_with("spotify:playlist:") {
-    return Err("--random works only with a spotify:playlist: URI".to_string());
+  if random && !uri.starts_with(&format!("{scheme}:playlist:")) {
+    return Err(format!("--random works only with a {scheme}:playlist: URI"));
   }
   Ok(())
 }
@@ -333,8 +355,12 @@ The same function as found in `playback` will be called.",
         .short('u')
         .long("uri")
         .value_name("URI")
-        .value_parser(parse_spotify_uri)
-        .help("Plays a Spotify track, album, artist, playlist or show URI"),
+        .value_parser(parse_play_uri)
+        .help(if cfg!(feature = "youtube-music") {
+          "Plays a Spotify track, album, artist, playlist or show URI, or a YouTube Music URI or link"
+        } else {
+          "Plays a Spotify track, album, artist, playlist or show URI"
+        }),
     )
     .arg(
       Arg::new("name")
@@ -455,7 +481,11 @@ way you want. The format option will be applied to every item found.",
         .long("playlist-tracks")
         .value_name("URI")
         .value_parser(parse_playlist_uri)
-        .help("Lists the tracks of a playlist, given its spotify:playlist: URI or link"),
+        .help(if cfg!(feature = "youtube-music") {
+          "Lists the tracks of a playlist, given its Spotify or YouTube Music URI or link"
+        } else {
+          "Lists the tracks of a playlist, given its spotify:playlist: URI or link"
+        }),
     )
     .arg(
       Arg::new("limit")
@@ -710,7 +740,7 @@ mod tests {
       "https://open.spotify.com/track/1",
       "not-a-uri",
     ] {
-      let error = parse_spotify_uri(uri).unwrap_err();
+      let error = parse_play_uri(uri).unwrap_err();
       assert!(error.starts_with("expected a spotify:track:"), "{error}");
     }
   }
@@ -719,7 +749,7 @@ mod tests {
   fn play_uri_refuses_a_spotify_uri_without_an_id() {
     for kind in ["track", "album", "artist", "playlist", "show"] {
       for uri in [format!("spotify:{kind}:"), format!("spotify:{kind}: ")] {
-        let error = parse_spotify_uri(&uri).unwrap_err();
+        let error = parse_play_uri(&uri).unwrap_err();
         assert!(
           error.starts_with("expected a spotify:track:"),
           "{uri}: {error}"
@@ -763,7 +793,47 @@ mod tests {
       .try_get_matches_from(["play", "--uri", "spotify:playlist:7N42dgm5tFLK9N8MT7fHC8"])
       .unwrap_err();
     assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
-    assert!(parse_spotify_uri("spotify:playlist:7N42dgm5tFLK9N8MT7fHC7").is_ok());
+    assert!(parse_play_uri("spotify:playlist:7N42dgm5tFLK9N8MT7fHC7").is_ok());
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn play_uri_reads_a_youtube_music_link_as_its_uri() {
+    for (input, uri) in [
+      (
+        "https://music.youtube.com/watch?v=video-00001&list=PLlist-1",
+        "ytmusic:track:video-00001",
+      ),
+      ("youtu.be/video-00001?si=abc", "ytmusic:track:video-00001"),
+      (
+        "https://music.youtube.com/playlist?list=PLlist-1",
+        "ytmusic:playlist:PLlist-1",
+      ),
+      ("ytmusic:track:video-00001", "ytmusic:track:video-00001"),
+      ("ytmusic:playlist:PLlist-1", "ytmusic:playlist:PLlist-1"),
+    ] {
+      assert_eq!(parse_play_uri(input).as_deref(), Ok(uri), "{input}");
+    }
+    for input in ["ytmusic:track:", "ytmusic:page:abc", "ytmusic:video-00001"] {
+      assert!(parse_play_uri(input).is_err(), "{input}");
+    }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn playlist_tracks_takes_a_youtube_music_playlist_and_no_other_item() {
+    let link = "https://music.youtube.com/playlist?list=PLlist-1";
+    let uri = parse_playlist_uri(link);
+    assert_eq!(uri.as_deref(), Ok("ytmusic:playlist:PLlist-1"));
+    assert!(parse_playlist_uri("ytmusic:track:video-00001").is_err());
+  }
+
+  #[test]
+  fn play_uri_flags_follow_the_kind_of_a_youtube_music_uri_too() {
+    assert!(check_play_uri_flags("ytmusic:track:1", true, false).is_ok());
+    assert!(check_play_uri_flags("ytmusic:playlist:1", false, true).is_ok());
+    let error = check_play_uri_flags("ytmusic:album:1", true, false).unwrap_err();
+    assert_eq!(error, "--queue works only with a ytmusic:track: URI");
   }
 
   #[test]

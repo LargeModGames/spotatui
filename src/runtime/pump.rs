@@ -252,12 +252,12 @@ pub(super) async fn start_tokio(
     // rate-limited Spotify calls on this serial pump (and vice versa). The one
     // Spotify call here, the lyrics of a Spotify track, goes through the free
     // request funnel, so it keeps the shared rate window and the deadline.
-    // Resolve the YouTube fallback using the pump's current login before
-    // moving its read-only search to the lane that has no Spotify client.
+    // Resolve the YouTube fallbacks using the pump's current login before
+    // moving their read-only search to the lane that has no Spotify client.
     let use_service_lane = Network::runs_on_service_lane(&io_event);
-    #[cfg(all(feature = "youtube", any(feature = "ai-dj", feature = "mcp-server")))]
+    #[cfg(any(feature = "ai-dj", feature = "mcp-server"))]
     let use_service_lane = use_service_lane
-      || matches!(&io_event, IoEvent::DjToolCall(request) if network.uses_youtube_tool_search(&request.call));
+      || matches!(&io_event, IoEvent::DjToolCall(request) if network.searches_without_spotify(&request.call));
     if use_service_lane {
       let mut service_network = Network::new(None, &network.app);
       tokio::spawn(async move {
@@ -1460,5 +1460,42 @@ exec sleep 30"#,
       );
       assert_eq!(playback["payload"]["item"]["title"], "Suspended");
     }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test(flavor = "multi_thread")]
+  async fn queued_youtube_music_songs_keep_the_order_of_the_calls() {
+    use crate::infra::ytmusic::{test_answers, testing::Mock};
+    use std::time::Duration;
+    let mock = Mock::guest(|_, body| {
+      let id = body["videoIds"][0].as_str().unwrap();
+      // The first songs take the longest to answer.
+      let number: u64 = id[id.len() - 1..].parse().unwrap();
+      std::thread::sleep(Duration::from_millis((5 - number) * 30));
+      Ok(test_answers::queue(&[(id, id, "Ann", false)]))
+    })
+    .await;
+    let songs: Vec<String> = (1..=5).map(|n| format!("video-0000{n}")).collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    for song in &songs {
+      let add = IoEvent::AddItemToQueue(format!("ytmusic:track:{song}"));
+      tx.send(IoEvent::YtMusic(Box::new(add))).unwrap();
+    }
+    drop(tx);
+    let mut network = Network::new(None, &mock.app);
+    start_tokio(rx, &mut network, RadioRestore::new()).await;
+    let queued = async {
+      loop {
+        let app = mock.app.lock().await;
+        if app.native_queue.len() == songs.len() {
+          let names = app.native_queue.iter().map(|track| track.name.clone());
+          return names.collect::<Vec<_>>();
+        }
+        drop(app);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+      }
+    };
+    let queued = tokio::time::timeout(Duration::from_secs(20), queued).await;
+    assert_eq!(queued.expect("all songs are queued"), songs);
   }
 }

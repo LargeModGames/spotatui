@@ -93,7 +93,7 @@ pub(crate) fn title(app: &App) -> String {
   }
   if app.dj.avoid_library {
     modes.push(
-      if app.dj.library_indexing {
+      if app.dj.library_indexing || app.dj.youtube_music_indexing {
         app.strings().screens.dj_fresh_indexing
       } else {
         app.strings().screens.dj_fresh

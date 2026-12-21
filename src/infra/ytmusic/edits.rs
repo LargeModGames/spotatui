@@ -26,11 +26,13 @@ const NEW_PLAYLIST_WAITS: [Duration; 3] = if cfg!(test) {
 };
 
 pub async fn toggle_like(request: &Request, uri: &str) -> Result<()> {
+  let liked = request.app.lock().await.liked_song_ids_set().contains(uri);
+  set_like(request, uri, !liked).await
+}
+
+/// Rate a song as liked or not, whatever its rating is now.
+pub async fn set_like(request: &Request, uri: &str, like: bool) -> Result<()> {
   let id = map::video_id(uri).context("not a YouTube Music song")?;
-  let like = {
-    let app = request.app.lock().await;
-    !app.liked_song_ids_set().contains(uri)
-  };
   let status = if like {
     LikeStatus::Liked
   } else {

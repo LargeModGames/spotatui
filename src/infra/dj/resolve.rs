@@ -23,7 +23,7 @@ use std::collections::HashSet;
 /// How many candidates to ask the catalogue for per suggestion. Enough to get
 /// past a remaster or a live version at the top of the list, small enough to
 /// keep the response cheap.
-const CANDIDATES: usize = 5;
+pub(crate) const CANDIDATES: usize = 5;
 
 /// Shortest normalised title allowed to match as a *substring* rather than
 /// exactly.
@@ -174,9 +174,21 @@ async fn resolve_one(
   suggestion: &DjSuggestion,
   youtube_fallback: Option<&YouTubeResolver>,
 ) -> anyhow::Result<Option<TrackInfo>> {
-  let spotify = resolve_spotify(net, &suggestion.title, &suggestion.artist).await;
-  if matches!(spotify, Ok(Some(_))) {
-    return spotify;
+  let mut found = resolve_spotify(net, &suggestion.title, &suggestion.artist).await;
+  if matches!(found, Ok(Some(_))) {
+    return found;
+  }
+  if let Some(youtube_music) = net
+    .youtube_music_match(&suggestion.title, &suggestion.artist)
+    .await
+  {
+    if matches!(youtube_music, Ok(Some(_))) {
+      return youtube_music;
+    }
+    // With no Spotify login, this is the catalogue that knows of no such track.
+    if net.spotify.is_none() {
+      found = youtube_music;
+    }
   }
   #[cfg(feature = "youtube")]
   if let Some(resolver) = youtube_fallback {
@@ -188,7 +200,7 @@ async fn resolve_one(
     }
   }
   let _ = youtube_fallback;
-  spotify
+  found
 }
 
 /// Search Spotify for one track and return the best confident match.
@@ -225,24 +237,25 @@ fn escape(value: &str) -> String {
 }
 
 fn best_spotify_match(candidates: &[FullTrack], title: &str, artist: &str) -> Option<TrackInfo> {
+  best_match(candidates.iter().map(TrackInfo::from), title, artist)
+}
+
+pub(crate) fn best_match(
+  candidates: impl Iterator<Item = TrackInfo>,
+  title: &str,
+  artist: &str,
+) -> Option<TrackInfo> {
   candidates
-    .iter()
     .filter(|track| track.id.is_some())
     .filter_map(|track| {
-      let names = track
-        .artists
-        .iter()
-        .map(|a| a.name.clone())
-        .collect::<Vec<_>>()
-        .join(", ");
-      let score = match_score(&track.name, &names, title, artist)?;
+      let score = match_score(&track.name, &track.artists.join(", "), title, artist)?;
       Some((score, track))
     })
     // `max_by_key` keeps the *last* maximum; candidates are in relevance order,
     // so prefer the earliest by comparing on a descending index tiebreak.
     .enumerate()
     .max_by_key(|(index, (score, _))| (*score, usize::MAX - index))
-    .map(|(_, (_, track))| TrackInfo::from(track))
+    .map(|(_, (_, track))| track)
 }
 
 /// Score a candidate against what was asked for, or `None` to reject it.

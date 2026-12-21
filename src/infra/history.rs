@@ -2587,12 +2587,12 @@ pub fn aggregate_top_artists_with(
 ) -> Vec<RankedEntry> {
   let mut totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
   for record in listens {
-    // Spotify credits one artist per entry, so a name such as "Mumford & Sons"
+    // The account providers credit one artist per entry, so a name such as "Mumford & Sons"
     // stays whole. Other sources arrive as one joined string and are split.
     let credited_separately = record
       .item_uri
       .as_deref()
-      .is_some_and(|uri| uri.starts_with("spotify:"));
+      .is_some_and(|uri| uri.starts_with("spotify:") || uri.starts_with("ytmusic:"));
     for artist_combo in &record.artists {
       let individual_artists = if credited_separately {
         let name = artist_combo.trim();
@@ -3295,6 +3295,13 @@ mod tests {
     let mut r = record_at(20, 100_000, true);
     r.artists = vec!["Mumford & Sons".into()];
     assert_eq!(top_artist_names(r), ["Mumford & Sons"]);
+  }
+
+  #[test]
+  fn top_artists_keeps_a_youtube_music_band_name_with_an_ampersand_whole() {
+    let mut r = record_from(Some("ytmusic:track:a"));
+    r.artists = vec!["Mumford & Sons".into(), "Ann".into()];
+    assert_eq!(top_artist_names(r), ["Ann", "Mumford & Sons"]);
   }
 
   #[test]
@@ -4314,6 +4321,16 @@ mod tests {
     assert_eq!(
       source_shares(&listens, &crate::core::i18n::EN),
       "Spotify 74% · Qobuz 23% · YouTube <1%"
+    );
+  }
+
+  #[test]
+  fn the_card_counts_youtube_music_apart_from_youtube() {
+    let listens =
+      ["ytmusic:track:a", "ytmusic:track:b", "youtube:c"].map(|uri| record_from(Some(uri)));
+    assert_eq!(
+      source_shares(&listens, &crate::core::i18n::EN),
+      "YouTube Music 66% · YouTube 33%"
     );
   }
 

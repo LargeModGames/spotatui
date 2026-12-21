@@ -15,6 +15,8 @@
 
 use super::{library_key, DjLibrary, MAX_LIBRARY_TRACKS};
 use crate::infra::network::Network;
+#[cfg(feature = "youtube-music")]
+use crate::infra::ytmusic::map;
 use serde::Deserialize;
 use std::collections::HashSet;
 
@@ -238,13 +240,7 @@ async fn collect_playlist(
       let Some(key) = track_library_key(track) else {
         continue;
       };
-      library.keys.insert(key);
-      if let Some(id) = track.id.clone() {
-        library.ids.insert(id);
-      }
-      library.tracks += 1;
-      if library.tracks >= MAX_LIBRARY_TRACKS {
-        library.truncated = true;
+      if !library.add(key, track.id.clone()) {
         return Ok(());
       }
     }
@@ -255,6 +251,66 @@ async fn collect_playlist(
     offset += TRACK_PAGE;
   }
   Ok(())
+}
+
+/// [`build_index`] for the YouTube Music sign-in. Its cards do not tell which
+/// playlists of other people the listener can edit, so those are left out.
+#[cfg(feature = "youtube-music")]
+pub async fn build_youtube_music_index(client: &ytmusic::YtMusic) -> anyhow::Result<DjLibrary> {
+  let mut own = Vec::new();
+  let mut page = client.library_playlists().await?;
+  loop {
+    let owned = page.items.drain(..).filter(|item| item.owned == Some(true));
+    own.extend(owned.map(|playlist| playlist.id));
+    let Some(next) = page.next.take() else {
+      break;
+    };
+    page = client.library_playlists_next(&next).await?;
+  }
+
+  let mut library = DjLibrary {
+    playlists: own.len(),
+    ..DjLibrary::default()
+  };
+  for id in own {
+    if library.tracks >= MAX_LIBRARY_TRACKS {
+      library.truncated = true;
+      break;
+    }
+    match collect_youtube_music_playlist(client, &id, &mut library).await {
+      Ok(()) => {}
+      // Every later playlist fails the same way, as in `build_index`.
+      Err(e) if e.needs_sign_in() || matches!(e, ytmusic::Error::RateLimited { .. }) => {
+        return Err(e.into())
+      }
+      Err(e) => {
+        library.truncated = true;
+        log::debug!("DJ: skipping a YouTube Music playlist while indexing: {e}");
+      }
+    }
+  }
+  Ok(library)
+}
+
+#[cfg(feature = "youtube-music")]
+async fn collect_youtube_music_playlist(
+  client: &ytmusic::YtMusic,
+  id: &ytmusic::PlaylistId,
+  library: &mut DjLibrary,
+) -> Result<(), ytmusic::Error> {
+  let mut page = client.playlist(id).await?.tracks;
+  loop {
+    for track in map::tracks(&page.items) {
+      let artist = track.artists.first().map_or("", String::as_str);
+      if !library.add(library_key(&track.name, artist), track.id) {
+        return Ok(());
+      }
+    }
+    let Some(next) = page.next.take() else {
+      return Ok(());
+    };
+    page = client.playlist_next(&next).await?;
+  }
 }
 
 /// Which of these track IDs are in the listener's Liked Songs.

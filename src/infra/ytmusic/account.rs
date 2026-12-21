@@ -59,11 +59,15 @@ impl SignInSlot {
   }
 }
 
+/// Whether a sign-in is stored. It makes no call.
+pub fn is_signed_in() -> bool {
+  crate::core::paths::ytmusic_credentials_path()
+    .is_some_and(|path| credentials::read(&path).session.is_some())
+}
+
 /// Shows the stored sign-in before the first frame. It makes no call.
 pub fn restore(app: &mut App) {
-  let signed_in = crate::core::paths::ytmusic_credentials_path()
-    .is_some_and(|path| credentials::read(&path).session.is_some());
-  if signed_in {
+  if is_signed_in() {
     let mut account = app.youtube_music_account().clone();
     account.signed_in = true;
     app.set_youtube_music_account(account);
