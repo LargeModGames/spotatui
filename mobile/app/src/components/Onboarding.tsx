@@ -5,8 +5,10 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 import type { OnboardingQuestion } from '@gui/bindings/OnboardingQuestion';
 import type { OnboardingReply } from '@gui/bindings/OnboardingReply';
 import type { OnboardingView } from '@gui/bindings/OnboardingView';
+import type { Source } from '@gui/bindings/Source';
 
-import { colors, fonts, type } from '@/theme';
+import { Icon } from '@/components/Icon';
+import { colors, fonts, TOUCH, type } from '@/theme';
 
 /** The core's first-launch questions; a link in the transcript (the Spotify login) opens on tap. */
 export function Onboarding({ view, onReply }: { view: OnboardingView; onReply: (reply: OnboardingReply) => void }) {
@@ -46,6 +48,7 @@ function Question({
   onReply: (reply: OnboardingReply) => void;
 }) {
   const [text, setText] = useState('');
+  const [picked, setPicked] = useState<Source[]>([]);
   switch (ask.kind) {
     case 'Line':
       return (
@@ -71,14 +74,50 @@ function Question({
           <Button label="No" quiet onPress={() => onReply({ seq, answer: { kind: 'Confirm', yes: false } })} />
         </View>
       );
-    case 'PickSources':
-      return <Text style={type.small}>This build has only Spotify, so the core does not ask this.</Text>;
+    case 'PickSources': {
+      // The core opens the first source of the answer, so the answer keeps the order of the list.
+      const sources = ask.options.map((option) => option.source).filter((source) => picked.includes(source));
+      return (
+        <View style={styles.question}>
+          <Text style={type.heading}>Choose your music sources</Text>
+          <Text style={type.small}>Pick one or more. You can change the source later in Settings.</Text>
+          {ask.options.map(({ source, label, note }) => {
+            const checked = picked.includes(source);
+            return (
+              <Pressable
+                key={source}
+                style={[styles.source, checked && styles.checked]}
+                onPress={() => setPicked(checked ? picked.filter((other) => other !== source) : [...picked, source])}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked }}
+                accessibilityLabel={label}>
+                <View style={styles.words}>
+                  <Text style={type.bodyBold}>{label}</Text>
+                  <Text style={type.small}>{note}</Text>
+                </View>
+                {checked && <Icon name="saved" size={22} color={colors.accent} />}
+              </Pressable>
+            );
+          })}
+          <Button
+            label="Continue"
+            disabled={sources.length === 0}
+            onPress={() => onReply({ seq, answer: { kind: 'Sources', picked: sources } })}
+          />
+        </View>
+      );
+    }
   }
 }
 
-function Button({ label, quiet, onPress }: { label: string; quiet?: boolean; onPress: () => void }) {
+function Button({ label, quiet, disabled, onPress }: { label: string; quiet?: boolean; disabled?: boolean; onPress: () => void }) {
   return (
-    <Pressable style={[styles.button, quiet && styles.quiet]} onPress={onPress} accessibilityRole="button">
+    <Pressable
+      style={[styles.button, quiet && styles.quiet, disabled && styles.disabled]}
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !!disabled }}>
       <Text style={[styles.buttonText, quiet && styles.quietText]}>{label}</Text>
     </Pressable>
   );
@@ -101,4 +140,18 @@ const styles = StyleSheet.create({
   buttonText: { fontFamily: fonts.bold, fontSize: 15, color: colors.onAccent },
   quiet: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.border },
   quietText: { color: colors.text },
+  disabled: { opacity: 0.4 },
+  source: {
+    minHeight: TOUCH,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  checked: { borderColor: colors.accent },
+  words: { flex: 1, gap: 2 },
 });
