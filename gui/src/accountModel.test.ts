@@ -31,14 +31,17 @@ describe("libraryKey", () => {
     expect(libraryKey(null)).toBe(spotify);
   });
 
-  it("changes with the provider, the sign-in and the channel of YouTube Music", () => {
-    const keys = [
-      libraryKey(source("Spotify")),
-      libraryKey(source("YouTubeMusic", SIGNED_OUT)),
-      libraryKey(source("YouTubeMusic")),
-      libraryKey(source("YouTubeMusic", second)),
-    ];
-    expect(new Set(keys).size).toBe(4);
+  it("is another library for each one that the server numbers", () => {
+    const numbered = (library_epoch: number) =>
+      libraryKey({ ...source("YouTubeMusic"), library_epoch });
+    const keys = [libraryKey(source("Spotify")), numbered(0), numbered(1)];
+    expect(new Set(keys).size).toBe(3);
+  });
+
+  it("stays when the channel list of the same library arrives", () => {
+    const at = { ...source("YouTubeMusic", second), library_epoch: 2 };
+    const early = { ...SIGNED_IN, channels: [] };
+    expect(libraryKey({ ...at, youtube_music: early })).toBe(libraryKey(at));
   });
 });
 

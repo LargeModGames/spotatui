@@ -134,10 +134,10 @@ export const LibraryPanel = memo(function LibraryPanel({
   const account = source?.youtube_music ?? null;
   const signedOut = active === "YouTubeMusic" && !account?.signed_in;
   const library = useMemo(() => libraryKey(source), [source]);
-  const [chosen, setChosen] = useState<{ library: string; filter: Filter }>({
-    library,
-    filter: "Playlists",
-  });
+  const [chosen, setChosen] = useState<{
+    library: number | null;
+    filter: Filter;
+  }>({ library, filter: "Playlists" });
   const [needle, setNeedle] = useState("");
   // Another library has not loaded the chosen list, so it starts at the playlists.
   const filter =

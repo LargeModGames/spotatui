@@ -22,15 +22,9 @@ export function settingsAccount(
     : null;
 }
 
-/** Names the library the page shows. YouTube Music has one per channel; every other source shows Spotify's. */
-export function libraryKey(source: SourcePayload | null): string {
-  if (source?.active !== "YouTubeMusic") return "Spotify";
-  const account = source.youtube_music;
-  return JSON.stringify([
-    "YouTubeMusic",
-    account.signed_in,
-    selectedChannel(account)?.id ?? null,
-  ]);
+/** Names the library the page shows: a number for each one of YouTube Music, null for Spotify's. */
+export function libraryKey(source: SourcePayload | null): number | null {
+  return source?.library_epoch ?? null;
 }
 
 /** The Spotify session, and the session of the shown library. The liked channel

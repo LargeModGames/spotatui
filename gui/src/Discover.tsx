@@ -14,6 +14,7 @@ export const Discover = memo(function Discover({
   s = EN,
   discover,
   source,
+  library,
   connected,
   active,
   open,
@@ -22,26 +23,27 @@ export const Discover = memo(function Discover({
   s?: GuiStrings;
   discover: DiscoverPayload | null;
   source: Source | null;
+  /** The key of the shown library; another one has another home. */
+  library: number | null;
   connected: boolean;
   active: boolean;
   open: OpenView;
   send: (action: Action) => void;
 }) {
   // The shell's open skips the fetch before a session is known; ask once it is.
-  const asked = useRef<Source | null | undefined>(undefined);
+  const asked = useRef<number | null | undefined>(undefined);
   useEffect(() => {
-    // A drop can swallow the ask, so a reconnect may ask once more. Shelves that
-    // landed and then went away were those of another account.
-    if (!connected || discover?.shelves) asked.current = undefined;
+    // A drop can swallow the ask, so a reconnect may ask once more.
+    if (!connected) asked.current = undefined;
     if (
       !active ||
-      asked.current === source ||
+      asked.current === library ||
       !asksDiscover(discover, connected)
     )
       return;
-    asked.current = source;
+    asked.current = library;
     send({ OpenLibrary: "Discover" });
-  }, [active, connected, discover, source, send]);
+  }, [active, connected, discover, library, send]);
 
   const youtubeMusic = source === "YouTubeMusic";
   const available = discover?.available ?? false;

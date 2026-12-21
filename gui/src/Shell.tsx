@@ -177,6 +177,7 @@ export function Shell({
     source,
     channels.party?.payload.available ?? false,
   );
+  const shownLibrary = libraryKey(source);
   const likedLoaded = channels.liked?.payload.loaded ?? false;
   const tableUri = channels.track_table?.payload.uri ?? null;
   const albumId = channels.album?.payload.album?.id ?? null;
@@ -257,7 +258,6 @@ export function Shell({
     [history, show],
   );
   // Another library starts empty, so an open page of the old one asks for its rows again.
-  const shownLibrary = libraryKey(source);
   const libraryWas = useRef(shownLibrary);
   useEffect(() => {
     if (libraryWas.current === shownLibrary) return;
@@ -558,6 +558,7 @@ export function Shell({
         s={s}
         discover={channels.discover?.payload ?? null}
         source={activeSource}
+        library={shownLibrary}
         connected={state.connected}
         active={page === "discover"}
         open={open}

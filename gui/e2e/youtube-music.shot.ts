@@ -168,3 +168,19 @@ test("a switch to an account with no session sends no request for the open Liked
   await settled();
   expect(count(LIKED)).toBe(2);
 });
+
+test("a sign-in on the open home page asks for the home of the account", async ({
+  page,
+}) => {
+  const { count, push } = await openLive(page, [
+    ...playing,
+    ...youTubeMusic(SIGNED_OUT),
+    noHome,
+  ]);
+
+  await page.getByRole("button", { name: "Discover", exact: true }).click();
+  await expect.poll(() => count(HOME)).toBeGreaterThan(0);
+  const asked = count(HOME);
+  await push(youTubeMusic(SIGNED_IN, 1));
+  await expect.poll(() => count(HOME)).toBe(asked + 1);
+});

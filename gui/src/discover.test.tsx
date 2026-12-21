@@ -38,6 +38,7 @@ const render = (discover: DiscoverPayload | null, source: Source = "Spotify") =>
     <Discover
       discover={discover}
       source={source}
+      library={null}
       connected={false}
       active={false}
       open={() => {}}
