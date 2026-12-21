@@ -41,11 +41,21 @@ impl App {
     }
   }
 
-  /// Set one Behavior row and write `config.yml`, past the Settings screen's staged rows.
+  /// Commit a single setting without disturbing the Settings screen's staged rows.
   pub(crate) fn set_setting(&mut self, id: &str, input: crate::core::action::SettingInput) -> bool {
+    self.set_setting_for(id, input, crate::core::user_config::IS_PHONE)
+  }
+
+  fn set_setting_for(
+    &mut self,
+    id: &str,
+    input: crate::core::action::SettingInput,
+    phone: bool,
+  ) -> bool {
     use crate::core::action::SettingInput;
+    use crate::core::user_config::ThemePreset;
     let Some(mut item) = self
-      .behavior_setting_items()
+      .direct_setting_items(phone)
       .into_iter()
       .find(|item| item.id == id && self.setting_offered(item))
     else {
@@ -68,6 +78,11 @@ impl App {
         SettingValue::Cycle(v, options)
       }
       (SettingValue::Secret(_), SettingInput::Text(v)) => SettingValue::Secret(v),
+      (SettingValue::Preset(_), SettingInput::Text(v))
+        if ThemePreset::standalone().any(|preset| preset.name() == v) =>
+      {
+        SettingValue::Preset(v)
+      }
       _ => return false,
     };
     let staged = std::mem::replace(&mut self.settings_items, vec![item]);
@@ -294,6 +309,11 @@ impl App {
         "behavior.playbar_position" => {
           if let SettingValue::Cycle(v, _) = &setting.value {
             self.user_config.behavior.playbar_position = v.clone();
+          }
+        }
+        "behavior.mobile_look" => {
+          if let SettingValue::Cycle(v, _) = &setting.value {
+            self.user_config.behavior.mobile_look = v.clone();
           }
         }
         "behavior.small_terminal_width" => {
@@ -1212,6 +1232,41 @@ mod tests {
     )];
     app.apply_settings_changes();
     assert_eq!(app.display_revisions().get(DisplayDomain::Theme), rev + 1);
+  }
+
+  #[test]
+  fn a_phone_sets_its_look_and_its_preset_and_another_frontend_cannot() {
+    use crate::core::action::SettingInput;
+    use crate::core::user_config::{ThemePreset, UserConfigPaths};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    let mut app = make_app_simple();
+    app.user_config.path_to_config = Some(UserConfigPaths {
+      config_file_path: path.clone(),
+    });
+    let text = |value: &str| SettingInput::Text(value.to_string());
+
+    assert!(!app.set_setting_for("behavior.mobile_look", text("terminal"), false));
+    assert!(!app.set_setting_for("theme.preset", text("Dracula"), false));
+    assert!(!app.set_setting_for("behavior.mobile_look", text("paper"), true));
+    assert!(app.set_setting_for("behavior.mobile_look", text("terminal"), true));
+    assert_eq!(app.user_config.behavior.mobile_look, "terminal");
+    assert!(std::fs::read_to_string(&path)
+      .unwrap()
+      .contains("mobile_look: terminal"));
+
+    let rev = app.display_revisions().get(DisplayDomain::Theme);
+    assert!(app.set_setting_for("theme.preset", text("Dracula"), true));
+    assert_eq!(app.user_config.current_preset, ThemePreset::Dracula);
+    assert_eq!(app.display_revisions().get(DisplayDomain::Theme), rev + 1);
+    assert!(!app.set_setting_for("theme.preset", text("Terminal (ANSI)"), true));
+    assert!(!app.set_setting_for("theme.preset", text("Custom"), true));
+
+    assert!(app.set_setting_for("behavior.mobile_look", text("glass"), true));
+    assert!(!std::fs::read_to_string(&path)
+      .unwrap()
+      .contains("mobile_look"));
   }
 
   #[test]
