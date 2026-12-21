@@ -138,7 +138,7 @@ async fn a_queued_uri_gets_its_title_and_an_unknown_one_is_reported() {
   let mock = Mock::guest(service).await;
   let items = uris(&[TWO_URI, "ytmusic:track:video-00009"]);
   let data = call(&mock, queue(items, false)).await.structured.unwrap();
-  assert_eq!(data["queued"], json!(["Two — Ann"]));
+  assert_eq!(data["queued"], json!(["Two \u{2014} Ann"]));
   assert_eq!(data["not_found"], json!(["ytmusic:track:video-00009"]));
   assert_eq!(queued_uris(&mock).await, [TWO_URI]);
 }
@@ -148,8 +148,11 @@ async fn exclude_owned_skips_liked_songs_and_those_of_the_own_playlists() {
   let mock = Mock::signed_in(service).await;
   let items = uris(&[ONE_URI, TWO_URI, THREE_URI]);
   let data = call(&mock, queue(items, true)).await.structured.unwrap();
-  assert_eq!(data["queued"], json!(["Two — Ann"]));
-  assert_eq!(data["in_library"], json!(["One — Ann", "Three — Ann"]));
+  assert_eq!(data["queued"], json!(["Two \u{2014} Ann"]));
+  assert_eq!(
+    data["in_library"],
+    json!(["One \u{2014} Ann", "Three \u{2014} Ann"])
+  );
 }
 
 #[tokio::test]
@@ -193,7 +196,7 @@ async fn a_name_resolves_on_youtube_music_and_an_invented_one_does_not() {
     .await
     .structured
     .unwrap();
-  assert_eq!(data["queued"], json!(["Two — Ann"]));
+  assert_eq!(data["queued"], json!(["Two \u{2014} Ann"]));
 }
 
 #[tokio::test]
@@ -209,7 +212,7 @@ async fn play_now_starts_a_song_that_exists_and_leaves_playback_alone_for_anothe
 
   let outcome = call(&mock, play(TWO_URI)).await;
   assert!(
-    !outcome.is_error && outcome.text.contains("Two — Ann"),
+    !outcome.is_error && outcome.text.contains("Two \u{2014} Ann"),
     "{}",
     outcome.text
   );
