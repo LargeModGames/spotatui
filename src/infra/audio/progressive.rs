@@ -8,7 +8,7 @@
 
 use std::convert::Infallible;
 use std::fs::File;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -75,5 +75,85 @@ impl StorageProvider for TempfileStorage {
     _content_length: Option<u64>,
   ) -> io::Result<(Self::Reader, Self::Writer)> {
     Ok((BufReader::new(self.reader), self.writer))
+  }
+}
+
+/// Opens a fragmented MP4 file before all of it is there.
+///
+/// The decoder looks at each fragment of a file that can seek before it plays.
+/// Until it goes back to the start, this reader shows all the audio as one
+/// unused box, so there is nothing to wait for.
+#[cfg(feature = "youtube-music")]
+pub struct QuickOpen<R> {
+  inner: R,
+  /// Where the first fragment starts.
+  audio: u64,
+  length: u64,
+  at: u64,
+  is_hidden: bool,
+  was_skipped: bool,
+}
+
+#[cfg(feature = "youtube-music")]
+impl<R> QuickOpen<R> {
+  pub fn new(inner: R, audio: u64, length: u64) -> Self {
+    let fits = length > audio + 8 && u32::try_from(length - audio).is_ok();
+    Self {
+      inner,
+      audio,
+      length,
+      at: 0,
+      is_hidden: fits,
+      was_skipped: false,
+    }
+  }
+}
+
+#[cfg(feature = "youtube-music")]
+impl<R: Read> Read for QuickOpen<R> {
+  fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+    if self.is_hidden && self.at >= self.audio {
+      self.was_skipped = true;
+      let size = (self.length - self.audio) as u32;
+      let mut header = [0; 8];
+      header[..4].copy_from_slice(&size.to_be_bytes());
+      header[4..].copy_from_slice(b"free");
+      let rest = usize::try_from(self.length.saturating_sub(self.at)).unwrap_or(usize::MAX);
+      let count = buffer.len().min(rest);
+      let offset = (self.at - self.audio) as usize;
+      for (index, byte) in buffer[..count].iter_mut().enumerate() {
+        *byte = header.get(offset + index).copied().unwrap_or(0);
+      }
+      self.at += count as u64;
+      return Ok(count);
+    }
+    let limit = if self.is_hidden {
+      buffer.len().min((self.audio - self.at) as usize)
+    } else {
+      buffer.len()
+    };
+    let count = self.inner.read(&mut buffer[..limit])?;
+    self.at += count as u64;
+    Ok(count)
+  }
+}
+
+#[cfg(feature = "youtube-music")]
+impl<R: Read + Seek> Seek for QuickOpen<R> {
+  fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+    let target = match position {
+      SeekFrom::Start(target) => Some(target),
+      SeekFrom::Current(change) => self.at.checked_add_signed(change),
+      SeekFrom::End(change) => self.length.checked_add_signed(change),
+    };
+    let target = target.ok_or(io::ErrorKind::InvalidInput)?;
+    if self.was_skipped && target < self.audio {
+      self.is_hidden = false;
+    }
+    if !self.is_hidden || target < self.audio {
+      self.inner.seek(SeekFrom::Start(target))?;
+    }
+    self.at = target;
+    Ok(target)
   }
 }

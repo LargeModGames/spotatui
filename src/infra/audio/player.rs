@@ -942,6 +942,68 @@ pub(super) mod tests {
     assert!(reopen_due(DEVICE_REOPEN_ATTEMPTS - 1, long_ago));
     assert!(!reopen_due(DEVICE_REOPEN_ATTEMPTS, long_ago));
   }
+  /// Notes the end of the last byte range that a decoder read.
+  #[cfg(feature = "youtube-music")]
+  struct Watched(std::io::Cursor<&'static [u8]>, Arc<AtomicU64>);
+
+  #[cfg(feature = "youtube-music")]
+  impl std::io::Read for Watched {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+      let count = self.0.read(buffer)?;
+      self.1.fetch_max(self.0.position(), Ordering::Relaxed);
+      Ok(count)
+    }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  impl std::io::Seek for Watched {
+    fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
+      self.0.seek(position)
+    }
+  }
+
+  /// A tone of 4 seconds in 4 fragments, the first one at byte 764.
+  #[cfg(feature = "youtube-music")]
+  fn open_tone(audio: u64) -> (PreparedStream, Arc<AtomicU64>) {
+    let file: &[u8] = include_bytes!("tone.m4a");
+    let length = file.len() as u64;
+    let read = Arc::new(AtomicU64::new(0));
+    let reader = Watched(std::io::Cursor::new(file), Arc::clone(&read));
+    let reader = super::super::progressive::QuickOpen::new(reader, audio, length);
+    let stream = LocalPlayer::prepare_stream(reader, Some("audio/mp4"), Some(length)).unwrap();
+    (stream, read)
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_fragmented_file_opens_from_its_first_bytes() {
+    let (stream, read) = open_tone(764);
+    let opened_with = read.load(Ordering::Relaxed);
+    assert!(opened_with < 12_000, "read up to byte {opened_with}");
+    let samples = stream.source.count();
+    assert!(samples >= 4 * 44_100 * 2, "{samples} samples");
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_quickly_opened_file_seeks_in_both_directions() {
+    let whole: Vec<f32> = open_tone(764).0.source.collect();
+    let (mut stream, _) = open_tone(764);
+    for second in [3u64, 1, 2, 0] {
+      let position = Duration::from_secs(second);
+      stream.source.try_seek(position).unwrap();
+      // The decoder needs one packet to settle after a seek.
+      let found: Vec<f32> = stream.source.by_ref().skip(4_096).take(2_000).collect();
+      let start = second as usize * 44_100 * 2 + 4_096;
+      let off = found
+        .iter()
+        .zip(&whole[start..])
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+      assert!(off < 0.01, "second {second} is off by {off}");
+    }
+  }
+
   use std::io::Write;
 
   /// Write a minimal valid WAV file (44-byte header + silence) that symphonia

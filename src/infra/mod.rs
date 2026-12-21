@@ -43,6 +43,8 @@ pub mod subsonic;
 pub mod video;
 #[cfg(feature = "youtube")]
 pub mod youtube;
+#[cfg(feature = "youtube-music")]
+pub mod ytmusic;
 
 /// Read the active language without keeping the app lock alive across a caller's await.
 pub(crate) async fn app_strings(
