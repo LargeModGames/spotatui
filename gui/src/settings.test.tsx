@@ -1,10 +1,12 @@
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { SIGNED_IN } from "../e2e/fixtures";
 import type { Action } from "./bindings/Action";
 import type { SettingRow } from "./bindings/SettingRow";
 import type { UpdateAsk } from "./bindings/UpdateAsk";
 import type { UpdateStatus } from "./bindings/UpdateStatus";
+import type { YouTubeMusicAccount } from "./bindings/YouTubeMusicAccount";
 import {
   RowButton,
   SettingControl,
@@ -54,10 +56,15 @@ const rows: SettingRow[] = [
   },
 ];
 
-const page = (update: UpdateStatus | null, shown = rows) =>
+const page = (
+  update: UpdateStatus | null,
+  shown = rows,
+  youtubeMusic: YouTubeMusicAccount | null = null,
+) =>
   renderToStaticMarkup(
     <Settings
       rows={shown}
+      youtubeMusic={youtubeMusic}
       update={update}
       version="0.43.0"
       send={() => {}}
@@ -84,6 +91,12 @@ const sent = (row: SettingRow, act: (handlers: Handlers) => void) => {
 };
 
 describe("Settings", () => {
+  it("shows the YouTube Music account under Sources in a build that has the source", () => {
+    const html = page(null, rows, SIGNED_IN);
+    expect(html).toMatch(/>Sources<\/h2>.*>Sam<.*Sign out/);
+    expect(page(null)).not.toContain(">Sources</h2>");
+  });
+
   it("shows each row under its group's heading, in order, with its control", () => {
     const html = page({ state: "idle" });
     const order = [

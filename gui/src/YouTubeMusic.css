@@ -1,0 +1,17 @@
+.library-login button.quiet {
+  border: 1px solid var(--quiet);
+  background: transparent;
+  color: var(--text);
+}
+
+.library-login button.quiet:hover {
+  border-color: var(--text);
+}
+
+.account-row .setting-about p {
+  margin: 0;
+}
+
+.account-row > .cover-art {
+  flex-shrink: 0;
+}

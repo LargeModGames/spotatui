@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { libraryKey } from "./accountModel";
 import type { Action } from "./bindings/Action";
 import type { ArtistInfo } from "./bindings/ArtistInfo";
 import type { PlaylistSyncPayload } from "./bindings/PlaylistSyncPayload";
@@ -22,6 +23,7 @@ import type { SourcePlaylists } from "./bindings/SourcePlaylists";
 import type { SidebarPlaylistOrder } from "./bindings/SidebarPlaylistOrder";
 import { pageStorage } from "./commandModel";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { isAccountSource } from "./format";
 import { unmatchedTotal } from "./healthModel";
 import { Glyph } from "./Icon";
 import {
@@ -60,8 +62,18 @@ import type { OpenView, View } from "./nav";
 import { PlaylistNameDialog } from "./PlaylistNameDialog";
 import { MenuList } from "./TrackMenu";
 import { Cover } from "./ui";
+import { SignInCard } from "./YouTubeMusic";
 
 type Filter = "Playlists" | "Albums" | "Artists" | "Podcasts";
+
+/** The lists of a source: an account has more than playlists, and YouTube Music needs its sign-in for them. */
+function libraryFilters(active: Source | null, signedOut: boolean): Filter[] {
+  if (active === "Spotify")
+    return ["Playlists", "Albums", "Artists", "Podcasts"];
+  if (active === "YouTubeMusic" && !signedOut)
+    return ["Playlists", "Albums", "Artists"];
+  return ["Playlists"];
+}
 
 type Point = { x: number; y: number };
 
@@ -110,7 +122,7 @@ export const LibraryPanel = memo(function LibraryPanel({
   albumSort?: string | null;
   /** The followed artists' sort until the user picks one here. */
   artistSort?: string | null;
-  /** True when the server says there is no Spotify session. */
+  /** True when the server says the shown library has no session. */
   loggedOut?: boolean;
   /** The revision of the live error status; null without one. */
   errorRev?: number | null;
@@ -118,11 +130,18 @@ export const LibraryPanel = memo(function LibraryPanel({
   playingContext?: string | null;
 }) {
   const active = source?.active ?? null;
-  const spotify = active === "Spotify";
-  const [chosen, setChosen] = useState<Filter>("Playlists");
+  const provider = isAccountSource(active) ? active : null;
+  const account = source?.youtube_music ?? null;
+  const signedOut = active === "YouTubeMusic" && !account?.signed_in;
+  const library = useMemo(() => libraryKey(source), [source]);
+  const [chosen, setChosen] = useState<{ library: string; filter: Filter }>({
+    library,
+    filter: "Playlists",
+  });
   const [needle, setNeedle] = useState("");
-  // Albums, Artists and Podcasts exist for Spotify only; another source shows its playlists.
-  const filter = spotify ? chosen : "Playlists";
+  // Another library has not loaded the chosen list, so it starts at the playlists.
+  const filter =
+    provider && chosen.library === library ? chosen.filter : "Playlists";
   const [albumPick, setAlbumPick] = useState<string | null>(null);
   const [artistPick, setArtistPick] = useState<string | null>(null);
   const albumOrder = sortChoice(ALBUM_SORTS, albumPick ?? albumSort);
@@ -156,7 +175,7 @@ export const LibraryPanel = memo(function LibraryPanel({
   useLayoutEffect(() => {
     const pending = pinFocus.current;
     if (!pending) return;
-    if (active !== "Spotify" || filter !== "Playlists") {
+    if (!provider || filter !== "Playlists") {
       pinFocus.current = null;
       return;
     }
@@ -182,17 +201,15 @@ export const LibraryPanel = memo(function LibraryPanel({
         rows[Math.min(pending.index, rows.length - 1)] ??
         rowsBox.current);
     target?.focus();
-  }, [active, filter, playlists]);
+  }, [provider, filter, playlists]);
 
   // Each pick refetches the first page, so new saves and follows show.
   const choose = (next: Filter) => {
-    setChosen(next);
+    setChosen({ library, filter: next });
     askedFor.current = null;
     if (next !== "Playlists") send({ OpenLibrary: next });
   };
-  const filters: Filter[] = spotify
-    ? ["Playlists", "Albums", "Artists", "Podcasts"]
-    : ["Playlists"];
+  const filters = libraryFilters(active, signedOut);
   const compiled = source?.compiled ?? [];
 
   const pager = libraryPager(filter, playlists);
@@ -267,7 +284,7 @@ export const LibraryPanel = memo(function LibraryPanel({
           {s.your_library}
         </h2>
         <div className="library-tools">
-          {createsPlaylists(active) && (
+          {createsPlaylists(active) && !signedOut && (
             <button
               ref={createButton}
               type="button"
@@ -289,7 +306,10 @@ export const LibraryPanel = memo(function LibraryPanel({
           )}
         </div>
       </header>
-      {spotify && loggedOut && <SpotifyLogin s={s} send={send} />}
+      {active === "Spotify" && loggedOut && <SpotifyLogin s={s} send={send} />}
+      {signedOut && account && (
+        <SignInCard s={s} account={account} send={send} />
+      )}
       <div className="library-filters" role="group" aria-label={s.show}>
         {filters.map((name) => (
           <button
@@ -321,9 +341,10 @@ export const LibraryPanel = memo(function LibraryPanel({
           onChange={setAlbumPick}
         />
       )}
-      {filter === "Playlists" && spotify && !loggedOut && (
+      {filter === "Playlists" && provider && !loggedOut && (
         <PlaylistSortSelect
           s={s}
+          source={provider}
           order={playlists?.playlist_sidebar_order ?? "spotify"}
           send={send}
         />
@@ -519,10 +540,13 @@ export function SpotifyLogin({
 /** The sort picker above the library rows. */
 export function PlaylistSortSelect({
   s = EN,
+  source = "Spotify",
   order,
   send,
 }: {
   s?: GuiStrings;
+  /** Names the provider's own order. */
+  source?: Source;
   order: SidebarPlaylistOrder;
   send: (action: Action) => void;
 }) {
@@ -530,7 +554,10 @@ export function PlaylistSortSelect({
     <SortSelect
       label={s.sort_playlists}
       options={[
-        { value: "spotify", label: s.sort_spotify },
+        {
+          value: "spotify",
+          label: source === "Spotify" ? s.sort_spotify : sourceLabel(source, s),
+        },
         { value: "recently_played", label: s.sort_recently_played },
         { value: "name", label: s.sort_name },
       ]}
@@ -657,7 +684,7 @@ export const PlaylistRows = memo(function PlaylistRows({
 }) {
   const filtering = needle.trim() !== "";
   const tree =
-    !filtering && playlists && source === "Spotify" && playlists.folders
+    !filtering && playlists && isAccountSource(source) && playlists.folders
       ? libraryTree(
           playlists.folders,
           playlists.spotify,
@@ -671,7 +698,7 @@ export const PlaylistRows = memo(function PlaylistRows({
 
   const showLiked = matchesFilter(needle, s.liked_songs);
   const showRecent =
-    source === "Spotify" && matchesFilter(needle, s.recently_played);
+    isAccountSource(source) && matchesFilter(needle, s.recently_played);
   const showHealth = matchesFilter(needle, s.library_health);
 
   if (
@@ -706,11 +733,11 @@ export const PlaylistRows = memo(function PlaylistRows({
   };
   const playlistRow = (row: SidebarRow, key: string, depth = 0) => {
     const removal =
-      playlists && !(source === "Spotify" && loggedOut)
+      playlists && !(isAccountSource(source) && loggedOut)
         ? playlistRemoval(source, row, playlists, s)
         : null;
     const pinsEditable =
-      source === "Spotify" && row.uri.startsWith("spotify:playlist:");
+      isAccountSource(source) && /^(spotify|ytmusic):playlist:/.test(row.uri);
     const target: PlaylistMenuTarget = {
       uri: row.uri,
       name: row.name,

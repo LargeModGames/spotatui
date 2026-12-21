@@ -48,6 +48,28 @@ export const SIGNED_OUT: YouTubeMusicAccount = {
   channels: [],
 };
 
+/** An account with a main channel, in use, and a brand channel. */
+export const SIGNED_IN: YouTubeMusicAccount = {
+  signed_in: true,
+  signing_in: false,
+  channels: [
+    {
+      id: null,
+      name: "Sam",
+      handle: "@sam",
+      image_url: "https://yt3.example/sam",
+      selected: true,
+    },
+    {
+      id: "brand",
+      name: "Sam Beats",
+      handle: null,
+      image_url: null,
+      selected: false,
+    },
+  ],
+};
+
 /** The Rust defaults of `VisualizerLook`, for pages and tests with no server. */
 export const DEFAULT_LOOK: VisualizerLook = {
   source: "cover",

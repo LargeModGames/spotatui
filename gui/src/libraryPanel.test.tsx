@@ -630,6 +630,24 @@ describe("PlaylistRows", () => {
     ]);
   });
 
+  it("offers a YouTube Music playlist the pin and the removal of a Spotify one", () => {
+    const { tree, onMenu } = rows("YouTubeMusic", {
+      playlists: {
+        ...payload,
+        spotify: [playlist("ytmusic:playlist:mine", "Mine")],
+        folders: null,
+        editable: ["ytmusic:playlist:mine"],
+      },
+    });
+    expect(rightClick(tree, "Mine")).toBe(true);
+    const [target] = onMenu.mock.calls[0];
+    expect(target.pinsEditable).toBe(true);
+    expect(playlistMenuItems(target, EN).map((entry) => entry.id)).toEqual([
+      "pin-playlist",
+      "remove-library",
+    ]);
+  });
+
   it("offers no pin menu under another source, including YouTube's deletion menu", () => {
     const { tree, onMenu } = rows("YouTube");
     rightClick(tree, "Watch later");
