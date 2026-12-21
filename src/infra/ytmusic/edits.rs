@@ -757,6 +757,15 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn an_add_that_an_old_playlist_refuses_goes_out_one_time() {
+    let mock = Mock::signed_in(|_, _| Err(409)).await;
+    show_lists(&mock).await;
+    let added = add_to_playlist(&mock.request(), LIST, SONG).await;
+    assert!(added.is_err());
+    assert_eq!(endpoints(&mock), ["browse/edit_playlist"]);
+  }
+
+  #[tokio::test]
   async fn a_playlist_stays_when_the_account_changed() {
     let mock = Mock::signed_in(|_, _| Ok(json!({}))).await;
     show_lists(&mock).await;
