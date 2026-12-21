@@ -34,6 +34,8 @@ struct RunState<'a> {
   written: Mutex<BTreeMap<String, Written>>,
   /// What the links in the other direction know, by mirror URI.
   opposed: BTreeMap<String, Opposed>,
+  /// The keys that the earlier links keep on the master of this link, or put back.
+  expected: BTreeSet<String>,
 }
 
 /// The state of every link that copies one mirror of a link to its master.
@@ -100,6 +102,15 @@ fn opposed_links(links: &[Link], index: usize) -> BTreeMap<String, Opposed> {
     }
   }
   opposed
+}
+
+/// The keys that the links before `links[index]` paired on its master.
+fn expected_keys(links: &[Link], index: usize) -> BTreeSet<String> {
+  let earlier = links[..index].iter().flat_map(|link| &link.mirrors);
+  earlier
+    .filter(|mirror| mirror.endpoint.playlist_uri == links[index].master.playlist_uri)
+    .flat_map(|mirror| mirror.matches.values().cloned())
+    .collect()
 }
 
 /// Every link in the store, or the one `filter` names.
@@ -170,11 +181,13 @@ pub(crate) async fn run_all<C: SyncClients>(
     stop: None,
     written: Mutex::default(),
     opposed: BTreeMap::new(),
+    expected: BTreeSet::new(),
   };
 
   for index in selected {
     log::info!("playlist sync: link {} starts", file.links[index].id);
     state.opposed = opposed_links(&file.links, index);
+    state.expected = expected_keys(&file.links, index);
     let entry = sync_link(clients, &mut state, &mut file.links[index]).await;
     log::info!("playlist sync: {}", entry.line());
     report.links.push(entry);
@@ -395,6 +408,8 @@ struct MirrorWork<'a, C> {
   keeps_all: bool,
   /// See [`Mirror::removing`].
   removing: BTreeMap<String, usize>,
+  /// See [`RunState::expected`].
+  expected: &'a BTreeSet<String>,
   added: usize,
   /// See [`RunState::written`].
   written: &'a Mutex<BTreeMap<String, Written>>,
@@ -411,7 +426,16 @@ impl<C: SyncClient> MirrorWork<'_, C> {
 
   /// What these pairs still ask for, without a removal that is not safe.
   fn writes(&self, pairs: &BTreeMap<String, String>) -> SyncPlan {
-    let mut writes = plan(self.master, &self.on_mirror, pairs);
+    // A track that an earlier link still has to put back counts as present.
+    let expected = self.expected.iter().map(|key| SyncTrack {
+      key: key.clone(),
+      isrc: None,
+      title: String::new(),
+      artist: String::new(),
+      duration_ms: None,
+    });
+    let master: Vec<SyncTrack> = self.master.iter().cloned().chain(expected).collect();
+    let mut writes = plan(&master, &self.on_mirror, pairs);
     writes.to_remove.retain(|key| {
       // An earlier removal that lost its answer can have taken its copy already.
       let is_taken = |left: &usize| self.copies(key) <= *left;
@@ -584,6 +608,7 @@ async fn sync_mirror<C: SyncClient>(
       .collect(),
     keeps_all: lost_a_track || opposed.decided.is_some(),
     removing: mirror.removing.clone(),
+    expected: &state.expected,
     added: 0,
     written: &state.written,
   };
@@ -1355,17 +1380,15 @@ mod tests {
 
   #[tokio::test]
   async fn a_refill_that_fails_on_the_first_link_takes_nothing_from_its_master() {
-    let cleared = [
-      FakeClient {
-        fail_add_from: Some(1),
-        ..Default::default()
-      },
-      FakeClient {
-        refuses: vec!["x1".to_string(), "x2".to_string()],
-        ..Default::default()
-      },
-    ];
-    for qobuz in cleared {
+    let fails = FakeClient {
+      fail_add_from: Some(1),
+      ..Default::default()
+    };
+    let refuses = FakeClient {
+      refuses: vec!["x1".to_string(), "x2".to_string()],
+      ..Default::default()
+    };
+    for (qobuz, pairs_left) in [(fails, 2), (refuses, 0)] {
       let (clients, links) = run_both_ways(
         fake(vec![track("m1", "Alpha"), track("m2", "Beta")]),
         qobuz,
@@ -1374,7 +1397,7 @@ mod tests {
       )
       .await;
       assert!(clients.by_uri[SPOTIFY].removed_keys().is_empty());
-      assert!(links[1].mirrors[0].matches.is_empty());
+      assert_eq!(links[1].mirrors[0].matches.len(), pairs_left);
     }
   }
 
@@ -1431,9 +1454,9 @@ mod tests {
     assert_eq!(links[0].mirrors[0].matches["m1"], "x9");
   }
 
-  /// A first link that removes one of two copies of "x2", and a second link that
-  /// copies the same playlist to a third one.
-  async fn removed_from_the_third_playlist(middle: Source) -> Vec<Vec<String>> {
+  /// Two links in a row, from the first playlist to the middle one and on to the third.
+  /// The first link has to remove "x2" from the middle one. Answers what goes from the third.
+  async fn removed_from_the_third_playlist(source: Source, middle: FakeClient) -> Vec<Vec<String>> {
     let dir = tempfile::tempdir().unwrap();
     let (app, _rx) = test_app();
     let (first, second, third) = ("a:playlist:1", "b:playlist:1", "c:playlist:1");
@@ -1451,26 +1474,41 @@ mod tests {
         vec![mirror_at(third, &[("x1", "q1"), ("x2", "q2")])],
       ),
     ];
-    links[0].mirrors[0].endpoint.source = middle;
+    links[0].mirrors[0].endpoint.source = source;
     let path = seeded_store(&dir, links);
-    let row = |key: &str| track(key, key);
     let clients = fake_clients(vec![
-      (first, fake(vec![row("m1")])),
-      (second, fake(vec![row("x2"), row("x1"), row("x2")])),
-      (third, fake(vec![row("q1"), row("q2")])),
+      (first, fake(vec![track("m1", "Alpha")])),
+      (second, middle),
+      (third, fake(vec![track("q1", "Alpha"), track("q2", "Beta")])),
     ]);
     run_all(&clients, &app, &path, None, false, true).await;
-    assert_eq!(clients.by_uri[second].removed_keys(), vec![vec!["x2"]]);
     clients.by_uri[third].removed_keys()
   }
 
   #[tokio::test]
   async fn a_copy_that_stays_after_a_removal_still_counts_for_the_next_link() {
-    let after_one_copy = removed_from_the_third_playlist(Source::Qobuz).await;
+    let twice = || {
+      fake(vec![
+        track("x2", "Beta"),
+        track("x1", "Alpha"),
+        track("x2", "Beta"),
+      ])
+    };
+    let after_one_copy = removed_from_the_third_playlist(Source::Qobuz, twice()).await;
     assert!(after_one_copy.is_empty());
     // Spotify removes every copy.
-    let after_all_copies = removed_from_the_third_playlist(Source::Spotify).await;
+    let after_all_copies = removed_from_the_third_playlist(Source::Spotify, twice()).await;
     assert_eq!(after_all_copies, vec![vec!["q2"]]);
+  }
+
+  #[tokio::test]
+  async fn a_refill_that_fails_on_one_link_takes_nothing_from_the_next_mirror() {
+    let cleared = FakeClient {
+      fail_add_from: Some(1),
+      ..Default::default()
+    };
+    let removed = removed_from_the_third_playlist(Source::Qobuz, cleared).await;
+    assert!(removed.is_empty(), "{removed:?}");
   }
 
   #[tokio::test]
