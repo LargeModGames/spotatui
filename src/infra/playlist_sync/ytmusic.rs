@@ -795,6 +795,15 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_rate_limit_stops_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = Mock::signed_in(|_, _| Err(429)).await;
+    let report = sync(&mock, &linked(&dir, &["a"])).await;
+    assert!(report.error.is_some());
+    assert_eq!(mock.requests().len(), 1);
+  }
+
+  #[tokio::test]
   async fn a_lost_answer_does_not_add_a_song_twice() {
     let mut account = Account::default().with(GYM, "Gym", &[]);
     account.lose_answer = true;
