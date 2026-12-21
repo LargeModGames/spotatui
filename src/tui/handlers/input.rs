@@ -240,9 +240,13 @@ fn attempt_process_uri(app: &mut App, input: &str, base: &str, sep: &str) -> boo
 }
 
 /// What a YouTube Music link opens. A track link stays a search: the answer is
-/// that one song, and a video has no album to open.
+/// that one song, and a video has no album to open. The share link of an album
+/// names its audio playlist, which has an `OLAK5uy_` id.
 fn youtube_music_target(uri: String) -> Option<OpenTarget> {
-  let kind = uri.split(':').nth(1)?;
+  let kind = match uri.split(':').nth(1)? {
+    "playlist" if uri.contains(":OLAK5uy_") => "album",
+    kind => kind,
+  };
   match kind {
     "album" => Some(OpenTarget::Album {
       id: uri,
@@ -837,6 +841,14 @@ mod tests {
         Some(OpenTarget::Artist {
           id: "ytmusic:artist:UCa".to_string(),
           name: String::new(),
+        })
+      );
+      // The site shares an album as its audio playlist.
+      assert_eq!(
+        target("https://music.youtube.com/playlist?list=OLAK5uy_a&si=abc"),
+        Some(OpenTarget::Album {
+          id: "ytmusic:playlist:OLAK5uy_a".to_string(),
+          from_search: false,
         })
       );
       for text in [
