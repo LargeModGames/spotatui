@@ -60,6 +60,9 @@ Preset names must match the names in the table above exactly, case and
 parentheses included (`"Default (Cyan)"`, `"Tokyo Night"`). Any other value is
 treated as `Custom`.
 
+Versions released before Amber read it as `Custom`. If you save settings in
+one of those versions, select Amber again after upgrading.
+
 ### Color Values
 
 **Always use RGB strings** for consistent colors across different terminals:

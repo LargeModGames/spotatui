@@ -165,6 +165,7 @@ impl App {
     // What is actually on screen right now, put back by the reconciliation at
     // the end so an adaptive-theme fade continues from it.
     let theme_before = self.user_config.theme;
+    let preset_before = self.user_config.current_preset;
     #[cfg(feature = "art-decode")]
     let cover_art_theme_before = self.user_config.behavior.cover_art_theme;
     // Run the arms against the user's own colors rather than the live blend:
@@ -1074,7 +1075,8 @@ impl App {
     self.refresh_settings_labels();
     #[cfg(feature = "art-decode")]
     self.reconcile_cover_theme_after_settings(theme_before, cover_art_theme_before);
-    if self.user_config.theme != theme_before {
+    // On phones the preset supplies background colors left at Color::Reset.
+    if self.user_config.theme != theme_before || self.user_config.current_preset != preset_before {
       self.display_revisions.bump(DisplayDomain::Theme);
     }
     if let Some(message) = settings_error {
@@ -1238,6 +1240,8 @@ mod tests {
   #[test]
   fn saving_a_theme_preset_bumps_the_theme_revision_and_an_unrelated_save_does_not() {
     let mut app = make_app_simple();
+    // A runtime color override can already match the next preset.
+    app.user_config.theme = crate::core::user_config::ThemePreset::Dracula.to_theme();
     app.settings_items = vec![setting(
       "theme.preset",
       SettingValue::Preset("Dracula".into()),
