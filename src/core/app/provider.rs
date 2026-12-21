@@ -115,6 +115,7 @@ impl App {
       self.youtube_music_account = account;
       self.display_revisions.bump(DisplayDomain::Source);
       self.display_revisions.bump(DisplayDomain::Library);
+      self.display_revisions.bump(DisplayDomain::LikedSongs);
       self.display_revisions.bump(DisplayDomain::Settings);
     }
   }

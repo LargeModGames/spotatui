@@ -6,11 +6,11 @@ import type { TrackInfo } from "./TrackInfo";
  */
 export type LikedSongs = { tracks: Array<TrackInfo>, 
 /**
- * The library's total as Spotify reports it; 0 before the first page.
+ * The library's total as the account reports it; 0 before the first page.
  */
 total: number, has_more: boolean, 
 /**
- * False without a Spotify session: the list cannot load.
+ * False without a session for the shown library: the list cannot load.
  */
 available: boolean, 
 /**

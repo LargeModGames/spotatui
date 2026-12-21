@@ -6,6 +6,7 @@ import {
 } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SIGNED_OUT } from "../e2e/fixtures";
 import type { Action } from "./bindings/Action";
 import type { AlbumInfo } from "./bindings/AlbumInfo";
 import type { PlaylistInfo } from "./bindings/PlaylistInfo";
@@ -162,7 +163,7 @@ const panel = (
     <LibraryPanel
       playlists={playlists}
       artists={[]}
-      source={{ active, compiled: [active] }}
+      source={{ active, compiled: [active], youtube_music: SIGNED_OUT }}
       sync={null}
       view={{ page: "home" }}
       open={() => {}}
@@ -264,7 +265,11 @@ const albumsPanel = (options: {
       s: options.s,
       playlists: { ...payload, saved_albums: options.saved_albums },
       artists: [],
-      source: { active: "Spotify", compiled: ["Spotify"] },
+      source: {
+        active: "Spotify",
+        compiled: ["Spotify"],
+        youtube_music: SIGNED_OUT,
+      },
       sync: null,
       view: options.view ?? { page: "home" },
       open: vi.fn(),
@@ -408,7 +413,11 @@ describe("LibraryPanel focus after a library push", () => {
       const tree = component.type({
         playlists,
         artists: [],
-        source: { active: "Spotify", compiled: ["Spotify"] },
+        source: {
+          active: "Spotify",
+          compiled: ["Spotify"],
+          youtube_music: SIGNED_OUT,
+        },
         sync: null,
         view: { page: "home" },
         open: vi.fn(),

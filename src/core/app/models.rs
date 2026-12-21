@@ -124,7 +124,7 @@ impl App {
     }
   }
 
-  /// The Spotify track ids among the search results that are in Liked Songs.
+  /// The account track ids among the search results that are in Liked Songs.
   pub(crate) fn search_liked_ids(&self) -> Vec<String> {
     self
       .search_results
@@ -135,7 +135,7 @@ impl App {
         track
           .uri
           .as_deref()
-          .is_some_and(|uri| uri.starts_with("spotify:track:"))
+          .is_some_and(|uri| uri.starts_with("spotify:track:") || uri.starts_with("ytmusic:track:"))
       })
       .filter_map(|track| track.id.clone())
       .filter(|id| self.liked_song_ids_set.contains(id))

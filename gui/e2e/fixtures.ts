@@ -10,6 +10,7 @@ import type { Source } from "../src/bindings/Source";
 import type { SourcePlaylists } from "../src/bindings/SourcePlaylists";
 import type { TrackInfo } from "../src/bindings/TrackInfo";
 import type { VisualizerLook } from "../src/bindings/VisualizerLook";
+import type { YouTubeMusicAccount } from "../src/bindings/YouTubeMusicAccount";
 
 const revisions = {
   pane_layout: 1,
@@ -39,6 +40,12 @@ const revisions = {
   update: 1,
   show: 1,
   announcement: 1,
+};
+
+export const SIGNED_OUT: YouTubeMusicAccount = {
+  signed_in: false,
+  signing_in: false,
+  channels: [],
 };
 
 /** The Rust defaults of `VisualizerLook`, for pages and tests with no server. */
@@ -281,6 +288,7 @@ export const library: ServerMessage[] = [
     payload: {
       active: "Spotify",
       compiled: ["Spotify", "YouTube", "Subsonic", "Radio", "Local", "Qobuz"],
+      youtube_music: SIGNED_OUT,
     },
   },
   {
@@ -340,7 +348,11 @@ export const libraryUnavailable: ServerMessage[] = [
   {
     kind: "source",
     rev: 1,
-    payload: { active: "Local", compiled: ["Spotify", "Local"] },
+    payload: {
+      active: "Local",
+      compiled: ["Spotify", "Local"],
+      youtube_music: SIGNED_OUT,
+    },
   },
   {
     kind: "library",
@@ -385,7 +397,11 @@ export const spotifyLoggedOut: ServerMessage[] = [
   {
     kind: "source",
     rev: 1,
-    payload: { active: "Spotify", compiled: ["Spotify"] },
+    payload: {
+      active: "Spotify",
+      compiled: ["Spotify"],
+      youtube_music: SIGNED_OUT,
+    },
   },
   ...libraryUnavailable.filter((message) => message.kind !== "source"),
 ];

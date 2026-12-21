@@ -1,6 +1,7 @@
 import { EN } from "./i18n";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { SIGNED_OUT } from "../e2e/fixtures";
 import type { Action } from "./bindings/Action";
 import type { LikedSongs } from "./bindings/LikedSongs";
 import type { PlaylistSyncPayload } from "./bindings/PlaylistSyncPayload";
@@ -34,6 +35,7 @@ const track = (name: string, uri: string): TrackInfo => ({
 const local: SourcePayload = {
   active: "Local",
   compiled: ["Spotify", "Local"],
+  youtube_music: SIGNED_OUT,
 };
 
 const liked: LikedSongs = {
@@ -170,6 +172,7 @@ describe("LibraryPanel", () => {
     const spotifyOnly: SourcePayload = {
       active: "Spotify",
       compiled: ["Spotify"],
+      youtube_music: SIGNED_OUT,
     };
     const home: View = { page: "home" };
     expect(panel(spotifyOnly, home, null, true)).toContain("Log in to Spotify");
@@ -192,9 +195,13 @@ describe("LibraryPanel", () => {
   it("selects the active source when several sources are compiled", () => {
     expect(panel(local)).toContain('aria-label="Source"');
     expect(panel(local)).toMatch(/<option value="Local" selected="">/);
-    expect(panel({ active: "Local", compiled: ["Local"] })).not.toContain(
-      'aria-label="Source"',
-    );
+    expect(
+      panel({
+        active: "Local",
+        compiled: ["Local"],
+        youtube_music: SIGNED_OUT,
+      }),
+    ).not.toContain('aria-label="Source"');
   });
 
   it("lists stations as radio stations", () => {
