@@ -67,6 +67,14 @@ fn of_account<T>(request: &Request, answer: ytmusic::Result<T>) -> Result<Option
   Ok(Some(answer?))
 }
 
+/// Whether the server refused a page token. A lost connection, a rate limit or
+/// an ended session tells nothing about the token.
+fn is_refused(error: &anyhow::Error) -> bool {
+  error
+    .downcast_ref::<ytmusic::Error>()
+    .is_some_and(|e| !e.is_transient() && !e.needs_sign_in())
+}
+
 /// Reads the rows of `list` from `offset` on. The server knows no offsets, so
 /// this goes from the last known page to the page that has the row. `read` gets
 /// `None` for the first page and tells the length of the list when it knows it.
@@ -87,8 +95,8 @@ where
   let mut count = None;
   loop {
     let answer = of_account(request, read(token.clone()).await);
-    if answer.is_err() && token.is_some() {
-      // A token gets old: the next try comes from an earlier page.
+    if token.is_some() && answer.as_ref().is_err_and(is_refused) {
+      // The next try comes from an earlier page.
       request.service.remember_page(list, start, None);
     }
     let Some((page, length)) = answer? else {
@@ -1032,6 +1040,23 @@ mod tests {
       .events
       .try_iter()
       .all(|event| matches!(event, IoEvent::YtMusic(_))));
+  }
+
+  #[tokio::test]
+  async fn only_a_refused_page_token_is_forgotten() {
+    for (status, start) in [(429, 4), (400, 2)] {
+      let mock = Mock::signed_in(move |_, body| match target(body) {
+        "three" => Err(status),
+        _ => three_pages(body),
+      })
+      .await;
+      let id = map::playlist_id(LIST).unwrap();
+      let request = mock.request();
+      playlist_rows(&request, &id, 3).await.unwrap().unwrap();
+      assert!(playlist_rows(&request, &id, 4).await.is_err());
+      let (known, _) = mock.service.nearest_page(LIST, 4).unwrap();
+      assert_eq!(known, start, "HTTP {status}");
+    }
   }
 
   #[tokio::test]
