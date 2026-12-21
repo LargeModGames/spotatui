@@ -1,19 +1,25 @@
 import { Image } from 'expo-image';
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useState, type ReactNode } from 'react';
 import { Animated, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { playRequest } from '@gui/libraryModel';
 import { albumKind, yearOf } from '@gui/pagesModel';
 
+import { openCollection, type CollectionParams } from '@/collections';
+import { GlassScreen } from '@/components/Backdrop';
+import { BackButton } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
 import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
 import { Card, Shelf } from '@/components/Shelf';
-import { TrackRow } from '@/components/TrackRow';
+import { SongRow, TrackRow } from '@/components/TrackRow';
 import { useChannel, useSend } from '@/core-context';
-import { usePlayback } from '@/playback';
-import { colors, fonts, TOUCH, type } from '@/theme';
+import { usePlayback, usePlayContext, useShuffle } from '@/playback';
+import { Block, Key, Line, Spacer, T } from '@/terminal/kit';
+import { Page } from '@/terminal/Playbar';
+import { useTerminal } from '@/terminal/term';
+import { colors, fonts, iconButton, TOUCH, type } from '@/theme';
 
 const POPULAR = 5;
 const POPULAR_MORE = 10;
@@ -21,12 +27,11 @@ const RELEASES = 4;
 
 /** An artist by its Spotify id, laid out as in Spotify's app; `name` and `image` show while it loads. */
 export default function ArtistScreen() {
-  const { id, name, image } = useLocalSearchParams<{ id: string; name?: string; image?: string }>();
+  const term = useTerminal();
+  const { id, name, image } = useLocalSearchParams<CollectionParams>();
   const artist = useChannel('artist');
   const send = useSend();
   const { item } = usePlayback();
-  const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
   const [more, setMore] = useState(false);
   const [allReleases, setAllReleases] = useState(false);
   const fetched = artist?.page;
@@ -39,13 +44,123 @@ export default function ArtistScreen() {
   );
   const uri = `spotify:artist:${id}`;
   const playsHere = item?.context_uri === uri;
-  const playing = playsHere && !!item?.is_playing;
   const top = page?.top_tracks ?? [];
-  const popular = top.slice(0, more ? POPULAR_MORE : POPULAR);
   const albums = page?.albums ?? [];
-  const releases = allReleases ? albums : albums.slice(0, RELEASES);
+  const playing = playsHere && !!item?.is_playing;
   const title = page?.name ?? name ?? 'Artist';
   const photo = page?.image_url ?? (image || null);
+  const popular = top.slice(0, more ? POPULAR_MORE : POPULAR);
+  const releases = allReleases ? albums : albums.slice(0, RELEASES);
+  const play = usePlayContext();
+  const onPlay = () => play(uri, playsHere);
+  const toggleFollow = () => page && send(page.following ? { UnfollowArtist: id } : { FollowArtist: id });
+  const { shuffle, toggleShuffle } = useShuffle();
+  const playLabel = playing ? `Pause ${title}` : `Play ${title}`;
+  const actions = term ? (
+    <Block round title={title} titleColor={term.T.header}>
+      {page ? (
+        <Line h={2}>
+          <Key label={playing ? 'Pause' : 'Play'} onPress={onPlay} hint={playLabel} />
+          <Key label="Shuffle" on={shuffle} onPress={toggleShuffle} />
+          <Spacer />
+          <Key label={page.following ? 'Following' : 'Follow'} on={page.following} onPress={toggleFollow} />
+        </Line>
+      ) : <T color={term.T.dim}>Loading…</T>}
+    </Block>
+  ) : page ? (
+    <View style={styles.actions}>
+      <Pressable
+        style={[styles.follow, page.following && styles.followOn]}
+        onPress={toggleFollow}
+        accessibilityRole="button"
+        accessibilityState={{ selected: page.following }}>
+        <Text style={styles.followText}>{page.following ? 'Following' : 'Follow'}</Text>
+      </Pressable>
+      <View style={styles.spacer} />
+      <Pressable
+        style={iconButton}
+        onPress={toggleShuffle}
+        accessibilityLabel="Shuffle"
+        accessibilityState={{ selected: shuffle }}>
+        <Icon name="shuffle" size={24} color={shuffle ? colors.accent : colors.muted} />
+      </Pressable>
+      <Pressable
+        style={styles.play}
+        onPress={onPlay}
+        accessibilityLabel={playLabel}>
+        <Icon name={playing ? 'pause' : 'play'} size={28} color={colors.onAccent} />
+      </Pressable>
+    </View>
+  ) : <Text style={[type.small, styles.loading]}>Loading…</Text>;
+  const content = (
+    <>
+      {actions}
+      {popular.length > 0 && (
+        <Section title="Popular">
+          {popular.map((track, index) => (
+            <SongRow key={`${index}-${track.uri}`} track={track} rank={index + 1} onPress={() => {
+              const action = playRequest(top, index);
+              if (action) send(action);
+            }} />
+          ))}
+          {top.length > POPULAR && <More label={more ? 'Show less' : 'See more'} onPress={() => setMore(!more)} />}
+        </Section>
+      )}
+      {releases.length > 0 && (
+        <Section title="Popular releases" round>
+          {releases.map((album, index) => {
+            const year = yearOf(album.release_date);
+            const kind = albumKind(album.album_type);
+            return (
+              <TrackRow
+                key={album.id ?? `${index}-${album.name}`}
+                image={album.image_url}
+                title={album.name}
+                subtitle={year ? `${year} · ${kind}` : kind}
+                onPress={() => openCollection('album', album.id, album.name, album.image_url)}
+              />
+            );
+          })}
+          {albums.length > RELEASES && <More pill label={allReleases ? 'Show less' : 'See discography'} onPress={() => setAllReleases(!allReleases)} />}
+        </Section>
+      )}
+      {!!page?.related_artists.length && (
+        <Shelf title="Fans also like">
+          {page.related_artists.map((artist, index) => (
+            <Card
+              key={artist.id ?? `${index}-${artist.name}`}
+              image={artist.image_url}
+              title={artist.name}
+              subtitle="Artist"
+              round
+              fallback="speaker"
+              onPress={() => openCollection('artist', artist.id, artist.name, artist.image_url)}
+            />
+          ))}
+        </Shelf>
+      )}
+    </>
+  );
+  return term ? <Page>{content}</Page> : <ArtistHeader title={title} photo={photo}>{content}</ArtistHeader>;
+}
+
+function Section({ title, round, children }: { title: string; round?: boolean; children: ReactNode }) {
+  if (useTerminal()) return <Block title={title} round={round}>{children}</Block>;
+  return <View><Text style={[type.heading, styles.heading]}>{title}</Text>{children}</View>;
+}
+
+function More({ label, onPress, pill }: { label: string; onPress: () => void; pill?: boolean }) {
+  if (useTerminal()) return <Line h={2}><Key label={label} onPress={onPress} /></Line>;
+  return (
+    <Pressable style={pill ? styles.pill : styles.textAction} onPress={onPress} accessibilityRole="button">
+      <Text style={pill ? styles.followText : styles.textActionLabel}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function ArtistHeader({ title, photo, children }: { title: string; photo: string | null; children: ReactNode }) {
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
   const heroHeight = Math.round(width * 0.8);
   // As in Spotify's app, a bar with the name fades in when the photo scrolls away.
   const [scrollY] = useState(() => new Animated.Value(0));
@@ -56,7 +171,7 @@ export default function ArtistScreen() {
     extrapolate: 'clamp',
   });
   return (
-    <View style={styles.screen}>
+    <GlassScreen>
       <Animated.ScrollView
         contentContainerStyle={{ paddingBottom: MINI_PLAYER_SPACE + insets.bottom }}
         scrollEventThrottle={16}
@@ -68,113 +183,20 @@ export default function ArtistScreen() {
             {title}
           </Text>
         </View>
-        {page ? (
-          <View style={styles.actions}>
-            <Pressable
-              style={[styles.follow, page.following && styles.followOn]}
-              onPress={() => send(page.following ? { UnfollowArtist: id } : { FollowArtist: id })}
-              accessibilityRole="button"
-              accessibilityState={{ selected: page.following }}>
-              <Text style={styles.followText}>{page.following ? 'Following' : 'Follow'}</Text>
-            </Pressable>
-            <View style={styles.spacer} />
-            <Pressable
-              style={styles.icon}
-              onPress={() => send({ SetShuffle: !item?.shuffle })}
-              accessibilityLabel="Shuffle"
-              accessibilityState={{ selected: !!item?.shuffle }}>
-              <Icon name="shuffle" size={24} color={item?.shuffle ? colors.accent : colors.muted} />
-            </Pressable>
-            <Pressable
-              style={styles.play}
-              onPress={() => (playsHere ? send('TogglePlayback') : send({ PlayContext: { uri, offset: null } }))}
-              accessibilityLabel={playing ? `Pause ${title}` : `Play ${title}`}>
-              <Icon name={playing ? 'pause' : 'play'} size={28} color={colors.onAccent} />
-            </Pressable>
-          </View>
-        ) : (
-          <Text style={[type.small, styles.loading]}>Loading…</Text>
-        )}
-        {popular.length > 0 && (
-          <View>
-            <Text style={[type.heading, styles.heading]}>Popular</Text>
-            {popular.map((track, index) => (
-              <TrackRow
-                key={`${index}-${track.uri}`}
-                rank={index + 1}
-                image={track.image_url}
-                title={track.name}
-                playing={!!track.uri && track.uri === item?.uri}
-                onPress={() => {
-                  const action = playRequest(top, index);
-                  if (action) send(action);
-                }}
-                onQueue={() => send({ QueueTrack: track })}
-              />
-            ))}
-            {top.length > POPULAR && (
-              <Pressable style={styles.textAction} onPress={() => setMore((shows) => !shows)} accessibilityRole="button">
-                <Text style={styles.textActionLabel}>{more ? 'Show less' : 'See more'}</Text>
-              </Pressable>
-            )}
-          </View>
-        )}
-        {releases.length > 0 && (
-          <View>
-            <Text style={[type.heading, styles.heading]}>Popular releases</Text>
-            {releases.map((album, index) => {
-              const year = yearOf(album.release_date);
-              const kind = albumKind(album.album_type);
-              return (
-                <TrackRow
-                  key={album.id ?? `${index}-${album.name}`}
-                  image={album.image_url}
-                  title={album.name}
-                  subtitle={year ? `${year} · ${kind}` : kind}
-                  onPress={() => album.id && router.push({ pathname: '/album/[id]', params: { id: album.id, name: album.name, image: album.image_url ?? '' } })}
-                />
-              );
-            })}
-            {albums.length > RELEASES && (
-              <Pressable style={styles.pill} onPress={() => setAllReleases((shows) => !shows)} accessibilityRole="button">
-                <Text style={styles.followText}>{allReleases ? 'Show less' : 'See discography'}</Text>
-              </Pressable>
-            )}
-          </View>
-        )}
-        {!!page?.related_artists.length && (
-          <Shelf title="Fans also like">
-            {page.related_artists.map((artist, index) => (
-              <Card
-                key={artist.id ?? `${index}-${artist.name}`}
-                image={artist.image_url}
-                title={artist.name}
-                subtitle="Artist"
-                round
-                fallback="speaker"
-                onPress={() =>
-                  artist.id && router.push({ pathname: '/artist/[id]', params: { id: artist.id, name: artist.name, image: artist.image_url ?? '' } })
-                }
-              />
-            ))}
-          </Shelf>
-        )}
+        {children}
       </Animated.ScrollView>
       <Animated.View pointerEvents="none" style={[styles.bar, { height: barHeight, paddingTop: insets.top, opacity: barOpacity }]}>
         <Text style={styles.barTitle} numberOfLines={1}>
           {title}
         </Text>
       </Animated.View>
-      <Pressable style={[styles.back, { top: insets.top + 8 }]} onPress={() => router.back()} accessibilityLabel="Back">
-        <Icon name="back" size={22} />
-      </Pressable>
+      <BackButton size={22} style={[styles.back, { top: insets.top + 8 }]} />
       <MiniPlayer edge />
-    </View>
+    </GlassScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
   hero: { justifyContent: 'flex-end', backgroundColor: '#3a2a2a' },
   fade: {
     position: 'absolute',
@@ -191,8 +213,6 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
     backgroundColor: 'rgba(0,0,0,0.5)',
   },
   bar: {
@@ -219,7 +239,6 @@ const styles = StyleSheet.create({
   },
   followOn: { borderColor: colors.text },
   followText: { fontFamily: fonts.bold, fontSize: 13, color: colors.text },
-  icon: { width: TOUCH, height: TOUCH, alignItems: 'center', justifyContent: 'center' },
   play: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent },
   heading: { paddingHorizontal: 16, paddingTop: 24, paddingBottom: 4 },
   textAction: { alignSelf: 'flex-start', minHeight: TOUCH, justifyContent: 'center', paddingHorizontal: 16 },

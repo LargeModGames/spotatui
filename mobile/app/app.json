@@ -32,6 +32,7 @@
     "plugins": [
       "expo-router",
       ["expo-font", { "fonts": ["./assets/fonts"] }],
+      ["expo-navigation-bar", { "enforceContrast": false, "style": "light" }],
       [
         "expo-splash-screen",
         {

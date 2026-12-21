@@ -1,43 +1,76 @@
 import { router } from 'expo-router';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import type { LyricLine } from '@gui/bindings/LyricLine';
-import { activeLyric } from '@gui/roomModel';
-
-import { Backdrop } from '@/components/Backdrop';
+import { GlassScreen } from '@/components/Backdrop';
 import { SeekBar, Transport } from '@/components/Controls';
 import { Cover } from '@/components/Cover';
 import { Glass } from '@/components/Glass';
 import { Icon } from '@/components/Icon';
-import { useItemLyrics, usePlayback, usePositionSelect } from '@/playback';
-import { colors, fonts, TOUCH, type } from '@/theme';
+import { useLyrics } from '@/components/LiveLine';
+import { usePlayback } from '@/playback';
+import { Block, Fit, Screen, T, TopRow } from '@/terminal/kit';
+import { Footer } from '@/terminal/Playbar';
+import { useTerminal } from '@/terminal/term';
+import { colors, fonts, iconButton, TOUCH, type } from '@/theme';
 
-/** One empty list for every render without lyrics, so the hooks see no change. */
-const NO_LINES: LyricLine[] = [];
-
-/** The lyrics: the glass panel of the player grown to the top, with the current line filled as it is sung. */
 export default function LyricsScreen() {
-  const lyrics = useItemLyrics();
+  const term = useTerminal();
+  const { status, lines, current, synced } = useLyrics();
   const { item } = usePlayback();
   const insets = useSafeAreaInsets();
-  const found = lyrics?.status === 'found';
-  const lines = found ? lyrics.lines : NO_LINES;
-  const synced = found && lyrics.synced;
-  const select = useCallback((ms: number | null) => (synced && ms !== null ? activeLyric(lines, ms) : -1), [synced, lines]);
-  const current = usePositionSelect(select);
+  const [viewport, setViewport] = useState(0);
   const scroll = useRef<ScrollView>(null);
   const offsets = useRef<number[]>([]);
-  // Keep the current line a quarter of the way down the panel.
-  const reveal = useCallback((y: number | undefined) => {
-    if (y !== undefined) scroll.current?.scrollTo({ y: Math.max(0, y - 110), animated: true });
-  }, []);
+  // Center the active line on the cell grid. Glass keeps it near the top of the panel.
+  const row = term?.row;
+  const reveal = useCallback((offset: number | undefined) => {
+    if (offset === undefined) return;
+    const y = row ? Math.round((offset - viewport / 2) / row + 1) * row : offset - 110;
+    scroll.current?.scrollTo({ y: Math.max(0, y), animated: true });
+  }, [row, viewport]);
   useEffect(() => reveal(offsets.current[current]), [current, reveal]);
-  const message = note(lyrics?.status, synced, lines.length);
+  const message = note(status, synced, lines.length);
+  const lyrics = (
+    <ScrollView
+      ref={scroll}
+      snapToInterval={row}
+      contentContainerStyle={!term && styles.lines}
+      showsVerticalScrollIndicator={false}
+      onLayout={term ? (event) => setViewport(event.nativeEvent.layout.height) : undefined}>
+      {!!message && (term ? <T lines={0} align="center" color={term.T.dim}>{message}</T> : <Text style={[type.body, styles.note]}>{message}</Text>)}
+      {lines.map((line, index) => {
+        const text = line.text || '♪';
+        const now = index === current;
+        // The initial layout follows the first effect, so reveal the active line here too.
+        return (
+          <View key={index} onLayout={(event) => {
+            const y = event.nativeEvent.layout.y;
+            offsets.current[index] = y;
+            if (now) reveal(y);
+          }}>
+            {term ? (
+              <T lines={0} align="center" bold={now} color={now ? term.T.lyric : term.T.dim}>{text}</T>
+            ) : (
+              <Text style={[styles.line, current >= 0 && !now && (index < current ? styles.past : styles.future)]}>{text}</Text>
+            )}
+          </View>
+        );
+      })}
+    </ScrollView>
+  );
+  if (term) {
+    return (
+      <Screen>
+        <TopRow close="lyrics" />
+        <Block grow title="Lyrics"><Fit>{lyrics}</Fit></Block>
+        <Footer panel="lyrics" />
+      </Screen>
+    );
+  }
   return (
-    <View style={styles.screen}>
-      <Backdrop uri={item?.image_url} dark />
+    <GlassScreen uri={item?.image_url ?? null}>
       <View style={[styles.header, { paddingTop: insets.top + 6 }]}>
         <Cover uri={item?.image_url} size={46} radius={9} />
         <View style={styles.words}>
@@ -55,31 +88,13 @@ export default function LyricsScreen() {
         </Pressable>
       </View>
       <Glass style={[styles.deck, { top: insets.top + 68, bottom: Math.max(insets.bottom, 12) + 10 }]}>
-        <ScrollView ref={scroll} contentContainerStyle={styles.lines} showsVerticalScrollIndicator={false}>
-          {!!message && <Text style={[type.body, styles.note]}>{message}</Text>}
-          {lines.map((line, index) => {
-            const text = line.text || '♪';
-            // The first layout comes after the first effect, so the current line scrolls into view from here too.
-            const layout = (y: number) => {
-              offsets.current[index] = y;
-              if (index === current) reveal(y);
-            };
-            return (
-              <Text
-                key={index}
-                onLayout={(event) => layout(event.nativeEvent.layout.y)}
-                style={[styles.line, current >= 0 && index !== current && (index < current ? styles.past : styles.future)]}>
-                {text}
-              </Text>
-            );
-          })}
-        </ScrollView>
+        {lyrics}
         <View style={styles.footer}>
           <SeekBar />
           <Transport compact />
         </View>
       </Glass>
-    </View>
+    </GlassScreen>
   );
 }
 
@@ -92,17 +107,13 @@ function note(status: string | undefined, synced: boolean, count: number): strin
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 24, paddingRight: 14 },
   words: { flex: 1, minWidth: 0, gap: 1 },
   title: { fontFamily: fonts.bold, fontSize: 15, color: colors.text },
   artist: { fontFamily: fonts.medium, fontSize: 13, color: colors.muted },
   close: {
-    width: TOUCH,
-    height: TOUCH,
+    ...iconButton,
     borderRadius: TOUCH / 2,
-    alignItems: 'center',
-    justifyContent: 'center',
     backgroundColor: colors.tile,
     borderWidth: 1,
     borderColor: colors.tileBorder,

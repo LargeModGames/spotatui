@@ -1,18 +1,19 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Cover } from '@/components/Cover';
+import { GlassSheet } from '@/components/Glass';
 import { Icon } from '@/components/Icon';
 import { shownMenu, type MenuRow } from '@/menu';
+import { Choice, Popup, Rule, T } from '@/terminal/kit';
+import { useTerminal } from '@/terminal/term';
 import { colors, fonts } from '@/theme';
-
-/** An iOS sheet lays out only a scroll view that is its whole content, so there the sheet scrolls and not the list. */
-const SHEET_SCROLLS = Platform.OS === 'ios';
 
 /** The menu sheet: the rows of `openMenu`, one level at a time. */
 export default function MenuSheet() {
+  const term = useTerminal();
   const menu = shownMenu();
   const insets = useSafeAreaInsets();
   const [path, setPath] = useState<MenuRow[]>([]);
@@ -24,49 +25,54 @@ export default function MenuSheet() {
     router.back();
     row.onPress?.();
   };
-  const body = (
-    <>
-      <View style={styles.head}>
-        {parent ? (
-          <Pressable style={styles.back} onPress={() => setPath(path.slice(0, -1))} accessibilityLabel="Back">
-            <Icon name="back" size={22} />
+  const back = () => setPath(path.slice(0, -1));
+  const title = parent?.label ?? menu.title;
+  const subtitle = !parent && menu.subtitle;
+  const entries = groups.map((group, index) => (
+    <View key={index} style={!term && styles.group}>
+      {term && index > 0 && <Rule label="" />}
+      {group.map((row) => {
+        const onPress = () => press(row);
+        if (term) return <Choice key={row.id} label={row.entries ? `${row.label} ▸` : row.label} on={row.selected} onPress={onPress} />;
+        return (
+          <Pressable key={row.id} style={styles.row} onPress={onPress} accessibilityRole="button" accessibilityLabel={row.label} accessibilityState={{ selected: !!row.selected }}>
+            {row.icon && <Icon name={row.icon} size={22} color={row.selected ? colors.accent : colors.text} />}
+            <Text style={[styles.label, row.selected && styles.on]} numberOfLines={1}>{row.label}</Text>
+            {row.selected && <Icon name="check" size={18} color={colors.accent} />}
+            {row.entries && <Icon name="forward" size={16} color={colors.muted} />}
           </Pressable>
-        ) : (
-          menu.image !== undefined && <Cover uri={menu.image} size={46} radius={8} />
-        )}
-        <View style={styles.words}>
-          <Text style={styles.title} numberOfLines={1}>
-            {parent ? parent.label : menu.title}
-          </Text>
-          {!parent && !!menu.subtitle && (
-            <Text style={styles.subtitle} numberOfLines={1}>
-              {menu.subtitle}
-            </Text>
-          )}
-        </View>
+        );
+      })}
+    </View>
+  ));
+  if (term) {
+    return (
+      <Popup title={title} onClose={() => router.back()}>
+        {!!subtitle && <T color={term.T.dim}>{subtitle}</T>}
+        {parent && <Choice label="← Back" onPress={back} />}
+        <ScrollView key={parent?.id} style={{ maxHeight: term.row * (parent ? 20 : 22) }} snapToInterval={term.row * 2}>
+          {entries}
+        </ScrollView>
+      </Popup>
+    );
+  }
+  const header = (
+    <View style={styles.head}>
+      {parent ? (
+        <Pressable style={styles.back} onPress={back} accessibilityLabel="Back">
+          <Icon name="back" size={22} />
+        </Pressable>
+      ) : (
+        menu.image !== undefined && <Cover uri={menu.image} size={46} radius={8} />
+      )}
+      <View style={styles.words}>
+        <Text style={styles.title} numberOfLines={1}>{title}</Text>
+        {!!subtitle && <Text style={styles.subtitle} numberOfLines={1}>{subtitle}</Text>}
       </View>
-      {groups.map((group, index) => (
-        <View key={index} style={styles.group}>
-          {group.map((row) => (
-            <Pressable key={row.id} style={styles.row} onPress={() => press(row)} accessibilityRole="button" accessibilityState={{ selected: !!row.selected }}>
-              {row.icon && <Icon name={row.icon} size={22} color={row.selected ? colors.accent : colors.text} />}
-              <Text style={[styles.label, row.selected && styles.on]} numberOfLines={1}>
-                {row.label}
-              </Text>
-              {row.selected && <Icon name="check" size={18} color={colors.accent} />}
-              {row.entries && <Icon name="forward" size={16} color={colors.muted} />}
-            </Pressable>
-          ))}
-        </View>
-      ))}
-    </>
+    </View>
   );
   const pad = { paddingBottom: insets.bottom + 20 };
-  return SHEET_SCROLLS ? (
-    <ScrollView contentContainerStyle={[styles.sheet, pad]}>{body}</ScrollView>
-  ) : (
-    <View style={[styles.sheet, pad]}>{body}</View>
-  );
+  return <GlassSheet key={parent?.id} style={[styles.sheet, pad]} header={header}>{entries}</GlassSheet>;
 }
 
 const styles = StyleSheet.create({

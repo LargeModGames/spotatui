@@ -15,15 +15,60 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 
+import type { TrackInfo } from '@gui/bindings/TrackInfo';
+
 import { Cover } from '@/components/Cover';
 import { Icon, type IconName } from '@/components/Icon';
-import { colors, fonts, TOUCH } from '@/theme';
+import { useCoreSelect, useSend } from '@/core-context';
+import { clock } from '@/playback';
+import { Item, Track } from '@/terminal/kit';
+import { useTerminal } from '@/terminal/term';
+import { colors, fonts, iconButton } from '@/theme';
 
-/**
- * One list row: an optional rank, the cover, the title (accent while it plays) and a
- * second line. `duration` and `onMore` add a time and a menu button at the end.
- * With `onQueue`, a swipe to the right calls it.
- */
+/** Every playable song row uses the same swipe, including search hits and artist tracks. */
+export function SongRow({
+  track,
+  rank,
+  cover = true,
+  inset = 16,
+  liked,
+  onPress,
+  onMore,
+}: {
+  track: TrackInfo;
+  rank?: number;
+  cover?: boolean;
+  inset?: number;
+  liked?: boolean;
+  onPress: () => void;
+  onMore?: () => void;
+}) {
+  const terminal = useTerminal();
+  const send = useSend();
+  const playing = useCoreSelect((state) => !!track.uri && state.channels.playback?.payload.item?.uri === track.uri);
+  const title = track.name;
+  const artists = track.artists.join(', ');
+  const length = clock(track.duration_ms);
+  const row = { title, playing, rank, onPress, onMore };
+  return (
+    <QueueSwipe onQueue={() => send({ QueueTrack: track })} edge={terminal ? 0 : Math.max(inset - ROW_PADDING, 0)}>
+      {terminal ? (
+        <Track {...row} artists={artists} length={length} liked={liked} />
+      ) : (
+        <TrackRow
+          {...row}
+          image={track.image_url}
+          cover={cover}
+          inset={inset}
+          subtitle={rank && cover ? undefined : artists}
+          duration={cover ? undefined : length}
+        />
+      )}
+    </QueueSwipe>
+  );
+}
+
+/** One list row with an optional rank, cover and subtitle. */
 export function TrackRow({
   image,
   title,
@@ -37,7 +82,6 @@ export function TrackRow({
   inset = 16,
   onPress,
   onMore,
-  onQueue,
   children,
 }: {
   image: string | null | undefined;
@@ -52,10 +96,12 @@ export function TrackRow({
   inset?: number;
   onPress?: () => void;
   onMore?: () => void;
-  onQueue?: () => void;
   children?: ReactNode;
 }) {
-  const row = (
+  if (useTerminal()) {
+    return <Item name={title} meta={subtitle} playing={playing} onPress={onPress}>{children}</Item>;
+  }
+  return (
     <View style={[styles.row, { paddingLeft: inset, paddingRight: onMore ? inset - 16 : inset }]}>
       <Pressable style={styles.main} onPress={onPress} disabled={!onPress} accessibilityRole="button" accessibilityLabel={title}>
         {rank !== undefined && <Text style={[styles.rank, playing && styles.accent]}>{rank}</Text>}
@@ -77,19 +123,12 @@ export function TrackRow({
       </Pressable>
       {children}
       {onMore && (
-        <Pressable style={styles.more} onPress={onMore} accessibilityLabel={`More for ${title}`}>
+        <Pressable style={iconButton} onPress={onMore} accessibilityLabel={`More for ${title}`}>
           {/* The Material icon mounts in two passes, which is slow in a long list. */}
           {Platform.OS === 'ios' ? <Icon name="more" size={20} color={colors.muted} /> : <Text style={styles.dots}>•••</Text>}
         </Pressable>
       )}
     </View>
-  );
-  return onQueue ? (
-    <QueueSwipe onQueue={onQueue} edge={Math.max(inset - ROW_PADDING, 0)}>
-      {row}
-    </QueueSwipe>
-  ) : (
-    row
   );
 }
 
@@ -174,6 +213,8 @@ function QueueSwipe({ onQueue, edge, children }: { onQueue: () => void; edge: nu
 
 /** Clip a fixed-width panel at the sheet edge so a drag never changes the row layout. */
 function QueuePanel({ x, edge, confirmed }: { x: SharedValue<number>; edge: number; confirmed: SharedValue<boolean> }) {
+  const term = useTerminal();
+  const ink = term?.T.bg ?? colors.onAccent;
   const panel = useAnimatedStyle(() => ({
     transform: [{ translateX: x.get() - MAX_PULL - edge }],
     opacity: interpolate(x.get(), [QUEUE_DISTANCE - 10, QUEUE_DISTANCE], [0.55, 1], 'clamp'),
@@ -187,13 +228,13 @@ function QueuePanel({ x, edge, confirmed }: { x: SharedValue<number>; edge: numb
 
   return (
     <View pointerEvents="none" style={[styles.queueClip, { left: edge }, edge > 0 && styles.queueInSheet]}>
-      <Animated.View style={[styles.queue, panel]}>
+      <Animated.View style={[styles.queue, term && { backgroundColor: term.T.sel, borderRadius: 0 }, panel]}>
         <Animated.View style={symbol}>
           <Animated.View style={add}>
-            <Icon name="queueAdd" size={22} color={colors.onAccent} />
+            <Icon name="queueAdd" size={22} color={ink} />
           </Animated.View>
           <Animated.View style={[StyleSheet.absoluteFill, check]}>
-            <Icon name="check" size={22} color={colors.onAccent} />
+            <Icon name="check" size={22} color={ink} />
           </Animated.View>
         </Animated.View>
       </Animated.View>
@@ -223,6 +264,5 @@ const styles = StyleSheet.create({
   rank: { width: 22, textAlign: 'right', fontFamily: fonts.monoMedium, fontSize: 13, color: colors.dim },
   subtitle: { fontFamily: fonts.medium, fontSize: 13, color: colors.muted },
   duration: { fontFamily: fonts.monoMedium, fontSize: 12, color: colors.muted, fontVariant: ['tabular-nums'] },
-  more: { width: TOUCH, height: TOUCH, alignItems: 'center', justifyContent: 'center' },
   dots: { fontSize: 17, lineHeight: 20, color: colors.muted },
 });

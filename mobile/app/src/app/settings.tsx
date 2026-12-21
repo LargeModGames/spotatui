@@ -1,210 +1,194 @@
-import { router } from 'expo-router';
 import { useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import type { Action } from '@gui/bindings/Action';
 import type { SettingRow } from '@gui/bindings/SettingRow';
-import { commitValue, optionLabel, sections, setSetting } from '@gui/settingsModel';
+import type { SettingRowValue } from '@gui/bindings/SettingRowValue';
+import { commitValue, sections, setSetting } from '@gui/settingsModel';
 
+import { GlassScreen } from '@/components/Backdrop';
+import { BackButton } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
 import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
 import { useChannel, useSend } from '@/core-context';
+import { Choice, Block, Field, Key, Line, Popup, T } from '@/terminal/kit';
+import { Page } from '@/terminal/Playbar';
+import { useTerminal } from '@/terminal/term';
 import { colors, fonts, TOUCH, type } from '@/theme';
 
-type Send = (action: Action) => void;
+const LOOK_HINTS: Record<string, string> = {
+  glass: 'The cover is the screen',
+  terminal: 'The blocks and colors of the TUI',
+};
 
-/** The settings the core offers a phone, grouped as on the browser's Settings page. */
+/** Both looks edit the same rows and always commit the raw option, never its translated label. */
 export default function SettingsScreen() {
-  const rows = useChannel('settings')?.rows ?? null;
-  const send = useSend();
+  const term = useTerminal();
+  const rows = useChannel('settings')?.rows;
   const insets = useSafeAreaInsets();
+  const groups = sections(rows ?? [], false).map(({ group, heading, rows }) => {
+    const items = rows.map((row) => <SettingItem key={row.id} row={row} />);
+    return term ? (
+      <Block key={group} title={`${heading} Settings (${rows.length} ${rows.length === 1 ? 'item' : 'items'})`}>{items}</Block>
+    ) : (
+      <View key={group}>
+        <Text style={[type.heading, { marginTop: 24, marginBottom: 4 }]}>{heading}</Text>
+        {items}
+      </View>
+    );
+  });
+  if (term) {
+    return <Page title="Settings" tabs={false}>{rows ? groups : <T color={term.T.dim}>Loading…</T>}</Page>;
+  }
   return (
-    <View style={styles.screen}>
+    <GlassScreen>
       <SafeAreaView edges={['top']} style={styles.header}>
-        <Pressable style={styles.back} onPress={() => router.back()} accessibilityLabel="Back">
-          <Icon name="back" size={24} />
-        </Pressable>
+        <BackButton />
         <Text style={styles.title}>Settings</Text>
         <View style={styles.spacer} />
       </SafeAreaView>
       <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: MINI_PLAYER_SPACE + insets.bottom }}>
-        {rows === null && <Text style={type.small}>Loading…</Text>}
-        {sections(rows ?? [], false).map((section) => (
-          <View key={section.group}>
-            <Text style={[type.heading, { marginTop: 24, marginBottom: 4 }]}>{section.heading}</Text>
-            {section.rows.map((row) => (
-              <SettingItem key={row.id} row={row} send={send} />
-            ))}
-          </View>
-        ))}
+        {rows ? groups : <Text style={type.small}>Loading…</Text>}
       </ScrollView>
       <MiniPlayer edge />
-    </View>
+    </GlassScreen>
   );
 }
 
-function SettingItem({ row, send }: { row: SettingRow; send: Send }) {
+function SettingItem({ row }: { row: SettingRow }) {
+  const term = useTerminal();
+  const send = useSend();
   const [open, setOpen] = useState(false);
   const v = row.value;
-  const words = (inline: boolean) => (
+  const inline = v.kind === 'bool' || v.kind === 'choice';
+  const words = (value?: React.ReactNode) => term ? (
+    <>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: term.cw }}>
+        <T>{row.name}:</T>
+        {value}
+      </View>
+      <T lines={0} color={term.T.dim}>{row.description}</T>
+    </>
+  ) : (
     <View style={inline && styles.words}>
       <Text style={styles.name}>{row.name}</Text>
       <Text style={type.small}>{row.description}</Text>
     </View>
   );
-  switch (v.kind) {
-    case 'bool':
+  if (v.kind === 'bool') {
+    const set = (on: boolean) => send(setSetting(row.id, { Bool: on }));
+    if (term) {
       return (
-        <View style={[styles.item, styles.inline]}>
-          {words(true)}
-          <Switch
-            value={v.value}
-            onValueChange={(on) => send(setSetting(row.id, { Bool: on }))}
-            trackColor={{ false: colors.surface, true: colors.accent }}
-            thumbColor={colors.text}
-            accessibilityLabel={row.name}
-          />
-        </View>
+        <Pressable onPress={() => set(!v.value)} accessibilityRole="switch" accessibilityState={{ checked: v.value }} accessibilityLabel={row.name}>
+          {words(<T bold={v.value} color={v.value ? term.T.sel : term.T.text}>{v.value ? '[●] On' : '[ ] Off'}</T>)}
+        </Pressable>
       );
-    case 'choice':
-      return (
-        <>
-          <Pressable style={[styles.item, styles.inline]} onPress={() => setOpen(true)} accessibilityRole="button">
-            {words(true)}
-            <Text style={type.small}>{optionLabel(row.id, v.value)}</Text>
-            <Icon name="forward" size={18} color={colors.dim} />
-          </Pressable>
-          {open && (
-            <ChoiceSheet
-              row={row}
-              value={v.value}
-              options={v.options}
-              onPick={(option) => {
-                if (option !== v.value) send(setSetting(row.id, { Text: option }));
-              }}
-              onClose={() => setOpen(false)}
-            />
-          )}
-        </>
-      );
-    case 'number':
-    case 'text':
-      return (
-        <View style={styles.item}>
-          {words(false)}
-          <SettingField row={row} send={send} />
-        </View>
-      );
-    case 'secret':
-      return (
-        <View style={styles.item}>
-          {words(false)}
-          <SecretField row={row} set={v.set} send={send} />
-        </View>
-      );
+    }
+    return (
+      <View style={[styles.item, styles.inline]}>
+        {words()}
+        <Switch value={v.value} onValueChange={set} trackColor={{ false: colors.surface, true: colors.accent }}
+          thumbColor={colors.text} accessibilityLabel={row.name} />
+      </View>
+    );
   }
+  if (v.kind === 'choice') {
+    const label = v.labels[v.options.indexOf(v.value)] ?? v.value;
+    return (
+      <>
+        <Pressable style={!term && [styles.item, styles.inline]} onPress={() => setOpen(true)}
+          accessibilityRole="button" accessibilityLabel={row.name} accessibilityValue={{ text: label }}>
+          {words(term && <T>◆ {label} ◆</T>)}
+          {!term && <Text style={type.small}>{label}</Text>}
+          {!term && <Icon name="forward" size={18} color={colors.dim} />}
+        </Pressable>
+        {open && <ChoiceSheet row={row} choice={v} onClose={() => setOpen(false)} />}
+      </>
+    );
+  }
+  return (
+    <View style={!term && styles.item}>
+      {words()}
+      <SettingField row={row} />
+    </View>
+  );
 }
 
-function ChoiceSheet({
-  row,
-  value,
-  options,
-  onPick,
-  onClose,
-}: {
+function ChoiceSheet({ row, choice, onClose }: {
   row: SettingRow;
-  value: string;
-  options: string[];
-  onPick: (option: string) => void;
+  choice: Extract<SettingRowValue, { kind: 'choice' }>;
   onClose: () => void;
 }) {
+  const term = useTerminal();
   const insets = useSafeAreaInsets();
+  const send = useSend();
+  const options = choice.options.map((option, index) => {
+    const checked = option === choice.value;
+    const label = choice.labels[index] ?? option;
+    const pick = () => {
+      if (!checked) send(setSetting(row.id, { Text: option }));
+      onClose();
+    };
+    return term ? (
+      <Choice key={option} label={label} meta={row.id === 'behavior.mobile_look' ? LOOK_HINTS[option] : undefined} on={checked} onPress={pick} />
+    ) : (
+      <Pressable key={option} style={styles.option} onPress={pick} accessibilityRole="radio" accessibilityState={{ checked }}>
+        <Text style={[styles.name, checked && { color: colors.accent }]}>{label}</Text>
+        {checked && <Icon name="saved" size={20} color={colors.accent} />}
+      </Pressable>
+    );
+  });
   return (
-    <Modal
-      visible
-      transparent
-      animationType="slide"
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} />
-      <View style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
-        <Text style={[type.bodyBold, styles.sheetTitle]}>{row.name}</Text>
-        <ScrollView>
-          {options.map((option) => {
-            const checked = option === value;
-            return (
-              <Pressable
-                key={option}
-                style={styles.option}
-                onPress={() => {
-                  onPick(option);
-                  onClose();
-                }}
-                accessibilityRole="radio"
-                accessibilityState={{ checked }}>
-                <Text style={[styles.name, checked && { color: colors.accent }]}>{optionLabel(row.id, option)}</Text>
-                {checked && <Icon name="saved" size={20} color={colors.accent} />}
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      </View>
+    <Modal visible transparent animationType={term ? 'fade' : 'slide'} statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
+      {term ? (
+        <Popup title={row.name} onClose={onClose}>
+          <ScrollView style={{ maxHeight: term.row * 20, marginHorizontal: -term.cw }} contentContainerStyle={{ paddingHorizontal: term.cw }}>
+            {options}
+          </ScrollView>
+          <Line h={2} justify="flex-end"><Key label="Cancel" onPress={onClose} /></Line>
+        </Popup>
+      ) : (
+        <>
+          <Pressable style={styles.backdrop} onPress={onClose} />
+          <View style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
+            <Text style={[type.bodyBold, styles.sheetTitle]}>{row.name}</Text>
+            <ScrollView>{options}</ScrollView>
+          </View>
+        </>
+      )}
     </Modal>
   );
 }
 
-function SettingField({ row, send }: { row: SettingRow; send: Send }) {
+/** A secret starts and ends blank. The core only tells us whether a value has been saved. */
+function SettingField({ row }: { row: SettingRow }) {
+  const term = useTerminal();
+  const send = useSend();
   const [draft, setDraft] = useState<string | null>(null);
-  if (row.value.kind !== 'number' && row.value.kind !== 'text') return null;
-  const commit = () => {
-    if (draft !== null) {
-      const input = commitValue(row, draft);
-      if (input) send(setSetting(row.id, input));
-    }
-    setDraft(null);
+  const v = row.value;
+  if (v.kind !== 'number' && v.kind !== 'text' && v.kind !== 'secret') return null;
+  const input: TextInputProps = {
+    value: draft ?? (v.kind === 'secret' ? '' : String(v.value)),
+    onChangeText: setDraft,
+    onEndEditing: () => {
+      const value = draft === null ? null : commitValue(row, draft);
+      if (value) send(setSetting(row.id, value));
+      setDraft(null);
+    },
+    secureTextEntry: v.kind === 'secret',
+    placeholder: v.kind === 'secret' ? (v.set ? 'Saved' : 'Not set') : undefined,
+    autoComplete: v.kind === 'secret' ? 'new-password' : undefined,
+    keyboardType: v.kind === 'number' ? 'number-pad' : 'default',
+    autoCorrect: false,
+    autoCapitalize: 'none',
+    returnKeyType: 'done',
+    accessibilityLabel: row.name,
   };
-  return (
-    <TextInput
-      style={styles.field}
-      value={draft ?? String(row.value.value)}
-      onChangeText={setDraft}
-      onEndEditing={commit}
-      returnKeyType="done"
-      keyboardType={row.value.kind === 'number' ? 'number-pad' : 'default'}
-      autoCorrect={false}
-      autoCapitalize="none"
-      accessibilityLabel={row.name}
-    />
-  );
-}
-
-function SecretField({ row, set, send }: { row: SettingRow; set: boolean; send: Send }) {
-  const [draft, setDraft] = useState('');
-  return (
-    <TextInput
-      style={styles.field}
-      value={draft}
-      onChangeText={setDraft}
-      onEndEditing={() => {
-        const input = commitValue(row, draft);
-        if (input) send(setSetting(row.id, input));
-        setDraft('');
-      }}
-      secureTextEntry
-      placeholder={set ? 'Saved' : 'Not set'}
-      placeholderTextColor={colors.dim}
-      autoComplete="new-password"
-      accessibilityLabel={row.name}
-    />
-  );
+  return term ? <Field {...input} /> : <TextInput style={styles.field} placeholderTextColor={colors.dim} {...input} />;
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
   header: { flexDirection: 'row', alignItems: 'center' },
-  back: { width: TOUCH, height: TOUCH, alignItems: 'center', justifyContent: 'center' },
   title: { flex: 1, textAlign: 'center', fontFamily: fonts.bold, fontSize: 16, color: colors.text },
   spacer: { width: TOUCH },
   item: { paddingVertical: 12, minHeight: TOUCH },
