@@ -755,6 +755,11 @@ impl App {
 
     self.display_revisions.bump(DisplayDomain::Artist);
 
+    // The other provider's list on the screen uses the same cursor.
+    if !self.library_is_shown() {
+      return;
+    }
+
     let max_idx = self.artists.len().saturating_sub(1);
 
     // Resolve landing by artist ID after sorting
@@ -1919,6 +1924,22 @@ mod tests {
 
     assert!(app.saved_artists_prefetch_in_flight.is_none());
     assert!(app.pending_artist_selection.is_none());
+  }
+
+  #[test]
+  fn a_change_of_the_hidden_artists_leaves_the_cursor_of_the_screen() {
+    let mut app = App::default();
+    app.view.artists_list_index = 30;
+    let artist = ArtistInfo {
+      id: Some("ytmusic:artist:a".to_string()),
+      uri: None,
+      name: "Band".to_string(),
+      image_url: None,
+    };
+    app.with_library(Source::YouTubeMusic, |app| {
+      app.show_followed_artist(artist, true);
+    });
+    assert_eq!(app.view.artists_list_index, 30);
   }
 
   #[test]
