@@ -26,9 +26,9 @@ const ICONS: Record<Source, ReactNode> = {
   ),
   YouTubeMusic: (
     <Line>
-      <circle cx="12" cy="12" r="10" />
-      <circle cx="12" cy="12" r="5.5" />
-      <path d="M10.7 9.8v4.4l3.6-2.2z" fill="currentColor" strokeWidth={1} />
+      <path d="M3.5 4v9l7-4.5z" />
+      <circle cx="13" cy="18" r="2.5" />
+      <path d="M15.5 18V6l5 2.5" />
     </Line>
   ),
   AppleMusic: (
