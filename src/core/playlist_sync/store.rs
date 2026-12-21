@@ -6,6 +6,7 @@
 //! a crash mid-write cannot leave a half-written file behind.
 
 use super::{Endpoint, Link, Mirror};
+use crate::core::source::Source;
 use anyhow::{anyhow, Context, Result};
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,16 @@ impl PlaylistSyncFile {
       mirrors: vec![Mirror::new(mirror)],
     });
     id
+  }
+
+  /// The playlist on `source` that a link copies to this mirror.
+  pub fn master_of(&self, mirror_uri: &str, source: Source) -> Option<&str> {
+    let is_mirror = |mirror: &Mirror| mirror.endpoint.playlist_uri == mirror_uri;
+    let link = self
+      .links
+      .iter()
+      .find(|link| link.master.source == source && link.mirrors.iter().any(is_mirror))?;
+    Some(&link.master.playlist_uri)
   }
 
   /// Twelve lowercase base-36 characters no other link uses.
@@ -240,6 +251,27 @@ mod tests {
 
     assert!(load(&path).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+  }
+
+  #[test]
+  fn a_link_with_an_unknown_source_is_an_error_and_leaves_the_file_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let mut link = sample_link();
+    link.mirrors[0].endpoint = endpoint(Source::YouTubeMusic, "ytmusic:playlist:PLroad");
+    let file = PlaylistSyncFile {
+      links: vec![link],
+      ..Default::default()
+    };
+    save(&path, &file).unwrap();
+    let yaml = std::fs::read_to_string(&path).unwrap();
+    assert!(yaml.contains("source: YouTubeMusic\n"));
+
+    let newer = yaml.replace("source: YouTubeMusic\n", "source: FutureSource\n");
+    std::fs::write(&path, &newer).unwrap();
+    let error = format!("{:#}", load(&path).unwrap_err());
+    assert!(error.contains("unknown variant `FutureSource`"), "{error}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
   }
 
   #[test]

@@ -204,7 +204,7 @@ impl Service {
   }
 
   /// The last known page of `list` that starts at or before `offset`.
-  pub(super) fn nearest_page(&self, list: &str, offset: u32) -> Option<(u32, Continuation)> {
+  pub fn nearest_page(&self, list: &str, offset: u32) -> Option<(u32, Continuation)> {
     let lists = self.lists();
     let tokens = lists.get(list)?.tokens.iter();
     tokens
