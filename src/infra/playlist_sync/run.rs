@@ -30,6 +30,52 @@ struct RunState<'a> {
   retry_unmatched: bool,
   /// Set when a rate limit stopped the run; no further link is started.
   stop: Option<String>,
+  /// What this run wrote, by playlist URI.
+  written: Mutex<BTreeMap<String, Written>>,
+  /// The pairs that a link in the other direction knows, as mirror URI to master
+  /// key to mirror key.
+  opposed: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// The changes of this run to one playlist. A later read can miss them for a while.
+#[derive(Default)]
+struct Written {
+  added: Vec<SyncTrack>,
+  removed: BTreeSet<String>,
+}
+
+impl RunState<'_> {
+  /// The playlist with every change of this run.
+  async fn read<C: SyncClient>(&self, client: &C, uri: &str) -> Result<PlaylistRead> {
+    let mut read = client.read_playlist(uri).await?;
+    if let Some(written) = self.written.lock().await.get(uri) {
+      read
+        .tracks
+        .retain(|track| !written.removed.contains(&track.key));
+      let listed = read.keys();
+      let missing = written
+        .added
+        .iter()
+        .filter(|track| !listed.contains(&track.key));
+      read.tracks.extend(missing.cloned());
+    }
+    Ok(read)
+  }
+}
+
+/// The pairs of every link that mirrors onto the master of `link`, turned around.
+fn opposed_pairs(links: &[Link], link: &Link) -> BTreeMap<String, BTreeMap<String, String>> {
+  let mut opposed: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+  for other in links {
+    for mirror in &other.mirrors {
+      if mirror.endpoint.playlist_uri == link.master.playlist_uri {
+        let pairs = mirror.matches.iter().map(|(a, b)| (b.clone(), a.clone()));
+        let uri = other.master.playlist_uri.clone();
+        opposed.entry(uri).or_default().extend(pairs);
+      }
+    }
+  }
+  opposed
 }
 
 /// Every link in the store, or the one `filter` names.
@@ -98,10 +144,13 @@ pub(crate) async fn run_all<C: SyncClients>(
     dry_run,
     retry_unmatched,
     stop: None,
+    written: Mutex::default(),
+    opposed: BTreeMap::new(),
   };
 
   for index in selected {
     log::info!("playlist sync: link {} starts", file.links[index].id);
+    state.opposed = opposed_pairs(&file.links, &file.links[index]);
     let entry = sync_link(clients, &mut state, &mut file.links[index]).await;
     log::info!("playlist sync: {}", entry.line());
     report.links.push(entry);
@@ -225,11 +274,10 @@ struct Master<C> {
 
 impl<C: SyncClient> Master<C> {
   /// Read the list again before a removal: one short answer must not empty a mirror.
-  async fn confirm(&self) -> Result<bool> {
+  async fn confirm(&self, state: &RunState<'_>) -> Result<bool> {
     let read_again = || async {
-      let again = self
-        .client
-        .read_playlist(&self.endpoint.playlist_uri)
+      let again = state
+        .read(&self.client, &self.endpoint.playlist_uri)
         .await?;
       Ok(again.same_entries(&self.read))
     };
@@ -256,7 +304,7 @@ async fn sync_link<C: SyncClients>(
       return report;
     }
   };
-  let read = match client.read_playlist(&link.master.playlist_uri).await {
+  let read = match state.read(&client, &link.master.playlist_uri).await {
     Ok(read) => read,
     Err(e) => {
       report.note(classify(link.master.source, &e, &mut state.stop));
@@ -307,6 +355,8 @@ struct MirrorWork<'a, C> {
   resolved: BTreeMap<String, SyncTrack>,
   unmatched: Vec<Unmatched>,
   added: usize,
+  /// See [`RunState::written`].
+  written: &'a Mutex<BTreeMap<String, Written>>,
 }
 
 impl<C: SyncClient> MirrorWork<'_, C> {
@@ -333,7 +383,15 @@ impl<C: SyncClient> MirrorWork<'_, C> {
     for chunk in rows.chunks(BATCH) {
       let refused = self.client.add(&self.endpoint.playlist_uri, chunk).await?;
       let landed = chunk.iter().filter(|row| !refused.contains(&row.key));
-      self.on_mirror.extend(landed.map(|row| row.key.clone()));
+      let mut written = self.written.lock().await;
+      let written = written
+        .entry(self.endpoint.playlist_uri.clone())
+        .or_default();
+      for row in landed {
+        self.on_mirror.push(row.key.clone());
+        written.removed.remove(&row.key);
+        written.added.push(row.clone());
+      }
       self.added += chunk.len() - refused.len();
       self.give_up(mirror, &refused);
     }
@@ -357,6 +415,16 @@ impl<C: SyncClient> MirrorWork<'_, C> {
         .unmatched
         .push(Unmatched::new(track, UnmatchReason::NoCandidate));
     }
+  }
+
+  async fn remove(&self, keys: &[String]) -> Result<()> {
+    let uri = &self.endpoint.playlist_uri;
+    self.client.remove(uri, keys).await?;
+    let mut written = self.written.lock().await;
+    let written = written.entry(uri.clone()).or_default();
+    written.added.retain(|row| !keys.contains(&row.key));
+    written.removed.extend(keys.iter().cloned());
+    Ok(())
   }
 
   fn finished(&self, removed: usize, outcome: LinkOutcome) -> MirrorRun {
@@ -385,7 +453,7 @@ async fn sync_mirror<C: SyncClient>(
 ) -> MirrorRun {
   let master = source.read.tracks.as_slice();
   let endpoint = link.mirrors[index].endpoint.clone();
-  let read = match client.read_playlist(&endpoint.playlist_uri).await {
+  let read = match state.read(client, &endpoint.playlist_uri).await {
     Ok(read) => read,
     Err(e) => {
       return MirrorRun {
@@ -427,12 +495,17 @@ async fn sync_mirror<C: SyncClient>(
       .map(|track| Unmatched::new(track, UnmatchReason::NotSyncable))
       .collect(),
     added: 0,
+    written: &state.written,
   };
 
   // Pair what the mirror already holds before any search is paid for.
+  let opposed = state.opposed.get(&work.endpoint.playlist_uri);
   let mut to_resolve = Vec::new();
   for track in plan(master, &work.on_mirror, &work.pairs).to_resolve {
-    match pick_candidate(&track, &read.tracks) {
+    let known = opposed
+      .and_then(|pairs| pairs.get(&track.key))
+      .and_then(|key| work.on_mirror.iter().position(|row| row == key));
+    match known.or_else(|| pick_candidate(&track, &read.tracks)) {
       Some(found) => work.pair(&track.key, read.tracks[found].clone()),
       None => to_resolve.push(track),
     }
@@ -520,11 +593,10 @@ async fn sync_mirror<C: SyncClient>(
   let mut removed = 0;
   let mut outcome = LinkOutcome::Ran;
   if !writes.stale.is_empty() {
-    match source.confirm().await {
+    match source.confirm(state).await {
       Ok(true) => {
         if !writes.to_remove.is_empty() {
-          let uri = &work.endpoint.playlist_uri;
-          if let Err(e) = client.remove(uri, &writes.to_remove).await {
+          if let Err(e) = work.remove(&writes.to_remove).await {
             return work.stopped(&e, &mut state.stop);
           }
         }
@@ -1070,6 +1142,72 @@ mod tests {
 
     assert_eq!(clients.by_uri[mirror].added_keys(), vec![vec!["x9"]]);
     assert_eq!(saved_mirror(&path, 0, 0).matches["m2"], "x9");
+  }
+
+  const SPOTIFY: &str = "spotify:playlist:1";
+  const QOBUZ: &str = "qobuz:playlist:1";
+
+  /// Two links between the same playlists, one per direction. No fake shows a write
+  /// in a later read, like a server that answers with an older list.
+  async fn run_both_ways(
+    spotify: FakeClient,
+    qobuz: FakeClient,
+    pairs: &[(&str, &str)],
+    back: &[(&str, &str)],
+  ) -> (FakeClients, Vec<Link>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _rx) = test_app();
+    let mut links = vec![
+      link_at("aaa", "Road Trip", SPOTIFY, vec![mirror_at(QOBUZ, pairs)]),
+      link_at("bbb", "Road Trip", QOBUZ, vec![mirror_at(SPOTIFY, back)]),
+    ];
+    links[1].master.source = Source::Qobuz;
+    links[1].mirrors[0].endpoint.source = Source::Spotify;
+    let path = seeded_store(&dir, links);
+    let clients = fake_clients(vec![(SPOTIFY, spotify), (QOBUZ, qobuz)]);
+    run_all(&clients, &app, &path, None, false, true).await;
+    (clients, store::load(&path).unwrap().links)
+  }
+
+  #[tokio::test]
+  async fn a_removed_track_does_not_come_back_through_the_opposed_link() {
+    let (clients, links) = run_both_ways(
+      fake(vec![track("m1", "Alpha")]),
+      fake(vec![track("x1", "Alpha"), track("x2", "Beta")]),
+      &[("m1", "x1"), ("m2", "x2")],
+      &[("x1", "m1"), ("x2", "m2")],
+    )
+    .await;
+    assert_eq!(clients.by_uri[QOBUZ].removed_keys(), vec![vec!["x2"]]);
+    assert!(clients.by_uri[SPOTIFY].added_keys().is_empty());
+    assert_eq!(links[1].mirrors[0].matches.len(), 1);
+  }
+
+  #[tokio::test]
+  async fn a_restored_track_is_not_removed_through_the_opposed_link() {
+    let (clients, links) = run_both_ways(
+      fake(vec![track("m1", "Alpha"), track("m2", "Beta")]),
+      fake(vec![track("x1", "Alpha")]),
+      &[("m1", "x1"), ("m2", "x2")],
+      &[("x1", "m1"), ("x2", "m2")],
+    )
+    .await;
+    assert_eq!(clients.by_uri[QOBUZ].added_keys(), vec![vec!["x2"]]);
+    assert!(clients.by_uri[SPOTIFY].removed_keys().is_empty());
+    assert_eq!(links[1].mirrors[0].matches.len(), 2);
+  }
+
+  #[tokio::test]
+  async fn a_pair_of_the_opposed_link_stands_for_both_directions() {
+    let spotify = fake(vec![track("m1", "Alpha")]);
+    let qobuz = FakeClient {
+      hits: hits(vec![("m1", track("x9", "Alpha"))]),
+      ..fake(vec![track("x1", "Alpha (feat. Beta)")])
+    };
+    let (clients, links) = run_both_ways(spotify, qobuz, &[], &[("x1", "m1")]).await;
+    assert!(clients.by_uri[QOBUZ].searched_keys().is_empty());
+    assert!(clients.by_uri[QOBUZ].added_keys().is_empty());
+    assert_eq!(links[0].mirrors[0].matches["m1"], "x1");
   }
 
   #[tokio::test]
