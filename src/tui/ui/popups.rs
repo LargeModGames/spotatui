@@ -3,6 +3,7 @@ use crate::core::app::{
 };
 use crate::core::plugin_api::PlayableInfo;
 use crate::core::plugin_api::PopupLine;
+use crate::core::source::Source;
 use crate::core::user_config::BehaviorConfig;
 use crate::infra::network::sync::PartyStatus;
 use ratatui::{
@@ -1312,8 +1313,7 @@ fn draw_youtube_music_account_dialog(f: &mut Frame<'_>, app: &App) {
     .collect();
   rows.push(format!("  {}", popups.ytmusic_sign_out));
   let name = app
-    .user()
-    .as_ref()
+    .user_of(Source::YouTubeMusic)
     .and_then(|user| user.display_name.as_deref());
   let picker = PickerDialog {
     title: popups.ytmusic_account_title,
@@ -2368,6 +2368,22 @@ mod youtube_music_dialog_tests {
       content.contains(&format!("Ann@Ann{icon}Band@BandSignout")),
       "{content}"
     );
+  }
+
+  #[test]
+  fn the_account_dialog_keeps_its_name_when_the_source_below_it_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _rx) = app_on_youtube_music(true);
+    app.state_path.replace(dir.path().join("state.yml"));
+    open(&mut app, DialogContext::YouTubeMusicAccount);
+    app.set_active_source(crate::core::source::Source::Spotify);
+    app.user_mut().replace(crate::core::app::UserInfo {
+      id: "spotify".to_string(),
+      display_name: Some("Someone Else".to_string()),
+      country: None,
+    });
+    let content = shown(&app);
+    assert!(content.contains("SignedinasTestUser"), "{content}");
   }
 }
 

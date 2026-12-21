@@ -152,6 +152,16 @@ impl App {
     self.drop_routes(RouteId::Dialog, dialog);
   }
 
+  /// The signed-in user of one account provider, also when the other library is live.
+  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+  pub(crate) fn user_of(&self, source: Source) -> Option<&UserInfo> {
+    if source == self.library_source {
+      self.user.as_ref()
+    } else {
+      self.parked_library.user.as_ref()
+    }
+  }
+
   #[cfg(feature = "youtube-music")]
   pub(crate) fn youtube_music(&self) -> Option<Arc<crate::infra::ytmusic::Service>> {
     self.youtube_music.clone()
