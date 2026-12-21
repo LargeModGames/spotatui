@@ -10,7 +10,7 @@ use ytmusic::auth::{Identity, Session};
 
 use super::credentials;
 use super::service::{Request, Service};
-use crate::core::app::{App, UserInfo, YouTubeMusicChannel};
+use crate::core::app::{App, UserInfo, YouTubeMusicAccount, YouTubeMusicChannel};
 use crate::core::source::Source;
 
 /// The id of the signed-in account in `user`, and the owner of its playlists.
@@ -21,7 +21,11 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// The way to close the open sign-in window.
 #[derive(Default)]
-pub struct SignInSlot(SyncMutex<Option<oneshot::Sender<()>>>);
+pub struct SignInSlot {
+  stop: SyncMutex<Option<oneshot::Sender<()>>>,
+  /// Held until the browser and its profile are gone: all sign-ins share the profile.
+  turn: Mutex<()>,
+}
 
 impl SignInSlot {
   /// `None` when a window is open already.
@@ -41,9 +45,14 @@ impl SignInSlot {
     }
   }
 
+  /// Ends the sign-in whose receiver is dropped. `false` when it was cancelled.
+  fn finish(&self) -> bool {
+    self.lock().take_if(|sender| sender.is_closed()).is_some()
+  }
+
   fn lock(&self) -> std::sync::MutexGuard<'_, Option<oneshot::Sender<()>>> {
     self
-      .0
+      .stop
       .lock()
       .unwrap_or_else(|poisoned| poisoned.into_inner())
   }
@@ -62,26 +71,60 @@ pub fn restore(app: &mut App) {
 
 /// Opens the sign-in page in a separate browser window and takes over the session.
 pub async fn sign_in(request: &Request) -> Result<()> {
-  let Some(cancelled) = request.service.sign_in.open() else {
+  sign_in_through(request, |cancelled| {
+    browser_session(&request.app, cancelled)
+  })
+  .await
+}
+
+/// `signing_in` of the account is what the user wants now: it falls with the key
+/// press, before the cancel arrives here.
+async fn sign_in_through<Window>(
+  request: &Request,
+  open_window: impl FnOnce(oneshot::Receiver<()>) -> Window,
+) -> Result<()>
+where
+  Window: std::future::Future<Output = Result<Option<Session>>>,
+{
+  let slot = &request.service.sign_in;
+  let Some(mut cancelled) = slot.open() else {
     let mut app = request.app.lock().await;
     let message = app.strings().status.infra.ytmusic_sign_in_busy;
     app.set_status_message(message, 6);
     return Ok(());
   };
-  let result = browser_session(&request.app, cancelled).await;
-  set_signing_in(&request.app, false).await;
+  let _turn = slot.turn.lock().await;
+  let wanted = request.app.lock().await.youtube_music_account().signing_in;
+  let result = if wanted && cancelled.try_recv().is_err() {
+    open_window(cancelled).await
+  } else {
+    drop(cancelled);
+    Ok(None)
+  };
+  let mut app = request.app.lock().await;
+  let mut account = app.youtube_music_account().clone();
+  let finished = slot.finish();
+  if !finished && account.signing_in {
+    // The next sign-in waits for its turn and shows its own state.
+    if let Err(e) = result {
+      log::warn!("[ytmusic] cancelled sign-in: {e:#}");
+    }
+    return Ok(());
+  }
+  let wanted = std::mem::take(&mut account.signing_in);
+  app.set_youtube_music_account(account);
   match result {
-    Ok(Some(session)) => {
+    Ok(Some(session)) if wanted => {
+      drop(app);
       if let Err(e) = adopt(&request.app, &request.service, session).await {
-        show_sign_in_error(&request.app, &e).await;
+        show_sign_in_error(&mut *request.app.lock().await, &e);
       }
     }
-    Ok(None) => {
-      let mut app = request.app.lock().await;
+    Ok(_) => {
       let message = app.strings().status.infra.ytmusic_sign_in_cancelled;
       app.set_status_message(message, 6);
     }
-    Err(e) => show_sign_in_error(&request.app, &e).await,
+    Err(e) => show_sign_in_error(&mut app, &e),
   }
   Ok(())
 }
@@ -112,7 +155,6 @@ async fn browser_session(
       .ytmusic_sign_in_open(browser.name());
     app.set_status_message(message, 30);
   }
-  set_signing_in(app, true).await;
   let done = tokio::select! {
     result = tokio::time::timeout(SIGN_IN_TIMEOUT, window.wait()) => result.is_ok(),
     _ = cancelled => false,
@@ -250,7 +292,11 @@ async fn forget_session(request: &Request) {
   request.service.new_account();
   let mut app = request.app.lock().await;
   app.clear_youtube_music_library();
-  app.set_youtube_music_account(Default::default());
+  let signing_in = app.youtube_music_account().signing_in;
+  app.set_youtube_music_account(YouTubeMusicAccount {
+    signing_in,
+    ..Default::default()
+  });
 }
 
 /// Loads what the sidebar and the home page of the shown library need.
@@ -261,16 +307,8 @@ async fn reload(app: &Arc<Mutex<App>>) {
   }
 }
 
-async fn set_signing_in(app: &Arc<Mutex<App>>, signing_in: bool) {
-  let mut app = app.lock().await;
-  let mut account = app.youtube_music_account().clone();
-  account.signing_in = signing_in;
-  app.set_youtube_music_account(account);
-}
-
-async fn show_sign_in_error(app: &Arc<Mutex<App>>, error: &anyhow::Error) {
+fn show_sign_in_error(app: &mut App, error: &anyhow::Error) {
   log::warn!("[ytmusic] sign-in: {error:#}");
-  let mut app = app.lock().await;
   let message = app
     .strings()
     .status
@@ -282,12 +320,13 @@ async fn show_sign_in_error(app: &Arc<Mutex<App>>, error: &anyhow::Error) {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::core::app::YouTubeMusicRequest;
+  use crate::core::app::{ActiveBlock, DialogContext, RouteId, YouTubeMusicRequest};
   use crate::core::test_helpers::playlist_info;
   use crate::infra::network::IoEvent;
   use crate::infra::ytmusic::dispatch::answer_now;
   use crate::infra::ytmusic::testing::{account_menu, session, Answer, Mock};
   use serde_json::{json, Value};
+  use std::sync::atomic::{AtomicBool, Ordering};
 
   fn channels() -> Value {
     let item = |name: &str, tokens: Value| {
@@ -341,6 +380,93 @@ mod tests {
       channels,
       [("Ann", None, true), ("Ann Band", Some("1001"), false)]
     );
+  }
+
+  /// Sends one account request as the app does, with its dialog open.
+  async fn ask(mock: &Mock, request: YouTubeMusicRequest) {
+    let mut app = mock.app.lock().await;
+    let dialog = ActiveBlock::Dialog(DialogContext::YouTubeMusicSignIn);
+    app.push_navigation_stack(RouteId::Dialog, dialog);
+    app.request_youtube_music(request);
+  }
+
+  #[tokio::test]
+  async fn a_cancel_while_the_browser_closes_drops_the_session() {
+    for cancel_arrived in [true, false] {
+      let mock = Mock::guest(service).await;
+      ask(&mock, YouTubeMusicRequest::SignIn).await;
+      let window = |cancelled| async {
+        let _open = cancelled;
+        ask(&mock, YouTubeMusicRequest::CancelSignIn).await;
+        if cancel_arrived {
+          cancel_sign_in(&mock.request());
+        }
+        Ok(Some(session()))
+      };
+      sign_in_through(&mock.request(), window).await.unwrap();
+
+      assert!(!mock.service.client().is_signed_in(), "{cancel_arrived}");
+      assert!(mock.requests().is_empty());
+      let app = mock.app.lock().await;
+      assert_eq!(*app.youtube_music_account(), Default::default());
+      assert_eq!(status(&app), "YouTube Music: the sign-in was stopped");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_sign_in_after_a_cancel_waits_for_the_old_browser_and_keeps_its_dialog() {
+    let mock = Mock::guest(service).await;
+    ask(&mock, YouTubeMusicRequest::SignIn).await;
+    let old_browser = AtomicBool::new(false);
+    let (close, closed) = oneshot::channel::<()>();
+    let request = mock.request();
+    let first = sign_in_through(&request, |cancelled| async {
+      old_browser.store(true, Ordering::SeqCst);
+      cancelled.await.unwrap();
+      closed.await.unwrap();
+      old_browser.store(false, Ordering::SeqCst);
+      Ok(None)
+    });
+    let user = async {
+      ask(&mock, YouTubeMusicRequest::CancelSignIn).await;
+      cancel_sign_in(&mock.request());
+      ask(&mock, YouTubeMusicRequest::SignIn).await;
+      let request = mock.request();
+      let mut second = Box::pin(sign_in_through(&request, |cancelled| async {
+        let _open = cancelled;
+        assert!(!old_browser.load(Ordering::SeqCst));
+        let app = mock.app.lock().await;
+        assert!(app.youtube_music_account().signing_in);
+        assert_eq!(app.get_current_route().id, RouteId::Dialog);
+        assert_eq!(status(&app), "");
+        Ok(Some(session()))
+      }));
+      let wait = tokio::time::timeout(std::time::Duration::from_millis(50), &mut second);
+      assert!(wait.await.is_err());
+      close.send(()).unwrap();
+      second.await
+    };
+    let (first, second) = tokio::join!(first, user);
+    first.unwrap();
+    second.unwrap();
+    let app = mock.app.lock().await;
+    assert!(app.youtube_music_account().signed_in);
+    assert_ne!(app.get_current_route().id, RouteId::Dialog);
+  }
+
+  #[tokio::test]
+  async fn a_sign_in_that_was_cancelled_before_its_turn_opens_no_browser() {
+    let mock = Mock::guest(service).await;
+    ask(&mock, YouTubeMusicRequest::SignIn).await;
+    ask(&mock, YouTubeMusicRequest::CancelSignIn).await;
+    let opened = AtomicBool::new(false);
+    let window = |_| async {
+      opened.store(true, Ordering::SeqCst);
+      Ok(None)
+    };
+    sign_in_through(&mock.request(), window).await.unwrap();
+    assert!(!opened.into_inner());
+    assert!(!mock.app.lock().await.youtube_music_account().signing_in);
   }
 
   #[tokio::test]
@@ -406,6 +532,16 @@ mod tests {
       "YouTube Music: the sign-in ended. Sign in again"
     );
     assert!(!app.is_loading);
+  }
+
+  #[tokio::test]
+  async fn a_dead_session_does_not_stop_the_sign_in_that_runs() {
+    let mock = Mock::signed_in(|_, _| Err(401)).await;
+    ask(&mock, YouTubeMusicRequest::SignIn).await;
+    check_session(&mock.request()).await;
+    let app = mock.app.lock().await;
+    assert!(!app.youtube_music_account().signed_in);
+    assert!(app.youtube_music_account().signing_in);
   }
 
   #[tokio::test]
