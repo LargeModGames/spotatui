@@ -176,7 +176,7 @@ rodio = { version = "0.22", default-features = false, features = ["playback"] }
 
 # MPRIS D-Bus support (Linux only)
 [target.'cfg(target_os = "linux")'.dependencies]
-mpris-server = { version = "0.10", optional = true }
+mpris-server = { version = "0.11", optional = true }
 # The Soloist child's parent-death signal.
 libc = "0.2"
 
