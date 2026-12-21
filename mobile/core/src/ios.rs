@@ -240,10 +240,34 @@ pub unsafe extern "C" fn spotatui_start(
   }
 }
 
-/// Releases a string that `spotatui_start` returned.
+/// Hands the cookies of the sign-in web view to the core. Returns null, or the
+/// message of the failure for `spotatui_free`.
 ///
 /// # Safety
-/// `string` is null or a pointer from `spotatui_start` that was not released before.
+/// Both arguments are NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn spotatui_sign_in_youtube_music(
+  cookies: *const c_char,
+  user_agent: *const c_char,
+) -> *mut c_char {
+  // SAFETY: the caller's contract above.
+  let (cookies, user_agent) = unsafe {
+    (
+      CStr::from_ptr(cookies).to_string_lossy(),
+      CStr::from_ptr(user_agent).to_string_lossy(),
+    )
+  };
+  let user_agent = Some(user_agent.into_owned()).filter(|agent| !agent.is_empty());
+  match spotatui::sign_in_youtube_music(&cookies, user_agent) {
+    Ok(()) => std::ptr::null_mut(),
+    Err(e) => c_string(format!("{e:#}")),
+  }
+}
+
+/// Releases a string that this file returned.
+///
+/// # Safety
+/// `string` is null or a pointer from this file that was not released before.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spotatui_free(string: *mut c_char) {
   if !string.is_null() {

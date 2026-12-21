@@ -151,6 +151,26 @@ pub extern "system" fn Java_expo_modules_spotatuicore_SpotatuiNative_start(
   }
 }
 
+/// Hands the cookies of the sign-in web view to the core; throws when the sign-in failed.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_spotatuicore_SpotatuiNative_signInToYouTubeMusic(
+  mut env: JNIEnv,
+  _class: JClass,
+  cookies: JString,
+  user_agent: JString,
+) {
+  let texts = env.get_string(&cookies).and_then(|cookies| {
+    let user_agent = String::from(env.get_string(&user_agent)?);
+    Ok((String::from(cookies), user_agent))
+  });
+  let result = texts
+    .map_err(anyhow::Error::from)
+    .and_then(|(cookies, agent)| spotatui::sign_in_youtube_music(&cookies, Some(agent)));
+  if let Err(e) = result {
+    throw(&mut env, &format!("{e:#}"));
+  }
+}
+
 fn throw(env: &mut JNIEnv, message: &str) {
   let _ = env.throw_new("java/lang/IllegalStateException", message);
 }
