@@ -6,7 +6,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
 import { asksDiscover } from '@gui/pagesModel';
 
-import { isYouTubeMusic, openCollection } from '@/collections';
+import { openCollection } from '@/collections';
 import { Glyph } from '@/components/Glyph';
 import { Icon } from '@/components/Icon';
 import { Card, DiscoverShelf, Shelf } from '@/components/Shelf';
@@ -57,14 +57,12 @@ export default function HomeScreen() {
     else openCollection('playlist', feature.uri, feature.name, feature.image);
   };
   const playFeature = () => feature && play(feature.uri, featureHere);
-  // The core plays no list of YouTube Music by its URI; the page of the list plays the songs.
-  const playable = !isYouTubeMusic(feature?.uri);
   const hello = greeting(new Date().getHours());
   const settings = () => router.push('/settings');
   const playLabel = `${featurePlaying ? 'Pause' : 'Play'} ${feature?.name}`;
   const featured = feature && (term ? (
     <Item name={feature.name} meta={feature.byline} playing={featureHere} onPress={openFeature} hint={`Open ${feature.name}`}>
-      {playable && <Key label={featurePlaying ? 'Pause' : 'Play'} hint={playLabel} onPress={playFeature} />}
+      <Key label={featurePlaying ? 'Pause' : 'Play'} hint={playLabel} onPress={playFeature} />
     </Item>
   ) : (
     <Pressable style={styles.feature} onPress={openFeature} accessibilityRole="button" accessibilityLabel={`Open ${feature.name}`}>
@@ -78,11 +76,9 @@ export default function HomeScreen() {
             {feature.byline}
           </Text>
         </View>
-        {playable && (
-          <Pressable style={iconButton} onPress={playFeature} accessibilityLabel={playLabel}>
-            <Glyph name={featurePlaying ? 'pause' : 'play'} size={30} />
-          </Pressable>
-        )}
+        <Pressable style={iconButton} onPress={playFeature} accessibilityLabel={playLabel}>
+          <Glyph name={featurePlaying ? 'pause' : 'play'} size={30} />
+        </Pressable>
       </View>
     </Pressable>
   ));

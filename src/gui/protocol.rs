@@ -2817,14 +2817,16 @@ mod tests {
 
   #[cfg(all(feature = "youtube-music", feature = "streaming"))]
   #[tokio::test]
-  async fn a_youtube_music_song_carries_the_ids_of_its_pages_until_a_queued_song_plays() {
+  async fn a_youtube_music_song_carries_its_pages_and_its_list_until_a_queued_song_plays() {
     let test = crate::infra::progressive_playback::testing::session_app(&["Song"]).await;
     let mut app = test.mock.app.lock().await;
     let session = app.progressive_playback.as_mut().unwrap();
     session.tracks[0].album_id = Some("ytmusic:album:MPREb_1".to_string());
+    session.context = Some("ytmusic:playlist:PL1".to_string());
     app.note_display_changes();
     let item = &pushed(&resync(&app, None), "playback")["payload"]["item"];
     assert_eq!(item["song"]["album_id"], "ytmusic:album:MPREb_1");
+    assert_eq!(item["context_uri"], "ytmusic:playlist:PL1");
 
     app.queue_now = Some(crate::infra::queue::QueueNowPlaying::Spotify {
       track: crate::core::test_helpers::queued_track("spotify:track:q", "Queued"),

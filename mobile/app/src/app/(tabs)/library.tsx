@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { ListTarget } from '@gui/bindings/ListTarget';
 
-import { openCollection, openPage } from '@/collections';
+import { openCollection } from '@/collections';
 import { GlassScreen } from '@/components/Backdrop';
 import { BottomShade } from '@/components/BottomShade';
 import { Filters } from '@/components/Controls';
@@ -44,8 +44,6 @@ function LibraryScreen() {
     // Albums, artists and shows are fetched when their list is first shown.
     if (next !== 'Playlists') send({ OpenLibrary: next });
   };
-  // The core plays no album and no artist of YouTube Music by its URI, so a row opens the page.
-  const open = (uri: string | null, name: string, image: string | null) => (youtube && uri ? openPage(uri, name, image) : play(uri));
   let rows: (ComponentProps<typeof TrackRow> & { id: string })[];
   let more: ListTarget | null = null;
   switch (filter) {
@@ -63,7 +61,7 @@ function LibraryScreen() {
         title: album.name,
         subtitle: `Album · ${album.artists.map((artist) => artist.name).join(', ')}`,
         playing: !!album.uri && item?.context_uri === album.uri,
-        onPress: () => open(album.uri, album.name, album.image_url),
+        onPress: () => play(album.uri),
       }));
       if (library?.saved_albums_has_more) more = 'SavedAlbums';
       break;
@@ -75,7 +73,7 @@ function LibraryScreen() {
         subtitle: 'Artist',
         round: true,
         fallback: 'speaker',
-        onPress: () => open(artist.uri, artist.name, artist.image_url),
+        onPress: () => play(artist.uri),
       }));
       break;
     case 'Podcasts':

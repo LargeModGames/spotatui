@@ -2,15 +2,14 @@ import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Fragment, useCallback } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { playRequest } from '@gui/libraryModel';
 import { albumKind, albumPlay, lengthLine, releaseLine, yearOf } from '@gui/pagesModel';
 
-import { isYouTubeMusic, openCollection, type CollectionParams } from '@/collections';
+import { openCollection, type CollectionParams } from '@/collections';
 import { Collection } from '@/components/Collection';
 import { Icon } from '@/components/Icon';
 import { SongRow } from '@/components/TrackRow';
 import { useChannel, useSend } from '@/core-context';
-import { playsFrom, usePlayback } from '@/playback';
+import { usePlayback } from '@/playback';
 import { Key, T } from '@/terminal/kit';
 import { useTerminal } from '@/terminal/term';
 import { colors, fonts, iconButton, type } from '@/theme';
@@ -33,9 +32,9 @@ export default function AlbumScreen() {
   );
   const tracks = album?.tracks ?? [];
   const saved = !!payload?.saved && !!album;
-  const playsHere = playsFrom(item, tracks) || (!!album?.uri && item?.context_uri === album.uri);
+  const playsHere = !!album?.uri && item?.context_uri === album.uri;
   const play = (index: number) => {
-    const action = isYouTubeMusic(id) ? playRequest(tracks, index) : album && albumPlay(album, index);
+    const action = album && albumPlay(album, index);
     if (action) send(action);
   };
   const released = releaseLine(album?.release_date ?? null);

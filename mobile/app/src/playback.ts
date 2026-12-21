@@ -2,11 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { GestureResponderEvent, LayoutChangeEvent } from 'react-native';
 
 import type { NowPlaying } from '@gui/bindings/NowPlaying';
-import type { TrackInfo } from '@gui/bindings/TrackInfo';
 import { shownAt, type State } from '@gui/connection';
 import { lyricsOfItem } from '@gui/roomModel';
 
-import { isYouTubeMusic } from '@/collections';
 import { useChannel, useConnection, useCoreSelect, useSend } from '@/core-context';
 
 /** The playback channel; a position tick does not re-render its caller. `shown` falls back to the last song's preview. */
@@ -23,11 +21,6 @@ export function usePlayContext() {
     if (current) send('TogglePlayback');
     else if (uri) send({ PlayContext: { uri, offset: null } });
   };
-}
-
-/** Whether a song of a YouTube Music list plays. The core names no context for these lists. */
-export function playsFrom(item: NowPlaying | null, tracks: TrackInfo[]): boolean {
-  return isYouTubeMusic(item?.uri) && tracks.some((track) => track.uri === item?.uri);
 }
 
 /** Collection buttons set a specific shuffle state, unlike the player's toggle. */

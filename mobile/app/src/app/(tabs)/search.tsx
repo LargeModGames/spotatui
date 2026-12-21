@@ -6,7 +6,7 @@ import type { SearchPayload } from '@gui/bindings/SearchPayload';
 import { playRequest } from '@gui/libraryModel';
 import { tabHasResults, TABS, type Tab } from '@gui/searchModel';
 
-import { isYouTubeMusic, openCollection } from '@/collections';
+import { openCollection } from '@/collections';
 import { Filters, SearchField } from '@/components/Controls';
 import { Cover } from '@/components/Cover';
 import { Glyph } from '@/components/Glyph';
@@ -145,8 +145,6 @@ function Results({ results, tab }: { results: SearchPayload; tab?: Tab }) {
   const play = usePlayContext();
   if (!tab) return <Status message="No results." />;
   const top = results.artists[0];
-  // The core plays no artist of YouTube Music by its URI; the page of the artist plays the songs.
-  const playable = !isYouTubeMusic(top?.uri);
   const renderSong = (track: SearchPayload['tracks'][number], index: number) => (
     <SongRow key={`${index}-${track.uri}`} track={track} inset={20} onPress={() => {
       const action = playRequest(results.tracks, index);
@@ -208,7 +206,7 @@ function Results({ results, tab }: { results: SearchPayload; tab?: Tab }) {
       {top && (term ? (
         <Block round title="Top result">
           <Item name={top.name} meta="Artist" onPress={() => openHit('artist', top, play)}>
-            {playable && <Key label="Play" onPress={() => play(top.uri)} hint={`Play ${top.name}`} />}
+            <Key label="Play" onPress={() => play(top.uri)} hint={`Play ${top.name}`} />
           </Item>
         </Block>
       ) : (
@@ -222,11 +220,9 @@ function Results({ results, tab }: { results: SearchPayload; tab?: Tab }) {
               </Text>
               <Text style={type.small}>Artist</Text>
             </View>
-            {playable && (
-              <Pressable style={styles.playRound} onPress={() => play(top.uri)} accessibilityLabel={`Play ${top.name}`}>
-                <Glyph name="play" size={20} color={colors.onLight} />
-              </Pressable>
-            )}
+            <Pressable style={styles.playRound} onPress={() => play(top.uri)} accessibilityLabel={`Play ${top.name}`}>
+              <Glyph name="play" size={20} color={colors.onLight} />
+            </Pressable>
           </Pressable>
         </View>
       ))}

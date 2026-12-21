@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { playRequest } from '@gui/libraryModel';
 import { albumKind, yearOf } from '@gui/pagesModel';
 
-import { isYouTubeMusic, openCollection, uriOf, type CollectionParams } from '@/collections';
+import { openCollection, uriOf, type CollectionParams } from '@/collections';
 import { GlassScreen } from '@/components/Backdrop';
 import { BackButton } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
@@ -15,7 +15,7 @@ import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
 import { Card, Shelf } from '@/components/Shelf';
 import { SongRow, TrackRow } from '@/components/TrackRow';
 import { useChannel, useSend } from '@/core-context';
-import { playsFrom, usePlayback, usePlayContext, useShuffle } from '@/playback';
+import { usePlayback, usePlayContext, useShuffle } from '@/playback';
 import { Block, Key, Line, Spacer, T } from '@/terminal/kit';
 import { Page } from '@/terminal/Playbar';
 import { useTerminal } from '@/terminal/term';
@@ -43,8 +43,8 @@ export default function ArtistScreen() {
     }, [page, id, name, send]),
   );
   const uri = uriOf('artist', id);
+  const playsHere = item?.context_uri === uri;
   const top = page?.top_tracks ?? [];
-  const playsHere = item?.context_uri === uri || playsFrom(item, top);
   const albums = page?.albums ?? [];
   const playing = playsHere && !!item?.is_playing;
   const title = page?.name ?? name ?? 'Artist';
@@ -52,11 +52,7 @@ export default function ArtistScreen() {
   const popular = top.slice(0, more ? POPULAR_MORE : POPULAR);
   const releases = allReleases ? albums : albums.slice(0, RELEASES);
   const play = usePlayContext();
-  const playTop = (index: number) => {
-    const action = playRequest(top, index);
-    if (action) send(action);
-  };
-  const onPlay = () => (isYouTubeMusic(id) && !playsHere ? playTop(0) : play(uri, playsHere));
+  const onPlay = () => play(uri, playsHere);
   const toggleFollow = () => page && send(page.following ? { UnfollowArtist: id } : { FollowArtist: id });
   const { shuffle, toggleShuffle } = useShuffle();
   const playLabel = playing ? `Pause ${title}` : `Play ${title}`;
@@ -102,7 +98,10 @@ export default function ArtistScreen() {
       {popular.length > 0 && (
         <Section title="Popular">
           {popular.map((track, index) => (
-            <SongRow key={`${index}-${track.uri}`} track={track} rank={index + 1} onPress={() => playTop(index)} />
+            <SongRow key={`${index}-${track.uri}`} track={track} rank={index + 1} onPress={() => {
+              const action = playRequest(top, index);
+              if (action) send(action);
+            }} />
           ))}
           {top.length > POPULAR && <More label={more ? 'Show less' : 'See more'} onPress={() => setMore(!more)} />}
         </Section>
