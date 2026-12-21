@@ -15,7 +15,7 @@ The code does not do these things, also when they would give more features:
 - A read of the cookies of the normal browser of the user.
 - A client id, API key or secret of Google in the source.
 
-Three features are out of reach because of these limits. See "Known limits".
+Some features are out of reach because of these limits. See "Known limits".
 
 ## Research results
 
@@ -41,8 +41,31 @@ Checked on 2026-12-21 against live answers, current sources and open issues.
 7. **Credentials** are in one private file. A keyring is not possible: Windows limits an entry to 2560 bytes, headless Linux has no service, and the cookies change often.
 8. **YouTube Music never starts an external program for playback.** Its audio comes from the crate as a stream: playback starts after the first packets, and the remaining part of the file arrives during playback. Only the YouTube source uses `yt-dlp`, and only the video view uses `ffmpeg`.
 9. **AAC is the only format.** The bundled decoder has no Opus, and AAC is on both clients.
+10. **One player session for Qobuz and YouTube Music.** Qobuz already played a track during its download. That session is now `progressive_playback`, and a small `Provider` holds what differs. Both sources get the same improvements: the next track is opened 30 seconds before the end and follows with no gap, and a queued track plays during its download.
+11. **One live and one parked library.** The library fields of the app hold the provider that is on screen. The other provider waits beside them. All screens, keys and plugins read the same fields, so no second set of screens is necessary.
+12. **The id of an item is its full URI** (`ytmusic:track:<id>`) in every app type. No item can be taken for a Spotify item.
+13. **Reads run as separate tasks, changes run in one ordered queue.** A slow page never delays a rating, and two changes of one playlist keep their order.
+14. **A started list loads behind the first song.** The clicked song plays at once. The other rows arrive page by page, also under shuffle.
+
+## Measured values
+
+Windows 11, a wired connection, no sign-in, December 2026.
+
+| Step | Time |
+|---|---|
+| Lookup of a song | 50 to 107 ms |
+| First decoded sound of a song, in the crate | median 169 ms, worst 477 ms (8 songs) |
+| First sound of an album from its URI, in the app | 452 ms (this includes the load of the album page) |
+| First sound after "next", in the app | 186, 217 and 667 ms |
+| The next song waits in the output | 460 ms after the point of 30 seconds before the end |
+| Change to the next song | no gap |
+| The first bytes with `yt-dlp`, for comparison | approximately 4 s |
 
 ## Known limits
+
+- **No choice of the quality.** For each song the two clients offer two AAC files: 128 kbps (AAC-LC) and 48 kbps (HE-AAC). The bundled decoder cannot read HE-AAC, so one file is left.
+- **A very short silence can stay at the end of a song.** The file does not name the padding of the encoder. The silent start is cut (at most 1600 frames), and the padding at the end is at most 23 ms.
+- **No loudness normalization.** spotatui has no such setting for any source.
 
 - **256 kbps for Premium accounts.** Only web clients with signature solving return these formats.
 - **Playback of uploaded files.** They need a signed-in player call. The list, search and removal of uploads work.

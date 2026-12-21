@@ -247,7 +247,11 @@ impl Default for App {
       video: video::VideoState::default(),
       #[cfg(any(test, feature = "audio-decode"))]
       decoded_sink_claim: None,
-      #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+      #[cfg(any(
+        feature = "local-files",
+        feature = "internet-radio",
+        feature = "youtube-music"
+      ))]
       decoded_start_generation: 0,
       #[cfg(feature = "streaming")]
       streaming_recovery_tx: None,

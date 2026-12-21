@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Multi-source features (local-files, subsonic, internet-radio, youtube, qobuz)
+          # Multi-source features (local-files, subsonic, internet-radio, youtube, youtube-music, qobuz)
           # ship on all three platforms: they share the rodio output engine, which
           # is now opened on macOS too (the #9/#20 crashes were librespot's own
           # older rodio backend, not this one — librespot still uses portaudio
@@ -34,27 +34,27 @@ jobs:
             target: x86_64-unknown-linux-gnu
             artifact_prefix: linux-x86_64 # most Linux distros
             binary_postfix: ""
-            audio_features: "audio-viz,audio-viz-cpal,mpris,local-files,subsonic,internet-radio,youtube,youtube-video,qobuz,soloist"
+            audio_features: "audio-viz,audio-viz-cpal,mpris,local-files,subsonic,internet-radio,youtube,youtube-video,youtube-music,qobuz,soloist"
           - os: ubuntu-24.04-arm # free native ARM64 runner for public repos
             target: aarch64-unknown-linux-gnu
             artifact_prefix: linux-aarch64 # Raspberry Pi 4/5, ARM servers, Asahi Linux
             binary_postfix: ""
-            audio_features: "audio-viz,audio-viz-cpal,mpris,local-files,subsonic,internet-radio,youtube,youtube-video,qobuz,soloist"
+            audio_features: "audio-viz,audio-viz-cpal,mpris,local-files,subsonic,internet-radio,youtube,youtube-video,youtube-music,qobuz,soloist"
           - os: macos-15-intel # Intel runner for x86_64 (available until Aug 2027)
             target: x86_64-apple-darwin
             artifact_prefix: macos-x86_64
             binary_postfix: ""
-            audio_features: "audio-viz-cpal,portaudio-backend,macos-media,local-files,subsonic,internet-radio,youtube,youtube-video,qobuz,soloist,apple-music"
+            audio_features: "audio-viz-cpal,portaudio-backend,macos-media,local-files,subsonic,internet-radio,youtube,youtube-video,youtube-music,qobuz,soloist,apple-music"
           - os: macos-latest # Apple Silicon runner for aarch64
             target: aarch64-apple-darwin
             artifact_prefix: macos-aarch64
             binary_postfix: ""
-            audio_features: "audio-viz-cpal,portaudio-backend,macos-media,local-files,subsonic,internet-radio,youtube,youtube-video,qobuz,soloist,apple-music"
+            audio_features: "audio-viz-cpal,portaudio-backend,macos-media,local-files,subsonic,internet-radio,youtube,youtube-video,youtube-music,qobuz,soloist,apple-music"
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact_prefix: windows-x86_64
             binary_postfix: ".exe"
-            audio_features: "audio-viz-cpal,windows-media,local-files,subsonic,internet-radio,youtube,youtube-video,qobuz,soloist"
+            audio_features: "audio-viz-cpal,windows-media,local-files,subsonic,internet-radio,youtube,youtube-video,youtube-music,qobuz,soloist"
 
     steps:
       - name: Checkout sources

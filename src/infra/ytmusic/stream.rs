@@ -29,7 +29,9 @@ pub async fn open_track(client: &YtMusic, uri: &str) -> anyhow::Result<OpenTrack
   let playback = client.playback(&id).await?;
   let format = playback
     .best_aac(None)
-    .context("no AAC audio for this track")?;
+    .ok_or_else(|| ytmusic::Error::Unplayable {
+      reason: "it has no AAC audio".to_string(),
+    })?;
   let file = NamedTempFile::new().context("creating temp file for the YouTube Music stream")?;
   let audio = client.stream(&id, format);
   let length = audio.len();

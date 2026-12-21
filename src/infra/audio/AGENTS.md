@@ -1,12 +1,18 @@
-### Alternative sources (Local / Subsonic / Radio / YouTube / Qobuz)
+### Alternative sources (Local / Subsonic / Radio / YouTube / Qobuz / YouTube Music)
 
-- All five decode through **one** shared rodio sink, `LocalPlayer`
+- All six decode through **one** shared rodio sink, `LocalPlayer`
   (`src/infra/audio/player.rs`), where the decoded-source rodio types live. The
   only other file that names them is the Windows-only native-streaming sink,
   `src/infra/player/sink.rs` (see `src/infra/player/AGENTS.md`); nothing on the
   decoded-source path touches rodio outside `audio/player.rs`.
   Subsonic and YouTube download each track to a `NamedTempFile` first (YouTube by
-  shelling out to `yt-dlp`); Radio streams through a non-seekable ring buffer.
+  shelling out to `yt-dlp`); Radio streams through a non-seekable ring buffer;
+  Qobuz and YouTube Music play a track while it downloads (`progressive.rs`).
+- A second stream can wait in the sink behind the playing one
+  (`LocalPlayer::queue_next`), so the two play with no gap. Its `QueuedTrack`
+  says when it plays, and a drop of a waiting one takes it back.
+- A track change cancels the streams in the sink before it clears them: the
+  clear waits for the audio thread, and a stalled stream holds that thread.
 - Set the `advancing` flag synchronously before dispatching a track change: the
   sink is empty for the whole decode/download, and the tick would otherwise
   re-fire auto-advance and skip several tracks.

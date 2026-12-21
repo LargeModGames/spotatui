@@ -10,12 +10,16 @@
 // `subsonic` and `qobuz` pull in, so the player is reachable from each source.
 #[cfg(feature = "audio-decode")]
 mod player;
+#[cfg(all(test, feature = "youtube-music"))]
+pub(crate) use player::tests::tone;
 #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
 pub(crate) use player::tests::write_wav;
 #[cfg(feature = "audio-decode")]
 pub use player::LocalPlayer;
 #[cfg(any(feature = "internet-radio", feature = "progressive-playback"))]
 pub use player::PreparedStream;
+#[cfg(feature = "progressive-playback")]
+pub use player::QueuedTrack;
 #[cfg(feature = "audio-decode-queue")]
 pub use player::Reopen;
 

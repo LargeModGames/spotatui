@@ -259,7 +259,7 @@ hand-clear the fields. Popping the nav stack is a separate step.
   the non-default picks avoid librespot's `pipe` sink writing raw audio to stdout
   and destroying the TUI.
 - `audio-decode` (rodio) is the shared engine pulled in by the sources;
-  `all-sources` = `local-files, subsonic, internet-radio, youtube, qobuz`.
+  `all-sources` = `local-files, subsonic, internet-radio, youtube, youtube-music, qobuz`.
 - `dj-core` is a shared implementation feature pulled in by `mcp-server` and
   `ai-dj`; none of the three are in `default`, and neither front door may assume
   the other (or `streaming`) is present.

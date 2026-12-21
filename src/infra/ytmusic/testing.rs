@@ -17,6 +17,8 @@ use crate::infra::network::IoEvent;
 
 /// The body of an answer, or the HTTP status of a failure.
 pub type Answer = Result<Value, u16>;
+/// The status of a call that gets no answer.
+pub const SILENT: u16 = 0;
 type Requests = Arc<SyncMutex<Vec<(String, Value)>>>;
 
 pub struct Mock {
@@ -85,6 +87,32 @@ pub fn account_menu(name: &str) -> Value {
   } } } } }] })
 }
 
+/// The first page of a queue, with the token of the next one.
+pub fn watch_page(ids: &[&str], next: Option<&str>) -> Value {
+  json!({ "contents": { "singleColumnMusicWatchNextResultsRenderer": { "tabbedRenderer": {
+    "watchNextTabbedResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
+      "musicQueueRenderer": { "content": { "playlistPanelRenderer": watch_panel(ids, next) } }
+    } } }] }
+  } } } })
+}
+
+pub fn next_watch_page(ids: &[&str], next: Option<&str>) -> Value {
+  json!({ "continuationContents": { "playlistPanelContinuation": watch_panel(ids, next) } })
+}
+
+fn watch_panel(ids: &[&str], next: Option<&str>) -> Value {
+  let row = |id: &&str| {
+    json!({ "playlistPanelVideoRenderer": {
+      "videoId": id, "title": { "runs": [{ "text": id }] }, "lengthText": { "runs": [{ "text": "3:00" }] }
+    } })
+  };
+  let tokens: Vec<_> = next
+    .iter()
+    .map(|token| json!({ "nextContinuationData": { "continuation": token } }))
+    .collect();
+  json!({ "contents": ids.iter().map(row).collect::<Vec<_>>(), "continuations": tokens })
+}
+
 async fn serve(
   requests: Requests,
   answer: impl Fn(&str, &Value) -> Answer + Send + Sync + 'static,
@@ -139,6 +167,7 @@ async fn reply(
   let result = answer(endpoint, &body);
   requests.lock().unwrap().push((endpoint.to_string(), body));
   let (status, text) = match result {
+    Err(SILENT) => std::future::pending().await,
     Ok(value) => (200, value.to_string()),
     Err(status) => (status, "{}".to_string()),
   };

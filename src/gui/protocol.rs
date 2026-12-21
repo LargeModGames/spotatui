@@ -2815,32 +2815,13 @@ mod tests {
     }
   }
 
-  #[cfg(all(
-    feature = "youtube-music",
-    feature = "internet-radio",
-    feature = "streaming"
-  ))]
-  #[test]
-  fn a_youtube_music_song_carries_the_ids_of_its_pages_until_a_queued_song_plays() {
-    use crate::infra::progressive_playback::{ProgressivePlayback, Provider};
-    let client = ytmusic::YtMusic::builder().build().unwrap();
-    let mut song = crate::core::test_helpers::queued_track("ytmusic:track:dQw4w9WgXcQ", "Song");
-    song.album_id = Some("ytmusic:album:MPREb_1".to_string());
-    let (mut app, _rx) = app();
-    app.progressive_playback = Some(ProgressivePlayback {
-      player: std::sync::Arc::new(crate::infra::audio::LocalPlayer::without_audio_device()),
-      provider: std::sync::Arc::new(Provider::YouTubeMusic(client)),
-      tracks: vec![song],
-      index: 0,
-      advancing: false,
-      tempfile: None,
-      complete: Default::default(),
-      quality: None,
-      shuffle_backup: None,
-      fetch_id: 1,
-      resume_at: None,
-      fetch: None,
-    });
+  #[cfg(all(feature = "youtube-music", feature = "streaming"))]
+  #[tokio::test]
+  async fn a_youtube_music_song_carries_the_ids_of_its_pages_until_a_queued_song_plays() {
+    let test = crate::infra::progressive_playback::testing::session_app(&["Song"]).await;
+    let mut app = test.mock.app.lock().await;
+    let session = app.progressive_playback.as_mut().unwrap();
+    session.tracks[0].album_id = Some("ytmusic:album:MPREb_1".to_string());
     app.note_display_changes();
     let item = &pushed(&resync(&app, None), "playback")["payload"]["item"];
     assert_eq!(item["song"]["album_id"], "ytmusic:album:MPREb_1");

@@ -78,6 +78,16 @@ impl Provider {
     }
   }
 
+  /// The client of YouTube Music, when this is the provider.
+  #[cfg(feature = "youtube-music")]
+  pub fn youtube_music(&self) -> Option<&::ytmusic::YtMusic> {
+    match self {
+      #[cfg(feature = "qobuz")]
+      Self::Qobuz(_) => None,
+      Self::YouTubeMusic(client) => Some(client),
+    }
+  }
+
   pub fn owns(&self, uri: &str) -> bool {
     match self {
       #[cfg(feature = "qobuz")]
@@ -119,6 +129,22 @@ impl Provider {
       Self::Qobuz(source) => source.track_info(qobuz::track_id_from_uri(uri)?).await,
       #[cfg(feature = "youtube-music")]
       Self::YouTubeMusic(client) => ytmusic::track_info(client, uri).await,
+    }
+  }
+
+  /// Whether the track itself is the problem, and the next one can play.
+  pub fn is_unavailable(&self, error: &anyhow::Error) -> bool {
+    match self {
+      #[cfg(feature = "qobuz")]
+      Self::Qobuz(_) => {
+        let _ = error;
+        false
+      }
+      #[cfg(feature = "youtube-music")]
+      Self::YouTubeMusic(_) => matches!(
+        error.downcast_ref(),
+        Some(::ytmusic::Error::Unplayable { .. } | ::ytmusic::Error::NotFound)
+      ),
     }
   }
 

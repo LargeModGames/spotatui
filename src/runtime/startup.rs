@@ -958,6 +958,11 @@ async fn restore_playback_session(
 
   #[cfg(feature = "audio-decode")]
   let resolve_paused = |saved_paused| restore_paused(startup_behavior, saved_paused);
+  #[cfg(feature = "progressive-playback")]
+  let saved_context = match &session {
+    PersistedPlayback::YouTubeMusic { context, .. } => context.clone(),
+    _ => None,
+  };
 
   match session {
     #[cfg(feature = "local-files")]
@@ -1040,6 +1045,7 @@ async fn restore_playback_session(
       repeat,
       shuffle_on,
       shuffle,
+      ..
     } => {
       let uris: Vec<String> = tracks.iter().filter_map(|t| t.uri.clone()).collect();
       if uris.is_empty() {
@@ -1060,6 +1066,7 @@ async fn restore_playback_session(
       }
       if let Some(s) = guard.progressive_playback.as_mut() {
         s.shuffle_backup = shuffle;
+        s.context = saved_context;
       }
     }
     #[cfg(feature = "youtube")]

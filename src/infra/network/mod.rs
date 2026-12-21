@@ -163,6 +163,9 @@ pub enum IoEvent {
   /// dispatched by the runner tick under a decoded source feature.
   #[cfg_attr(not(feature = "audio-decode-queue"), allow(dead_code))]
   ReplayCurrentTrack,
+  /// Open the next track of the progressive session, so it starts with no gap.
+  #[cfg(feature = "progressive-playback")]
+  PrepareNextTrack,
   /// Pump-only envelope for an automatic transport from a decoded player.
   /// The pump checks the player identity before routing the nested event.
   #[cfg(feature = "audio-decode-queue")]
@@ -1178,6 +1181,8 @@ impl Network {
       // Consumed by a per-source router when a decoded source owns playback; only
       // lands here otherwise (e.g. Spotify is playing). No Spotify work to do.
       IoEvent::ReplayCurrentTrack => {}
+      #[cfg(feature = "progressive-playback")]
+      IoEvent::PrepareNextTrack => {}
       #[cfg(feature = "audio-decode-queue")]
       IoEvent::DecodedFollowup(..) => {}
       IoEvent::ResumeSpotifyContext(context_uri, resume_track_uri) => {

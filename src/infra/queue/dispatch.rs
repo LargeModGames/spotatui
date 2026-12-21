@@ -485,7 +485,7 @@ async fn play_queued_subsonic(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &st
   let handle = tokio::spawn(async move {
     let result = crate::infra::subsonic::dispatch::download_for_queue(&source, &uri)
       .await
-      .map(|tmp| (tmp, None));
+      .map(Fetched::from);
     finish_decoded_fetch(&app_for_spawn, fetch_id, result, &name).await;
   });
 
@@ -495,7 +495,7 @@ async fn play_queued_subsonic(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &st
 
 #[cfg(feature = "progressive-playback")]
 async fn play_queued_progressive(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &str) -> bool {
-  use crate::infra::progressive_playback::{download_for_queue, source_of, Provider};
+  use crate::infra::progressive_playback::{prepare_track, source_of, Provider};
   let Some(source) = source_of(uri) else {
     return false;
   };
@@ -508,12 +508,18 @@ async fn play_queued_progressive(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: 
   };
   let fetch_id = publish_pending_decoded(app, &player, track).await;
   let quality = provider.quality(&*app.lock().await);
-  // Fetch off the IoEvent pump, like Subsonic: a track is a long download.
+  // Open the stream off the IoEvent pump: the track plays while it downloads.
   let app_for_spawn = Arc::clone(app);
   let uri = uri.to_string();
   let name = track.name.clone();
   let handle = tokio::spawn(async move {
-    let result = download_for_queue(&provider, &uri, quality).await;
+    let result = prepare_track(&provider, &uri, quality)
+      .await
+      .map(|track| Fetched {
+        file: track.file,
+        quality: track.quality,
+        stream: Some(track.stream),
+      });
     finish_decoded_fetch(&app_for_spawn, fetch_id, result, &name).await;
   });
 
@@ -544,7 +550,7 @@ async fn play_queued_youtube(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &str
   let handle = tokio::spawn(async move {
     let result = crate::infra::youtube::dispatch::download_for_queue(&source, &uri)
       .await
-      .map(|tmp| (tmp, None));
+      .map(Fetched::from);
     finish_decoded_fetch(&app_for_spawn, fetch_id, result, &name).await;
   });
 
@@ -801,8 +807,31 @@ fn report_fetch_failure(app: &mut App, track_name: &str, err: &anyhow::Error) {
   );
 }
 
+/// A queued track that is ready for the sink.
+#[cfg(feature = "queue-download")]
+struct Fetched {
+  file: tempfile::NamedTempFile,
+  /// The delivered format, when the source reports one.
+  quality: Option<String>,
+  /// The decoder of a file that still fills; a whole file is decoded from its path.
+  #[cfg(feature = "progressive-playback")]
+  stream: Option<crate::infra::audio::PreparedStream>,
+}
+
+#[cfg(any(feature = "subsonic", feature = "youtube"))]
+impl From<tempfile::NamedTempFile> for Fetched {
+  fn from(file: tempfile::NamedTempFile) -> Self {
+    Self {
+      file,
+      quality: None,
+      #[cfg(feature = "progressive-playback")]
+      stream: None,
+    }
+  }
+}
+
 /// Complete a background queue fetch: if the slot still carries `fetch_id`,
-/// stage the downloaded file and finalize the slot (with the delivered format
+/// stage the track and finalize the slot (with the delivered format
 /// label, when the source reports one); otherwise (skipped, torn down, or
 /// replaced meanwhile) drop the result silently. On a download or decode
 /// failure, the pump advances only if this fetch still owns the slot when it
@@ -814,7 +843,7 @@ fn report_fetch_failure(app: &mut App, track_name: &str, err: &anyhow::Error) {
 async fn finish_decoded_fetch(
   app: &Arc<Mutex<App>>,
   fetch_id: u64,
-  result: anyhow::Result<(tempfile::NamedTempFile, Option<String>)>,
+  result: anyhow::Result<Fetched>,
   track_name: &str,
 ) {
   use crate::infra::queue::QueueNowPlaying;
@@ -823,7 +852,7 @@ async fn finish_decoded_fetch(
     Some(QueueNowPlaying::Decoded(d)) if d.fetch_id == fetch_id => Arc::clone(&d.player),
     _ => return, // superseded — the tempfile drops here
   };
-  let (tmp, quality) = match result {
+  let fetched = match result {
     Ok(fetched) => fetched,
     Err(e) => {
       report_fetch_failure(&mut guard, track_name, &e);
@@ -831,12 +860,21 @@ async fn finish_decoded_fetch(
       return;
     }
   };
-  let path = tmp.path().to_path_buf();
+  let path = fetched.file.path().to_path_buf();
   let decode_player = Arc::clone(&player);
   // Reserved while the slot is ours: a later owner of the sink supersedes it.
   let stage = player.begin_stage();
   drop(guard);
-  let staged = tokio::task::spawn_blocking(move || decode_player.stage_file_at(stage, &path))
+  #[cfg(feature = "progressive-playback")]
+  let stream = fetched.stream;
+  let stage_track = move || {
+    #[cfg(feature = "progressive-playback")]
+    if let Some(stream) = stream {
+      return decode_player.stage_prepared_at(stage, stream);
+    }
+    decode_player.stage_file_at(stage, &path)
+  };
+  let staged = tokio::task::spawn_blocking(stage_track)
     .await
     .map(|r| r.map_err(|e| e.to_string()))
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -867,8 +905,8 @@ async fn finish_decoded_fetch(
     player.resume();
   }
   if let Some(QueueNowPlaying::Decoded(d)) = guard.queue_now.as_mut() {
-    d.tempfile = Some(tmp);
-    d.quality = quality;
+    d.tempfile = Some(fetched.file);
+    d.quality = fetched.quality;
     d.advancing = false;
   }
   {
