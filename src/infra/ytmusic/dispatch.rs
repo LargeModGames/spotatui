@@ -64,6 +64,7 @@ fn is_change(event: &IoEvent) -> bool {
       | IoEvent::AddTrackToPlaylist(..)
       | IoEvent::RemoveTrackFromPlaylistAtPosition(..)
       | IoEvent::CreateNewPlaylist(..)
+      | IoEvent::AddItemToQueue(_)
   )
 }
 
