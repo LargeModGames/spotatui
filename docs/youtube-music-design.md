@@ -1,0 +1,50 @@
+# YouTube Music: design and progress
+
+This document holds the research results, the decisions with their reasons, and the state of the work. The user guide is in [configuration.md](configuration.md).
+
+## Goal
+
+YouTube Music is a provider with the same depth as Spotify: account library with two-way changes, discovery, radio, lyrics and native playback. It works with no Spotify account, with no external downloader and with no setup by the user.
+
+## Limits that are fixed
+
+The code does not do these things, also when they would give more features:
+
+- PO-token or BotGuard work, signature or `n` parameter solving, DRM, captcha solving.
+- Rotation of the IP address or of the visitor id to get around a limit.
+- A read of the cookies of the normal browser of the user.
+- A client id, API key or secret of Google in the source.
+
+Three features are out of reach because of these limits. See "Known limits".
+
+## Research results
+
+Checked on 2026-12-21 against live answers, current sources and open issues.
+
+| Question | Result |
+|---|---|
+| Official API | The YouTube Data API has 10,000 units a day for all users of a client, and 50 units for each write. It has no home feed, radio, history, albums, lyrics or audio. It cannot carry this feature. |
+| OAuth device code | Only the TV client accepts a bearer token. That needs the client id of Google's own TV app, which the policy forbids, and it gives no music home, history or album library. Rejected. |
+| Web session | The web client of music.youtube.com with the cookies of a sign-in gives the full account. All mature clients use it. Chosen. |
+| Audio | Two official clients return plain addresses without a login: `IOS_PRODUCER` (AAC 128 kbps) and `VISIONOS` (AAC and Opus). Verified for 20 of 20 songs. The median time to the first bytes was 73 ms, where `yt-dlp` needed 4 s. |
+| Existing crates | `ytmapi-rs` has no home feed, timed lyrics or streams, and does not keep rotated cookies. The others are a single release, archived, copyleft or not on crates.io. Chosen: a new crate. |
+| Terms | YouTube forbids access by other clients. No suspension of an account for a music client was found, but it is possible. The app tells the user before the sign-in. |
+
+## Decisions
+
+1. **One source, not two.** `Source::YouTube` becomes YouTube Music. A track keeps the URI `youtube:<video id>`, so history, saved sessions, sync links and the local playlists of existing users continue to work. Account playlists, albums and artists use `ytmusic:playlist:`, `ytmusic:album:` and `ytmusic:artist:`. `youtube:playlist:` stays the local file.
+2. **A separate crate, `crates/ytmusic`.** It knows nothing about spotatui. It uses reqwest 0.12, because the TLS verifier of reqwest 0.13 needs extra Java setup on Android.
+3. **Audio calls never carry the account.** A dead login does not stop playback, and the account gets no player traffic. The only known account restrictions happened with cookies on player calls.
+4. **The same screens for both providers.** The library, home, artist, album and playlist screens read provider-neutral types. The state of each provider is a separate slot that changes with the active source. Events go to a provider by the URI in the event, or by the active source when the event has no id.
+5. **Sign-in on the desktop** uses an installed browser with a profile that the app owns. The window is a normal browser: no debug switch and no automation during the sign-in. After the user closes the window, the app reads the YouTube cookies from its own profile.
+6. **Sign-in in the desktop app and on phones** uses the web view of the platform.
+7. **Credentials** are in one private file. A keyring is not possible: Windows limits an entry to 2560 bytes, headless Linux has no service, and the cookies change often.
+8. **yt-dlp is gone.** Audio and video addresses come from the crate. The optional video view still uses `ffmpeg` to decode pictures.
+9. **AAC is the only format.** The bundled decoder has no Opus, and AAC is on both clients.
+
+## Known limits
+
+- **256 kbps for Premium accounts.** Only web clients with signature solving return these formats.
+- **Playback of uploaded files.** They need a signed-in player call. The list, search and removal of uploads work.
+- **Age-restricted videos.** They need a signed-in player call.
+
