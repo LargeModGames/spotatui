@@ -132,6 +132,11 @@ export const hello: ServerMessage = {
 
 const sourceChoices: [Source, string, string][] = [
   ["Spotify", "Spotify", "needs login"],
+  [
+    "YouTubeMusic",
+    "YouTube Music",
+    "your library and fast streaming, logs in through the browser",
+  ],
   ["Local", "Local Files", "free"],
   ["Subsonic", "Subsonic", "free, needs a Subsonic/Navidrome server"],
   ["Radio", "Internet Radio", "free"],
@@ -427,6 +432,85 @@ export const spotifyLoggedOut: ServerMessage[] = [
   },
   ...libraryUnavailable.filter((message) => message.kind !== "source"),
 ];
+
+/** YouTube Music as the source: its library after the sign-in, no lists without one. */
+export const youTubeMusic = (account: YouTubeMusicAccount): ServerMessage[] => [
+  {
+    kind: "source",
+    rev: 1,
+    payload: {
+      active: "YouTubeMusic",
+      compiled: ["Spotify", "YouTubeMusic", "Local"],
+      youtube_music: account,
+    },
+  },
+  ...libraryUnavailable.flatMap((message): ServerMessage[] => {
+    if (message.kind === "library")
+      return [
+        account.signed_in
+          ? {
+              ...message,
+              payload: {
+                ...message.payload,
+                pinned: ["ytmusic:playlist:3"],
+                spotify: [
+                  playlist("Late night synths", "ytmusic:playlist:3", 61),
+                  playlist("Live sessions", "ytmusic:playlist:1", 24),
+                  playlist("Discovered covers", "ytmusic:playlist:2", 118),
+                ],
+                editable: ["ytmusic:playlist:1", "ytmusic:playlist:3"],
+              },
+            }
+          : message,
+      ];
+    if (message.kind === "liked")
+      return [
+        account.signed_in
+          ? {
+              ...message,
+              payload: {
+                tracks: [
+                  track("Midnight City", 244, "ytmusic:track:m83", "M83"),
+                  track("Nightcall", 258, "ytmusic:track:kavinsky", "Kavinsky"),
+                ],
+                total: 2,
+                has_more: false,
+                available: true,
+                loaded: true,
+              },
+            }
+          : message,
+      ];
+    return [];
+  }),
+];
+
+/** The YouTube Music home: a shelf can hold albums and artists beside playlists. */
+export const youTubeMusicHome: ServerMessage = {
+  kind: "discover",
+  rev: 1,
+  payload: {
+    available: true,
+    loading: false,
+    shelves: [
+      {
+        title: "Listen again",
+        playlists: (
+          [
+            ["ytmusic:playlist:RDTMAK1", "My Supermix", null],
+            ["ytmusic:album:MPREb_1", "Hurry Up, We're Dreaming", "M83"],
+            ["ytmusic:artist:UC1", "Kavinsky", "Artist"],
+          ] as const
+        ).map(([uri, name, description]) => ({
+          uri,
+          name,
+          description,
+          image_url: null,
+        })),
+      },
+    ],
+  },
+};
 
 /** A booted app with nothing playing, no device and an empty queue. */
 export const idle: ServerMessage[] = [
