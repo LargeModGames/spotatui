@@ -12,7 +12,7 @@ use ytmusic::model::{Item, LikeStatus, Track};
 use ytmusic::{ArtistSection, Link, YtMusic};
 
 use super::clap::check_play_uri_flags;
-use super::cli_app::random_offset;
+use super::cli_app::{random_offset, seek_target};
 use super::util::{Flag, Format, FormatType, JumpDirection, Type};
 use super::{CliApp, CommandProvider};
 use crate::core::app::{YouTubeMusicChannel, YouTubeMusicRequest};
@@ -57,6 +57,10 @@ impl RunningPlayer {
       text: String::new(),
       data: Value::Null,
     })
+  }
+
+  async fn control(&self, control: Value) -> Result<ToolReply> {
+    self.call("", control).await
   }
 }
 
@@ -131,8 +135,11 @@ impl NowPlaying {
     self.0["uri"].as_str()
   }
 
+  fn number(&self, key: &str) -> u32 {
+    self.0[key].as_u64().unwrap_or(0) as u32
+  }
+
   fn format(&self, liked: bool) -> Vec<Format> {
-    let ms = |key: &str| self.0[key].as_u64().unwrap_or(0) as u32;
     let repeat = match self.0["repeat"].as_str() {
       Some("track") => RepeatState::Track,
       Some("context") => RepeatState::Context,
@@ -143,9 +150,10 @@ impl NowPlaying {
       Format::Artist(self.text("artist")),
       Format::Track(self.text("title")),
       Format::Uri(self.text("uri")),
-      Format::Position((ms("progress_ms"), ms("duration_ms"))),
+      Format::Position((self.number("progress_ms"), self.number("duration_ms"))),
       Format::Flags((repeat, self.0["shuffle"] == true, liked)),
       Format::Device("spotatui".to_string()),
+      Format::Volume(self.number("volume")),
       Format::Playing(self.0["is_playing"] == true),
     ]
   }
@@ -157,14 +165,11 @@ async fn now_playing(player: &RunningPlayer) -> Result<NowPlaying> {
   ))
 }
 
-/// Waits until the running spotatui shows a track that `arrived` accepts.
-async fn wait_for_track(
-  player: &RunningPlayer,
-  arrived: impl Fn(Option<&str>) -> bool,
-) -> Result<bool> {
+/// Waits until the running spotatui shows a playback that `arrived` accepts.
+async fn wait_for(player: &RunningPlayer, arrived: impl Fn(&NowPlaying) -> bool) -> Result<bool> {
   let deadline = tokio::time::Instant::now() + TRACK_CHANGE_TIMEOUT;
   loop {
-    if arrived(now_playing(player).await?.uri()) {
+    if arrived(&now_playing(player).await?) {
       return Ok(true);
     }
     if tokio::time::Instant::now() >= deadline {
@@ -172,6 +177,41 @@ async fn wait_for_track(
     }
     tokio::time::sleep(POLL_INTERVAL).await;
   }
+}
+
+/// Toggles one state of the playback, and waits until the running spotatui shows it.
+async fn toggle(player: &RunningPlayer, control: &str, key: &str) -> Result<()> {
+  let before = now_playing(player).await?;
+  before.uri().ok_or_else(|| anyhow!("no track playing"))?;
+  player.control(json!(control)).await?;
+  if !wait_for(player, |now| now.0[key] != before.0[key]).await? {
+    bail!("the running spotatui did not change it. Its status line can show the reason");
+  }
+  Ok(())
+}
+
+async fn skip(player: &RunningPlayer, direction: JumpDirection, amount: u64) -> Result<()> {
+  let before = now_playing(player).await?.uri().map(str::to_string);
+  for _ in 0..amount {
+    match direction {
+      JumpDirection::Next => player.call("skip_track", json!({})).await?,
+      JumpDirection::Previous => player.control(json!("force_previous_track")).await?,
+    };
+  }
+  wait_for(player, |now| now.uri() != before.as_deref()).await?;
+  Ok(())
+}
+
+async fn seek(player: &RunningPlayer, seconds: &str) -> Result<()> {
+  let playing = now_playing(player).await?;
+  let target = seek_target(seconds, playing.number("progress_ms"));
+  if target > playing.number("duration_ms") {
+    return skip(player, JumpDirection::Next, 1).await;
+  }
+  player.control(json!({ "seek_to": target })).await?;
+  let near = |now: &NowPlaying| now.number("progress_ms").abs_diff(target) < 2_000;
+  wait_for(player, near).await?;
+  Ok(())
 }
 
 async fn queue(player: &RunningPlayer, uris: &[String]) -> Result<String> {
@@ -399,7 +439,7 @@ impl CliApp {
       return Ok(status.unwrap_or(reply));
     }
     player.call("play_now", json!({ "uri": first })).await?;
-    if !wait_for_track(player, |uri| uri == Some(first)).await? {
+    if !wait_for(player, |now| now.uri() == Some(first)).await? {
       bail!("spotatui did not start the track. Its status line shows the reason");
     }
     for batch in rest.chunks(QUEUE_BATCH) {
@@ -411,19 +451,8 @@ impl CliApp {
   // spotatui playback ... for a user with no Spotify login
   async fn control_running_player(&mut self, matches: &ArgMatches) -> Result<String> {
     refuse_device(matches)?;
-    let spotify_only = ["toggle", "shuffle", "repeat"]
-      .into_iter()
-      .find(|flag| matches.get_flag(flag))
-      .or_else(|| {
-        ["transfer", "volume", "seek"]
-          .into_iter()
-          .find(|option| matches.contains_id(option))
-      })
-      .or((matches.get_count("previous") > 0).then_some("previous"));
-    if let Some(flag) = spotify_only {
-      bail!(
-        "--{flag} works only with a Spotify login. For YouTube Music, use the running spotatui"
-      );
+    if matches.contains_id("transfer") {
+      bail!("--transfer works only with Spotify");
     }
     self.control(&RunningPlayer::find()?, matches).await
   }
@@ -435,24 +464,37 @@ impl CliApp {
         .share_url(playing.uri(), matches.get_flag("share-album"))
         .await;
     }
+    if matches.get_flag("toggle") {
+      toggle(player, "toggle_playback", "is_playing").await?;
+    }
     let mut rated = None;
     for flag in Flag::from_matches(matches) {
-      if let Flag::Like(liked) = flag {
-        let playing = now_playing(player).await?;
-        let uri = playing.uri().ok_or_else(|| anyhow!("no track playing"))?;
-        map::video_id(uri).ok_or_else(|| anyhow!(NOT_YOUTUBE_MUSIC))?;
-        let arguments = json!({ "uris": [uri], "liked": liked });
-        player.call("like_tracks", arguments).await?;
-        rated = Some((uri.to_string(), liked));
+      match flag {
+        Flag::Like(liked) => {
+          let playing = now_playing(player).await?;
+          let uri = playing.uri().ok_or_else(|| anyhow!("no track playing"))?;
+          map::video_id(uri).ok_or_else(|| anyhow!(NOT_YOUTUBE_MUSIC))?;
+          let arguments = json!({ "uris": [uri], "liked": liked });
+          player.call("like_tracks", arguments).await?;
+          rated = Some((uri.to_string(), liked));
+        }
+        Flag::Shuffle => toggle(player, "toggle_shuffle", "shuffle").await?,
+        Flag::Repeat => toggle(player, "cycle_repeat", "repeat").await?,
       }
     }
-    if matches.get_count("next") > 0 {
-      let (_, amount) = JumpDirection::from_matches(matches);
-      let before = now_playing(player).await?.uri().map(str::to_string);
-      for _ in 0..amount {
-        player.call("skip_track", json!({})).await?;
-      }
-      wait_for_track(player, |uri| uri != before.as_deref()).await?;
+    match (matches.get_count("next"), matches.get_count("previous")) {
+      (0, 0) => {}
+      // The first step back goes to the start of the track.
+      (0, 1) => seek(player, "0").await?,
+      (0, back) => skip(player, JumpDirection::Previous, u64::from(back) - 1).await?,
+      (next, _) => skip(player, JumpDirection::Next, next.into()).await?,
+    }
+    if let Some(volume) = matches.get_one::<String>("volume") {
+      let percent: u8 = volume.parse()?;
+      player.control(json!({ "set_volume": percent })).await?;
+    }
+    if let Some(seconds) = matches.get_one::<String>("seek") {
+      seek(player, seconds).await?;
     }
     let format = matches.get_one::<String>("format").unwrap();
     self.player_status(player, format, rated).await
@@ -509,7 +551,7 @@ mod tests {
   use crate::cli::handle_matches;
   use crate::core::source::Source;
   use crate::core::user_config::UserConfig;
-  use crate::infra::dj::tools::{DjToolCall, QueueItem, ToolOutcome};
+  use crate::infra::dj::tools::{DjToolCall, PlaybackControl, QueueItem, ToolOutcome};
   use crate::infra::network::Network;
   use crate::infra::ytmusic::test_answers::{self, Song};
   use crate::infra::ytmusic::testing::Mock;
@@ -676,9 +718,7 @@ mod tests {
     let mock = Mock::guest(|_, _| Err(400)).await;
     mock.app.lock().await.spotify_connected = false;
     for (args, name) in [
-      (&["--toggle"][..], "--toggle"),
-      (&["--volume", "40"], "--volume"),
-      (&["-p"], "--previous"),
+      (&["--transfer", "Kitchen"][..], "--transfer"),
       (&["--status", "-d", "Kitchen"], "--device"),
     ] {
       let result = run(&mock, crate::cli::playback_subcommand(), args).await;
@@ -694,6 +734,56 @@ mod tests {
       .unwrap();
     let mut cli = CliApp::new(Network::new(None, &mock.app), UserConfig::new());
     cli.control(player, &matches).await
+  }
+
+  /// A running spotatui with three songs that does what it is told.
+  async fn controlled_player() -> RunningPlayer {
+    let state = Mutex::new((
+      json!({ "title": "Now", "is_playing": true, "shuffle": false, "repeat": "off",
+              "progress_ms": 60_000, "duration_ms": 200_000, "volume": 80 }),
+      1,
+    ));
+    RunningPlayer::fake(move |call| {
+      let (now, song) = &mut *state.lock().unwrap();
+      match call {
+        DjToolCall::SkipTrack => *song += 1,
+        DjToolCall::Control(control) => match control {
+          PlaybackControl::TogglePlayback => now["is_playing"] = json!(false),
+          PlaybackControl::ToggleShuffle => now["shuffle"] = json!(true),
+          PlaybackControl::CycleRepeat => now["repeat"] = json!("context"),
+          PlaybackControl::ForcePreviousTrack => *song -= 1,
+          PlaybackControl::SeekTo(ms) => now["progress_ms"] = json!(ms),
+          PlaybackControl::SetVolume(percent) => now["volume"] = json!(percent),
+        },
+        _ => {}
+      }
+      now["uri"] = json!(["ytmusic:track:0", "ytmusic:track:1", "ytmusic:track:2"][*song]);
+      ToolOutcome::with_data("now", now.clone())
+    })
+    .await
+  }
+
+  #[tokio::test]
+  async fn the_playback_flags_control_the_running_spotatui() {
+    let mock = Mock::guest(|_, _| Ok(test_answers::queue(&[TWO]))).await;
+    let config = UserConfig::new().behavior;
+    let shuffled = format!("{} {}", config.shuffle_icon, config.repeat_context_icon);
+    for (args, expected) in [
+      (&["--toggle", "-f", "%s"][..], config.paused_icon.as_str()),
+      (&["--shuffle", "--repeat", "-f", "%f"], shuffled.as_str()),
+      (&["--volume", "40", "-f", "%v"], "40"),
+      (&["--seek", "+10", "-f", "%r"], "1:10/3:20"),
+      (&["--seek", "500", "-f", "%u"], "ytmusic:track:2"),
+      (&["-p", "-f", "%u %r"], "ytmusic:track:1 0:00/3:20"),
+      (&["-pp", "-f", "%u"], "ytmusic:track:0"),
+      (&["-n", "-f", "%u"], "ytmusic:track:2"),
+    ] {
+      let output = control(&mock, &controlled_player().await, args).await;
+      assert!(
+        output.as_ref().unwrap().starts_with(expected),
+        "{args:?}: {output:?}"
+      );
+    }
   }
 
   /// A running spotatui that plays `uri` and answers a like with `reply`.

@@ -6,7 +6,8 @@ auth requirements**: `history`, `mcp`, and `plugin` return before config/auth
 load; the others require a Spotify session unless YouTube Music answers them.
 `provider.rs::CommandProvider` decides that for both `boot` and
 `handle_matches`: the provider of the URI, else the one of the browse source (a
-YouTube Music sign-in answers when there is no Spotify login). Send an account
+YouTube Music sign-in answers when there is no Spotify login, and `list` skips a
+YouTube Music without a sign-in). Send an account
 or catalog event through `CliApp::ask`: it addresses the provider and turns the
 error status line of YouTube Music into exit code 1. This process has no player,
 so `play` and `playback` on YouTube Music go to the running spotatui over the

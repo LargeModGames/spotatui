@@ -399,6 +399,31 @@ pub fn spec(name: &str) -> Option<&'static ToolSpec> {
   TOOLS.iter().find(|tool| tool.name == name)
 }
 
+/// A playback change that the command line asks for. It is not in the tool table.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackControl {
+  TogglePlayback,
+  ForcePreviousTrack,
+  SeekTo(u32),
+  SetVolume(u8),
+  ToggleShuffle,
+  CycleRepeat,
+}
+
+impl From<&PlaybackControl> for Action {
+  fn from(control: &PlaybackControl) -> Self {
+    match control {
+      PlaybackControl::TogglePlayback => Self::TogglePlayback,
+      PlaybackControl::ForcePreviousTrack => Self::ForcePreviousTrack,
+      PlaybackControl::SeekTo(ms) => Self::SeekTo(*ms),
+      PlaybackControl::SetVolume(percent) => Self::SetVolume(*percent),
+      PlaybackControl::ToggleShuffle => Self::ToggleShuffle,
+      PlaybackControl::CycleRepeat => Self::CycleRepeat,
+    }
+  }
+}
+
 /// A validated tool invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DjToolCall {
@@ -468,6 +493,8 @@ pub enum DjToolCall {
     uris: Vec<String>,
     liked: bool,
   },
+  #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
+  Control(PlaybackControl),
   /// The artist as in [`Self::GetArtist`].
   FollowArtist {
     artist: String,
@@ -920,7 +947,8 @@ impl DjToolCall {
       | Self::CreatePlaylist { .. }
       | Self::AddToPlaylist { .. }
       | Self::RemoveFromPlaylist { .. }
-      | Self::FollowArtist { .. } => false,
+      | Self::FollowArtist { .. }
+      | Self::Control(_) => false,
     }
   }
 
@@ -965,6 +993,7 @@ impl DjToolCall {
       Self::RemoveFromPlaylist { .. } => "remove_from_playlist",
       Self::LikeTracks { .. } => "like_tracks",
       Self::FollowArtist { .. } => "follow_artist",
+      Self::Control(_) => "control",
     }
   }
 }
@@ -1014,6 +1043,10 @@ pub async fn execute_app_only(
       Some(ToolOutcome::ok_localized(|strings| {
         strings.status.tools.skipped
       }))
+    }
+    DjToolCall::Control(control) => {
+      app.lock().await.apply(control.into());
+      Some(now_playing_outcome(app).await)
     }
     DjToolCall::SetDjVibe { vibe } => {
       let mut app = app.lock().await;
@@ -1419,6 +1452,7 @@ async fn now_playing_outcome(app: &Arc<Mutex<App>>) -> ToolOutcome {
           "duration_ms": snapshot.metadata.duration_ms,
           "shuffle": snapshot.shuffle,
           "repeat": snapshot.repeat.map(<&str>::from),
+          "volume": app.desired_volume(),
           "queue_depth": queue_depth,
         }),
       )
@@ -1440,6 +1474,7 @@ async fn now_playing_outcome(app: &Arc<Mutex<App>>) -> ToolOutcome {
         "duration_ms": Value::Null,
         "shuffle": false,
         "repeat": Value::Null,
+        "volume": app.desired_volume(),
         "queue_depth": queue_depth,
       }),
     ),
@@ -1818,6 +1853,17 @@ mod tests {
     // a live stream" from "this build never says".
     assert_eq!(data.get("is_live"), Some(&json!(false)));
     assert_eq!(data.get("queue_depth"), Some(&json!(0)));
+  }
+
+  #[tokio::test]
+  async fn a_playback_control_changes_the_app_and_tells_the_new_state() {
+    let (app, _rx) = app_with_channel(false);
+
+    app.lock().await.claim_decoded_sink(Source::Radio);
+    let volume = DjToolCall::Control(PlaybackControl::SetVolume(41));
+    let outcome = execute_app_only(&app, &volume, None).await.unwrap();
+    assert_eq!(outcome.structured.unwrap()["volume"], 41);
+    assert_eq!(app.lock().await.desired_volume(), 41);
   }
 
   #[tokio::test]

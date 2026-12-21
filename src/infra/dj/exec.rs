@@ -95,11 +95,11 @@ impl AppExecutor {
 
   async fn execute(&self, call: DjToolCall, turn: Option<DjTurn>) -> ToolOutcome {
     let spec = tools::spec(call.tool_name());
-    let announce = self.announce && !spec.is_some_and(|spec| spec.read_only);
+    let announce = self.announce && spec.is_some_and(|spec| !spec.read_only);
     // The tool table says which tools can need the network at all; a call of
     // one may still not (other sources' URIs), which a test asserts.
     debug_assert!(
-      spec.is_some_and(|spec| spec.needs_network || !call.needs_network()),
+      spec.is_some_and(|spec| spec.needs_network) || !call.needs_network(),
       "a call needs the network that its tool table entry rules out"
     );
 

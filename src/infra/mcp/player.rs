@@ -1,7 +1,7 @@
 //! The running spotatui, for a command that needs a player.
 
-use super::client;
 use super::control::{self, Handshake};
+use super::{client, server};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -32,7 +32,17 @@ impl RunningPlayer {
   /// Runs a tool there. The refusal of a tool is an error.
   pub async fn call(&self, tool: &str, arguments: Value) -> Result<ToolReply> {
     let params = json!({ "name": tool, "arguments": arguments });
-    let result = client::request(&self.handshake, "tools/call", params, TOOL_TIMEOUT)
+    self.request("tools/call", params).await
+  }
+
+  /// Changes the playback there: a `PlaybackControl` as JSON.
+  pub async fn control(&self, control: Value) -> Result<ToolReply> {
+    let params = json!({ "control": control });
+    self.request(server::CONTROL_METHOD, params).await
+  }
+
+  async fn request(&self, method: &str, params: Value) -> Result<ToolReply> {
+    let result = client::request(&self.handshake, method, params, TOOL_TIMEOUT)
       .await
       .map_err(|e| anyhow!("the running spotatui did not answer: {e}. Restart spotatui"))?;
     let text = result["content"][0]["text"].as_str().unwrap_or_default();
@@ -61,7 +71,7 @@ impl RunningPlayer {
         let (read, mut write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
         control::prove(&mut lines, &mut write, &control::test_token()).await;
-        let _ = super::server::serve(lines.into_inner(), write, &tools).await;
+        let _ = server::serve(lines.into_inner(), write, &tools).await;
       }
     });
     Self {
