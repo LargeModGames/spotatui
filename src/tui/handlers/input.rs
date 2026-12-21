@@ -1,7 +1,8 @@
 extern crate unicode_width;
 
 use crate::core::action::{Action, OpenTarget};
-use crate::core::app::{ActiveBlock, App, InputContext, RouteId};
+use crate::core::app::{youtube_music_uri, ActiveBlock, App, InputContext, RouteId};
+use crate::core::source::Source;
 use crate::tui::event::Key;
 use std::convert::TryInto;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -126,6 +127,13 @@ fn process_input(app: &mut App, input: String) {
     return;
   }
 
+  if app.active_source == Source::YouTubeMusic {
+    if let Some(target) = youtube_music_uri(&input).and_then(youtube_music_target) {
+      app.apply(Action::Open(target));
+      return;
+    }
+  }
+
   // Default fallback behavior: treat the input as a raw search phrase, routed
   // to the active source's catalog.
   app.apply(Action::SearchActiveSource(input));
@@ -229,6 +237,27 @@ fn attempt_process_uri(app: &mut App, input: &str, base: &str, sep: &str) -> boo
   }
 
   false
+}
+
+/// What a YouTube Music link opens. A track link stays a search: the answer is
+/// that one song, and a video has no album to open.
+fn youtube_music_target(uri: String) -> Option<OpenTarget> {
+  let kind = uri.split(':').nth(1)?;
+  match kind {
+    "album" => Some(OpenTarget::Album {
+      id: uri,
+      from_search: false,
+    }),
+    "artist" => Some(OpenTarget::Artist {
+      id: uri,
+      name: String::new(),
+    }),
+    "playlist" => Some(OpenTarget::Playlist {
+      id: uri,
+      from_search: false,
+    }),
+    _ => None,
+  }
 }
 
 fn compute_character_width(character: char) -> u16 {
@@ -786,6 +815,58 @@ mod tests {
         "https://open.spotify.com/playlist/1cJ6lPBYj2fscs0kqBHsVV?si=OdwuJsbsSeuUAOadehng3A";
       let (_, matched) = spotify_resource_id(URL_BASE, playlist_url, "/", "album");
       assert!(!matched);
+    }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  mod youtube_music_links {
+    use super::*;
+
+    #[test]
+    fn a_pasted_address_opens_its_page() {
+      let target = |text| youtube_music_uri(text).and_then(youtube_music_target);
+      assert_eq!(
+        target("https://music.youtube.com/browse/MPREb_a"),
+        Some(OpenTarget::Album {
+          id: "ytmusic:album:MPREb_a".to_string(),
+          from_search: false,
+        })
+      );
+      assert_eq!(
+        target("https://music.youtube.com/channel/UCa"),
+        Some(OpenTarget::Artist {
+          id: "ytmusic:artist:UCa".to_string(),
+          name: String::new(),
+        })
+      );
+      for text in [
+        "https://music.youtube.com/playlist?list=PLlist&si=abc",
+        "https://www.youtube.com/playlist?list=PLlist",
+        "ytmusic:playlist:PLlist",
+      ] {
+        let playlist = OpenTarget::Playlist {
+          id: "ytmusic:playlist:PLlist".to_string(),
+          from_search: false,
+        };
+        assert_eq!(target(text), Some(playlist), "{text}");
+      }
+    }
+
+    #[test]
+    fn only_a_page_under_youtube_music_skips_the_search() {
+      let searches = |source, text: &str| {
+        let mut app = App::default().under_source(source);
+        process_input(&mut app, text.to_string());
+        app.get_current_route().id == RouteId::Search
+      };
+      let album = "https://music.youtube.com/browse/MPREb_a";
+      assert!(!searches(Source::YouTubeMusic, album));
+      assert!(searches(Source::YouTube, album));
+      assert!(searches(
+        Source::YouTubeMusic,
+        "https://youtu.be/dQw4w9WgXcQ"
+      ));
+      assert!(searches(Source::YouTubeMusic, "daft punk"));
     }
   }
 }

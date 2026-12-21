@@ -48,6 +48,25 @@ pub fn playlist_uri(id: &PlaylistId) -> String {
   format!("{PLAYLIST}{}", id.as_str())
 }
 
+/// The URI of a link that people share, or of a URI that names a real item.
+pub fn uri_of(text: &str) -> Option<String> {
+  let text = text.trim();
+  if text.starts_with(super::SCHEME) {
+    let track = video_id(text).map(|id| track_uri(&id));
+    return track
+      .or_else(|| album_id(text).map(|id| album_uri(&id)))
+      .or_else(|| artist_id(text).map(|id| artist_uri(&id)))
+      .or_else(|| playlist_id(text).map(|id| playlist_uri(&id)));
+  }
+  match Link::parse(text)? {
+    Link::Track { video, .. } => Some(track_uri(&video)),
+    Link::Album(id) => Some(album_uri(&id)),
+    Link::Artist(id) => Some(artist_uri(&id)),
+    Link::Playlist(id) => Some(playlist_uri(&id)),
+    Link::Podcast(_) => None,
+  }
+}
+
 /// A browse page. The text needs no escape in the address of a frontend route.
 pub fn page_uri(target: &BrowseTarget) -> String {
   let mut uri = format!("{PAGE}{}", escaped(&target.browse_id));
@@ -90,25 +109,6 @@ fn unescaped(text: &str) -> Option<String> {
     bytes.extend_from_slice(part.get(2..)?.as_bytes());
   }
   String::from_utf8(bytes).ok()
-}
-
-/// The URI of a shared address or of a `ytmusic:` text; `None` for any other text.
-pub fn link_uri(text: &str) -> Option<String> {
-  let text = text.trim();
-  let is_uri = video_id(text).is_some()
-    || album_id(text).is_some()
-    || artist_id(text).is_some()
-    || playlist_id(text).is_some();
-  if is_uri {
-    return Some(text.to_string());
-  }
-  match Link::parse(text)? {
-    Link::Track { video, .. } => Some(track_uri(&video)),
-    Link::Playlist(id) => Some(playlist_uri(&id)),
-    Link::Album(id) => Some(album_uri(&id)),
-    Link::Artist(id) => Some(artist_uri(&id)),
-    Link::Podcast(_) => None,
-  }
 }
 
 pub fn cover(thumbnails: &[Thumbnail]) -> Option<String> {
@@ -336,10 +336,10 @@ mod tests {
       ),
       ("ytmusic:album:MPREb_a", "ytmusic:album:MPREb_a"),
     ] {
-      assert_eq!(link_uri(text).as_deref(), Some(uri), "{text}");
+      assert_eq!(uri_of(text).as_deref(), Some(uri), "{text}");
     }
     for text in ["daft punk", "youtube", "ytmusic:album:x", "spotify:track:a"] {
-      assert_eq!(link_uri(text), None, "{text}");
+      assert_eq!(uri_of(text), None, "{text}");
     }
   }
 

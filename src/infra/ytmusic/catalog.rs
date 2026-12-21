@@ -206,7 +206,7 @@ impl Search<'_> {
   async fn run(&self) -> Result<()> {
     let client = self.request.client();
     let mut found = Found::default();
-    if let Some(uri) = map::link_uri(self.query) {
+    if let Some(uri) = map::uri_of(self.query) {
       found.add(linked_item(client, &uri).await?);
       self.publish(&found).await;
       return Ok(());
