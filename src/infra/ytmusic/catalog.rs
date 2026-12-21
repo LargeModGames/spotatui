@@ -414,13 +414,16 @@ async fn show_artist(request: &Request, open: &Open<'_>, uri: &str) -> Result<()
       let Some(mut app) = request.library().await else {
         return Ok(());
       };
-      note_likes(&mut app, &songs, epoch);
+      note_likes(&mut app, &songs.items, epoch);
       if let Some(subscribed) = page.subscribed {
         note_mark(request, app.followed_artist_ids_set_mut(), uri, subscribed);
       }
-      let albums = albums.into_iter().chain(singles).collect();
-      let artist = artist_page(uri, &page, &songs, albums);
-      lock(cache).put(uri.to_string(), artist.clone());
+      let is_complete = songs.is_complete && albums.is_complete && singles.is_complete;
+      let albums = albums.items.into_iter().chain(singles.items).collect();
+      let artist = artist_page(uri, &page, &songs.items, albums);
+      if is_complete {
+        lock(cache).put(uri.to_string(), artist.clone());
+      }
       artist
     }
   };
@@ -434,47 +437,55 @@ async fn show_artist(request: &Request, open: &Open<'_>, uri: &str) -> Result<()
   Ok(())
 }
 
+/// One part of the artist page.
+struct Part<T> {
+  items: Vec<T>,
+  /// False when the list behind the shelf failed, so these are the cards of the page only.
+  is_complete: bool,
+}
+
+impl<T> Part<T> {
+  /// `all` is the list behind the shelf, and `None` when it failed.
+  fn new(all: Option<Vec<T>>, cards: impl FnOnce() -> Vec<T>) -> Self {
+    let is_complete = all.is_some();
+    let items = all.filter(|items| !items.is_empty()).unwrap_or_else(cards);
+    Self { items, is_complete }
+  }
+}
+
 /// The page shows five songs. The list behind them has more.
-async fn top_songs(client: &YtMusic, page: &ArtistPage) -> Vec<Track> {
+async fn top_songs(client: &YtMusic, page: &ArtistPage) -> Part<Track> {
   let Some(shelf) = page.shelf(ArtistSection::TopSongs) else {
-    return Vec::new();
+    return Part::new(Some(Vec::new()), Vec::new);
   };
   let list = shelf
     .more
     .as_ref()
     .and_then(|more| PlaylistId::new(&more.browse_id).ok());
-  let mut songs = match list {
-    Some(list) => logged(client.playlist(&list).await)
-      .map(|page| page.tracks.items)
-      .unwrap_or_default(),
-    None => Vec::new(),
+  let all = match list {
+    Some(list) => logged(client.playlist(&list).await).map(|page| page.tracks.items),
+    None => Some(Vec::new()),
   };
-  if songs.is_empty() {
-    songs = tracks_of(&shelf.items);
-  }
-  songs.truncate(TOP_SONGS);
+  let mut songs = Part::new(all, || tracks_of(&shelf.items));
+  songs.items.truncate(TOP_SONGS);
   songs
 }
 
-async fn releases(client: &YtMusic, page: &ArtistPage, section: ArtistSection) -> Vec<Album> {
+async fn releases(client: &YtMusic, page: &ArtistPage, section: ArtistSection) -> Part<Album> {
   let Some(shelf) = page.shelf(section) else {
-    return Vec::new();
+    return Part::new(Some(Vec::new()), Vec::new);
   };
-  let mut albums = match &shelf.more {
-    Some(more) => logged(client.artist_releases(more).await).unwrap_or_default(),
-    None => Vec::new(),
+  let all = match &shelf.more {
+    Some(more) => logged(client.artist_releases(more).await),
+    None => Some(Vec::new()),
   };
-  if albums.is_empty() {
-    albums = shelf
-      .items
-      .iter()
-      .filter_map(|item| match item {
-        Item::Album(album) => Some(album.clone()),
-        _ => None,
-      })
-      .collect();
-  }
-  albums
+  Part::new(all, || {
+    let cards = shelf.items.iter().filter_map(|item| match item {
+      Item::Album(album) => Some(album.clone()),
+      _ => None,
+    });
+    cards.collect()
+  })
 }
 
 fn artist_page(uri: &str, page: &ArtistPage, songs: &[Track], albums: Vec<Album>) -> Artist {
@@ -822,6 +833,7 @@ pub(super) mod pages {
 
 #[cfg(test)]
 mod tests {
+  use std::sync::atomic::AtomicBool;
   use std::sync::{Arc, OnceLock};
 
   use serde_json::{json, Value};
@@ -1245,6 +1257,30 @@ mod tests {
       .await
       .unwrap();
     assert_eq!(mock.requests().len(), calls);
+  }
+
+  #[tokio::test]
+  async fn an_artist_page_with_a_failed_part_is_read_again() {
+    let fails = Arc::new(AtomicBool::new(true));
+    let failing = Arc::clone(&fails);
+    let mock = Mock::signed_in(move |_, body| {
+      if body["browseId"] != "UCband" && failing.load(Ordering::SeqCst) {
+        return Err(400);
+      }
+      artist_answer(body)
+    })
+    .await;
+    let mut counts = Vec::new();
+    for part_fails in [true, false, true] {
+      fails.store(part_fails, Ordering::SeqCst);
+      open_artist(&mock.request(), "ytmusic:artist:UCband")
+        .await
+        .unwrap();
+      let app = mock.app.lock().await;
+      counts.push(app.artist.as_ref().unwrap().albums.items.len());
+    }
+    // The last one comes from the cache.
+    assert_eq!(counts, [2, 3, 3]);
   }
 
   fn home_shelf(title: &str, id: &str) -> Value {
