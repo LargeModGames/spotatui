@@ -450,6 +450,18 @@ impl App {
     self.dispatch(IoEvent::GetPlaylistItems(playlist_id, 0));
   }
 
+  /// Forget the cached pages from before an add or a remove, so that a search or
+  /// a sort reads the playlist again. The rows stay until the new pages land.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  pub(crate) fn drop_stale_playlist_pages(&mut self) {
+    if self.playlist_track_pages.stale {
+      self.playlist_track_pages.clear();
+      self.playlist_tracks_prefetch_generation =
+        self.playlist_tracks_prefetch_generation.wrapping_add(1);
+      self.playlist_tracks_prefetch_in_flight.clear();
+    }
+  }
+
   pub fn apply_playlist_track_search_results(
     &mut self,
     playlist_id: &str,

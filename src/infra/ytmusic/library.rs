@@ -1,6 +1,7 @@
 //! The library of the signed-in account: playlists, liked songs, albums, artists and history.
 
 use std::future::Future;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use ytmusic::model::{Continuation, Page, Playlist, Track};
@@ -8,13 +9,15 @@ use ytmusic::PlaylistId;
 
 use super::service::{note_likes, Request};
 use super::{map, needs_sign_in};
-use crate::core::app::LockLibrary;
+use crate::core::app::{App, LockLibrary};
 use crate::core::pagination::Paged;
 use crate::core::plugin_api::{PlayableInfo, PlaylistInfo};
 use crate::core::source::Source;
 
 /// `Paged::next` of a page that is not the last one.
 const MORE: &str = "more";
+/// The time between two looks at a page that another request reads.
+const PAGE_WAIT: Duration = Duration::from_millis(100);
 
 /// The rows of a server list from `offset` on, up to the end of a server page.
 struct Rows<T> {
@@ -243,14 +246,84 @@ async fn load_playlist_page(
   Ok(app.next_missing_playlist_tracks_offset(index))
 }
 
+/// Runs `apply` as soon as every page of the open playlist is in the cache, and
+/// reads the pages that are not. `None` when `wanted` ends before that.
+async fn with_all_pages<T>(
+  request: &Request,
+  uri: &str,
+  wanted: impl Fn(&App) -> bool,
+  apply: impl FnOnce(&mut App) -> T,
+) -> Result<Option<T>> {
+  let id = map::playlist_id(uri).context("not a YouTube Music playlist")?;
+  loop {
+    let Some(mut app) = request.library().await else {
+      return Ok(None);
+    };
+    if !wanted(&app) {
+      return Ok(None);
+    }
+    app.drop_stale_playlist_pages();
+    let Some(offset) = app.playlist_track_pages.first_missing_offset() else {
+      return Ok(Some(apply(&mut app)));
+    };
+    let generation = app.playlist_tracks_prefetch_generation;
+    let opens = offset == 0 && app.pending_playlist_open.as_deref() == Some(uri);
+    let begun = !opens && app.begin_playlist_tracks_prefetch(uri, offset, generation);
+    drop(app);
+    if begun {
+      load_playlist_page(request, &id, generation, offset, false).await?;
+    } else {
+      tokio::time::sleep(PAGE_WAIT).await;
+    }
+  }
+}
+
 /// All rows of a playlist that match `query`.
-pub async fn search_playlist(_request: &Request, _uri: &str, _query: &str) -> Result<()> {
-  anyhow::bail!("not supported yet")
+pub async fn search_playlist(request: &Request, uri: &str, query: &str) -> Result<()> {
+  if query.trim().is_empty() {
+    if let Some(mut app) = request.library().await {
+      app.clear_playlist_track_filter();
+    }
+    return Ok(());
+  }
+  let wanted = |app: &App| app.playlist_track_search_is_current(uri, query);
+  let search = |app: &mut App| {
+    if app.try_search_playlist_tracks_from_cached_pages(uri, query) {
+      let count = app.track_table.tracks.len();
+      let strings = app.strings();
+      let message = strings
+        .status
+        .infra
+        .playlist_search_matches(count, query, "");
+      app.set_status_message(message, 3);
+    }
+  };
+  let searched = with_all_pages(request, uri, wanted, search).await;
+  // A search that a change of the account stopped ends here too.
+  let unfinished = request
+    .app
+    .lock()
+    .await
+    .fail_playlist_track_search(uri, query);
+  match searched {
+    Err(e) if unfinished => Err(e),
+    _ => Ok(()),
+  }
 }
 
 /// All rows of a playlist in the sort order of the user.
-pub async fn sort_playlist(_request: &Request, _uri: &str) -> Result<()> {
-  anyhow::bail!("not supported yet")
+pub async fn sort_playlist(request: &Request, uri: &str) -> Result<()> {
+  let mut app = request.app.lock().await;
+  if !app.playlist_sort_fetch_in_flight.insert(uri.to_string()) {
+    return Ok(());
+  }
+  drop(app);
+  let wanted = |app: &App| app.is_playlist_track_table_active_for(uri);
+  let sort = |app: &mut App| app.try_sort_playlist_tracks_from_cached_pages(uri);
+  let sorted = with_all_pages(request, uri, wanted, sort).await;
+  let mut app = request.app.lock().await;
+  app.playlist_sort_fetch_in_flight.remove(uri);
+  sorted.map(|_| ())
 }
 
 /// One page of the liked songs.
@@ -289,7 +362,8 @@ mod tests {
   use super::super::service::Service;
   use super::super::testing::{Answer, Mock};
   use super::*;
-  use crate::core::app::{App, TrackTableContext};
+  use crate::core::app::TrackTableContext;
+  use crate::core::sort::{SortField, SortOrder as Order, SortState};
   use crate::infra::network::IoEvent;
 
   const LIST: &str = "ytmusic:playlist:PLlist";
@@ -625,6 +699,26 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn an_account_switch_ends_a_search() {
+    let (slot, answer) = switching(three_pages);
+    let mock = Mock::signed_in(answer).await;
+    slot.set(Arc::clone(&mock.service)).ok().unwrap();
+    open_list(&mock).await;
+    let mut app = mock.app.lock().await;
+    app.pending_playlist_open = None;
+    app.pending_playlist_track_search = Some("song".to_string());
+    drop(app);
+
+    search_playlist(&mock.request(), LIST, "song")
+      .await
+      .unwrap();
+
+    let app = mock.app.lock().await;
+    assert_eq!(app.pending_playlist_track_search, None);
+    assert!(!app.is_playlist_track_filter_active());
+  }
+
+  #[tokio::test]
   async fn an_account_switch_drops_the_rest_of_the_playlists() {
     let (slot, answer) = switching(|body| match target(body) {
       "FEmusic_liked_playlists" => first_cards(cards("PLAYLIST", &["VLPLa"]), Some("two")),
@@ -634,5 +728,85 @@ mod tests {
     slot.set(Arc::clone(&mock.service)).ok().unwrap();
     playlists(&mock.request()).await.unwrap();
     assert_eq!(playlist_ids(&*mock.app.lock().await), ["PLa"]);
+  }
+
+  #[tokio::test]
+  async fn a_search_reads_the_pages_that_are_not_loaded_yet() {
+    let mock = Mock::signed_in(|_, body| three_pages(body)).await;
+    open_list(&mock).await;
+    let request = mock.request();
+    let id = map::playlist_id(LIST).unwrap();
+    let generation = mock.app.lock().await.playlist_tracks_prefetch_generation;
+    load_playlist_page(&request, &id, generation, 0, true)
+      .await
+      .unwrap();
+    mock.app.lock().await.pending_playlist_track_search = Some("song A".to_string());
+
+    // An answer for an older query changes nothing.
+    search_playlist(&request, LIST, "song").await.unwrap();
+    assert_eq!(targets(&mock).len(), 1);
+    search_playlist(&request, LIST, "song A").await.unwrap();
+
+    let mut app = mock.app.lock().await;
+    assert_eq!(table_ids(&app), ["a", "a"]);
+    assert_eq!(app.playlist_track_positions, Some(vec![0, 3]));
+    assert_eq!(targets(&mock), ["VLPLlist", "two", "three"]);
+    app.clear_playlist_track_filter();
+    assert_eq!(app.track_table.tracks.len(), 5);
+  }
+
+  #[tokio::test]
+  async fn a_search_waits_for_the_page_that_opens_the_playlist() {
+    let mock = Mock::signed_in(|_, body| three_pages(body)).await;
+    open_list(&mock).await;
+    mock.app.lock().await.pending_playlist_track_search = Some("song".to_string());
+    let request = mock.request();
+    let (search, open) = tokio::join!(
+      search_playlist(&request, LIST, "song"),
+      playlist_page(&request, LIST, 0),
+    );
+    search.unwrap();
+    open.unwrap();
+    assert_eq!(targets(&mock), ["VLPLlist", "two", "three"]);
+    assert_eq!(mock.app.lock().await.track_table.tracks.len(), 5);
+  }
+
+  #[tokio::test]
+  async fn a_failed_search_ends() {
+    let mock = Mock::signed_in(|_, body| match target(body) {
+      "three" => Err(400),
+      _ => three_pages(body),
+    })
+    .await;
+    open_list(&mock).await;
+    playlist_page(&mock.request(), LIST, 0).await.unwrap();
+    mock.app.lock().await.pending_playlist_track_search = Some("song".to_string());
+    assert!(search_playlist(&mock.request(), LIST, "song")
+      .await
+      .is_err());
+    let app = mock.app.lock().await;
+    assert_eq!(app.pending_playlist_track_search, None);
+    assert!(!app.is_playlist_track_filter_active());
+  }
+
+  #[tokio::test]
+  async fn a_sort_reads_a_changed_playlist_again() {
+    let mock = Mock::signed_in(|_, body| three_pages(body)).await;
+    open_list(&mock).await;
+    playlist_page(&mock.request(), LIST, 0).await.unwrap();
+    let mut app = mock.app.lock().await;
+    app.mark_playlist_track_pages_stale(LIST);
+    app.playlist_sort = SortState {
+      field: SortField::Name,
+      order: Order::Descending,
+    };
+    drop(app);
+
+    sort_playlist(&mock.request(), LIST).await.unwrap();
+
+    let app = mock.app.lock().await;
+    assert_eq!(table_ids(&app), ["-", "c", "b", "a", "a"]);
+    assert_eq!(targets(&mock).len(), 6);
+    assert!(app.playlist_sort_fetch_in_flight.is_empty());
   }
 }

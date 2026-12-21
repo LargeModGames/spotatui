@@ -106,22 +106,20 @@ impl<T> ScrollableResultPages<Paged<T>> {
   /// Returns `true` if all pages from offset 0 to the end of the collection
   /// are cached contiguously with no missing gaps.
   pub fn is_complete(&self) -> bool {
-    if self.stale || self.pages.is_empty() {
-      return false;
-    }
+    !self.stale && self.first_missing_offset().is_none()
+  }
 
+  /// Where the first page that is not cached starts. `None` when all pages are.
+  pub fn first_missing_offset(&self) -> Option<u32> {
     let mut expected_offset = 0;
     for page in &self.pages {
       if page.offset != expected_offset {
-        return false;
+        break;
       }
-      if page.next.is_none() {
-        return true;
-      }
+      page.next.as_ref()?;
       expected_offset = page.offset + page.limit;
     }
-
-    false
+    Some(expected_offset)
   }
 }
 
@@ -358,6 +356,7 @@ mod tests {
       previous: None,
     });
     assert!(!cache.is_complete());
+    assert_eq!(cache.first_missing_offset(), Some(2));
   }
 
   #[test]
