@@ -28,7 +28,7 @@ pub fn ensure_help_menu_model(app: &mut App) {
     m.width != total_width
       || m.keys != app.user_config.keys
       || m.source != app.active_source
-      || m.spotify_connected != app.spotify_connected
+      || m.sessions != app.sessions()
       || m.filter != app.view.help_filter
   });
   if !stale {
@@ -46,7 +46,7 @@ pub fn ensure_help_menu_model(app: &mut App) {
     width: total_width,
     keys: app.user_config.keys.clone(),
     source: app.active_source,
-    spotify_connected: app.spotify_connected,
+    sessions: app.sessions(),
     filter: app.view.help_filter.clone(),
     header,
     rows,
@@ -262,6 +262,17 @@ mod help_menu_tests {
     ensure_help_menu_model(&mut app);
     let free = app.view.help_menu_model.as_ref().unwrap().rows.len();
     assert!(free < connected, "{free} rows without a session");
+
+    app.active_source = crate::core::source::Source::YouTubeMusic;
+    ensure_help_menu_model(&mut app);
+    let guest = app.view.help_menu_model.as_ref().unwrap().rows.len();
+    app.set_youtube_music_account(crate::core::app::YouTubeMusicAccount {
+      signed_in: true,
+      ..Default::default()
+    });
+    ensure_help_menu_model(&mut app);
+    let signed_in = app.view.help_menu_model.as_ref().unwrap().rows.len();
+    assert!(guest < signed_in, "{guest} rows with no sign-in");
   }
 
   #[test]

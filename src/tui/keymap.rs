@@ -61,6 +61,17 @@ impl HelpEntry {
 
 const SPOTIFY: Requirement = Requirement::Source(Source::Spotify);
 const SESSION: Requirement = Requirement::SpotifySession;
+const LIBRARY: Requirement = Requirement::Capability(Capability::Library);
+// The first option names what the hint tells on the other sources.
+const SPOTIFY_OR_YTM: Requirement =
+  Requirement::AnyOf(&[SPOTIFY, Requirement::Source(Source::YouTubeMusic)]);
+const SESSION_OR_YTM: Requirement =
+  Requirement::AnyOf(&[SESSION, Requirement::Source(Source::YouTubeMusic)]);
+const SESSION_OR_LIBRARY: Requirement = Requirement::AnyOf(&[SESSION, LIBRARY]);
+const BROWSE_SPOTIFY_OR_YTM: Requirement = Requirement::AnyOf(&[
+  Requirement::BrowseSource(Source::Spotify),
+  Requirement::BrowseSource(Source::YouTubeMusic),
+]);
 const RADIO: Requirement = Requirement::Source(Source::Radio);
 const LIKE: Requirement = Requirement::Capability(Capability::Like);
 const PLAYLIST_WRITE: Requirement = Requirement::Capability(Capability::PlaylistWrite);
@@ -97,19 +108,19 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Binding(|k| k.jump_to_album),
       help.context_general,
     )
-    .needs(SESSION),
+    .needs(SESSION_OR_YTM),
     row(
       help.current_artist_albums,
       Binding(|k| k.jump_to_artist_album),
       help.context_general,
     )
-    .needs(SESSION),
+    .needs(SESSION_OR_YTM),
     row(
       help.current_context,
       Binding(|k| k.jump_to_context),
       help.context_general,
     )
-    .needs(SESSION),
+    .needs(SESSION_OR_YTM),
     row(
       help.volume_up,
       Binding(|k| k.increase_volume),
@@ -155,13 +166,13 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Binding(|k| k.copy_song_url),
       help.context_general,
     )
-    .needs(SESSION),
+    .needs(SESSION_OR_YTM),
     row(
       help.copy_album_url,
       Binding(|k| k.copy_album_url),
       help.context_general,
     )
-    .needs(SESSION),
+    .needs(SESSION_OR_YTM),
     row(
       help.cycle_repeat,
       Binding(|k| k.repeat),
@@ -324,13 +335,13 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Literal("w"),
       help.context_playbar,
     )
-    .needs(SESSION),
+    .needs(SESSION_OR_LIBRARY),
     row(
       help.now_playing_panel,
       Literal("<Enter>"),
       help.context_playbar,
     ),
-    row(help.quick_add_playing, Literal("W"), help.context_global).needs(SESSION),
+    row(help.quick_add_playing, Literal("W"), help.context_global).needs(SESSION_OR_LIBRARY),
     row(help.sidebar_narrower, Literal("{"), help.context_layout),
     row(help.sidebar_wider, Literal("}"), help.context_layout),
     row(help.panels_shorter, Literal("("), help.context_layout),
@@ -438,13 +449,13 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Literal("<Ctrl+f>"),
       help.context_playlist_tracks,
     )
-    .needs(SPOTIFY),
+    .needs(SPOTIFY_OR_YTM),
     row(
       help.clear_playlist_filter,
       Binding(|k| k.back),
       help.context_filtered_playlist_tracks,
     )
-    .needs(SPOTIFY),
+    .needs(SPOTIFY_OR_YTM),
     row(
       help.play_selection,
       Binding(|k| k.submit),
@@ -455,13 +466,13 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Literal("r"),
       help.context_selected_block,
     )
-    .needs(SPOTIFY),
+    .needs(SPOTIFY_OR_YTM),
     row(
       help.artist_tracks,
       Literal("e"),
       help.context_library_artists,
     )
-    .needs(SPOTIFY),
+    .needs(LIBRARY),
     row(
       help.search_submit,
       Literal("<Enter>"),
@@ -513,13 +524,13 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Literal("<Esc>"),
       help.context_search_input,
     ),
-    row(help.album_delete, Literal("D"), help.context_library_albums).needs(SPOTIFY),
+    row(help.album_delete, Literal("D"), help.context_library_albums).needs(LIBRARY),
     row(
       help.artist_unfollow,
       Literal("D"),
       help.context_artist_unfollow,
     )
-    .needs(SPOTIFY),
+    .needs(LIBRARY),
     row(
       help.show_remove,
       Literal("D"),
@@ -534,8 +545,8 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Literal("w"),
       help.context_search_results,
     )
-    .needs(SPOTIFY),
-    row(help.album_save, Literal("w"), help.context_save_album).needs(SPOTIFY),
+    .needs(LIBRARY),
+    row(help.album_save, Literal("w"), help.context_save_album).needs(LIBRARY),
     row(
       help.playlist_random,
       Literal("S"),
@@ -584,7 +595,7 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       help.context_stats,
     ),
     row(help.stats_period, Literal("[ / ]"), help.context_stats),
-    row(help.stats_play, Literal("<Enter>"), help.context_stats).needs(SESSION),
+    row(help.stats_play, Literal("<Enter>"), help.context_stats).needs(SESSION_OR_YTM),
     row(
       help.playlist_sync_open,
       Literal(help.library_sidebar),
@@ -635,13 +646,13 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
     ),
     // Append new rows here so the pinned English table keeps its indices.
     row(help.settings_button, Literal("o"), help.context_settings),
-    row(help.sort_open, Literal(","), help.context_sidebar_playlists).needs(SPOTIFY),
+    row(help.sort_open, Literal(","), help.context_sidebar_playlists).needs(LIBRARY),
     row(
       help.playlist_pin,
       Binding(|k| k.pin_playlist),
       help.context_sidebar_playlists,
     )
-    .needs(Requirement::BrowseSource(Source::Spotify)),
+    .needs(BROWSE_SPOTIFY_OR_YTM),
     #[cfg(feature = "milkdrop")]
     row(help.milkdrop_preset, Literal("[ ]"), help.context_general),
     #[cfg(feature = "milkdrop")]
@@ -670,6 +681,7 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
 /// an unmet rebindable row stays, marked with the reason.
 pub fn help_rows(app: &App) -> Vec<Vec<String>> {
   let keys = &app.user_config.keys;
+  let help = &app.strings().help;
   help_entries_for(app.strings())
     .into_iter()
     .filter_map(|entry| {
@@ -696,7 +708,15 @@ pub fn help_rows(app: &App) -> Vec<Vec<String>> {
         HelpKey::Literal(text) => text.to_string(),
         HelpKey::Custom(build) => build(app),
       };
-      Some(vec![description, key, entry.context.to_string()])
+      // That context names Spotify.
+      let context = if app.active_source == Source::YouTubeMusic
+        && entry.context == help.context_sidebar_playlists
+      {
+        help.context_playlist
+      } else {
+        entry.context
+      };
+      Some(vec![description, key, context.to_string()])
     })
     .collect()
 }
@@ -1224,6 +1244,54 @@ mod tests {
   }
 
   #[test]
+  fn the_help_of_youtube_music_lists_the_library_keys_and_no_podcast_key() {
+    let help = &crate::core::i18n::EN.help;
+    let rows = |signed_in| help_rows(&crate::core::test_helpers::app_on_youtube_music(signed_in).0);
+    let has = |rows: &[Vec<String>], description: &str, context: &str| {
+      rows
+        .iter()
+        .any(|row| row[0] == description && row[2] == context)
+    };
+    let library = [
+      (help.album_delete, help.context_library_albums),
+      (help.artist_unfollow, help.context_artist_unfollow),
+      (help.album_save, help.context_save_album),
+      (help.follow_artist_playlist, help.context_search_results),
+      (help.playlist_delete, help.context_playlist),
+      (help.sort_open, help.context_playlist),
+      (help.add_playing_to_playlist, help.context_playbar),
+      (help.quick_add_playing, help.context_global),
+    ];
+    let no_sign_in = [
+      (help.current_album, help.context_general),
+      (help.current_artist_albums, help.context_general),
+      (help.current_context, help.context_general),
+      (help.copy_song_url, help.context_general),
+      (help.recommendations, help.context_selected_block),
+      (help.search_playlist, help.context_playlist_tracks),
+      (help.stats_play, help.context_stats),
+      (help.playlist_pin, help.context_playlist),
+    ];
+    let spotify = [
+      (help.show_remove, help.context_library_podcasts),
+      (help.show_follow, help.context_selected_show),
+      (help.party_open, help.context_general),
+    ];
+    let (guest, member) = (rows(false), rows(true));
+    for (description, context) in library {
+      assert!(has(&member, description, context), "{description}");
+      assert!(!has(&guest, description, context), "{description}");
+    }
+    for (description, context) in no_sign_in {
+      assert!(has(&member, description, context), "{description}");
+      assert!(has(&guest, description, context), "{description}");
+    }
+    for (description, context) in spotify {
+      assert!(!has(&member, description, context), "{description}");
+    }
+  }
+
+  #[test]
   fn sidebar_playlist_sort_help_uses_the_same_source_and_session_requirement_as_its_key() {
     let context = crate::core::i18n::EN.help.context_sidebar_playlists;
     let entries = help_entries_for(&crate::core::i18n::EN);
@@ -1231,7 +1299,7 @@ mod tests {
       .iter()
       .find(|entry| entry.context == context)
       .unwrap();
-    assert_eq!(entry.needs, Requirement::Source(Source::Spotify));
+    assert_eq!(entry.needs, LIBRARY);
     assert!(matches!(entry.key, HelpKey::Literal(",")));
     for source in Source::ALL {
       for connected in [false, true] {
@@ -1252,14 +1320,14 @@ mod tests {
   }
 
   #[test]
-  fn playlist_pin_help_and_key_need_only_the_spotify_browse_source() {
+  fn playlist_pin_help_and_key_need_only_the_browse_source_of_an_account() {
     let strings = &crate::core::i18n::EN;
     let entries = help_entries_for(strings);
     let entry = entries
       .iter()
       .find(|entry| entry.description == strings.help.playlist_pin)
       .unwrap();
-    assert_eq!(entry.needs, Requirement::BrowseSource(Source::Spotify));
+    assert_eq!(entry.needs, BROWSE_SPOTIFY_OR_YTM);
     let HelpKey::Binding(read) = entry.key else {
       panic!("pin key must be rebindable")
     };
@@ -1276,7 +1344,7 @@ mod tests {
       assert_eq!(row[1], "u");
       assert_eq!(
         row[0] == strings.help.playlist_pin,
-        source == Source::Spotify
+        matches!(source, Source::Spotify | Source::YouTubeMusic)
       );
     }
   }
