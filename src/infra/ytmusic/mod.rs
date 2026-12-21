@@ -9,6 +9,7 @@ mod edits;
 mod library;
 pub mod map;
 mod radio;
+pub mod report;
 mod service;
 pub mod stream;
 #[cfg(test)]

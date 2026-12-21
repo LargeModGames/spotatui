@@ -727,6 +727,11 @@ pub fn spawn_history_collector(app: Arc<Mutex<App>>) -> HistoryCollectorHandle {
             app.record_session_play(session_play(&record));
           }
           if record.qualified {
+            #[cfg(feature = "youtube-music")]
+            if let Some(uri) = &record.item_uri {
+              let listened = std::time::Duration::from_millis(record.listened_ms);
+              crate::infra::ytmusic::report::report_play(&app, uri, listened);
+            }
             if let Some(totals) = &mut day_totals {
               let date = record.ended_at.with_timezone(&Local).date_naive();
               *totals.entry(date).or_default() += record.listened_ms;
