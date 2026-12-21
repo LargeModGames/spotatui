@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -85,6 +86,20 @@ impl YouTubeMusicClient {
         error: error.to_string(),
       }),
       _ => error.into(),
+    }
+  }
+
+  /// Runs one change to its end, on the account that the sync started with.
+  async fn change<T>(&self, change: impl Future<Output = Result<T, Error>>) -> Result<T> {
+    let turn = self.request.service.turn().await;
+    if !self.request.is_current() {
+      return Err(anyhow!(SyncReason::YouTubeMusicAccountChanged));
+    }
+    let result = change.await;
+    drop(turn);
+    match result {
+      Ok(value) => Ok(value),
+      Err(e) => Err(self.explain(e).await),
     }
   }
 
@@ -213,24 +228,24 @@ impl SyncClient for YouTubeMusicClient {
   async fn create_playlist(&self, name: &str) -> Result<String> {
     let title = title_of(name);
     let client = self.request.client();
-    let created = client
-      .create_playlist(&title, "Created with spotatui", Privacy::Private, &[])
-      .await;
-    match created {
-      Ok(id) => {
-        self.wait_until_open(&id).await;
-        Ok(map::playlist_uri(&id))
-      }
-      Err(failure) => {
-        // The playlist can exist although its answer was lost.
-        if is_unclear(&failure) {
-          if let Ok(Some(uri)) = self.own_playlist(&title).await {
-            return Ok(uri);
-          }
+    let create = async {
+      let created = client
+        .create_playlist(&title, "Created with spotatui", Privacy::Private, &[])
+        .await;
+      match created {
+        Ok(id) => {
+          self.wait_until_open(&id).await;
+          Ok(map::playlist_uri(&id))
         }
-        Err(self.explain(failure).await)
+        // The playlist can exist although its answer was lost.
+        Err(failure) if is_unclear(&failure) => match self.own_playlist(&title).await {
+          Ok(Some(uri)) => Ok(uri),
+          _ => Err(failure),
+        },
+        Err(failure) => Err(failure),
       }
-    }
+    };
+    self.change(create).await
   }
 
   async fn read_playlist(&self, playlist_uri: &str) -> Result<PlaylistRead> {
@@ -266,22 +281,17 @@ impl SyncClient for YouTubeMusicClient {
       .iter()
       .map(|track| VideoId::new(&track.key))
       .collect::<Result<Vec<_>, Error>>()?;
-    let result = self.add_videos(&id, &videos).await;
+    let refused = self.change(self.add_videos(&id, &videos)).await;
     self.request.service.forget_list(playlist_uri);
-    match result {
-      Ok(refused) => Ok(refused.into_iter().map(String::from).collect()),
-      Err(e) => Err(self.explain(e).await),
-    }
+    Ok(refused?.into_iter().map(String::from).collect())
   }
 
   /// Removes entries by their own identity, as a fresh and complete read tells it.
   async fn remove(&self, playlist_uri: &str, keys: &[String]) -> Result<()> {
-    let result = self.remove_rows(&playlist_id(playlist_uri)?, keys).await;
+    let id = playlist_id(playlist_uri)?;
+    let result = self.change(self.remove_rows(&id, keys)).await;
     self.request.service.forget_list(playlist_uri);
-    match result {
-      Ok(()) => Ok(()),
-      Err(e) => Err(self.explain(e).await),
-    }
+    result
   }
 }
 
@@ -741,6 +751,25 @@ mod tests {
       let saved = store::load(&path).unwrap();
       assert_eq!(saved.links[0].mirrors[0].matches.len(), keys.len());
     }
+  }
+
+  #[tokio::test]
+  async fn a_sync_writes_nothing_to_another_account() {
+    let (mock, _) = server(Account::default().with(GYM, "Gym", &["a"])).await;
+    let client = YouTubeMusicClient::open(&mock.app).await.unwrap();
+    mock.service.new_account();
+
+    for refused in [
+      client.create_playlist("Road").await.map(|_| ()),
+      client.add(GYM, &[target("b")]).await.map(|_| ()),
+      client.remove(GYM, &["a".to_string()]).await,
+    ] {
+      assert!(matches!(
+        refused.unwrap_err().downcast_ref(),
+        Some(SyncReason::YouTubeMusicAccountChanged)
+      ));
+    }
+    assert!(mock.requests().is_empty());
   }
 
   #[tokio::test]

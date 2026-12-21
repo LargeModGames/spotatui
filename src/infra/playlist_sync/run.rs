@@ -795,7 +795,9 @@ fn add_rows(
 /// Whether every later call of this run to the same source fails too.
 fn ends_the_mirror(e: &anyhow::Error) -> bool {
   #[cfg(feature = "youtube-music")]
-  if let Some(SyncReason::YouTubeMusicSignInEnded) = e.downcast_ref() {
+  if let Some(SyncReason::YouTubeMusicSignInEnded | SyncReason::YouTubeMusicAccountChanged) =
+    e.downcast_ref()
+  {
     return true;
   }
   requests::is_rate_limited_error(e)

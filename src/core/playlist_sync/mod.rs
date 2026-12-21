@@ -381,6 +381,9 @@ pub enum SyncReason {
   YouTubeMusicNotSignedIn,
   #[cfg(feature = "youtube-music")]
   YouTubeMusicSignInEnded,
+  /// The user switched the account or the channel during the run.
+  #[cfg(feature = "youtube-music")]
+  YouTubeMusicAccountChanged,
   /// See [`is_personal_list`].
   #[cfg(feature = "youtube-music")]
   PersonalList,
@@ -412,6 +415,8 @@ impl SyncReason {
       Self::YouTubeMusicNotSignedIn => status.sync_ytmusic_not_signed_in.to_string(),
       #[cfg(feature = "youtube-music")]
       Self::YouTubeMusicSignInEnded => status.ytmusic_session_ended.to_string(),
+      #[cfg(feature = "youtube-music")]
+      Self::YouTubeMusicAccountChanged => status.sync_ytmusic_account_changed.to_string(),
       #[cfg(feature = "youtube-music")]
       Self::PersonalList => status.sync_ytmusic_personal_list.to_string(),
       Self::SourceNotCompiled { source, feature } => {

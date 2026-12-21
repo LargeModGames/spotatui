@@ -114,7 +114,7 @@ impl Service {
   }
 
   /// Starts a new account state: the answers of the old one land nowhere.
-  pub(super) fn new_account(&self) {
+  pub(crate) fn new_account(&self) {
     self.account.fetch_add(1, Ordering::SeqCst);
     self.lists().clear();
     self.rated().clear();
@@ -255,7 +255,7 @@ impl Service {
     let _ = self.changes.send((request, event));
   }
 
-  pub(super) async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+  pub(crate) async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
     self.turn.lock().await
   }
 }
