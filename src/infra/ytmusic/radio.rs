@@ -1,15 +1,189 @@
-//! The radio of a song, an artist or a playlist.
+//! The radio of a song, an artist, a playlist or an album.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use ytmusic::{WatchTarget, YtMusic};
 
-use super::service::Request;
+use super::catalog::Open;
+use super::map;
+use super::service::{note_likes, Request};
+use crate::core::app::{ActiveBlock, RouteId, TrackTableContext};
 use crate::core::plugin_api::TrackInfo;
 
 /// Show the radio of `seed` in the track table and play it from `first`.
-pub async fn open(
-  _request: &Request,
-  _seed: Option<&str>,
-  _first: Option<TrackInfo>,
-) -> Result<()> {
-  anyhow::bail!("not supported yet")
+pub async fn open(request: &Request, seed: Option<&str>, first: Option<TrackInfo>) -> Result<()> {
+  let open = Open::start(request).await;
+  let epoch = request.liked_epoch().await;
+  let result = async {
+    let target = target(request.client(), seed.context("no song for the radio")?).await?;
+    anyhow::Ok(request.client().watch(&target).await?.tracks.items)
+  };
+  let result = result.await;
+  let Some(mut app) = request.library().await else {
+    return Ok(());
+  };
+  // Another list opened in the table while this radio was in flight.
+  if !app.radio_result_is_current() {
+    return Ok(());
+  }
+  let songs = result?;
+  note_likes(&mut app, &songs, epoch);
+  let mut tracks = map::tracks(&songs);
+  if let Some(first) = first {
+    tracks.retain(|track| track.uri != first.uri);
+    tracks.insert(0, first);
+  }
+  let uris = tracks
+    .iter()
+    .filter_map(|track| track.uri.clone())
+    .collect();
+  app.set_track_table(tracks, TrackTableContext::RecommendedTracks);
+  let seed_track = seed.filter(|seed| map::video_id(seed).is_some());
+  app.set_radio_seed_id(seed_track.map(str::to_string));
+  if open.is_last(request, &app) {
+    open.show(&mut app, RouteId::Recommendations, ActiveBlock::TrackTable);
+  }
+  app.start_playback_uris(uris, Some(0));
+  Ok(())
+}
+
+async fn target(client: &YtMusic, seed: &str) -> Result<WatchTarget> {
+  if let Some(id) = map::video_id(seed) {
+    return Ok(WatchTarget::song_radio(&id));
+  }
+  if let Some(id) = map::artist_id(seed) {
+    let page = client.artist(&id).await?;
+    return page
+      .radio
+      .or(page.shuffle)
+      .context("this artist has no radio");
+  }
+  let list = match map::playlist_id(seed) {
+    // A mix is a radio already.
+    Some(list) if list.is_generated() => {
+      return Ok(WatchTarget {
+        playlist_id: Some(list),
+        ..WatchTarget::default()
+      });
+    }
+    Some(list) => list,
+    None => {
+      let id = map::album_id(seed).context("no radio for this item")?;
+      let album = client.album(&id).await?.album;
+      album.playlist_id.context("this album has no radio")?
+    }
+  };
+  Ok(WatchTarget::playlist_radio(&list))
+}
+
+/// The songs that the radio of the song `after` plays next.
+#[allow(dead_code)]
+pub async fn more(client: &YtMusic, after: &str) -> Result<Vec<TrackInfo>> {
+  let id = map::video_id(after).context("not a YouTube Music track")?;
+  let queue = client.watch(&WatchTarget::song_radio(&id)).await?;
+  // The radio starts with the song itself.
+  let mut next = map::tracks(queue.tracks.items.get(1..).unwrap_or_default());
+  next.retain(|track| track.is_playable && track.uri.as_deref() != Some(after));
+  Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+  use serde_json::{json, Value};
+
+  use super::super::catalog::pages::{artist, queue_row};
+  use super::super::testing::Mock;
+  use super::*;
+  use crate::infra::network::IoEvent;
+
+  fn queue(ids: &[&str]) -> Value {
+    let rows: Vec<Value> = ids.iter().map(|id| queue_row(id, None)).collect();
+    json!({ "contents": { "singleColumnMusicWatchNextResultsRenderer": { "tabbedRenderer": {
+      "watchNextTabbedResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
+        "musicQueueRenderer": { "content": { "playlistPanelRenderer": { "contents": rows } } }
+      } } }] }
+    } } } })
+  }
+
+  /// The uris and the offset of each start of playback.
+  fn starts(mock: &Mock) -> Vec<(Vec<String>, Option<usize>)> {
+    mock
+      .events
+      .try_iter()
+      .filter_map(|event| match event {
+        IoEvent::StartPlayback(None, Some(uris), offset) => Some((uris, offset)),
+        _ => None,
+      })
+      .collect()
+  }
+
+  #[tokio::test]
+  async fn a_song_radio_shows_its_rows_and_plays_from_the_seed() {
+    let mock = Mock::guest(|_, _| Ok(queue(&["song-1", "song-2"]))).await;
+    let seed = crate::core::test_helpers::queued_track("ytmusic:track:song-1", "Seed");
+    let first = Some(seed.clone());
+    mock.app.lock().await.load_recommendations_for_track(seed);
+    open(&mock.request(), Some("ytmusic:track:song-1"), first)
+      .await
+      .unwrap();
+
+    let app = mock.app.lock().await;
+    let names: Vec<_> = app
+      .track_table
+      .tracks
+      .iter()
+      .map(|track| track.name.as_str())
+      .collect();
+    assert_eq!(names, ["Seed", "song-2"]);
+    assert!(app.track_table.context == Some(TrackTableContext::RecommendedTracks));
+    assert_eq!(app.get_current_route().id, RouteId::Recommendations);
+    let uris = ["ytmusic:track:song-1", "ytmusic:track:song-2"].map(str::to_string);
+    assert_eq!(starts(&mock), [(uris.to_vec(), Some(0))]);
+    assert_eq!(mock.requests()[0].1["playlistId"], "RDAMVMsong-1");
+  }
+
+  #[tokio::test]
+  async fn a_radio_does_not_replace_a_list_that_opened_after_it() {
+    let mock = Mock::guest(|_, _| Ok(queue(&["song-1"]))).await;
+    let mut app = mock.app.lock().await;
+    app.load_recommendations_for_track_id("ytmusic:track:song-1".to_string(), String::new());
+    app.set_track_table(Vec::new(), TrackTableContext::SavedTracks);
+    drop(app);
+    open(&mock.request(), Some("ytmusic:track:song-1"), None)
+      .await
+      .unwrap();
+    assert!(mock.app.lock().await.track_table.tracks.is_empty());
+    assert!(starts(&mock).is_empty());
+  }
+
+  #[tokio::test]
+  async fn each_kind_of_seed_starts_its_own_radio() {
+    for (seed, list) in [
+      ("ytmusic:artist:UCband", "RDEMartist"),
+      ("ytmusic:playlist:PLa", "RDAMPLPLa"),
+      ("ytmusic:playlist:RDTMAK5uy_a", "RDTMAK5uy_a"),
+    ] {
+      let mock = Mock::signed_in(|endpoint, _| match endpoint {
+        "next" => Ok(queue(&["song-1"])),
+        _ => Ok(artist("Band", false, json!([]))),
+      })
+      .await;
+      let mut app = mock.app.lock().await;
+      app.load_recommendations_for_artist(seed.to_string(), String::new());
+      drop(app);
+      open(&mock.request(), Some(seed), None).await.unwrap();
+      let last = mock.requests().pop().unwrap();
+      assert_eq!(last.1["playlistId"], list);
+      assert_eq!(starts(&mock).len(), 1);
+    }
+  }
+
+  #[tokio::test]
+  async fn the_radio_after_a_song_does_not_play_it_again() {
+    let mock = Mock::guest(|_, _| Ok(queue(&["song-1", "song-2", "song-1", "song-3"]))).await;
+    let next = more(mock.request().client(), "ytmusic:track:song-1")
+      .await
+      .unwrap();
+    let uris: Vec<_> = next.iter().filter_map(|track| track.uri.clone()).collect();
+    assert_eq!(uris, ["ytmusic:track:song-2", "ytmusic:track:song-3"]);
+  }
 }
