@@ -450,16 +450,18 @@ impl App {
     self.dispatch(IoEvent::GetPlaylistItems(playlist_id, 0));
   }
 
-  /// Forget the cached pages from before an add or a remove, so that a search or
-  /// a sort reads the playlist again. The rows stay until the new pages land.
+  /// Whether the open playlist can be read again now, after an add or a remove.
+  /// It marks the first page as in flight. The old pages stay until that lands.
   #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
-  pub(crate) fn drop_stale_playlist_pages(&mut self) {
-    if self.playlist_track_pages.stale {
-      self.playlist_track_pages.clear();
-      self.playlist_tracks_prefetch_generation =
-        self.playlist_tracks_prefetch_generation.wrapping_add(1);
-      self.playlist_tracks_prefetch_in_flight.clear();
+  pub(crate) fn begin_playlist_tracks_reload(&mut self) -> bool {
+    if self.playlist_track_pages.reloading && self.playlist_tracks_prefetch_in_flight.contains(&0) {
+      return false;
     }
+    self.playlist_track_pages.reloading = true;
+    self.playlist_tracks_prefetch_generation =
+      self.playlist_tracks_prefetch_generation.wrapping_add(1);
+    self.playlist_tracks_prefetch_in_flight.clear();
+    self.playlist_tracks_prefetch_in_flight.insert(0)
   }
 
   pub fn apply_playlist_track_search_results(

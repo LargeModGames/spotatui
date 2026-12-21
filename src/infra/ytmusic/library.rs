@@ -275,13 +275,18 @@ async fn with_all_pages<T>(
     if !wanted(&app) {
       return Ok(None);
     }
-    app.drop_stale_playlist_pages();
-    let Some(offset) = app.playlist_track_pages.first_missing_offset() else {
-      return Ok(Some(apply(&mut app)));
+    let (offset, begun) = if app.playlist_track_pages.stale {
+      (0, app.begin_playlist_tracks_reload())
+    } else {
+      let Some(offset) = app.playlist_track_pages.first_missing_offset() else {
+        return Ok(Some(apply(&mut app)));
+      };
+      let generation = app.playlist_tracks_prefetch_generation;
+      let opens = offset == 0 && app.pending_playlist_open.as_deref() == Some(uri);
+      let begun = !opens && app.begin_playlist_tracks_prefetch(uri, offset, generation);
+      (offset, begun)
     };
     let generation = app.playlist_tracks_prefetch_generation;
-    let opens = offset == 0 && app.pending_playlist_open.as_deref() == Some(uri);
-    let begun = !opens && app.begin_playlist_tracks_prefetch(uri, offset, generation);
     drop(app);
     if begun {
       load_playlist_page(request, &id, generation, offset, false).await?;
@@ -1057,6 +1062,74 @@ mod tests {
       let (known, _) = mock.service.nearest_page(LIST, 4).unwrap();
       assert_eq!(known, start, "HTTP {status}");
     }
+  }
+
+  /// The open playlist with a filter, after a change that made its pages stale.
+  async fn changed_under_a_filter(mock: &Mock) {
+    open_list(mock).await;
+    playlist_page(&mock.request(), LIST, 0).await.unwrap();
+    let mut app = mock.app.lock().await;
+    assert!(app.try_search_playlist_tracks_from_cached_pages(LIST, "song a"));
+    app.mark_playlist_track_pages_stale(LIST);
+  }
+
+  #[tokio::test]
+  async fn a_failed_search_after_a_change_keeps_the_way_back_to_the_playlist() {
+    let reads = AtomicUsize::new(0);
+    let mock = Mock::signed_in(move |_, body| match target(body) {
+      "VLPLlist" if reads.fetch_add(1, Ordering::SeqCst) == 1 => Err(400),
+      _ => three_pages(body),
+    })
+    .await;
+    changed_under_a_filter(&mock).await;
+    mock.app.lock().await.pending_playlist_track_search = Some("song b".to_string());
+
+    assert!(search_playlist(&mock.request(), LIST, "song b")
+      .await
+      .is_err());
+
+    let mut app = mock.app.lock().await;
+    assert_eq!(table_ids(&app), ["a", "a"]);
+    assert_eq!(app.playlist_track_pages.pages.len(), 3);
+    assert!(app.playlist_tracks_prefetch_in_flight.is_empty());
+    while mock.events.try_recv().is_ok() {}
+    app.clear_playlist_track_filter();
+    let Ok(IoEvent::YtMusic(event)) = mock.events.try_recv() else {
+      panic!("expected a new read of the playlist");
+    };
+    assert!(matches!(&*event, IoEvent::GetPlaylistItems(uri, 0) if uri == LIST));
+  }
+
+  #[tokio::test]
+  async fn a_search_starts_over_when_the_playlist_changes_during_the_read() {
+    let slot = Arc::new(OnceLock::<Arc<tokio::sync::Mutex<App>>>::new());
+    let app = Arc::clone(&slot);
+    let reads = AtomicUsize::new(0);
+    let mock = Mock::signed_in(move |_, body| {
+      if target(body) != "VLPLlist" {
+        return three_pages(body);
+      }
+      match reads.fetch_add(1, Ordering::SeqCst) {
+        0 => three_pages(body),
+        1 => {
+          let mut app = app.get().unwrap().try_lock().unwrap();
+          app.mark_playlist_track_pages_stale(LIST);
+          first_songs(vec![song("b", "old")], None)
+        }
+        _ => first_songs(vec![song("b", "new"), song("b", "newer")], None),
+      }
+    })
+    .await;
+    slot.set(Arc::clone(&mock.app)).ok().unwrap();
+    changed_under_a_filter(&mock).await;
+    mock.app.lock().await.pending_playlist_track_search = Some("song b".to_string());
+
+    search_playlist(&mock.request(), LIST, "song b")
+      .await
+      .unwrap();
+
+    assert_eq!(table_ids(&*mock.app.lock().await), ["b", "b"]);
+    assert_eq!(targets(&mock)[3..], ["VLPLlist", "VLPLlist"]);
   }
 
   #[tokio::test]
