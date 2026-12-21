@@ -1,4 +1,3 @@
-import * as WebBrowser from 'expo-web-browser';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -8,6 +7,7 @@ import type { OnboardingView } from '@gui/bindings/OnboardingView';
 import type { Source } from '@gui/bindings/Source';
 
 import { Icon } from '@/components/Icon';
+import { LinkText } from '@/components/LinkText';
 import { colors, fonts, TOUCH, type } from '@/theme';
 
 /** The core's first-launch questions; a link in the transcript (the Spotify login) opens on tap. */
@@ -17,26 +17,9 @@ export function Onboarding({ view, onReply }: { view: OnboardingView; onReply: (
       <Text style={type.title}>
         spota<Text style={{ color: colors.accent }}>tui</Text>
       </Text>
-      <Transcript text={view.transcript} />
+      <LinkText text={view.transcript} style={styles.transcript} />
       {view.pending && <Question key={view.pending.seq} question={view.pending} onReply={onReply} />}
     </ScrollView>
-  );
-}
-
-function Transcript({ text }: { text: string }) {
-  const parts = text.split(/(https?:\/\/\S+)/);
-  return (
-    <Text style={styles.transcript}>
-      {parts.map((part, index) =>
-        index % 2 === 1 ? (
-          <Text key={index} style={styles.link} onPress={() => WebBrowser.openBrowserAsync(part)}>
-            {part}
-          </Text>
-        ) : (
-          part
-        ),
-      )}
-    </Text>
   );
 }
 
@@ -126,7 +109,7 @@ function Button({ label, quiet, disabled, onPress }: { label: string; quiet?: bo
 const styles = StyleSheet.create({
   page: { gap: 20, padding: 24, paddingTop: 48 },
   transcript: { fontFamily: fonts.mono, fontSize: 12, lineHeight: 18, color: colors.muted },
-  link: { color: colors.accent, textDecorationLine: 'underline' },
+
   question: { gap: 12 },
   input: {
     borderWidth: 1,
