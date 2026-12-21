@@ -115,6 +115,8 @@ pub enum IoEvent {
   /// Track id/URI, market.
   GetRecommendationsForTrackId(String, Option<Country>),
   GetRecentlyPlayed,
+  /// Load the mobile Home shelf independently of the ordered plugin reads.
+  GetHomeRecentlyPlayed,
   /// Refresh recently-played data without opening the screen (plugin data reads).
   #[cfg_attr(not(feature = "scripting"), allow(dead_code))]
   GetRecentlyPlayedSilent,
@@ -367,6 +369,15 @@ pub enum IoEvent {
   /// auth.
   #[cfg(feature = "art-decode")]
   FetchCoverArt(crate::core::art::CoverArtRequest),
+  /// Fetch a YouTube item's video-only file on the service lane.
+  #[cfg(feature = "youtube-video")]
+  FetchYouTubeVideo {
+    uri: String,
+    generation: u64,
+    duration_ms: u64,
+    class: crate::core::video::VideoClass,
+    cancel: tokio::sync::watch::Receiver<()>,
+  },
   /// Download the official Soloist build for this system from Spotify (the
   /// Soloist Path row's button). Needs no Spotify login.
   #[cfg(feature = "soloist")]
@@ -518,9 +529,15 @@ impl IoEvent {
       Self::GetPlaylists
         | Self::GetUser
         | Self::GetMadeForYou
+        | Self::GetHomeRecentlyPlayed
         | Self::GetBrowseCategories
         | Self::GetBrowsePage(..)
     )
+  }
+
+  /// A Spotify-lane read with no order against the others: it runs in its own task.
+  pub(crate) fn runs_unordered_on_spotify_lane(&self) -> bool {
+    matches!(self, Self::GetMadeForYou | Self::GetHomeRecentlyPlayed)
   }
 
   /// A request that decides what plays next. Dispatching one discards a
@@ -582,6 +599,10 @@ impl Network {
     }
     #[cfg(feature = "art-decode")]
     if matches!(io_event, IoEvent::FetchCoverArt(_)) {
+      return true;
+    }
+    #[cfg(feature = "youtube-video")]
+    if matches!(io_event, IoEvent::FetchYouTubeVideo { .. }) {
       return true;
     }
     #[cfg(feature = "soloist")]
@@ -675,6 +696,10 @@ impl Network {
     }
     #[cfg(feature = "art-decode")]
     if matches!(io_event, IoEvent::FetchCoverArt(_)) {
+      return true;
+    }
+    #[cfg(feature = "youtube-video")]
+    if matches!(io_event, IoEvent::FetchYouTubeVideo { .. }) {
       return true;
     }
     #[cfg(feature = "soloist")]
@@ -871,7 +896,7 @@ impl Network {
         self.get_current_user_saved_tracks(offset).await;
       }
       IoEvent::StartPlayback(context_uri, uris, offset) => {
-        let context = context_uri.as_deref().and_then(ids::play_context_id);
+        let context = context_uri.as_deref().and_then(ids::playback_context);
         let uris = uris.map(|v| ids::playable_ids(&v));
         self.start_playback(context, uris, offset, None).await;
       }
@@ -880,7 +905,7 @@ impl Network {
         let context = request
           .context_uri
           .as_deref()
-          .and_then(ids::play_context_id);
+          .and_then(ids::playback_context);
         let uris = request.uris.as_ref().map(|v| ids::playable_ids(v));
         let offset = request.offset;
         self
@@ -998,7 +1023,7 @@ impl Network {
       IoEvent::GetRecentlyPlayed => {
         self.get_recently_played(true).await;
       }
-      IoEvent::GetRecentlyPlayedSilent => {
+      IoEvent::GetHomeRecentlyPlayed | IoEvent::GetRecentlyPlayedSilent => {
         self.get_recently_played(false).await;
       }
       IoEvent::GetFollowedArtists(after) => {
@@ -1136,6 +1161,24 @@ impl Network {
       #[cfg(feature = "art-decode")]
       IoEvent::FetchCoverArt(request) => {
         self.fetch_cover_art(request).await;
+      }
+      #[cfg(feature = "youtube-video")]
+      IoEvent::FetchYouTubeVideo {
+        uri,
+        generation,
+        duration_ms,
+        class,
+        cancel,
+      } => {
+        crate::infra::youtube::video::handle_fetch(
+          std::sync::Arc::clone(&self.app),
+          uri,
+          generation,
+          duration_ms,
+          class,
+          cancel,
+        )
+        .await;
       }
       #[cfg(feature = "soloist")]
       IoEvent::DownloadSoloist => {
@@ -1603,6 +1646,7 @@ impl Network {
       }
       app.dispatch(IoEvent::GetUser);
       app.dispatch(IoEvent::GetPlaylists);
+      app.fetch_mobile_home();
       app.dispatch(IoEvent::GetCurrentPlayback);
       // An open Discover skipped its fetch without a session.
       if app.get_current_route().id == crate::core::app::RouteId::Discover {
@@ -2396,9 +2440,19 @@ mod tests {
     assert!(loaded
       .iter()
       .any(|event| matches!(event, IoEvent::GetPlaylists)));
-    assert!(!loaded
-      .iter()
-      .any(|event| matches!(event, IoEvent::GetMadeForYou)));
+    let mobile = cfg!(any(target_os = "android", target_os = "ios"));
+    assert_eq!(
+      loaded
+        .iter()
+        .any(|event| matches!(event, IoEvent::GetMadeForYou)),
+      mobile
+    );
+    assert_eq!(
+      loaded
+        .iter()
+        .any(|event| matches!(event, IoEvent::GetHomeRecentlyPlayed)),
+      mobile
+    );
   }
 
   #[tokio::test]
@@ -2564,6 +2618,7 @@ mod tests {
       IoEvent::GetPlaylists,
       IoEvent::GetUser,
       IoEvent::GetMadeForYou,
+      IoEvent::GetHomeRecentlyPlayed,
       IoEvent::GetBrowseCategories,
       IoEvent::GetBrowsePage(String::new(), 0),
     ] {

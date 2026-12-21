@@ -217,6 +217,14 @@ Local YouTube playlists are stored in `youtube_playlists.yml` in the app config 
 
 The `youtube` cargo feature is required. It is included in the release binaries.
 
+### YouTube video in the TUI
+
+Builds with the `youtube-video` cargo feature (included in the release binaries) can render the playing YouTube track's video inside the main pane. Press `Y` to open the video view (or start the highlighted YouTube row and open it), `f` to toggle fullscreen, and `Esc` to leave fullscreen and close the view while audio continues.
+
+A YouTube search shows two lists, Songs and Videos. A song is an audio track, and its video is only a still cover. A row in Videos plays the video with its own audio, so the picture and the sound stay in sync.
+
+Video decoding requires `ffmpeg`. spotatui checks `--ffmpeg-location` inside `SPOTATUI_YTDLP_ARGS` first, then `ffmpeg` on `PATH`. Terminals with Sixel or Kitty graphics (with `cover-art` built in) show real pixels; other terminals fall back to colored half-blocks. Inside tmux, Kitty graphics fall back to half-blocks too, because tmux passes Kitty images only in its passthrough wrapper.
+
 ## Internet Radio
 
 Preconfigured stations can be declared in `config.yml`:
@@ -307,6 +315,31 @@ Press `v` for the visualizer and `V` to switch between Cava, Bar Graph, Head Uni
 | macOS | Install a virtual audio device such as [BlackHole](https://github.com/ExistentialAudio/BlackHole) or [Loopback](https://rogueamoeba.com/loopback/), route system audio through it, and set it as your default input |
 
 While a Spotify track plays, `v` opens **Spotify Pitch**, the visualizer of the original spotify-tui: the strength of the twelve pitch classes (C to B) as bars, with the tempo, key and time signature of the current section, from Spotify's own audio analysis. It needs no audio capture, so it also works when Spotify plays on another device.
+
+### Minimal visualizer
+
+Enable `behavior.minimal_visualizer` to use the full terminal for
+the visualizer without the capture status panel, FPS counter,
+keyboard hints or surrounding borders.
+
+```yaml
+behavior:
+  minimal_visualizer: true
+```
+
+The default is `false`. You can also change the setting under
+Settings → Behavior → Minimal Visualizer and save it without
+restarting spotatui.
+
+Press `v` to open the visualizer and `V` to cycle styles. Existing
+keyboard controls remain available while their hints are hidden.
+
+Minimal mode applies to the full-screen terminal visualizer.
+Detached panes keep their existing layout. Spotify Pitch keeps
+its note labels.
+
+If no visualization data is available, the minimal view stays
+empty. Disable minimal mode to see capture and analysis status.
 
 ### MilkDrop
 
@@ -406,6 +439,7 @@ These keys also go under `behavior:`. Defaults below are the built-in values whe
 | `now_playing_panel_on_startup` | `false` | Open the terminal app's now playing panel (cover, details and up next beside the content, the panel `Enter` on the playbar toggles) when spotatui starts. It still hides while searching and when the content is narrower than 90 columns. |
 | `pin_community_playlist` | `true` | Pin the spotatui community playlist to the top of your Spotify playlists. |
 | `visualizer_style` | `Cava` | Visualizer look: `Cava`, `BarGraph`, `HeadUnit`, `AnalogVu`, `Winamp`, `PhosphorScope`, `Outrun`, `RackEq` or `Cassette` (case-sensitive). Older `Classic` and `Equalizer` values are accepted as aliases for `Cava`. |
+| `minimal_visualizer` | `false` | Use the full terminal for the visualizer without the status panel, FPS counter, key hints or surrounding borders. Applies to the full-screen terminal view only. |
 | `player_bar_visualizer` | `spectrum` | What the desktop app and the browser GUI draw behind the player bar: `off`, `spectrum` or `waveform`. Linux and Windows only (Linux builds require the `audio-viz` feature). A click on empty space in the bar also changes it. Its look is set in `visualizer.yml` (see the Themes guide). |
 | `stop_after_current_track` | `false` | Pause native Spotify streaming when the current track finishes; does not apply to other sources or remote Connect devices. |
 | `draw_cover_art` | `true` | Enable rendering song/episode cover art; needs a cover-art build. |

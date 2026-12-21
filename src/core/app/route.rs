@@ -13,6 +13,8 @@ pub enum SearchResultBlock {
   ArtistSearch,
   PlaylistSearch,
   ShowSearch,
+  /// The video list of a YouTube search.
+  VideoSearch,
   #[default]
   Empty,
 }
@@ -65,6 +67,8 @@ pub enum ActiveBlock {
   Artists,
   LyricsView,
   CoverArtView,
+  #[cfg_attr(not(feature = "youtube-video"), allow(dead_code))]
+  Video,
   MiniPlayer,
   Dialog(DialogContext),
 
@@ -134,6 +138,8 @@ pub enum RouteId {
   Artist,
   LyricsView,
   CoverArtView,
+  #[cfg_attr(not(feature = "youtube-video"), allow(dead_code))]
+  Video,
   MiniPlayer,
   Error,
   Home,
@@ -402,6 +408,15 @@ impl App {
   pub fn get_current_route(&self) -> &Route {
     // if for some reason there is no route return the default
     self.navigation_stack.last().unwrap_or(&DEFAULT_ROUTE)
+  }
+
+  /// True while the YouTube video view is the current route (pauses MilkDrop).
+  #[cfg_attr(
+    not(any(feature = "youtube-video", feature = "milkdrop")),
+    allow(dead_code)
+  )]
+  pub(crate) fn is_video_route(&self) -> bool {
+    self.get_current_route().id == RouteId::Video
   }
 
   fn get_current_route_mut(&mut self) -> &mut Route {

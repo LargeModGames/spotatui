@@ -42,6 +42,8 @@ pub mod dispatch;
 mod music;
 pub mod playlists;
 mod types;
+#[cfg(feature = "youtube-video")]
+pub(crate) mod video;
 
 use music::{MusicSearch, MusicTrack};
 use types::YtVideo;
@@ -55,7 +57,7 @@ const YOUTUBE_PREFIX: &str = "youtube:";
 /// The `yt-dlp` binary to invoke when the user has not configured
 /// `behavior.ytdlp_path` — resolved through `$PATH`.
 const DEFAULT_YTDLP: &str = "yt-dlp";
-const YTDLP_ARGS_ENV: &str = "SPOTATUI_YTDLP_ARGS";
+pub(crate) const YTDLP_ARGS_ENV: &str = "SPOTATUI_YTDLP_ARGS";
 
 /// Result page size of the yt-dlp fallback search. Each flat-search page is one
 /// remote request for yt-dlp, so this is also the dominant term in its latency (~3-6 s).
@@ -363,20 +365,25 @@ impl YouTubeSource {
 
   /// Song rows from YouTube Music, or yt-dlp's video rows when that search fails.
   async fn search_tracks(&self, query: &str) -> Result<Vec<TrackInfo>> {
+    Ok(self.search_tracks_with_origin(query).await?.0)
+  }
+
+  /// The rows of `search_tracks`, and true when YouTube Music gave them.
+  async fn search_tracks_with_origin(&self, query: &str) -> Result<(Vec<TrackInfo>, bool)> {
     match self.music.search_songs(query).await {
-      Ok(songs) => return Ok(songs.into_iter().map(song_to_track_info).collect()),
+      Ok(songs) => return Ok((songs.into_iter().map(song_to_track_info).collect(), true)),
       // yt-dlp from the same address only adds load.
       Err(error) if error.is::<music::RateLimited>() => return Err(error),
       Err(error) => log::info!("YouTube Music search failed, searching with yt-dlp: {error:#}"),
     }
-    Ok(
-      self
-        .search_videos(query)
-        .await?
-        .iter()
-        .map(video_to_track_info)
-        .collect(),
-    )
+    let videos = self.search_videos(query).await?;
+    Ok((videos.iter().map(video_to_track_info).collect(), false))
+  }
+
+  /// Video rows from YouTube Music: each one plays with its own audio.
+  async fn search_video_rows(&self, query: &str) -> Result<Vec<TrackInfo>> {
+    let videos = self.music.search_videos(query).await?;
+    Ok(videos.into_iter().map(song_to_track_info).collect())
   }
 
   /// Search YouTube by keywords, returning up to [`SEARCH_LIMIT`] videos.
@@ -459,12 +466,7 @@ impl YouTubeSource {
           .run_command(&args, extra_args, DOWNLOAD_TIMEOUT, YtdlpRequest::Download)
           .await?;
         // yt-dlp can exit successfully without writing the requested audio.
-        let has_audio = match tokio::fs::metadata(dest).await {
-          Ok(metadata) => metadata.is_file() && metadata.len() > 0,
-          Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-          Err(error) => return Err(error.into()),
-        };
-        if !has_audio {
+        if !is_nonempty_file(dest).await? {
           return Err(YtdlpError::NoAudioFile.into());
         }
         Ok(stdout)
@@ -486,15 +488,9 @@ impl YouTubeSource {
   }
 
   fn configured_args(&self) -> Result<Vec<String>> {
-    if let Some(value) = &self.extra_args {
-      let json = value.to_str().ok_or(YtdlpError::InvalidArgs)?;
-      let args: Vec<String> = serde_json::from_str(json).map_err(|_| YtdlpError::InvalidArgs)?;
-      if args.iter().any(|arg| arg == "--" || arg.contains('\0')) {
-        return Err(YtdlpError::InvalidArgs.into());
-      }
-      Ok(args)
-    } else {
-      Ok(Vec::new())
+    match &self.extra_args {
+      Some(value) => parse_extra_args(value),
+      None => Ok(Vec::new()),
     }
   }
 
@@ -511,6 +507,8 @@ impl YouTubeSource {
     let mut command = Command::new(&self.ytdlp);
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command
       .arg("--ignore-config")
       .args(extra_args)
@@ -531,6 +529,14 @@ impl YouTubeSource {
           anyhow!("failed to spawn `{}`: {e}", self.ytdlp)
         }
       })?;
+    // Keep one-file yt-dlp launcher children in a kill-on-close Job on Windows so
+    // cancel/timeout tears down the full process tree, not only the launcher PID.
+    #[cfg(windows)]
+    let _job = job::Job::contain(&child);
+    // On Unix the child leads its own process group, so the same applies to an
+    // ffmpeg that yt-dlp starts.
+    #[cfg(unix)]
+    let _group = ProcessGroup::of(&child);
 
     // Read both pipes concurrently with wait(); reading stdout after wait()
     // would deadlock once the pipe buffer fills on large outputs.
@@ -590,6 +596,98 @@ impl YouTubeSource {
   }
 }
 
+/// The process group that a yt-dlp child leads; drop kills every process in it.
+#[cfg(unix)]
+struct ProcessGroup(libc::pid_t);
+
+#[cfg(unix)]
+impl ProcessGroup {
+  fn of(child: &tokio::process::Child) -> Option<Self> {
+    child
+      .id()
+      .and_then(|id| libc::pid_t::try_from(id).ok())
+      .map(Self)
+  }
+}
+
+#[cfg(unix)]
+impl Drop for ProcessGroup {
+  fn drop(&mut self) {
+    // SAFETY: `kill` only sends a signal. A negative pid names the group the child leads.
+    unsafe {
+      libc::kill(-self.0, libc::SIGKILL);
+    }
+  }
+}
+
+#[cfg(windows)]
+pub(crate) mod job {
+  use std::ffi::c_void;
+  use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+  use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+  };
+
+  /// Windows Job object that terminates its assigned process tree on drop.
+  pub struct Job(HANDLE);
+
+  // SAFETY: a job handle is a kernel object handle, valid across threads.
+  unsafe impl Send for Job {}
+  unsafe impl Sync for Job {}
+
+  impl Job {
+    /// Contain a tokio child process in a kill-on-close Job object.
+    pub fn contain(child: &tokio::process::Child) -> Option<Job> {
+      Self::contain_raw_handle(child.raw_handle()?)
+    }
+
+    /// Contain any Win32 child process handle in a kill-on-close Job object.
+    pub fn contain_raw_handle(process: *mut c_void) -> Option<Job> {
+      if process.is_null() {
+        return None;
+      }
+      // SAFETY: Win32 job calls on a fresh handle and our own child process handle.
+      unsafe {
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if handle.is_null() {
+          return None;
+        }
+        let job = Job(handle);
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let limited = SetInformationJobObject(
+          handle,
+          JobObjectExtendedLimitInformation,
+          std::ptr::from_ref(&info).cast(),
+          std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        ) != 0;
+        (limited && AssignProcessToJobObject(handle, process as HANDLE) != 0).then_some(job)
+      }
+    }
+
+    /// Terminate every process currently assigned to this Job object.
+    #[cfg(feature = "youtube-video")]
+    pub fn terminate(&self) {
+      // SAFETY: handle came from CreateJobObjectW and stays open until Drop.
+      unsafe {
+        TerminateJobObject(self.0, 1);
+      }
+    }
+  }
+
+  impl Drop for Job {
+    fn drop(&mut self) {
+      // SAFETY: handle came from CreateJobObjectW and is terminated and closed once.
+      unsafe {
+        TerminateJobObject(self.0, 1);
+        CloseHandle(self.0);
+      }
+    }
+  }
+}
+
 /// The download's attempt sequence: the default clients first, then one
 /// retry through the embedded players (see [`EMBEDDED_PLAYER_CLIENTS`]).
 /// A live rejection ends the download. For other double failures the primary
@@ -632,6 +730,25 @@ fn has_configured_break_match_filters(args: &[String]) -> bool {
   args
     .iter()
     .any(|arg| arg == "--break-match-filters" || arg.starts_with("--break-match-filters="))
+}
+
+/// Parse the JSON argument list of `SPOTATUI_YTDLP_ARGS`.
+pub(crate) fn parse_extra_args(value: &std::ffi::OsStr) -> Result<Vec<String>> {
+  let json = value.to_str().ok_or(YtdlpError::InvalidArgs)?;
+  let args: Vec<String> = serde_json::from_str(json).map_err(|_| YtdlpError::InvalidArgs)?;
+  if args.iter().any(|arg| arg == "--" || arg.contains('\0')) {
+    return Err(YtdlpError::InvalidArgs.into());
+  }
+  Ok(args)
+}
+
+/// True when `path` is a file with content; a missing file is `false`.
+async fn is_nonempty_file(path: &str) -> std::io::Result<bool> {
+  match tokio::fs::metadata(path).await {
+    Ok(metadata) => Ok(metadata.is_file() && metadata.len() > 0),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+    Err(error) => Err(error),
+  }
 }
 
 /// Arguments for one download attempt; the retry differs from the first try
@@ -1221,6 +1338,24 @@ printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
       let message = error_detail(&status_infra::EN, &error);
       assert!(message.starts_with("yt-dlp timed out after"), "{message}");
       assert!(!message.contains(YTDLP_ARGS_ENV), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_timeout_ends_the_processes_that_yt_dlp_started() {
+      // The child counts into a file; a reaped or zombie child both stop counting.
+      let (dir, source) =
+        fake_ytdlp("(i=0; while :; do i=$((i+1)); echo $i > \"$0.beat\"; sleep 0.1; done) &\nwait");
+      source
+        .run(&[], Duration::from_millis(500))
+        .await
+        .unwrap_err();
+      let beat = dir.path().join("yt-dlp.beat");
+      assert!(beat.exists(), "the child of yt-dlp never started");
+      std::thread::sleep(Duration::from_millis(200));
+      let before = std::fs::read_to_string(&beat).unwrap();
+      std::thread::sleep(Duration::from_millis(500));
+      let after = std::fs::read_to_string(&beat).unwrap();
+      assert_eq!(before, after, "the child of yt-dlp still runs");
     }
 
     #[tokio::test]

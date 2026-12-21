@@ -16,6 +16,10 @@ categories: Array<BrowseCategory> | null,
  */
 page_loading: string | null, 
 /**
+ * The uri of the page whose last fetch failed; a new open of any page clears it.
+ */
+page_failed: string | null, 
+/**
  * The page of the last fetch that landed.
  */
 page: BrowsePage | null, };

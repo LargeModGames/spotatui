@@ -39,7 +39,9 @@ worth knowing before adding an event:
   pump holds a gated lane event (`DjIndexLibrary`) back before the hand-off, so
   one flusher keeps the order; `DjToolCall` bypasses the gate and fails at once
   with the wait, inside its caller's 45 s timeout. Never a transport event, never one that writes `Network` state the pump
-  reads (the login, the search limits). A detached task (the playlist sort and
+  reads (the login, the search limits). `IoEvent::runs_unordered_on_spotify_lane`
+  marks the lane events with no order (the Home shelf reads): each runs in a
+  task of its own. A detached task (the playlist sort and
   search walks) is the other way off the pump; it needs a staleness check of its
   own before it writes `App`.
 - **Auth gate**: `Network::event_bypasses_spotify_auth` lists events whose handlers

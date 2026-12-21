@@ -147,6 +147,13 @@ impl PlayAfterTransfer {
     self.0 = None;
   }
 
+  /// Count an armed window from the send, not from a transfer queued behind slow work.
+  fn restart(&mut self, now: Instant) {
+    if self.0.is_some() {
+      self.0 = Some(now);
+    }
+  }
+
   fn take(&mut self, now: Instant) -> bool {
     self
       .0
@@ -819,6 +826,23 @@ pub struct StreamingPlayer {
   audio_backend_error: Arc<std::sync::Mutex<Option<String>>>,
   play_after_transfer: std::sync::Mutex<PlayAfterTransfer>,
   skip_resume: SkipResume,
+  #[cfg(target_os = "ios")]
+  pub(super) idle_transfer: AtomicBool,
+  #[cfg(target_os = "ios")]
+  resume: Option<std::sync::Mutex<super::ios_resume::Resume>>,
+}
+
+async fn account_approved(
+  verified: tokio::sync::oneshot::Receiver<String>,
+  username: &str,
+) -> bool {
+  !username.is_empty() && verified.await.is_ok_and(|account| account == username)
+}
+
+struct PreparedStreaming {
+  config: StreamingConfig,
+  cache: Cache,
+  session: Session,
 }
 
 #[allow(dead_code)]
@@ -833,14 +857,14 @@ impl StreamingPlayer {
   pub async fn new_cache_only(
     config: StreamingConfig,
   ) -> std::result::Result<Self, StreamingBuildError> {
-    let (config, cache) = Self::prepare_cache(config).await?;
-    Self::start_prepared(config, cache).await
+    let prepared = Self::prepare_cache(config).await?;
+    Self::build_with_timeout(Self::from_cache(prepared, None)).await
   }
 
-  /// Only local cache work. Startup can do this while checking the account.
-  pub(crate) async fn prepare_cache(
+  /// The audio cache and session for Spirc, with no credential writer: the browse session owns it.
+  async fn prepare_cache(
     mut config: StreamingConfig,
-  ) -> Result<(StreamingConfig, Cache), StreamingBuildError> {
+  ) -> Result<PreparedStreaming, StreamingBuildError> {
     config.cache_path = config.cache_path.or_else(get_default_cache_path);
     let cache_path = config.cache_path.clone();
     let audio_cache_path = if config.audio_cache {
@@ -855,48 +879,42 @@ impl StreamingPlayer {
       if let Some(path) = &cache_path {
         crate::core::paths::ensure_private_dir(path)?;
       }
-      Ok(Cache::new(
-        cache_path,
-        None,
-        audio_cache_path,
-        audio_cache_limit,
-      )?)
+      Ok(Cache::new(None, None, audio_cache_path, audio_cache_limit)?)
     })
     .await?;
-    Ok((config, cache))
+    let session = Self::playback_session(&config, &cache)?;
+    Ok(PreparedStreaming {
+      config,
+      cache,
+      session,
+    })
   }
 
-  pub(crate) async fn start_prepared(
+  pub(crate) async fn start_for_account(
     config: StreamingConfig,
-    cache: Cache,
+    verified_account: tokio::sync::oneshot::Receiver<String>,
   ) -> Result<Self, StreamingBuildError> {
-    Self::build_with_timeout(Self::from_cache(config, cache)).await
+    let prepared = Self::prepare_cache(config).await?;
+    Self::build_with_timeout(Self::from_cache(prepared, Some(verified_account))).await
   }
 
   async fn build_with_timeout(
     build: impl std::future::Future<Output = Result<Self, StreamingBuildError>> + Send + 'static,
   ) -> Result<Self, StreamingBuildError> {
     let limit = player_build_timeout();
-    let mut task = tokio::spawn(build);
-    match timeout(limit, &mut task).await {
-      Ok(result) => result.context("Streaming player build task failed")?,
-      Err(_) => {
-        task.abort();
-        Err(StreamingBuildError::Timeout {
-          secs: limit.as_secs(),
-        })
-      }
-    }
+    // Dropping the wait on account refusal must also cancel the handshake.
+    let mut task = tokio::task::JoinSet::new();
+    task.spawn(build);
+    timeout(limit, task.join_next())
+      .await
+      .map_err(|_| StreamingBuildError::Timeout {
+        secs: limit.as_secs(),
+      })?
+      .expect("one player build")
+      .context("Streaming player build task failed")?
   }
 
-  async fn from_cache(
-    config: StreamingConfig,
-    cache: Cache,
-  ) -> std::result::Result<Self, StreamingBuildError> {
-    let credentials = cache
-      .credentials()
-      .ok_or_else(|| anyhow!("No cached Spotify login; log in to Spotify first"))?;
-
+  fn playback_session(config: &StreamingConfig, cache: &Cache) -> Result<Session> {
     // Create session configuration using spotify-player's client_id
     let mut session_config = SessionConfig {
       client_id: SPOTIFY_PLAYER_CLIENT_ID.to_string(),
@@ -923,8 +941,23 @@ impl StreamingPlayer {
       session_config.proxy = Some(proxy);
     }
 
-    // Create session (Spirc will handle connection)
-    let session = Session::new(session_config.clone(), Some(cache.clone()));
+    Ok(Session::new(session_config, Some(cache.clone())))
+  }
+
+  async fn from_cache(
+    prepared: PreparedStreaming,
+    verified_account: Option<tokio::sync::oneshot::Receiver<String>>,
+  ) -> Result<Self, StreamingBuildError> {
+    let PreparedStreaming {
+      config,
+      cache,
+      session,
+    } = prepared;
+    let login = Cache::new(config.cache_path.clone(), None, None, None)?;
+    let credentials = login
+      .credentials()
+      .ok_or_else(|| anyhow!("No cached Spotify login; log in to Spotify first"))?;
+    let session_config = session.config().clone();
 
     // Set up player configuration
     let player_config = PlayerConfig {
@@ -1009,12 +1042,12 @@ impl StreamingPlayer {
     let (spirc, spirc_task) = match timeout(init_timeout, spirc_new).await {
       Ok(Ok(result)) => result,
       Ok(Err(e)) => {
-        // Only discard cached credentials when Spotify actually rejected them
-        // (including login5's `FailedPrecondition` for a bad stored credential).
-        // A transient failure (network down, service unavailable) must NOT wipe
-        // valid credentials and force a browser re-auth next launch — same
-        // reasoning as the timeout arm below.
-        if login_was_rejected(&e) {
+        // Only recovery can retire a rejected login, and never a newer one.
+        // On startup the browse session may still be refreshing it.
+        if verified_account.is_none()
+          && login_was_rejected(&e)
+          && login.credentials().as_ref() == Some(&credentials)
+        {
           clear_cached_streaming_credentials(&config.cache_path);
         }
         warn!("Spirc creation error: {:?}", e);
@@ -1030,6 +1063,23 @@ impl StreamingPlayer {
       }
     };
 
+    #[cfg(target_os = "ios")]
+    let startup = verified_account.is_some();
+    // Spirc::new only signs in. Its task registers the device on first poll.
+    if let Some(verified) = verified_account {
+      if !account_approved(verified, &session.username()).await {
+        session.shutdown();
+        return Err(anyhow!("Playback account was not verified").into());
+      }
+    }
+    #[cfg(target_os = "ios")]
+    let resume = crate::core::paths::app_cache_dir().map(|dir| {
+      std::sync::Mutex::new(super::ios_resume::Resume::open(
+        dir.join("ios-position.json"),
+        session.username(),
+        startup,
+      ))
+    });
     let connection = Arc::new(RwLock::new(ActiveConnection { spirc, session }));
     let command_router = Arc::new(std::sync::Mutex::new(SpircCommandRouter::default()));
     let shutdown_requested = Arc::new(AtomicBool::new(false));
@@ -1069,6 +1119,10 @@ impl StreamingPlayer {
       audio_backend_error,
       play_after_transfer: std::sync::Mutex::new(PlayAfterTransfer::default()),
       skip_resume: SkipResume::default(),
+      #[cfg(target_os = "ios")]
+      idle_transfer: AtomicBool::new(false),
+      #[cfg(target_os = "ios")]
+      resume,
     })
   }
 
@@ -1085,6 +1139,19 @@ impl StreamingPlayer {
   }
 
   fn route_command(&self, command: DeferredPlayerCommand) -> Result<()> {
+    #[cfg(target_os = "ios")]
+    if matches!(
+      command,
+      DeferredPlayerCommand::Load(_)
+        | DeferredPlayerCommand::DirectLoad(..)
+        | DeferredPlayerCommand::Seek(_)
+        | DeferredPlayerCommand::Next
+        | DeferredPlayerCommand::Prev
+        | DeferredPlayerCommand::Stop
+        | DeferredPlayerCommand::Pause
+    ) {
+      self.cancel_startup_resume();
+    }
     let mut router = self
       .command_router
       .lock()
@@ -1356,13 +1423,65 @@ impl StreamingPlayer {
   /// This is the most reliable way to become the active device; `activate()`
   /// can be a no-op when we're not currently active.
   pub fn transfer(&self, request: Option<TransferRequest>) -> Result<()> {
+    #[cfg(target_os = "ios")]
+    self.cancel_startup_resume();
+    self.play_after_transfer_slot().restart(Instant::now());
     self.route_command(DeferredPlayerCommand::Transfer(request))
+  }
+
+  #[cfg(target_os = "ios")]
+  pub(super) fn resume(&self) -> Option<std::sync::MutexGuard<'_, super::ios_resume::Resume>> {
+    self.resume.as_ref().map(|resume| {
+      resume
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    })
+  }
+
+  #[cfg(target_os = "ios")]
+  fn cancel_startup_resume(&self) {
+    self.idle_transfer.store(false, Ordering::Relaxed);
+    if let Some(mut resume) = self.resume() {
+      resume.cancel_startup();
+    }
+  }
+
+  #[cfg(target_os = "ios")]
+  pub(crate) fn resume_interrupted_track(&self) -> bool {
+    let Some(observer) = crate::infra::spotify::session::current_observer() else {
+      return false;
+    };
+    let request = self.resume().and_then(|mut resume| {
+      resume.take_idle_load(&observer.cluster(), chrono::Utc::now().timestamp_millis())
+    });
+    let Some(request) = request else {
+      return false;
+    };
+    self.activate();
+    self.load(request).is_ok()
+  }
+
+  pub(crate) fn transfer_idle(&self) {
+    #[cfg(target_os = "ios")]
+    self.idle_transfer.store(true, Ordering::Relaxed);
+    if self
+      .route_command(DeferredPlayerCommand::Transfer(None))
+      .is_err()
+    {
+      #[cfg(target_os = "ios")]
+      self.idle_transfer.store(false, Ordering::Relaxed);
+    }
+  }
+
+  /// Arm before sending the transfer so even an immediate paused load is caught.
+  pub(crate) fn play_after_transfer(&self) {
+    self.play_after_transfer_slot().arm(Instant::now());
   }
 
   /// Pull the last playback over and play it once loaded; a pause cancels it.
   /// False when the transfer could not be sent.
   pub fn transfer_and_play(&self) -> bool {
-    self.play_after_transfer_slot().arm(Instant::now());
+    self.play_after_transfer();
     if let Err(error) = self.transfer(None) {
       warn!("native transfer after handoff failed: {error}");
       self.cancel_play_after_transfer();
@@ -1525,6 +1644,61 @@ mod tests {
   use std::time::Duration;
 
   const ALSA_NO_DEFAULT: &str = "Audio Sink Error Connection Refused: <AlsaSink> Device default May be Invalid, Busy, or Already in Use, ALSA function 'snd_pcm_open' failed with error 'No such file or directory (2)'";
+
+  #[tokio::test]
+  async fn playback_waits_for_the_same_verified_account_before_registering() {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let mut pending = Box::pin(super::account_approved(receive, "listener"));
+    assert!(futures::poll!(&mut pending).is_pending());
+    send.send("listener".into()).unwrap();
+    assert!(pending.await);
+    let (send, receive) = tokio::sync::oneshot::channel();
+    send.send("other".into()).unwrap();
+    assert!(!super::account_approved(receive, "listener").await);
+    let (send, receive) = tokio::sync::oneshot::channel();
+    drop(send);
+    assert!(!super::account_approved(receive, "listener").await);
+  }
+
+  #[tokio::test]
+  async fn a_playback_login_cannot_overwrite_the_browse_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = StreamingConfig {
+      cache_path: Some(dir.path().to_path_buf()),
+      ..Default::default()
+    };
+    let saved = super::Cache::new(config.cache_path.clone(), None, None, None).unwrap();
+    let original = super::Credentials {
+      username: Some("browse".into()),
+      ..Default::default()
+    };
+    saved.save_credentials(&original);
+    let prepared = StreamingPlayer::prepare_cache(config).await.unwrap();
+    prepared
+      .session
+      .cache()
+      .unwrap()
+      .save_credentials(&super::Credentials::default());
+    assert_eq!(saved.credentials().unwrap(), original);
+  }
+
+  #[tokio::test]
+  async fn refusing_a_login_cancels_the_in_flight_player_build() {
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (held, stopped) = tokio::sync::oneshot::channel::<()>();
+    let mut build = Box::pin(StreamingPlayer::build_with_timeout(async move {
+      let _held = held;
+      let _ = started.send(());
+      std::future::pending().await
+    }));
+    assert!(futures::poll!(&mut build).is_pending());
+    ready.await.unwrap();
+    drop(build);
+    tokio::task::yield_now().await;
+    assert!(tokio::time::timeout(Duration::from_secs(1), stopped)
+      .await
+      .is_ok());
+  }
 
   #[tokio::test(start_paused = true)]
   async fn a_shared_cache_walk_leaves_the_full_player_build_timeout() {
@@ -1955,6 +2129,19 @@ mod tests {
 
     pending.arm(armed_at);
     assert!(!pending.take(armed_at + PLAY_AFTER_TRANSFER_WINDOW));
+  }
+
+  #[test]
+  fn a_transfer_queued_behind_slow_work_still_plays_after_it_is_sent() {
+    let mut pending = PlayAfterTransfer::default();
+    let armed_at = std::time::Instant::now();
+    let sent_at = armed_at + Duration::from_secs(20);
+
+    pending.restart(sent_at);
+    assert!(!pending.take(sent_at));
+    pending.arm(armed_at);
+    pending.restart(sent_at);
+    assert!(pending.take(sent_at + Duration::from_secs(1)));
   }
 
   #[test]

@@ -2,6 +2,8 @@
 //! carries that channel's whole state; a page applies it when its `rev` is at
 //! least the last one it applied for that channel. Hello's revisions are informational.
 
+pub(crate) mod mobile_home;
+
 use crate::core::action::Action;
 use crate::core::app::{
   AnnouncementLevel, App, BrowseCategory, BrowsePage, DiscoverShelf, DisplayDomain,
@@ -156,7 +158,7 @@ pub(crate) enum ServerMessage {
   /// Spotify's recently played tracks, most recent first.
   RecentlyPlayed {
     rev: u64,
-    payload: Vec<TrackInfo>,
+    payload: RecentlyPlayedPayload,
   },
   /// The liked Spotify track ids among the rows the page can show: the track
   /// table, the album, the artist's top tracks, recently played and Liked Songs.
@@ -371,6 +373,7 @@ const GUI_SETTINGS: &[(&str, &str)] = &[
   ("behavior.enable_global_song_count", "integrations"),
   ("behavior.enable_lyrics", "integrations"),
   ("behavior.enable_announcements", "integrations"),
+  ("behavior.sync_token", "integrations"),
   ("behavior.default_sort_playlist_tracks", "library"),
   ("behavior.default_sort_saved_albums", "library"),
   ("behavior.default_sort_saved_artists", "library"),
@@ -411,6 +414,9 @@ const PHONE_HIDDEN_SETTINGS: &[&str] = &[
   "behavior.enable_streaming",
 ];
 
+/// The page's rows only a phone offers: it has no terminal and no `config.yml` to edit.
+const PHONE_ONLY_SETTINGS: &[&str] = &["behavior.sync_token"];
+
 #[derive(Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct HelloPayload {
@@ -428,6 +434,10 @@ pub(crate) struct HelloPayload {
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct PlaybackPayload {
   item: Option<NowPlaying>,
+  // Last song shown only in the mobile mini-player while reconnecting.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  preview: Option<mobile_home::TrackPreview>,
   volume: u32,
   device: Option<String>,
   liked: bool,
@@ -460,6 +470,18 @@ pub(crate) struct QueuePayload {
   spotify: QueueSnapshot,
   native: Vec<TrackInfo>,
   now: Option<TrackInfo>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
+pub(crate) struct RecentlyPlayedPayload {
+  tracks: Vec<TrackInfo>,
+  /// The playlist, album or artist of the newest listen; `null` for a song that played on its own.
+  last_context: Option<String>,
+  /// The album of the newest listen, whatever its context and the user's sort of `tracks`.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  newest_album: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -671,6 +693,8 @@ pub(crate) struct BrowsePayload {
   categories: Option<Vec<BrowseCategory>>,
   /// The uri of the page a fetch runs for.
   page_loading: Option<String>,
+  /// The uri of the page whose last fetch failed; a new open of any page clears it.
+  page_failed: Option<String>,
   /// The page of the last fetch that landed.
   page: Option<BrowsePage>,
 }
@@ -683,6 +707,10 @@ pub(crate) struct LyricsPayload {
   /// False when the line times are estimated from plain lyrics.
   synced: bool,
   lines: Vec<LyricLine>,
+  /// The title and the joined artists of the track that asked for these lyrics, so a client can drop the lines of the last track.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  track: Option<(String, String)>,
 }
 
 #[derive(Serialize)]
@@ -1233,6 +1261,7 @@ fn channel_message(
           categories_loading: view.categories_loading,
           categories: view.categories.clone(),
           page_loading: view.page_loading.clone(),
+          page_failed: view.page_failed.clone(),
           page: view.page.clone(),
         }),
       }
@@ -1264,7 +1293,7 @@ fn channel_message(
     },
     DisplayDomain::RecentlyPlayed => ServerMessage::RecentlyPlayed {
       rev,
-      payload: recently_played_snapshot(app),
+      payload: recently_played(app),
     },
     DisplayDomain::LikedMarks => ServerMessage::LikedMarks {
       rev,
@@ -1352,11 +1381,16 @@ fn settings_for(app: &App, phone: bool) -> Vec<SettingRow> {
     .iter()
     .filter(|(_, group)| *group != "updates" || app.update_status().is_some())
     .filter(|(id, _)| !(phone && PHONE_HIDDEN_SETTINGS.contains(id)))
+    .filter(|(id, _)| phone || !PHONE_ONLY_SETTINGS.contains(id))
     .filter_map(|(id, group)| {
       let item = items
         .iter()
         .find(|item| item.id == *id && app.setting_offered(item))?;
       let value = match &item.value {
+        // An account token: the page learns only that one is saved.
+        SettingValue::String(value) if *id == "behavior.sync_token" => SettingRowValue::Secret {
+          set: !value.is_empty(),
+        },
         SettingValue::Bool(value) => SettingRowValue::Bool { value: *value },
         SettingValue::Number(value) => SettingRowValue::Number { value: *value },
         SettingValue::String(value) => SettingRowValue::Text {
@@ -1488,6 +1522,7 @@ fn lyrics(app: &App) -> LyricsPayload {
         text: text.clone(),
       })
       .collect(),
+    track: app.desired_lyrics_identity.clone(),
   }
 }
 
@@ -1638,6 +1673,14 @@ fn liked(app: &App) -> LikedSongs {
     has_more,
     available: app.spotify_connected,
     loaded: !pages.is_empty(),
+  }
+}
+
+fn recently_played(app: &App) -> RecentlyPlayedPayload {
+  RecentlyPlayedPayload {
+    tracks: recently_played_snapshot(app),
+    last_context: app.last_played_context().map(str::to_string),
+    newest_album: app.last_played_album().map(str::to_string),
   }
 }
 
@@ -1833,6 +1876,7 @@ fn saved_albums(app: &App) -> Vec<AlbumInfo> {
 fn playback(app: &App) -> PlaybackPayload {
   let (snapshot, volume, device, liked, quality, context_name) = app.playback_view();
   PlaybackPayload {
+    preview: None,
     item: snapshot.as_ref().map(|snapshot| NowPlaying {
       title: snapshot.metadata.title.clone(),
       artists: snapshot.metadata.artists.clone(),
@@ -3043,6 +3087,19 @@ mod tests {
   }
 
   #[test]
+  fn lyrics_name_the_track_that_asked_for_them() {
+    use crate::core::app::LyricsStatus;
+    let (mut app, _rx) = app();
+    let before = app.display_revisions();
+
+    app.desired_lyrics_identity = Some(("Song".to_string(), "A, B".to_string()));
+    app.set_lyrics(LyricsStatus::Found, Some(vec![(0, "a".to_string())]), true);
+
+    let lyrics = &pushed(&diff(&before, &app, Language::En), "lyrics")["payload"];
+    assert_eq!(lyrics["track"], serde_json::json!(["Song", "A, B"]));
+  }
+
+  #[test]
   fn the_album_channel_carries_the_saved_state_and_a_save_rerides_it() {
     use crate::core::app::{AlbumTableContext, SelectedAlbum};
     let (mut app, _rx) = app();
@@ -3669,6 +3726,23 @@ mod tests {
   }
 
   #[test]
+  fn only_a_phone_offers_the_sync_token_and_never_its_value() {
+    let (mut app, _rx) = app();
+    app.user_config.behavior.sync_token = Some("account-token".to_string());
+    let row = |phone| {
+      settings_for(&app, phone)
+        .into_iter()
+        .find(|row| row.id == "behavior.sync_token")
+    };
+
+    assert!(row(false).is_none());
+    let json = serde_json::to_string(&row(true).unwrap()).unwrap();
+    assert!(json.contains(r#""kind":"secret""#), "{json}");
+    assert!(json.contains(r#""set":true"#), "{json}");
+    assert!(!json.contains("account-token"), "{json}");
+  }
+
+  #[test]
   fn the_settings_channel_resyncs_the_resolved_language_and_shared_table() {
     let (mut app, _rx) = app();
     app.user_config.behavior.language = Language::En;
@@ -3781,10 +3855,14 @@ mod tests {
       items: liked_page(0, 1, 1, false).items,
       ..Default::default()
     });
+    app.set_last_played_context(Some("spotify:playlist:p".to_string()));
+    app.set_last_played_album(Some("spotify:album:a".to_string()));
     app.bump_display(DisplayDomain::RecentlyPlayed);
 
     let recent = &pushed(&diff(&before, &app, Language::En), "recently_played")["payload"];
-    assert_eq!(recent[0]["name"], "Track 0");
+    assert_eq!(recent["tracks"][0]["name"], "Track 0");
+    assert_eq!(recent["last_context"], "spotify:playlist:p");
+    assert_eq!(recent["newest_album"], "spotify:album:a");
   }
 
   #[test]
@@ -3875,6 +3953,29 @@ mod tests {
     assert_eq!(browse["available"], true);
     assert!(browse["page_loading"].is_null());
     assert!(browse["page"].is_null());
+  }
+
+  #[test]
+  fn a_failed_browse_page_fetch_pushes_the_failed_uri() {
+    let (mut app, rx) = app();
+    let uri = "spotify:page:0JQ5DAqbMKFz6FAsUtgAab";
+    apply_from_page(
+      &mut app,
+      &action_frame(Action::OpenBrowsePage {
+        uri: uri.to_string(),
+      }),
+    );
+    let Ok(IoEvent::GetBrowsePage(_, generation)) = rx.try_recv() else {
+      panic!("expected a browse page fetch");
+    };
+    let before = app.display_revisions();
+
+    app.end_browse_page_fetch(generation, None);
+    app.note_display_changes();
+
+    let browse = &pushed(&diff(&before, &app, Language::En), "browse")["payload"];
+    assert!(browse["page_loading"].is_null());
+    assert_eq!(browse["page_failed"], uri);
   }
 
   #[test]
@@ -4416,6 +4517,7 @@ mod tests {
     written::<ClientMessage>(&dir, &cfg);
     written::<HelloPayload>(&dir, &cfg);
     written::<PlaybackPayload>(&dir, &cfg);
+    written::<mobile_home::TrackPreview>(&dir, &cfg);
     written::<NowPlaying>(&dir, &cfg);
     written::<QueuePayload>(&dir, &cfg);
     written::<StatusPayload>(&dir, &cfg);

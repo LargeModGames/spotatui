@@ -774,12 +774,22 @@ pub(super) async fn launch_ui(boot: Boot) -> Result<()> {
   #[cfg(feature = "mcp-server")]
   crate::infra::mcp::clear_handshake();
   if ui_result.is_err() {
-    let mut app = app.lock().await;
-    app.flush_state_save(true);
+    app.lock().await.flush_state_save(true);
+    #[cfg(feature = "youtube-video")]
+    stop_video_decoder(&app).await;
   }
   ui_result?;
 
   Ok(())
+}
+
+/// Stops the video decoder and waits briefly for it to end ffmpeg and remove its file.
+#[cfg(feature = "youtube-video")]
+async fn stop_video_decoder(app: &Arc<Mutex<App>>) {
+  let video_decoder = app.lock().await.take_video_decoder();
+  if let Some(mut decoder) = video_decoder {
+    decoder.stop_and_join(std::time::Duration::from_millis(500));
+  }
 }
 
 /// Parks the native backend at exit, so other clients see the Connect device
@@ -832,6 +842,8 @@ pub(super) async fn shutdown_frontend(
 
   #[cfg(feature = "streaming")]
   let native_teardown = park_native_playback_before_exit(app).await;
+  #[cfg(feature = "youtube-video")]
+  stop_video_decoder(app).await;
   #[cfg(feature = "soloist")]
   crate::infra::soloist::supervisor::stop(std::time::Duration::from_millis(1500)).await;
 

@@ -38,6 +38,12 @@ const ICONS = {
   forward: { ios: 'chevron.right', android: 'chevron_right' },
   back: { ios: 'chevron.left', android: 'arrow_back' },
   playing: { ios: 'waveform', android: 'graphic_eq' },
+  sort: { ios: 'arrow.up.arrow.down', android: 'swap_vert' },
+  check: { ios: 'checkmark', android: 'check' },
+  album: { ios: 'square.stack', android: 'album' },
+  artist: { ios: 'person', android: 'person' },
+  queueAdd: { ios: 'text.badge.plus', android: 'playlist_add' },
+  remove: { ios: 'minus.circle', android: 'remove_circle_outline' },
 } satisfies Record<string, SymbolName>;
 
 export type IconName = keyof typeof ICONS;

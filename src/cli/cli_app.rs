@@ -940,6 +940,7 @@ mod tests {
 
   fn search_results_with_hits() -> SearchResult {
     SearchResult {
+      videos: None,
       tracks: Some(Paged {
         items: vec![
           TrackInfo::from(&full_track("4uLU6hMCjMI75M1A2tKUQC", "A")),

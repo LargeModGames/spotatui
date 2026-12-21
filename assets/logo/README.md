@@ -1,39 +1,37 @@
 # The spotatui mark
 
-The adapter of a 45 rpm single: the plastic part that makes a 7-inch record fit each player.
-spotatui does the same for music sources.
+**Swing** has five bars. The second bar is tallest and the space between the bars forms
+a play button. Keep the opening transparent and the name outside the icon.
 
-| File | What it is |
+**Ember** is the default for the app, GitHub and marketing. From left to right the bars
+are `#ef034b`, `#ff1741`, `#ff3231`, `#ff5321` and `#ff7a16`. The app tile is `#101014`.
+
+| Use | Artwork |
 | --- | --- |
-| `spotatui-mark.svg` | The master drawing: the shape alone, in amber. Use it at 48 px and larger. |
-| `spotatui-mark-32.svg` | The cut for 40, 32 and 24 px: no nubs. |
-| `spotatui-mark-16.svg` | The cut for 20 and 16 px: no nubs and a smaller hole, so the ring of the hub stays whole. |
-| `spotatui-app.svg`, `spotatui-app-32.svg`, `spotatui-app-16.svg` | The app icon, one for each cut: the slots and the hole are dark, so the mark also reads on a light taskbar. |
-| `spotatui-mark-ink.svg`, `spotatui-mark-white.svg` | The master in one colour, for a light page and for a dark page. |
-| `spotatui-icon.svg` | The mark on a dark tile with round corners. |
-| `spotatui-icon-square.svg` | The mark on a dark square, for a platform that cuts the corners itself. |
-| `spotatui-icon-macos.svg` | The tile with the margin that a macOS icon has. |
-| `spotatui-lockup.svg`, `spotatui-lockup-light.svg` | The mark with the name beside it, for a dark page and for a light page. |
+| Symbol on a dark background | [Master](spotatui-mark.svg) at 32 px and above |
+| Small symbol | [16](spotatui-mark-16.svg), [20](spotatui-mark-20.svg), [24](spotatui-mark-24.svg) and [32 px](spotatui-mark-32.svg) |
+| One colour | [Ink](spotatui-mark-ink.svg) on light backgrounds or [white](spotatui-mark-white.svg) on dark backgrounds |
+| Symbol with the name | [Dark background](spotatui-lockup.svg) or [light background](spotatui-lockup-light.svg) |
+| App icon | [16 px](spotatui-app-16.svg), [32 px](spotatui-app-32.svg) or [larger](spotatui-app.svg) |
+| Platform icons | [Rounded tile](spotatui-icon.svg), [edge-to-edge square](spotatui-icon-square.svg) and [macOS with margin](spotatui-icon-macos.svg) |
 
-## Where the mark is used
+Use the small drawings at their intended sizes to keep the gaps between bars clear.
+The lettering in both lockups is Hanken Grotesk ExtraBold converted to outlines
+(SIL Open Font License 1.1).
 
-- `.github/spotatui-logo.png` is the app icon at 1024 px. `.github/spotatui-banner.png` is the
-  banner at the top of each README: the lockup on black.
-- `desktop/icons/` holds the icons of the desktop app. `icon.ico` has 16, 20, 24, 32, 40, 48, 64 and
-  256 px, each from the app icon of its size. `icon.icns` holds the macOS tile.
-- `mobile/app/assets/` holds the icons of the mobile app.
+## Exports
 
-## Rules
+- [GitHub icon](../../.github/spotatui-logo.png) and [shared README banner](../../.github/spotatui-banner.png).
+- [GitHub social preview](../../.github/spotatui-social-preview.png) at 1280 × 640.
+  Upload it separately in the repository settings when the artwork changes.
+- [Desktop icons](../../desktop/icons/) for Windows, Linux and macOS.
+- [Browser favicon](../../gui/public/favicon.svg) from the 16 px app icon.
+- [Mobile assets](../../mobile/app/assets/) for iOS, Android, web and the splash screen.
+  Android uses separate foreground, background and monochrome layers.
 
-- The amber is `#f0a83a`. The dark of the slots and of the tile is `#121212`.
-- On a light page, the amber of the lockup is `#b86e12`, so the name stays clear.
-- The mark is flat: no gradient, no glow and no shadow.
-- Prefer the shape alone. Use a tile only where a platform puts each icon on a square.
-- One nub points up.
-- Do not scale the master below 48 px, and do not scale a small cut above its sizes.
-
-## Sources
-
-- The mark is drawn for spotatui.
-- The letters of the lockups are outlines of Hanken Grotesk ExtraBold, under the SIL Open Font
-  License 1.1.
+The social preview illustrates a mixed queue. The album thumbnails come from
+[Stargazing](https://music.apple.com/us/album/stargazing/1715078282?i=1715078283),
+[Yottabyte](https://music.apple.com/us/album/yottabyte-single/1438849377),
+[DAMN.](https://music.apple.com/us/album/damn/1440881722),
+[Rumours](https://music.apple.com/us/album/rumours/594061854) and
+[Currents](https://music.apple.com/us/album/currents/1440838039).

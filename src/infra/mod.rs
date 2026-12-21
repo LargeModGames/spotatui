@@ -39,6 +39,8 @@ pub mod soloist;
 pub mod spotify;
 #[cfg(feature = "subsonic")]
 pub mod subsonic;
+#[cfg(feature = "youtube-video")]
+pub mod video;
 #[cfg(feature = "youtube")]
 pub mod youtube;
 

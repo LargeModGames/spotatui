@@ -53,7 +53,7 @@ fn handle_down_press_on_selected_block(app: &mut App) {
         app.view.search_selected_shows_index = Some(next_index);
       }
     }
-    SearchResultBlock::Empty => {}
+    SearchResultBlock::VideoSearch | SearchResultBlock::Empty => {}
   }
 }
 
@@ -74,7 +74,7 @@ fn handle_down_press_on_hovered_block(app: &mut App) {
     SearchResultBlock::ShowSearch => {
       app.view.search_hovered_block = SearchResultBlock::SongSearch;
     }
-    SearchResultBlock::Empty => {}
+    SearchResultBlock::VideoSearch | SearchResultBlock::Empty => {}
   }
 }
 
@@ -126,7 +126,7 @@ fn handle_up_press_on_selected_block(app: &mut App) {
         app.view.search_selected_shows_index = Some(next_index);
       }
     }
-    SearchResultBlock::Empty => {}
+    SearchResultBlock::VideoSearch | SearchResultBlock::Empty => {}
   }
 }
 
@@ -147,7 +147,7 @@ fn handle_up_press_on_hovered_block(app: &mut App) {
     SearchResultBlock::ShowSearch => {
       app.view.search_hovered_block = SearchResultBlock::AlbumSearch;
     }
-    SearchResultBlock::Empty => {}
+    SearchResultBlock::VideoSearch | SearchResultBlock::Empty => {}
   }
 }
 
@@ -183,7 +183,7 @@ fn handle_high_press_on_selected_block(app: &mut App) {
         app.view.search_selected_shows_index = Some(next_index);
       }
     }
-    SearchResultBlock::Empty => {}
+    SearchResultBlock::VideoSearch | SearchResultBlock::Empty => {}
   }
 }
 
@@ -219,22 +219,23 @@ fn handle_low_press_on_selected_block(app: &mut App) {
         app.view.search_selected_shows_index = Some(next_index);
       }
     }
-    SearchResultBlock::Empty => {}
+    SearchResultBlock::VideoSearch | SearchResultBlock::Empty => {}
   }
 }
 
 fn handle_add_item_to_queue(app: &mut App) {
-  if let SearchResultBlock::SongSearch = app.view.search_selected_block {
-    let track = app.view.search_selected_tracks_index.and_then(|index| {
-      app
-        .search_results()
-        .tracks
-        .as_ref()
-        .and_then(|tracks| tracks.items.get(index).cloned())
+  if let Some(track) = selected_search_track_row(app).cloned() {
+    app.apply(Action::QueueTrack(track));
+  }
+}
+
+fn open_add_track_dialog(app: &mut App) {
+  let track = selected_search_track_row(app).map(|track| (track.id.clone(), track.name.clone()));
+  if let Some((track_id, track_name)) = track {
+    app.apply(Action::OpenAddTrackDialogFor {
+      track_id,
+      track_name,
     });
-    if let Some(track) = track {
-      app.apply(Action::QueueTrack(track));
-    }
   }
 }
 
@@ -258,10 +259,60 @@ fn selected_search_artist_identity(app: &App) -> Option<(String, String)> {
   Some((artist.id.clone()?, artist.name.clone()))
 }
 
-/// The highlighted track row; `None` without a selection.
+/// The song rows of the search results, or the video rows of a YouTube search.
+fn search_track_rows(app: &App, videos: bool) -> &[TrackInfo] {
+  let results = app.search_results();
+  let page = if videos {
+    &results.videos
+  } else {
+    &results.tracks
+  };
+  page.as_ref().map_or(&[], |page| page.items.as_slice())
+}
+
+fn playable_block(videos: bool) -> SearchResultBlock {
+  if videos {
+    SearchResultBlock::VideoSearch
+  } else {
+    SearchResultBlock::SongSearch
+  }
+}
+
+fn playable_cursor(app: &App, videos: bool) -> Option<usize> {
+  if videos {
+    app.view.search_selected_videos_index
+  } else {
+    app.view.search_selected_tracks_index
+  }
+}
+
+/// Play the song or video list from its cursor.
+fn play_search_rows(app: &mut App, videos: bool) {
+  let rows = search_track_rows(app, videos);
+  // No selection: an out-of-range index yields `offset: None`.
+  let selected = playable_cursor(app, videos).unwrap_or(rows.len());
+  let (uris, offset) =
+    common_key_events::uri_playback_request(rows.iter().map(|track| track.uri.clone()), selected);
+  app.apply(Action::PlayUris { uris, offset });
+}
+
+/// The list of the selected song or video block, and its cursor.
+pub(super) fn selected_playable_rows(app: &App) -> Option<(&[TrackInfo], usize)> {
+  let videos = match app.view.search_selected_block {
+    SearchResultBlock::SongSearch => false,
+    SearchResultBlock::VideoSearch => true,
+    _ => return None,
+  };
+  Some((
+    search_track_rows(app, videos),
+    playable_cursor(app, videos)?,
+  ))
+}
+
+/// The highlighted song or video row; `None` without a selection.
 fn selected_search_track_row(app: &App) -> Option<&TrackInfo> {
-  let index = app.view.search_selected_tracks_index?;
-  app.search_results().tracks.as_ref()?.items.get(index)
+  let (rows, index) = selected_playable_rows(app)?;
+  rows.get(index)
 }
 
 /// The highlighted show row; `None` without a selection.
@@ -285,21 +336,7 @@ fn handle_enter_event_on_selected_block(app: &mut App) {
         }));
       }
     }
-    SearchResultBlock::SongSearch => {
-      let Some(paged) = app.search_results().tracks.as_ref() else {
-        return;
-      };
-      // No selection: an out-of-range index yields `offset: None`.
-      let selected = app
-        .view
-        .search_selected_tracks_index
-        .unwrap_or(paged.items.len());
-      let (uris, offset) = common_key_events::uri_playback_request(
-        paged.items.iter().map(|track| track.uri.clone()),
-        selected,
-      );
-      app.apply(Action::PlayUris { uris, offset });
-    }
+    SearchResultBlock::SongSearch => play_search_rows(app, false),
     SearchResultBlock::ArtistSearch => {
       if let Some((id, name)) = selected_search_artist_identity(app) {
         app.apply(Action::Open(OpenTarget::Artist { id, name }));
@@ -323,7 +360,7 @@ fn handle_enter_event_on_selected_block(app: &mut App) {
         app.apply(Action::OpenShowEpisodes(show));
       }
     }
-    SearchResultBlock::Empty => {}
+    SearchResultBlock::VideoSearch | SearchResultBlock::Empty => {}
   };
 }
 
@@ -359,7 +396,7 @@ fn handle_enter_event_on_hovered_block(app: &mut App) {
       app.view.search_selected_shows_index = Some(next_index);
       app.view.search_selected_block = SearchResultBlock::ShowSearch;
     }
-    SearchResultBlock::Empty => {}
+    SearchResultBlock::VideoSearch | SearchResultBlock::Empty => {}
   };
 }
 
@@ -386,7 +423,7 @@ fn handle_recommended_tracks(app: &mut App) {
     }
     SearchResultBlock::PlaylistSearch => {}
     SearchResultBlock::ShowSearch => {}
-    SearchResultBlock::Empty => {}
+    SearchResultBlock::VideoSearch | SearchResultBlock::Empty => {}
   }
 }
 
@@ -474,10 +511,88 @@ fn handle_radio_key(key: Key, app: &mut App) {
   }
 }
 
+/// Keys for the two lists of a YouTube search, Songs and Videos.
+fn handle_youtube_key(key: Key, app: &mut App) {
+  // A hover or a selection left from another source's grid counts as Songs.
+  let videos = app.view.search_hovered_block == SearchResultBlock::VideoSearch;
+  app.view.search_hovered_block = playable_block(videos);
+  if app.view.search_selected_block != playable_block(videos) {
+    app.view.search_selected_block = SearchResultBlock::Empty;
+  }
+  let selected = app.view.search_selected_block != SearchResultBlock::Empty;
+  let cursor = playable_cursor(app, videos);
+  let move_cursor = |app: &mut App, to: fn(&[TrackInfo], Option<usize>) -> usize| {
+    let rows = search_track_rows(app, videos);
+    if rows.is_empty() {
+      return;
+    }
+    let next = Some(to(rows, cursor));
+    if videos {
+      app.view.search_selected_videos_index = next;
+    } else {
+      app.view.search_selected_tracks_index = next;
+    }
+  };
+  match key {
+    Key::Esc => app.view.search_selected_block = SearchResultBlock::Empty,
+    k if common_key_events::left_event(k, &app.user_config.keys) => {
+      app.view.search_selected_block = SearchResultBlock::Empty;
+      if !videos && !common_key_events::sidebar_on_right(&app.user_config) {
+        common_key_events::focus_sidebar(app);
+      } else {
+        app.view.search_hovered_block = playable_block(!videos);
+      }
+    }
+    k if common_key_events::right_event(k, &app.user_config.keys) => {
+      app.view.search_selected_block = SearchResultBlock::Empty;
+      if videos && common_key_events::sidebar_on_right(&app.user_config) {
+        common_key_events::focus_sidebar(app);
+      } else {
+        app.view.search_hovered_block = playable_block(!videos);
+      }
+    }
+    k if !selected
+      && (common_key_events::down_event(k, &app.user_config.keys)
+        || common_key_events::up_event(k, &app.user_config.keys)) =>
+    {
+      app.view.search_hovered_block = playable_block(!videos);
+    }
+    k if common_key_events::down_event(k, &app.user_config.keys) => {
+      move_cursor(app, common_key_events::on_down_press_handler);
+    }
+    k if common_key_events::up_event(k, &app.user_config.keys) => {
+      move_cursor(app, common_key_events::on_up_press_handler);
+    }
+    k if selected && common_key_events::high_event(k) => move_cursor(app, |_, _| 0),
+    k if selected && common_key_events::low_event(k) => {
+      move_cursor(app, |rows, _| rows.len().saturating_sub(1));
+    }
+    Key::Enter if !selected => {
+      move_cursor(app, |_, cursor| cursor.unwrap_or(0));
+      app.view.search_selected_block = playable_block(videos);
+    }
+    Key::Enter => play_search_rows(app, videos),
+    Key::Char('w') => open_add_track_dialog(app),
+    Key::Char('r') => handle_recommended_tracks(app),
+    _ if key == app.user_config.keys.add_item_to_queue => handle_add_item_to_queue(app),
+    Key::Char('s') => handle_save_track_event(app),
+    _ => {}
+  }
+}
+
 pub fn handler(key: Key, app: &mut App) {
   if app.active_source == Source::Radio {
     handle_radio_key(key, app);
     return;
+  }
+  if app.active_source == Source::YouTube {
+    handle_youtube_key(key, app);
+    return;
+  }
+  // The video list exists only on a YouTube search.
+  if app.view.search_hovered_block == SearchResultBlock::VideoSearch {
+    app.view.search_hovered_block = SearchResultBlock::SongSearch;
+    app.view.search_selected_block = SearchResultBlock::Empty;
   }
   match key {
     Key::Esc => {
@@ -525,7 +640,7 @@ pub fn handler(key: Key, app: &mut App) {
             common_key_events::focus_sidebar(app);
           }
         }
-        SearchResultBlock::Empty => {}
+        SearchResultBlock::VideoSearch | SearchResultBlock::Empty => {}
       }
     }
     k if common_key_events::right_event(k, &app.user_config.keys) => {
@@ -556,7 +671,7 @@ pub fn handler(key: Key, app: &mut App) {
             common_key_events::focus_sidebar(app);
           }
         }
-        SearchResultBlock::Empty => {}
+        SearchResultBlock::VideoSearch | SearchResultBlock::Empty => {}
       }
     }
     k if common_key_events::high_event(k)
@@ -580,16 +695,7 @@ pub fn handler(key: Key, app: &mut App) {
           app.apply(Action::SaveAlbum(id));
         }
       }
-      SearchResultBlock::SongSearch => {
-        let track =
-          selected_search_track_row(app).map(|track| (track.id.clone(), track.name.clone()));
-        if let Some((track_id, track_name)) = track {
-          app.apply(Action::OpenAddTrackDialogFor {
-            track_id,
-            track_name,
-          });
-        }
-      }
+      SearchResultBlock::SongSearch => open_add_track_dialog(app),
       SearchResultBlock::ArtistSearch => {
         if let Some((id, _name)) = selected_search_artist_identity(app) {
           app.apply(Action::FollowArtist(id));
@@ -605,7 +711,7 @@ pub fn handler(key: Key, app: &mut App) {
           app.apply(Action::SaveShow(id));
         }
       }
-      SearchResultBlock::Empty => {}
+      SearchResultBlock::VideoSearch | SearchResultBlock::Empty => {}
     },
     Key::Char('D') => match app.view.search_selected_block {
       SearchResultBlock::AlbumSearch => {
@@ -641,7 +747,7 @@ pub fn handler(key: Key, app: &mut App) {
           app.apply(Action::UnsaveShow(id));
         }
       }
-      SearchResultBlock::Empty => {}
+      SearchResultBlock::VideoSearch | SearchResultBlock::Empty => {}
     },
     Key::Char('r') => handle_recommended_tracks(app),
     _ if key == app.user_config.keys.add_item_to_queue => handle_add_item_to_queue(app),
@@ -651,18 +757,8 @@ pub fn handler(key: Key, app: &mut App) {
 }
 
 fn handle_save_track_event(app: &mut App) {
-  if let SearchResultBlock::SongSearch = app.view.search_selected_block {
-    let uri = app.view.search_selected_tracks_index.and_then(|index| {
-      app
-        .search_results()
-        .tracks
-        .as_ref()
-        .and_then(|tracks| tracks.items.get(index))
-        .and_then(|track| track.uri.clone())
-    });
-    if let Some(uri) = uri {
-      app.apply(Action::ToggleSaveTrack(uri));
-    }
+  if let Some(uri) = selected_search_track_row(app).and_then(|track| track.uri.clone()) {
+    app.apply(Action::ToggleSaveTrack(uri));
   }
 }
 
@@ -956,5 +1052,144 @@ mod tests {
       app.pending_playlist_open.as_deref(),
       Some("37i9dQZF1DXcBWIGoYBM5M")
     );
+  }
+}
+
+#[cfg(all(test, feature = "youtube-video"))]
+mod youtube_tests {
+  use super::*;
+  use crate::core::pagination::Paged;
+  use crate::core::user_config::UserConfig;
+  use crate::infra::network::IoEvent;
+  use std::sync::mpsc::{channel, Receiver};
+
+  fn youtube_row(id: &str) -> TrackInfo {
+    TrackInfo {
+      uri: Some(format!("youtube:{id}")),
+      id: Some(id.to_string()),
+      name: id.to_string(),
+      generated_name: None,
+      artists: vec![],
+      album: String::new(),
+      duration_ms: 0,
+      album_id: None,
+      artist_refs: vec![],
+      is_playable: true,
+      is_local: false,
+      track_number: 0,
+      explicit: false,
+      image_url: None,
+      release_date: None,
+    }
+  }
+
+  fn youtube_app(source: Source) -> (App, Receiver<IoEvent>, tempfile::TempDir) {
+    let page = |ids: &[&str]| {
+      Some(Paged {
+        items: ids.iter().map(|id| youtube_row(id)).collect(),
+        total: ids.len() as u32,
+        ..Default::default()
+      })
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), None);
+    app.set_test_state_path(dir.path().join("state.yml"));
+    app.set_active_source(source);
+    app.set_search_results(crate::core::app::SearchResult {
+      tracks: page(&["song1", "song2", "song3"]),
+      videos: page(&["clip1", "clip2"]),
+      ..Default::default()
+    });
+    app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
+    (app, rx, dir)
+  }
+
+  fn uris(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| format!("youtube:{id}")).collect()
+  }
+
+  #[test]
+  fn youtube_results_move_between_songs_and_videos_and_enter_plays_the_focused_list() {
+    let (mut app, rx, _dir) = youtube_app(Source::YouTube);
+    // A hover left from the Spotify grid counts as Songs.
+    app.view.search_hovered_block = SearchResultBlock::AlbumSearch;
+    app.view.search_selected_block = SearchResultBlock::AlbumSearch;
+    app.view.search_selected_tracks_index = Some(2);
+
+    handler(Key::Right, &mut app);
+    assert_eq!(
+      app.view.search_hovered_block,
+      SearchResultBlock::VideoSearch
+    );
+    assert_eq!(app.view.search_selected_block, SearchResultBlock::Empty);
+
+    handler(Key::Enter, &mut app);
+    assert_eq!(
+      app.view.search_selected_block,
+      SearchResultBlock::VideoSearch
+    );
+    assert_eq!(app.view.search_selected_videos_index, Some(0));
+    handler(Key::Down, &mut app);
+    assert_eq!(app.view.search_selected_videos_index, Some(1));
+    assert_eq!(app.view.search_selected_tracks_index, Some(2));
+
+    handler(Key::Enter, &mut app);
+    assert_eq!(
+      App::take_started_playback_uris(&rx),
+      Some((uris(&["clip1", "clip2"]), Some(1)))
+    );
+
+    handler(Key::Left, &mut app);
+    assert_eq!(app.view.search_hovered_block, SearchResultBlock::SongSearch);
+    assert_eq!(app.view.search_selected_block, SearchResultBlock::Empty);
+    handler(Key::Enter, &mut app);
+    handler(Key::Enter, &mut app);
+    assert_eq!(
+      App::take_started_playback_uris(&rx),
+      Some((uris(&["song1", "song2", "song3"]), Some(2)))
+    );
+  }
+
+  #[test]
+  fn youtube_up_and_down_move_the_hover_until_a_list_is_selected() {
+    let (mut app, _rx, _dir) = youtube_app(Source::YouTube);
+    app.view.search_hovered_block = SearchResultBlock::SongSearch;
+
+    handler(Key::Down, &mut app);
+    assert_eq!(
+      app.view.search_hovered_block,
+      SearchResultBlock::VideoSearch
+    );
+    handler(Key::Up, &mut app);
+    assert_eq!(app.view.search_hovered_block, SearchResultBlock::SongSearch);
+  }
+
+  #[test]
+  fn the_selected_row_of_the_video_list_is_a_video() {
+    let (mut app, _rx, _dir) = youtube_app(Source::YouTube);
+    app.view.search_selected_block = SearchResultBlock::VideoSearch;
+    app.view.search_selected_videos_index = Some(1);
+    app.view.search_selected_tracks_index = Some(0);
+
+    let row = selected_playable_rows(&app).and_then(|(rows, index)| rows.get(index));
+    assert_eq!(
+      row.and_then(|row| row.uri.as_deref()),
+      Some("youtube:clip2")
+    );
+  }
+
+  #[test]
+  fn a_video_hover_counts_as_songs_on_another_source() {
+    let (mut app, _rx, _dir) = youtube_app(Source::Spotify);
+    app.view.search_hovered_block = SearchResultBlock::VideoSearch;
+    app.view.search_selected_block = SearchResultBlock::VideoSearch;
+
+    handler(Key::Down, &mut app);
+    assert_eq!(
+      app.view.search_hovered_block,
+      SearchResultBlock::AlbumSearch
+    );
+    assert_eq!(app.view.search_selected_block, SearchResultBlock::Empty);
   }
 }

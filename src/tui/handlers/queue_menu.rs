@@ -26,13 +26,13 @@ pub fn handler(key: Key, app: &mut App) {
   }
 }
 
-fn queue_item_uri(app: &App, position: usize) -> Option<String> {
+pub(super) fn queue_item_uri(app: &App, position: usize) -> Option<String> {
   app.native_queue.get(position).and_then(|t| t.uri.clone())
 }
 
 /// Jump to the selected queue row and move the selection to the new head.
 /// Row 0 (now playing) is non-actionable.
-fn play_selected(app: &mut App) {
+pub(super) fn play_selected(app: &mut App) {
   let selected = app.view.queue_selected_index;
   if selected == 0 {
     return;

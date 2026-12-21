@@ -26,7 +26,7 @@ export function Cover({
       </View>
     );
   }
-  return <Image source={{ uri }} style={[box, style]} contentFit="cover" transition={150} />;
+  return <Image cachePolicy="memory-disk" source={{ uri }} style={[box, style]} contentFit="cover" transition={80} />;
 }
 
 const styles = StyleSheet.create({

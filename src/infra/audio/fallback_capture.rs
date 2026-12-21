@@ -20,7 +20,7 @@ impl AudioCaptureManager {
       .map(Self::PipeWire)
       .or_else(|| {
         log::info!("[audio-viz] trying an ALSA monitor or loopback device instead of PipeWire");
-        let capture = CpalCapture::new_monitor_only(display_bars);
+        let capture = CpalCapture::new(display_bars);
         if capture.is_none() {
           log::warn!(
             "[audio-viz] no ALSA monitor or loopback device; the default input is not used"
