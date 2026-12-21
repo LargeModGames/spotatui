@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { AlbumInfo } from '@gui/bindings/AlbumInfo';
 import type { ArtistInfo } from '@gui/bindings/ArtistInfo';
 
-import { sourceOf } from '@gui/format';
+import { isAccountSource, sourceOf } from '@gui/format';
 import type { Tab } from '@gui/searchModel';
 
 import { openCollection } from '@/collections';
@@ -84,6 +84,6 @@ export function useBrowsePage() {
 
 /** Only Spotify and YouTube Music hits have detail pages. Hits from other sources play directly. */
 export function openHit(kind: 'artist' | 'album', hit: ArtistInfo | AlbumInfo, play: (uri: string | null) => void) {
-  if (hit.id && ['Spotify', 'YouTubeMusic'].includes(sourceOf(hit.uri) ?? '')) openCollection(kind, hit.id, hit.name, hit.image_url);
+  if (hit.id && isAccountSource(sourceOf(hit.uri))) openCollection(kind, hit.id, hit.name, hit.image_url);
   else play(hit.uri);
 }

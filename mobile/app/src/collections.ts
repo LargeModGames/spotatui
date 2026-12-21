@@ -20,10 +20,6 @@ export function openPage(uri: string, name?: string, image?: string | null) {
   else if (kind === 'page') router.push({ pathname: '/browse/[id]', params: { id: uri, name } });
 }
 
-export function uriOf(kind: 'artist' | 'album', id: string): string {
-  return isYouTubeMusic(id) ? id : `spotify:${kind}:${id}`;
-}
-
 export function isYouTubeMusic(uri: string | null | undefined): boolean {
   return !!uri?.startsWith('ytmusic:');
 }

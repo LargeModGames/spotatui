@@ -4,10 +4,11 @@ import { useCallback, useState, type ReactNode } from 'react';
 import { Animated, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { uriOfId } from '@gui/format';
 import { playRequest } from '@gui/libraryModel';
 import { albumKind, yearOf } from '@gui/pagesModel';
 
-import { openCollection, uriOf, type CollectionParams } from '@/collections';
+import { openCollection, type CollectionParams } from '@/collections';
 import { GlassScreen } from '@/components/Backdrop';
 import { BackButton } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
@@ -42,7 +43,7 @@ export default function ArtistScreen() {
       if (!page) send({ Open: { Artist: { id, name: name ?? '' } } });
     }, [page, id, name, send]),
   );
-  const uri = uriOf('artist', id);
+  const uri = uriOfId('artist', id);
   const playsHere = item?.context_uri === uri;
   const top = page?.top_tracks ?? [];
   const albums = page?.albums ?? [];
