@@ -107,7 +107,13 @@ impl AppExecutor {
     if !call.needs_network() {
       let outcome = match tools::execute_app_only(&self.app, &call, turn).await {
         Some(outcome) => outcome,
-        None => Network::answer_dj_tool_call_without_spotify(&self.app, call, turn).await,
+        // YouTube Music calls go out to its service.
+        None => tokio::time::timeout(
+          TOOL_TIMEOUT,
+          Network::answer_dj_tool_call_without_spotify(&self.app, call, turn),
+        )
+        .await
+        .unwrap_or_else(|_| ToolOutcome::timed_out()),
       };
       if announce && !outcome.is_error {
         self.announce(&outcome).await;

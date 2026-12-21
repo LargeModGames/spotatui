@@ -22,6 +22,8 @@ use ytmusic::YtMusic;
 use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
 pub use map::video_id;
+#[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+pub use service::{note_likes, Request};
 pub use service::{service, Service};
 
 pub const SCHEME: &str = "ytmusic:";

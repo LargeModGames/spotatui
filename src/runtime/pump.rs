@@ -254,12 +254,12 @@ pub(super) async fn start_tokio(
     // rate-limited Spotify calls on this serial pump (and vice versa). The one
     // Spotify call here, the lyrics of a Spotify track, goes through the free
     // request funnel, so it keeps the shared rate window and the deadline.
-    // Resolve the YouTube fallback using the pump's current login before
-    // moving its read-only search to the lane that has no Spotify client.
+    // Resolve the YouTube fallbacks using the pump's current login before
+    // moving their read-only search to the lane that has no Spotify client.
     let use_service_lane = Network::runs_on_service_lane(&io_event);
-    #[cfg(all(feature = "youtube", any(feature = "ai-dj", feature = "mcp-server")))]
+    #[cfg(any(feature = "ai-dj", feature = "mcp-server"))]
     let use_service_lane = use_service_lane
-      || matches!(&io_event, IoEvent::DjToolCall(request) if network.uses_youtube_tool_search(&request.call));
+      || matches!(&io_event, IoEvent::DjToolCall(request) if network.searches_without_spotify(&request.call));
     if use_service_lane {
       let mut service_network = Network::new(None, &network.app);
       tokio::spawn(async move {

@@ -132,8 +132,19 @@ impl App {
   /// toggle in the terminal handler.
   #[cfg(feature = "ai-dj")]
   pub(crate) fn request_dj_library_index(&mut self) {
-    if self.dj.avoid_library && self.dj.library.is_none() && !self.dj.library_indexing {
-      // The crawl reports its own end; the global spinner would pin for it.
+    if !self.dj.avoid_library {
+      return;
+    }
+    // The crawl reports its own end; the global spinner would pin for it.
+    let youtube_music = self.tools_search_youtube_music() && self.sessions().youtube_music;
+    if youtube_music && self.dj.youtube_music_library.is_none() && !self.dj.youtube_music_indexing {
+      self.dispatch_without_spinner(IoEvent::YtMusic(Box::new(IoEvent::DjIndexLibrary)));
+    }
+    // With no Spotify session this event only tells the user to log in to Spotify.
+    if self.dj.library.is_none()
+      && !self.dj.library_indexing
+      && (self.spotify_connected || !youtube_music)
+    {
       self.dispatch_without_spinner(IoEvent::DjIndexLibrary);
     }
   }

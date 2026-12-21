@@ -92,6 +92,13 @@ async fn run(request: &Request, event: IoEvent) -> Result<()> {
       YouTubeMusicRequest::UseChannel { id } => account::use_channel(request, id).await,
     },
     IoEvent::GetUser => account::user(request).await,
+    #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+    IoEvent::DjIndexLibrary => {
+      crate::infra::network::Network::new(None, &request.app)
+        .dj_index_library(crate::core::source::Source::YouTubeMusic)
+        .await;
+      Ok(())
+    }
 
     IoEvent::GetPlaylists => library::playlists(request).await,
     IoEvent::GetPlaylistItems(uri, offset) => library::playlist_page(request, &uri, offset).await,

@@ -1,5 +1,6 @@
 use clap::{builder::ArgPredicate, Arg, ArgAction, ArgGroup, Command};
 
+use crate::core::app::youtube_music_uri;
 use crate::infra::network::ids;
 use crate::infra::network::search::SPOTIFY_SEARCH_LIMIT;
 
@@ -23,17 +24,6 @@ fn format_arg() -> Arg {
 %u: URI, %r: progress. \
 Example: spotatui pb -s -f 'playing on %d at %v%'",
     )
-}
-
-/// The URI of a YouTube Music URI or link; `None` for any other text.
-#[cfg(feature = "youtube-music")]
-fn youtube_music_uri(input: &str) -> Option<String> {
-  crate::infra::ytmusic::map::uri_of(input)
-}
-
-#[cfg(not(feature = "youtube-music"))]
-fn youtube_music_uri(_input: &str) -> Option<String> {
-  None
 }
 
 /// Refuses a URI `play --uri` cannot start, so it fails before boot.

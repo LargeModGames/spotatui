@@ -94,6 +94,35 @@ pub fn playlist_next(songs: &[Song]) -> Value {
   ] })
 }
 
+/// The playlists of the library: the id, the title, and whether the account can edit it.
+pub fn library_playlists(playlists: &[(&str, &str, bool)]) -> Value {
+  let cards: Vec<Value> = playlists
+    .iter()
+    .map(|(id, title, owned)| {
+      let menu = match owned {
+        true => json!([{ "menuNavigationItemRenderer": { "navigationEndpoint": {
+          "playlistEditorEndpoint": { "playlistId": id }
+        } } }]),
+        false => json!([]),
+      };
+      json!({ "musicTwoRowItemRenderer": {
+        "title": { "runs": [{ "text": title }] },
+        "navigationEndpoint": { "browseEndpoint": {
+          "browseId": format!("VL{id}"),
+          "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": {
+            "pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+          } },
+        } },
+        "menu": { "menuRenderer": { "items": menu } },
+      } })
+    })
+    .collect();
+  json!({ "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": {
+    "selected": true,
+    "content": { "sectionListRenderer": { "contents": [{ "gridRenderer": { "items": cards } }] } },
+  } }] } } })
+}
+
 /// The page of an album.
 pub fn album(title: &str, artist: &str, songs: &[Song]) -> Value {
   let rows: Vec<Value> = songs.iter().map(row).collect();

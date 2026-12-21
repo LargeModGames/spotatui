@@ -1263,7 +1263,7 @@ impl Network {
       }
       #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
       IoEvent::DjIndexLibrary => {
-        self.dj_index_library().await;
+        self.dj_index_library(Source::Spotify).await;
       }
       IoEvent::GetMadeForYou => {
         self.get_made_for_you().await;
@@ -2349,10 +2349,10 @@ mod tests {
       query: "night".into(),
       limit: 1,
     };
-    assert!(!Network::new(Some(SpotifyLogin::new()), &app).uses_youtube_tool_search(&search));
+    assert!(!Network::new(Some(SpotifyLogin::new()), &app).searches_without_spotify(&search));
     assert_eq!(
-      Network::new(None, &app).uses_youtube_tool_search(&search),
-      cfg!(feature = "youtube")
+      Network::new(None, &app).searches_without_spotify(&search),
+      cfg!(any(feature = "youtube", feature = "youtube-music"))
     );
   }
 

@@ -18,6 +18,27 @@ pub(crate) fn account_playlist_uri(id: &str) -> String {
   format!("spotify:playlist:{id}")
 }
 
+/// The account provider of an id in an app type.
+#[cfg_attr(not(feature = "dj-core"), allow(dead_code))]
+pub(crate) fn provider_of(id: &str) -> Source {
+  if id.starts_with("ytmusic:") {
+    Source::YouTubeMusic
+  } else {
+    Source::Spotify
+  }
+}
+
+/// The URI of a YouTube Music URI or link; `None` for any other text.
+#[cfg(feature = "youtube-music")]
+pub(crate) fn youtube_music_uri(text: &str) -> Option<String> {
+  crate::infra::ytmusic::map::uri_of(text)
+}
+
+#[cfg(not(feature = "youtube-music"))]
+pub(crate) fn youtube_music_uri(_text: &str) -> Option<String> {
+  None
+}
+
 /// One channel of the YouTube Music sign-in.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
@@ -136,6 +157,17 @@ impl App {
     }
   }
 
+  /// Whether a tool looks up names on YouTube Music too: while it is the browse
+  /// source, or with no Spotify session when the user signed in to it or no
+  /// other catalogue is compiled in.
+  #[cfg(feature = "dj-core")]
+  pub(crate) fn tools_search_youtube_music(&self) -> bool {
+    let sessions = self.sessions();
+    cfg!(feature = "youtube-music")
+      && (self.active_source == Source::YouTubeMusic
+        || (!sessions.spotify && (sessions.youtube_music || !cfg!(feature = "youtube"))))
+  }
+
   /// Whether the shown provider has a home page. YouTube Music has one with no sign-in.
   pub(super) fn catalog_available(&self) -> bool {
     self.library_source == Source::YouTubeMusic || self.spotify_connected
@@ -217,6 +249,10 @@ impl App {
     self.followed_artist_ids_set.retain(is_other);
     self.saved_album_ids_set.retain(is_other);
     self.liked_state_epoch = self.liked_state_epoch.wrapping_add(1);
+    #[cfg(feature = "dj-core")]
+    {
+      self.dj.youtube_music_library = None;
+    }
     if self.library_source == Source::YouTubeMusic {
       let shows_saved_tracks = self.track_table.context == Some(TrackTableContext::SavedTracks);
       self.leave_library_screens(shows_saved_tracks);

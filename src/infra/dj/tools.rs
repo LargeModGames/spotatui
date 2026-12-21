@@ -16,8 +16,9 @@
 
 use super::{brief, DjSuggestion, MAX_BATCH};
 use crate::core::action::Action;
-use crate::core::app::App;
+use crate::core::app::{account_playlist_uri, provider_of, youtube_music_uri, App};
 use crate::core::plugin_api::PlaylistInfo;
+use crate::core::source::Source;
 use crate::infra::network::ids;
 use crate::infra::network::search::SPOTIFY_SEARCH_LIMIT;
 use serde_json::{json, Value};
@@ -108,7 +109,7 @@ pub const TOOLS: &[ToolSpec] = &[
   ToolSpec {
     name: "search_tracks",
     title: "Search tracks",
-    description: "Search for tracks and return their playable URIs. Use this to check that something exists before queueing it by name. Spotify results mark `owned` for tracks in Liked Songs or a checked playlist the user owns or collaborates on. Prefer results marked new when the user asks for something new. YouTube results have unknown Spotify library ownership.",
+    description: "Search for tracks and return their playable URIs. Use this to check that something exists before queueing it by name. Spotify results mark `owned` for tracks in Liked Songs or a checked playlist the user owns or collaborates on. Prefer results marked new when the user asks for something new. With no Spotify session, or no Spotify match, the results come from YouTube Music (`ytmusic:` URIs, marked in the same way for a signed-in user) when the user browses or signed in to it, else from YouTube. YouTube results have unknown Spotify library ownership.",
     read_only: true,
     needs_network: true,
     dj: true,
@@ -208,7 +209,7 @@ pub const TOOLS: &[ToolSpec] = &[
   ToolSpec {
     name: "list_playlists",
     title: "List playlists",
-    description: "The user's Spotify playlists in sidebar order, with their URIs, track counts and whether the user owns them. Use a URI from here with add_to_playlist or remove_from_playlist; only a playlist the user owns or collaborates on can be edited.",
+    description: "The user's Spotify and YouTube Music playlists in sidebar order, with their URIs, track counts and whether the user owns them. Use a URI from here with add_to_playlist or remove_from_playlist; only a playlist the user owns or collaborates on can be edited.",
     read_only: true,
     needs_network: false,
     dj: false,
@@ -226,7 +227,7 @@ pub const TOOLS: &[ToolSpec] = &[
     schema: || {
       json!({
         "type": "object",
-        "properties": {"album": {"type": "string", "description": "A spotify:album: URI or album id."}},
+        "properties": {"album": {"type": "string", "description": "A spotify:album: or ytmusic:album: URI, or a Spotify album id."}},
         "required": ["album"],
         "additionalProperties": false
       })
@@ -243,7 +244,7 @@ pub const TOOLS: &[ToolSpec] = &[
     schema: || {
       json!({
         "type": "object",
-        "properties": {"artist": {"type": "string", "description": "A spotify:artist: URI or artist id."}},
+        "properties": {"artist": {"type": "string", "description": "A spotify:artist: or ytmusic:artist: URI, or a Spotify artist id."}},
         "required": ["artist"],
         "additionalProperties": false
       })
@@ -279,7 +280,7 @@ pub const TOOLS: &[ToolSpec] = &[
   ToolSpec {
     name: "create_playlist",
     title: "Create playlist",
-    description: "Create a Spotify playlist, optionally with tracks. It appears in list_playlists once Spotify has made it.",
+    description: "Create a playlist, optionally with tracks. It is made in the account of the tracks (Spotify or YouTube Music), or with no tracks in the account the user browses. It appears in list_playlists once it is made.",
     read_only: false,
     needs_network: false,
     dj: false,
@@ -299,7 +300,7 @@ pub const TOOLS: &[ToolSpec] = &[
   ToolSpec {
     name: "add_to_playlist",
     title: "Add to playlist",
-    description: "Add tracks to the end of a playlist the user owns or collaborates on.",
+    description: "Add tracks to the end of a playlist the user owns or collaborates on. A Spotify playlist takes only Spotify tracks, and a YouTube Music playlist only YouTube Music tracks.",
     read_only: false,
     needs_network: false,
     dj: false,
@@ -369,7 +370,7 @@ pub const TOOLS: &[ToolSpec] = &[
       json!({
         "type": "object",
         "properties": {
-          "artist": {"type": "string", "description": "A spotify:artist: URI or artist id."},
+          "artist": {"type": "string", "description": "A spotify:artist: or ytmusic:artist: URI, or a Spotify artist id."},
           "follow": {"type": "boolean", "description": "False unfollows. Defaults to true."}
         },
         "required": ["artist"],
@@ -437,11 +438,11 @@ pub enum DjToolCall {
     vibe: Option<String>,
   },
   ListPlaylists,
-  /// A bare album id.
+  /// A bare Spotify album id, or a `ytmusic:album:` URI.
   GetAlbum {
     album: String,
   },
-  /// A bare artist id.
+  /// A bare Spotify artist id, or a `ytmusic:artist:` URI.
   GetArtist {
     artist: String,
   },
@@ -453,7 +454,7 @@ pub enum DjToolCall {
     name: String,
     uris: Vec<String>,
   },
-  /// `playlist` is a `spotify:playlist:` URI, `uris` are `spotify:track:` URIs.
+  /// A playlist URI and track URIs of one account provider.
   AddToPlaylist {
     playlist: String,
     uris: Vec<String>,
@@ -467,7 +468,7 @@ pub enum DjToolCall {
     uris: Vec<String>,
     liked: bool,
   },
-  /// A bare artist id.
+  /// The artist as in [`Self::GetArtist`].
   FollowArtist {
     artist: String,
     follow: bool,
@@ -715,9 +716,9 @@ pub fn parse_call(name: &str, args: &Value) -> Result<DjToolCall, ToolCallError>
       // argument is the whole request.
       if !crate::core::queue::is_playable_track_uri(&uri) {
         return Err(invalid(
-          "uri must name a single playable track (spotify:track:…, file:…, \
-           subsonic:…, youtube:…, or qobuz:track:…); album, playlist and https \
-           links are not playable here",
+          "uri must name a single playable track (spotify:track:…, ytmusic:track:…, \
+           file:…, subsonic:…, youtube:…, or qobuz:track:…); album, playlist and \
+           https links are not playable here",
         ));
       }
       Ok(DjToolCall::PlayNow { uri })
@@ -741,13 +742,13 @@ pub fn parse_call(name: &str, args: &Value) -> Result<DjToolCall, ToolCallError>
     "list_playlists" => Ok(DjToolCall::ListPlaylists),
     "list_devices" => Ok(DjToolCall::ListDevices),
     "get_album" => Ok(DjToolCall::GetAlbum {
-      album: spotify_id(get("album"), "album", ids::album_id)?,
+      album: account_item(get("album"), "album", ids::album_id)?,
     }),
     "get_artist" => Ok(DjToolCall::GetArtist {
-      artist: spotify_id(get("artist"), "artist", ids::artist_id)?,
+      artist: account_item(get("artist"), "artist", ids::artist_id)?,
     }),
     "follow_artist" => Ok(DjToolCall::FollowArtist {
-      artist: spotify_id(get("artist"), "artist", ids::artist_id)?,
+      artist: account_item(get("artist"), "artist", ids::artist_id)?,
       follow: flag(get("follow"), "follow")?,
     }),
     "transfer_playback" => {
@@ -775,19 +776,21 @@ pub fn parse_call(name: &str, args: &Value) -> Result<DjToolCall, ToolCallError>
         uris,
       })
     }
-    "add_to_playlist" => Ok(DjToolCall::AddToPlaylist {
-      playlist: playlist_uri(get("playlist"))?,
-      uris: track_uris(get("uris"))?,
-    }),
+    "add_to_playlist" => {
+      let uris = track_uris(get("uris"))?;
+      Ok(DjToolCall::AddToPlaylist {
+        playlist: playlist_uri(get("playlist"), &uris[0])?,
+        uris,
+      })
+    }
     "remove_from_playlist" => {
-      let uri = track_uris(Some(&json!([get("uri").cloned().unwrap_or(Value::Null)])))
-        .map_err(|_| invalid("uri must be a spotify:track: URI or track id"))?
-        .remove(0);
+      let uri = track_uri(get("uri"))
+        .ok_or_else(|| invalid("uri must be a spotify:track: or ytmusic:track: URI"))?;
       let position = get("position")
         .and_then(Value::as_u64)
         .ok_or_else(|| invalid("position is required and must be a non-negative integer"))?;
       Ok(DjToolCall::RemoveFromPlaylist {
-        playlist: playlist_uri(get("playlist"))?,
+        playlist: playlist_uri(get("playlist"), &uri)?,
         uri,
         position: position as usize,
       })
@@ -815,26 +818,43 @@ fn reject_extra_properties(args: &Value, schema: &Value) -> Result<(), ToolCallE
   Ok(())
 }
 
-/// A Spotify id from a URI or a bare id of `kind`.
-fn spotify_id<T: rspotify::prelude::Id>(
+/// A `kind` as a bare Spotify id or as its YouTube Music URI.
+fn account_item<T: rspotify::prelude::Id>(
   value: Option<&Value>,
   kind: &str,
   parse: fn(&str) -> Option<T>,
 ) -> Result<String, ToolCallError> {
-  value
-    .and_then(Value::as_str)
-    .and_then(|value| parse(value.trim()))
+  let text = value.and_then(Value::as_str).unwrap_or_default().trim();
+  parse(text)
     .map(|id| id.id().to_string())
+    .or_else(|| youtube_music_uri(text).filter(|uri| uri.starts_with(&format!("ytmusic:{kind}:"))))
     .ok_or_else(|| {
-      ToolCallError::InvalidArguments(format!("{kind} must be a spotify:{kind}: URI or {kind} id"))
+      ToolCallError::InvalidArguments(format!(
+        "{kind} must be a spotify:{kind}: or ytmusic:{kind}: URI, or a Spotify {kind} id"
+      ))
     })
 }
 
-fn playlist_uri(value: Option<&Value>) -> Result<String, ToolCallError> {
-  spotify_id(value, "playlist", ids::playlist_id).map(|id| format!("spotify:playlist:{id}"))
+/// The URI of a playlist that can hold `track`.
+fn playlist_uri(value: Option<&Value>, track: &str) -> Result<String, ToolCallError> {
+  let uri = account_playlist_uri(&account_item(value, "playlist", ids::playlist_id)?);
+  if provider_of(&uri) != provider_of(track) {
+    return Err(ToolCallError::InvalidArguments(format!(
+      "{track} and {uri} are from different sources; a playlist takes only tracks of its own source"
+    )));
+  }
+  Ok(uri)
 }
 
-/// 1 to [`WRITE_BATCH`] track URIs or ids, as `spotify:track:` URIs.
+fn track_uri(value: Option<&Value>) -> Option<String> {
+  let item = account_item(value, "track", ids::track_id).ok()?;
+  match provider_of(&item) {
+    Source::YouTubeMusic => Some(item),
+    _ => Some(format!("spotify:track:{item}")),
+  }
+}
+
+/// 1 to [`WRITE_BATCH`] track URIs or Spotify ids of one provider, as URIs.
 fn track_uris(value: Option<&Value>) -> Result<Vec<String>, ToolCallError> {
   let invalid = |detail: String| ToolCallError::InvalidArguments(detail);
   let entries = value
@@ -845,16 +865,25 @@ fn track_uris(value: Option<&Value>) -> Result<Vec<String>, ToolCallError> {
       "uris must hold between 1 and {WRITE_BATCH} entries"
     )));
   }
-  entries
+  let uris = entries
     .iter()
     .map(|entry| {
-      entry
-        .as_str()
-        .and_then(|uri| ids::track_id(uri.trim()))
-        .map(|id| format!("spotify:track:{}", rspotify::prelude::Id::id(&id)))
-        .ok_or_else(|| invalid(format!("{entry} is not a spotify:track: URI or track id")))
+      track_uri(Some(entry)).ok_or_else(|| {
+        invalid(format!(
+          "{entry} is not a spotify:track: or ytmusic:track: URI, or a Spotify track id"
+        ))
+      })
     })
-    .collect()
+    .collect::<Result<Vec<_>, _>>()?;
+  if uris
+    .iter()
+    .any(|uri| provider_of(uri) != provider_of(&uris[0]))
+  {
+    return Err(invalid(
+      "uris must all be Spotify tracks or all be YouTube Music tracks".to_string(),
+    ));
+  }
+  Ok(uris)
 }
 
 /// An optional boolean that defaults to true.
@@ -877,11 +906,11 @@ impl DjToolCall {
       Self::SearchTracks { .. } => true,
       Self::QueueTracks { items, .. } => queue_needs_spotify(items),
       Self::PlayNow { uri } => uri.starts_with("spotify:track:"),
-      Self::GetAlbum { .. }
-      | Self::GetArtist { .. }
-      | Self::ListDevices
-      | Self::TransferPlayback { .. }
-      | Self::LikeTracks { .. } => true,
+      Self::GetAlbum { album: item } | Self::GetArtist { artist: item } => {
+        provider_of(item) == Source::Spotify
+      }
+      Self::LikeTracks { uris, .. } => uris.iter().any(|uri| provider_of(uri) == Source::Spotify),
+      Self::ListDevices | Self::TransferPlayback { .. } => true,
       Self::GetListeningHistory { .. }
       | Self::GetNowPlaying
       | Self::GetQueue
@@ -896,9 +925,9 @@ impl DjToolCall {
   }
 
   /// Whether this call is refused without a Spotify session: a search and
-  /// named queue items can still be answered through YouTube.
+  /// named queue items can still be answered through YouTube Music or YouTube.
   pub fn needs_spotify_session(&self) -> bool {
-    let youtube_answers = cfg!(feature = "youtube")
+    let youtube_answers = cfg!(any(feature = "youtube", feature = "youtube-music"))
       && match self {
         Self::SearchTracks { .. } => true,
         Self::QueueTracks { items, .. } => {
@@ -939,6 +968,15 @@ pub fn queue_needs_spotify(items: &[QueueItem]) -> bool {
     QueueItem::Uri(uri) => uri.starts_with("spotify:track:"),
     QueueItem::Named(_) => true,
   })
+}
+
+/// Whether a queue batch holds an item that `exclude_owned` can check.
+#[cfg_attr(not(feature = "ai-dj"), allow(dead_code))]
+pub fn queue_has_library_items(items: &[QueueItem]) -> bool {
+  queue_needs_spotify(items)
+    || items
+      .iter()
+      .any(|item| matches!(item, QueueItem::Uri(uri) if provider_of(uri) == Source::YouTubeMusic))
 }
 
 /// Execute the calls that only need the `App` lock (plus, for history, a
@@ -987,25 +1025,29 @@ pub async fn execute_app_only(
       }))
     }
     DjToolCall::ListPlaylists => Some(playlists_outcome(app).await),
-    DjToolCall::CreatePlaylist { name, uris } => Some(
-      spotify_write(
-        app,
-        Action::CreatePlaylist {
-          name: name.clone(),
-          track_uris: uris.clone(),
-        },
+    DjToolCall::CreatePlaylist { name, uris } => {
+      let provider = match uris.first() {
+        Some(uri) => provider_of(uri),
+        None => shown_provider(&*app.lock().await),
+      };
+      let action = Action::CreatePlaylist {
+        name: name.clone(),
+        track_uris: uris.clone(),
+      };
+      Some(
+        account_write(app, provider, action)
+          .await
+          .unwrap_or_else(|| {
+            ToolOutcome::ok_localized(|strings| strings.status.tools.creating(name, uris.len()))
+          }),
       )
-      .await
-      .unwrap_or_else(|| {
-        ToolOutcome::ok_localized(|strings| strings.status.tools.creating(name, uris.len()))
-      }),
-    ),
+    }
     DjToolCall::AddToPlaylist { playlist, uris } => {
       let mut app = app.lock().await;
-      if !app.spotify_connected {
-        return Some(not_connected());
+      if let Some(refused) = not_connected(&app, provider_of(playlist)) {
+        return Some(refused);
       }
-      if let Some(refused) = uneditable_playlist(&app, playlist) {
+      if let Some(refused) = uneditable_playlist(&mut app, playlist) {
         return Some(refused);
       }
       for uri in uris {
@@ -1023,12 +1065,13 @@ pub async fn execute_app_only(
       uri,
       position,
     } => {
-      if let Some(refused) = uneditable_playlist(&*app.lock().await, playlist) {
+      if let Some(refused) = uneditable_playlist(&mut *app.lock().await, playlist) {
         return Some(refused);
       }
       Some(
-        spotify_write(
+        account_write(
           app,
+          provider_of(playlist),
           Action::RemoveTrackFromPlaylist {
             playlist: playlist.clone(),
             track: uri.clone(),
@@ -1049,15 +1092,24 @@ pub async fn execute_app_only(
       } else {
         Action::UnfollowArtist(artist.clone())
       };
-      Some(spotify_write(app, action).await.unwrap_or_else(|| {
-        ToolOutcome::ok_localized(|strings| {
-          if *follow {
-            strings.status.tools.following(artist)
-          } else {
-            strings.status.tools.unfollowing(artist)
-          }
-        })
-      }))
+      let provider = provider_of(artist);
+      let uri = match provider {
+        Source::YouTubeMusic => artist.clone(),
+        _ => format!("spotify:artist:{artist}"),
+      };
+      Some(
+        account_write(app, provider, action)
+          .await
+          .unwrap_or_else(|| {
+            ToolOutcome::ok_localized(|strings| {
+              if *follow {
+                strings.status.tools.following(&uri)
+              } else {
+                strings.status.tools.unfollowing(&uri)
+              }
+            })
+          }),
+      )
     }
     // These run the network handlers: with the Spotify client on the Spotify
     // lane, or with none when the call has no Spotify item. `play_now` confirms
@@ -1074,18 +1126,37 @@ pub async fn execute_app_only(
   }
 }
 
-fn not_connected() -> ToolOutcome {
-  ToolOutcome::error_localized(|strings| strings.status.tools.session_unavailable)
+/// The account provider that the browse source shows.
+fn shown_provider(app: &App) -> Source {
+  match app.active_source {
+    Source::YouTubeMusic => Source::YouTubeMusic,
+    _ => Source::Spotify,
+  }
 }
 
-/// Applies a Spotify write through the pump; `Some` error without a session.
-async fn spotify_write(app: &Arc<Mutex<App>>, action: Action) -> Option<ToolOutcome> {
-  let mut app = app.lock().await;
-  if !app.spotify_connected {
-    return Some(not_connected());
+/// The refusal of a call that needs the account of `provider`.
+pub fn not_connected(app: &App, provider: Source) -> Option<ToolOutcome> {
+  let sessions = app.sessions();
+  match provider {
+    Source::YouTubeMusic => (!sessions.youtube_music)
+      .then(|| ToolOutcome::error_localized(|strings| strings.status.infra.ytmusic_needs_sign_in)),
+    _ => (!sessions.spotify)
+      .then(|| ToolOutcome::error_localized(|strings| strings.status.tools.session_unavailable)),
   }
-  app.apply(action);
-  None
+}
+
+/// Applies a write to an account through the pump; `Some` error without a session.
+async fn account_write(
+  app: &Arc<Mutex<App>>,
+  provider: Source,
+  action: Action,
+) -> Option<ToolOutcome> {
+  let mut app = app.lock().await;
+  let refused = not_connected(&app, provider);
+  if refused.is_none() {
+    app.apply(action);
+  }
+  refused
 }
 
 fn owns_playlist(app: &App, playlist: &PlaylistInfo) -> bool {
@@ -1094,36 +1165,52 @@ fn owns_playlist(app: &App, playlist: &PlaylistInfo) -> bool {
 }
 
 /// An error for a loaded playlist the user neither owns nor collaborates on.
-fn uneditable_playlist(app: &App, uri: &str) -> Option<ToolOutcome> {
-  let playlist = app
-    .all_playlists()
-    .iter()
-    .find(|playlist| playlist.uri == uri)?;
-  (!playlist.collaborative && !owns_playlist(app, playlist)).then(|| {
-    ToolOutcome::error_localized(|strings| strings.status.tools.uneditable(&playlist.name))
+fn uneditable_playlist(app: &mut App, uri: &str) -> Option<ToolOutcome> {
+  app.with_library(provider_of(uri), |app| {
+    let playlist = app
+      .all_playlists()
+      .iter()
+      .find(|playlist| playlist.uri == uri)?;
+    (!playlist.collaborative && !owns_playlist(app, playlist)).then(|| {
+      ToolOutcome::error_localized(|strings| strings.status.tools.uneditable(&playlist.name))
+    })
+  })
+}
+
+/// The loaded playlists of one account provider.
+fn account_playlists(app: &mut App, provider: Source) -> Vec<Value> {
+  app.with_library(provider, |app| {
+    app
+      .all_playlists()
+      .iter()
+      .filter(|playlist| {
+        provider_of(&playlist.uri) == Source::YouTubeMusic
+          || playlist.uri.starts_with("spotify:playlist:")
+      })
+      .map(|playlist| {
+        json!({
+          "name": playlist.name,
+          "uri": playlist.uri,
+          "tracks": playlist.track_count,
+          "owned": owns_playlist(app, playlist),
+          "collaborative": playlist.collaborative,
+        })
+      })
+      .collect()
   })
 }
 
 async fn playlists_outcome(app: &Arc<Mutex<App>>) -> ToolOutcome {
-  let app = app.lock().await;
-  let playlists: Vec<Value> = app
-    .all_playlists()
-    .iter()
-    .filter(|playlist| playlist.uri.starts_with("spotify:playlist:"))
-    .map(|playlist| {
-      let owned = owns_playlist(&app, playlist);
-      json!({
-        "name": playlist.name,
-        "uri": playlist.uri,
-        "tracks": playlist.track_count,
-        "owned": owned,
-        "collaborative": playlist.collaborative,
-      })
-    })
-    .collect();
+  let mut app = app.lock().await;
+  let (shown, other) = match shown_provider(&app) {
+    Source::YouTubeMusic => (Source::YouTubeMusic, Source::Spotify),
+    _ => (Source::Spotify, Source::YouTubeMusic),
+  };
+  let mut playlists = account_playlists(&mut app, shown);
+  playlists.extend(account_playlists(&mut app, other));
   if playlists.is_empty() {
     return ToolOutcome::with_data(
-      "No Spotify playlists are loaded",
+      "No Spotify or YouTube Music playlists are loaded",
       json!({ "playlists": [] }),
     );
   }
@@ -1813,14 +1900,17 @@ mod tests {
     assert!(named_queue.needs_network());
     assert_eq!(
       named_queue.needs_spotify_session(),
-      !cfg!(feature = "youtube")
+      !cfg!(any(feature = "youtube", feature = "youtube-music"))
     );
   }
 
   #[test]
   fn without_a_session_only_youtube_answerable_calls_go_through() {
     let search = parse_call("search_tracks", &json!({"query": "nude"})).unwrap();
-    assert_eq!(search.needs_spotify_session(), !cfg!(feature = "youtube"));
+    assert_eq!(
+      search.needs_spotify_session(),
+      !cfg!(any(feature = "youtube", feature = "youtube-music"))
+    );
 
     let spotify_only = [
       parse_call("get_album", &json!({"album": "6dVIqQ8qmQ5GBnJ9shOYGE"})).unwrap(),
@@ -1991,6 +2081,155 @@ mod tests {
     .is_err());
     assert!(parse_call("transfer_playback", &json!({"device": "  "})).is_err());
     assert!(parse_call("create_playlist", &json!({"name": ""})).is_err());
+  }
+
+  #[cfg(feature = "youtube-music")]
+  const YTM_TRACK: &str = "ytmusic:track:video-00001";
+  #[cfg(feature = "youtube-music")]
+  const YTM_PLAYLIST: &str = "ytmusic:playlist:PLlist-1";
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_youtube_music_item_needs_neither_the_spotify_lane_nor_a_spotify_session() {
+    for (tool, args) in [
+      ("get_album", json!({"album": "ytmusic:album:MPREb_abc"})),
+      ("get_artist", json!({"artist": "ytmusic:artist:UCabc"})),
+      ("like_tracks", json!({"uris": [YTM_TRACK]})),
+      ("play_now", json!({"uri": YTM_TRACK})),
+      ("queue_tracks", json!({"tracks": [{"uri": YTM_TRACK}]})),
+    ] {
+      let call = parse_call(tool, &args).unwrap();
+      assert!(!call.needs_network(), "{tool}");
+      assert!(!call.needs_spotify_session(), "{tool}");
+    }
+    assert!(parse_call("get_album", &json!({"album": "ytmusic:artist:UCabc"})).is_err());
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn one_write_never_mixes_the_tracks_of_two_sources() {
+    let mixed = json!([TRACK, YTM_TRACK]);
+    assert!(parse_call("like_tracks", &json!({"uris": mixed.clone()})).is_err());
+    assert!(parse_call("create_playlist", &json!({"name": "Mix", "uris": mixed})).is_err());
+    for (playlist, uri) in [(PLAYLIST, YTM_TRACK), (YTM_PLAYLIST, TRACK)] {
+      let add = json!({"playlist": playlist, "uris": [uri]});
+      assert!(parse_call("add_to_playlist", &add).is_err());
+      let remove = json!({"playlist": playlist, "uri": uri, "position": 0});
+      assert!(parse_call("remove_from_playlist", &remove).is_err());
+    }
+    assert_eq!(
+      parse_call(
+        "add_to_playlist",
+        &json!({"playlist": YTM_PLAYLIST, "uris": [YTM_TRACK]})
+      ),
+      Ok(DjToolCall::AddToPlaylist {
+        playlist: YTM_PLAYLIST.to_string(),
+        uris: vec![YTM_TRACK.to_string()],
+      })
+    );
+  }
+
+  /// A user of YouTube Music alone, with one own and one saved playlist.
+  #[cfg(feature = "youtube-music")]
+  async fn youtube_music_app() -> (
+    Arc<Mutex<App>>,
+    std::sync::mpsc::Receiver<crate::infra::network::IoEvent>,
+  ) {
+    use crate::core::test_helpers::{playlist_info, user_info};
+    let (app, rx) = app_with_channel(false);
+    {
+      let mut app = app.lock().await;
+      let mut account = app.youtube_music_account().clone();
+      account.signed_in = true;
+      app.set_youtube_music_account(account);
+      app.with_library(Source::YouTubeMusic, |app| {
+        *app.user_mut() = Some(user_info("ytmusic:me"));
+        let mut own = playlist_info("own", "Mine", "ytmusic:me", false);
+        own.uri = YTM_PLAYLIST.to_string();
+        let mut saved = playlist_info("saved", "Saved", "other", false);
+        saved.uri = "ytmusic:playlist:PLsaved".to_string();
+        app.all_playlists_mut().extend([own, saved]);
+      });
+    }
+    (app, rx)
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_youtube_music_write_goes_to_its_account_whatever_the_browse_source_is() {
+    use crate::infra::network::IoEvent;
+    let (app, rx) = youtube_music_app().await;
+    for (tool, args) in [
+      (
+        "add_to_playlist",
+        json!({"playlist": YTM_PLAYLIST, "uris": [YTM_TRACK]}),
+      ),
+      (
+        "remove_from_playlist",
+        json!({"playlist": YTM_PLAYLIST, "uri": YTM_TRACK, "position": 0}),
+      ),
+      (
+        "create_playlist",
+        json!({"name": "Road Trip", "uris": [YTM_TRACK]}),
+      ),
+      ("follow_artist", json!({"artist": "ytmusic:artist:UCabc"})),
+    ] {
+      let outcome = execute_app_only(&app, &parse_call(tool, &args).unwrap(), None)
+        .await
+        .unwrap();
+      assert!(!outcome.is_error, "{tool}: {}", outcome.text);
+      assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(_))), "{tool}");
+    }
+
+    let saved = json!({"playlist": "ytmusic:playlist:PLsaved", "uris": [YTM_TRACK]});
+    let outcome = execute_app_only(&app, &parse_call("add_to_playlist", &saved).unwrap(), None)
+      .await
+      .unwrap();
+    assert!(outcome.is_error && outcome.text.contains("Saved"));
+    assert!(rx.try_recv().is_err(), "nothing reaches the pump");
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn an_empty_playlist_is_made_in_the_account_that_the_user_browses() {
+    use crate::infra::network::IoEvent;
+    let (app, rx) = youtube_music_app().await;
+    let call = parse_call("create_playlist", &json!({"name": "Road Trip"})).unwrap();
+    let outcome = execute_app_only(&app, &call, None).await.unwrap();
+    assert!(outcome.text.contains("no Spotify session"));
+
+    app.lock().await.set_active_source(Source::YouTubeMusic);
+    while rx.try_recv().is_ok() {}
+    let outcome = execute_app_only(&app, &call, None).await.unwrap();
+    assert!(!outcome.is_error, "{}", outcome.text);
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(_))));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn the_playlist_list_holds_the_playlists_of_both_accounts() {
+    let (app, _rx) = youtube_music_app().await;
+    let list = |outcome: ToolOutcome| outcome.structured.unwrap()["playlists"].clone();
+    let playlists = list(
+      execute_app_only(&app, &DjToolCall::ListPlaylists, None)
+        .await
+        .unwrap(),
+    );
+    assert_eq!(playlists[0]["uri"], YTM_PLAYLIST);
+    assert_eq!(playlists[0]["owned"], true);
+    assert_eq!(playlists[1]["owned"], false);
+  }
+
+  #[tokio::test]
+  async fn a_youtube_music_write_without_a_sign_in_is_refused() {
+    let (app, rx) = app_with_channel(true);
+    let follow = DjToolCall::FollowArtist {
+      artist: "ytmusic:artist:UCabc".to_string(),
+      follow: true,
+    };
+    let outcome = execute_app_only(&app, &follow, None).await.unwrap();
+    assert!(outcome.is_error && outcome.text.contains("YouTube Music"));
+    assert!(rx.try_recv().is_err(), "nothing reaches the pump");
   }
 
   fn app_with_channel(

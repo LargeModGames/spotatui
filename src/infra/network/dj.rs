@@ -12,17 +12,23 @@
 use super::Network;
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 use crate::core::action::{Action, ActionOutcome};
+use crate::core::app::provider_of;
 use crate::core::plugin_api::TrackInfo;
+use crate::core::source::Source;
 use crate::infra::dj::resolve::{self, ResolveReport};
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 use crate::infra::dj::{
   exec::ToolRequest,
-  tools::{DjToolCall, QueueItem, ToolOutcome},
+  tools::{not_connected, DjToolCall, QueueItem, ToolOutcome},
 };
 use crate::infra::dj::{library, DjLibrary, DjLine, DjSuggestion};
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 use crate::infra::dj::{DjTurn, RefillProgress, TurnKind, MAX_BATCH};
 use crate::infra::network::IoEvent;
+#[cfg(feature = "youtube-music")]
+use crate::infra::ytmusic::{self as youtube_music, map};
+#[cfg(feature = "youtube-music")]
+use anyhow::Context;
 use rspotify::model::track::FullTrack;
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 use serde_json::{json, Value};
@@ -138,14 +144,30 @@ fn play_now_source_error(
 }
 
 /// The `search_tracks` answer for YouTube results. No `owned` mark: ownership
-/// is a Spotify-library notion, and the `youtube:` URIs say where they came from.
+/// is a notion of an account library, and yt-dlp has none.
 #[cfg(all(feature = "youtube", any(feature = "mcp-server", feature = "ai-dj")))]
 fn youtube_search_outcome(query: &str, tracks: &[TrackInfo]) -> ToolOutcome {
+  unmarked_search_outcome(query, tracks, "youtube", |strings| {
+    strings.status.tools.youtube_ownership_unknown
+  })
+}
+
+/// A `search_tracks` answer with no `owned` marks, and `note` on the reason.
+#[cfg(all(
+  any(feature = "youtube", feature = "youtube-music"),
+  any(feature = "mcp-server", feature = "ai-dj")
+))]
+fn unmarked_search_outcome(
+  query: &str,
+  tracks: &[TrackInfo],
+  source: &str,
+  note: fn(&crate::core::i18n::Strings) -> &'static str,
+) -> ToolOutcome {
   if tracks.is_empty() {
     return ToolOutcome::ok_localized(|strings| strings.status.tools.no_tracks(query));
   }
   let structured = json!({
-    "source": "youtube",
+    "source": source,
     "ownership": "unknown",
     "tracks": tracks.iter().map(|track| json!({
       "title": track.name,
@@ -167,12 +189,7 @@ fn youtube_search_outcome(query: &str, tracks: &[TrackInfo]) -> ToolOutcome {
     .collect::<Vec<_>>()
     .join("\n");
   ToolOutcome::data_localized(
-    |strings| {
-      format!(
-        "{rendered}\n\n{}",
-        strings.status.tools.youtube_ownership_unknown
-      )
-    },
+    |strings| format!("{rendered}\n\n{}", note(strings)),
     structured,
   )
 }
@@ -278,7 +295,7 @@ impl Network {
       log::debug!("DJ: {} dropped, its caller gave up", call.tool_name());
       return;
     }
-    let outcome = if !self.uses_youtube_tool_search(&call) {
+    let outcome = if !self.searches_without_spotify(&call) {
       self.dj_tool_outcome(call, turn).await
     } else if tokio::time::Instant::now() >= deadline {
       ToolOutcome::timed_out()
@@ -297,8 +314,8 @@ impl Network {
     let _ = responder.send(outcome);
   }
 
-  pub(crate) fn uses_youtube_tool_search(&self, call: &DjToolCall) -> bool {
-    cfg!(feature = "youtube")
+  pub(crate) fn searches_without_spotify(&self, call: &DjToolCall) -> bool {
+    cfg!(any(feature = "youtube", feature = "youtube-music"))
       && self.spotify.is_none()
       && matches!(call, DjToolCall::SearchTracks { .. })
   }
@@ -311,10 +328,24 @@ impl Network {
     }
 
     match call {
-      DjToolCall::SearchTracks { query, limit } if self.spotify.is_none() => {
-        self.dj_search_youtube(&query, limit).await
+      DjToolCall::SearchTracks { query, limit } => {
+        let mut spotify = None;
+        if self.spotify.is_some() {
+          let answer = self.dj_search(&query, limit, turn).await;
+          // Only an answer with tracks has data.
+          if answer.structured.is_some() {
+            return answer;
+          }
+          spotify = Some(answer);
+        }
+        let youtube_music = self.dj_search_youtube_music(&query, limit, turn).await;
+        match (spotify, youtube_music) {
+          (_, Some(found)) if found.structured.is_some() => found,
+          (Some(spotify), _) => spotify,
+          (None, Some(answer)) if !cfg!(feature = "youtube") => answer,
+          (None, _) => self.dj_search_youtube(&query, limit).await,
+        }
       }
-      DjToolCall::SearchTracks { query, limit } => self.dj_search(&query, limit, turn).await,
       DjToolCall::QueueTracks {
         items,
         exclude_owned,
@@ -325,6 +356,16 @@ impl Network {
           .await
       }
       DjToolCall::PlayNow { uri } => self.dj_play_now(uri, turn).await,
+      #[cfg(feature = "youtube-music")]
+      DjToolCall::GetAlbum { album } if provider_of(&album) == Source::YouTubeMusic => self
+        .dj_youtube_music_album(&album)
+        .await
+        .unwrap_or_else(|e| ToolOutcome::error(format!("Could not read the album: {e}"))),
+      #[cfg(feature = "youtube-music")]
+      DjToolCall::GetArtist { artist } if provider_of(&artist) == Source::YouTubeMusic => self
+        .dj_youtube_music_artist(&artist)
+        .await
+        .unwrap_or_else(|e| ToolOutcome::error(format!("Could not read the artist: {e}"))),
       DjToolCall::GetAlbum { album } => self.dj_album(&album).await,
       DjToolCall::GetArtist { artist } => self.dj_artist(&artist).await,
       DjToolCall::ListDevices => self.dj_devices().await,
@@ -347,9 +388,8 @@ impl Network {
       Ok(album) => album,
       Err(e) => return ToolOutcome::error(format!("Could not read the album: {e}")),
     };
-    let artists = artist_names(&album.artists);
     let year = album.release_date.get(..4).unwrap_or_default();
-    let tracks: Vec<Value> = album
+    let tracks = album
       .tracks
       .items
       .iter()
@@ -361,16 +401,52 @@ impl Network {
         })
       })
       .collect();
-    let text = format!(
-      "{} by {artists} ({year}), {} tracks:\n{}",
-      album.name,
-      tracks.len(),
-      numbered(&tracks)
-    );
-    ToolOutcome::with_data(
-      text,
-      json!({ "name": album.name, "artists": artists, "year": year, "tracks": tracks }),
-    )
+    album_outcome(&album.name, &artist_names(&album.artists), year, tracks)
+  }
+
+  #[cfg(feature = "youtube-music")]
+  async fn dj_youtube_music_album(&self, uri: &str) -> anyhow::Result<ToolOutcome> {
+    let id = map::album_id(uri).context("not a YouTube Music album")?;
+    let page = self.youtube_music().await?.client().album(&id).await?;
+    let album = map::album(&page.album);
+    let artists: Vec<&str> = album.artists.iter().map(|a| a.name.as_str()).collect();
+    let tracks = map::tracks(&page.tracks)
+      .iter()
+      .map(
+        |track| json!({ "title": track.name, "uri": track.uri, "duration_ms": track.duration_ms }),
+      )
+      .collect();
+    let year = album.release_date.as_deref().unwrap_or_default();
+    Ok(album_outcome(
+      &album.name,
+      &artists.join(", "),
+      year,
+      tracks,
+    ))
+  }
+
+  #[cfg(feature = "youtube-music")]
+  async fn dj_youtube_music_artist(&self, uri: &str) -> anyhow::Result<ToolOutcome> {
+    use ::ytmusic::{model::Item, ArtistSection};
+    let id = map::artist_id(uri).context("not a YouTube Music artist")?;
+    let page = self.youtube_music().await?.client().artist(&id).await?;
+    let items = |section| page.shelf(section).into_iter().flat_map(|s| &s.items);
+    let top = items(ArtistSection::TopSongs)
+      .filter_map(|item| match item {
+        Item::Track(track) => map::track(track),
+        _ => None,
+      })
+      .map(|track| json!({ "title": track.name, "uri": track.uri }))
+      .collect();
+    let albums = items(ArtistSection::Albums)
+      .chain(items(ArtistSection::Singles))
+      .filter_map(|item| match item {
+        Item::Album(album) => Some(map::album(album)),
+        _ => None,
+      })
+      .map(|album| json!({ "title": album.name, "uri": album.uri, "year": album.release_date }))
+      .collect();
+    Ok(artist_outcome(&page.artist.name, top, albums))
   }
 
   async fn dj_artist(&self, id: &str) -> ToolOutcome {
@@ -399,11 +475,11 @@ impl Network {
       .await
       .map(|page| page.items)
       .unwrap_or_default();
-    let top: Vec<Value> = top
+    let top = top
       .iter()
       .map(|track| json!({ "title": track.name, "uri": track.id.as_ref().map(rspotify::prelude::Id::uri) }))
       .collect();
-    let albums: Vec<Value> = albums
+    let albums = albums
       .iter()
       .map(|album| {
         json!({
@@ -413,16 +489,7 @@ impl Network {
         })
       })
       .collect();
-    let text = format!(
-      "{}\nTop tracks:\n{}\nAlbums:\n{}",
-      artist.name,
-      numbered(&top),
-      numbered(&albums)
-    );
-    ToolOutcome::with_data(
-      text,
-      json!({ "name": artist.name, "top_tracks": top, "albums": albums }),
-    )
+    artist_outcome(&artist.name, top, albums)
   }
 
   async fn dj_devices(&self) -> ToolOutcome {
@@ -495,11 +562,30 @@ impl Network {
 
   /// Toggles only the tracks whose liked state differs, after reading it.
   async fn dj_like(&self, uris: Vec<String>, liked: bool) -> ToolOutcome {
-    let states = match self.library_contains_uris(&uris).await {
+    let provider = provider_of(&uris[0]);
+    let refused = match provider {
+      Source::YouTubeMusic => not_connected(&*self.app.lock().await, provider),
+      _ => None,
+    };
+    if let Some(refused) = refused {
+      return refused;
+    }
+    let states = match provider {
+      #[cfg(feature = "youtube-music")]
+      Source::YouTubeMusic => self.youtube_music_likes(&uris).await.map(|likes| {
+        uris
+          .iter()
+          .filter_map(|uri| likes.get(uri).copied())
+          .collect()
+      }),
+      _ => self.library_contains_uris(&uris).await,
+    };
+    let states: Vec<bool> = match states {
       Ok(states) if states.len() == uris.len() => states,
       Ok(states) => {
         return ToolOutcome::error(format!(
-          "Could not read Liked Songs: Spotify answered for {} of {} track(s)",
+          "Could not read Liked Songs: {} answered for {} of {} track(s)",
+          provider.label(),
           states.len(),
           uris.len()
         ))
@@ -510,7 +596,7 @@ impl Network {
     let mut changed = 0;
     for (uri, is_liked) in uris.iter().zip(states) {
       let id = uri.trim_start_matches("spotify:track:").to_string();
-      // The toggle reads this set, so it must match Spotify before the toggle.
+      // The toggle reads this set, so it must match the account before the toggle.
       if is_liked {
         app.liked_song_ids_set_mut().insert(id);
       } else {
@@ -559,7 +645,16 @@ impl Network {
       .filter(|track| track.id.is_some())
       .map(TrackInfo::from)
       .collect();
+    self.marked_search_outcome(query, &tracks, turn).await
+  }
 
+  /// The `search_tracks` answer with an `owned` mark for each track.
+  async fn marked_search_outcome(
+    &self,
+    query: &str,
+    tracks: &[TrackInfo],
+    turn: Option<DjTurn>,
+  ) -> ToolOutcome {
     if tracks.is_empty() {
       return ToolOutcome::ok_localized(|strings| strings.status.tools.no_tracks(query));
     }
@@ -569,7 +664,7 @@ impl Network {
     // this arrives exactly when it is choosing, with no extra round trip. Marking
     // beats filtering here — the agent can still queue something the listener
     // owns when that is genuinely the right answer.
-    let ownership = self.track_ownership(&tracks, turn).await;
+    let ownership = self.track_ownership(tracks, turn).await;
     let owned = |track: &TrackInfo| {
       track
         .id
@@ -614,8 +709,47 @@ impl Network {
     )
   }
 
-  /// `search_tracks` with no Spotify session, answered from YouTube. Only
-  /// reached in a `youtube` build: `needs_spotify_session` refuses it otherwise.
+  /// The YouTube Music answer to `search_tracks`, or `None` while no tool
+  /// search goes there.
+  async fn dj_search_youtube_music(
+    &self,
+    query: &str,
+    limit: usize,
+    turn: Option<DjTurn>,
+  ) -> Option<ToolOutcome> {
+    #[cfg(feature = "youtube-music")]
+    {
+      let signed_in = {
+        let app = self.app.lock().await;
+        if !app.tools_search_youtube_music() {
+          return None;
+        }
+        app.sessions().youtube_music
+      };
+      let tracks = match self.youtube_music_songs(query, limit).await {
+        Ok(tracks) => tracks,
+        Err(e) => {
+          return Some(ToolOutcome::error_localized(|strings| {
+            strings.status.tools.search_failed(&e.to_string())
+          }))
+        }
+      };
+      Some(if signed_in {
+        self.marked_search_outcome(query, &tracks, turn).await
+      } else {
+        unmarked_search_outcome(query, &tracks, "youtube_music", |strings| {
+          strings.status.tools.ytmusic_ownership_unknown
+        })
+      })
+    }
+    #[cfg(not(feature = "youtube-music"))]
+    {
+      let _ = (query, limit, turn);
+      None
+    }
+  }
+
+  /// `search_tracks` with no Spotify session, answered from YouTube.
   async fn dj_search_youtube(&self, query: &str, limit: usize) -> ToolOutcome {
     #[cfg(feature = "youtube")]
     if let Some(youtube) = self.dj_youtube_resolver().await {
@@ -637,14 +771,15 @@ impl Network {
     extra_skip_keys: Vec<String>,
     turn: Option<DjTurn>,
   ) -> ToolOutcome {
-    // Ownership is a Spotify notion: a batch with no Spotify item has nothing the
-    // filter could skip, so it pays for no crawl. Without a session, names
-    // resolve through YouTube, which the filter cannot judge either.
-    let filter_applies = exclude_owned
-      && items.iter().any(|item| match item {
-        QueueItem::Uri(uri) => uri.starts_with("spotify:track:"),
-        QueueItem::Named(_) => self.spotify.is_some(),
-      });
+    // Ownership is a notion of an account: a batch with no item that Spotify or a
+    // signed-in YouTube Music answers has nothing the filter could skip, so it
+    // pays for no crawl. A name that yt-dlp resolves cannot be judged either.
+    let checked = if exclude_owned {
+      self.providers_to_check(&items).await
+    } else {
+      Vec::new()
+    };
+    let filter_applies = !checked.is_empty();
     // Split the two input shapes: exact URIs are looked up as a batch, names go
     // through the fuzzy resolver that drops anything it cannot confidently match.
     let mut uris = Vec::new();
@@ -666,9 +801,10 @@ impl Network {
     // *inside* `resolve_suggestions` and needs these keys to skip a search it can
     // already rule out. The cost of ordering it this way is one wasted crawl in
     // the case where nothing resolves at all, once per process.
-    let library_keys = if filter_applies {
-      match self.dj_library_index(true).await {
-        Ok(library) => library.keys,
+    let mut library_keys = HashSet::new();
+    for provider in checked {
+      match self.dj_library_index(provider, true).await {
+        Ok(library) => library_keys.extend(library.keys),
         Err(error) => {
           return ToolOutcome::error_localized(|strings| {
             let mut message = strings.status.tools.queue_filter_failed(&error.to_string());
@@ -679,9 +815,7 @@ impl Network {
           });
         }
       }
-    } else {
-      HashSet::new()
-    };
+    }
 
     let mut report = self.tracks_for_uris(&uris).await;
 
@@ -775,7 +909,8 @@ impl Network {
   /// Request playback of one track, after checking known failures.
   ///
   /// A Spotify track goes to the Spotify lane purely for that confirmation;
-  /// another source's track is answered without a Spotify client. Catalogue
+  /// another source's track is answered without a Spotify client, and one of
+  /// YouTube Music is confirmed there. Catalogue
   /// resolution and dispatch do not confirm that a player started: source
   /// downloads, decoding and device selection can still fail after we answer.
   /// Waiting here for those results would require a per-start acknowledgement;
@@ -784,10 +919,12 @@ impl Network {
   /// Deliberately not filtered by `exclude_owned`: the caller asked for this
   /// exact track right now, and owning it is not a reason to refuse.
   async fn dj_play_now(&self, uri: String, turn: Option<DjTurn>) -> ToolOutcome {
-    // Only Spotify URIs can be checked from here. The opaque schemes are minted
-    // by their own sources and have no catalogue to look them up in, so they go
-    // through with wording that does not overclaim.
-    if !uri.starts_with("spotify:track:") {
+    // Only the URIs of an account provider can be checked from here. The opaque
+    // schemes are minted by their own sources and have no catalogue to look them
+    // up in, so they go through with wording that does not overclaim.
+    let has_catalogue = uri.starts_with("spotify:track:")
+      || (cfg!(feature = "youtube-music") && provider_of(&uri) == Source::YouTubeMusic);
+    if !has_catalogue {
       if let Some(error) = self.dj_start_playback(&uri, turn).await {
         return error;
       }
@@ -872,17 +1009,45 @@ impl Network {
       };
     }
 
-    let mut owned = library::liked_among(self, &ids).await;
-    let app = self.app.lock().await;
-    let playlists = match &app.dj.library {
-      Some(library) => {
-        owned.extend(ids.into_iter().filter(|id| library.ids.contains(id)));
-        PlaylistOwnership::Checked
-      }
-      None if Self::request_library_index(&app, turn) => PlaylistOwnership::IndexPending,
-      None => PlaylistOwnership::Unchecked,
+    // One search answers from one provider.
+    let provider = provider_of(&ids[0]);
+    let owned = self.owned_among(&ids).await;
+    let mut app = self.app.lock().await;
+    let playlists = if app.dj.index_mut(provider).0.is_some() {
+      PlaylistOwnership::Checked
+    } else if Self::request_library_index(&mut app, provider, turn) {
+      PlaylistOwnership::IndexPending
+    } else {
+      PlaylistOwnership::Unchecked
     };
     Ownership { owned, playlists }
+  }
+
+  /// The account providers whose library can hold one of these items.
+  async fn providers_to_check(&self, items: &[QueueItem]) -> Vec<Source> {
+    let (youtube_music, answers_names) = {
+      let app = self.app.lock().await;
+      (
+        app.sessions().youtube_music,
+        app.tools_search_youtube_music(),
+      )
+    };
+    let holds = |provider: Source| {
+      items.iter().any(|item| match (item, provider) {
+        (QueueItem::Uri(uri), Source::YouTubeMusic) => provider_of(uri) == provider,
+        (QueueItem::Uri(uri), _) => uri.starts_with("spotify:track:"),
+        (QueueItem::Named(_), Source::YouTubeMusic) => answers_names,
+        (QueueItem::Named(_), _) => self.spotify.is_some(),
+      })
+    };
+    let mut providers = Vec::new();
+    if holds(Source::Spotify) {
+      providers.push(Source::Spotify);
+    }
+    if youtube_music && holds(Source::YouTubeMusic) {
+      providers.push(Source::YouTubeMusic);
+    }
+    providers
   }
 
   /// Ask for the playlist crawl on the Spotify lane when the index is cold.
@@ -891,8 +1056,12 @@ impl Network {
   /// A channel send, never a call. This runs *on* the Spotify lane, so the crawl
   /// queues behind the tool call that asked for it rather than extending it; the
   /// channel is unbounded, so the send cannot block the handler it is inside.
-  fn request_library_index(app: &crate::core::app::App, turn: Option<DjTurn>) -> bool {
-    if app.dj.library_indexing {
+  fn request_library_index(
+    app: &mut crate::core::app::App,
+    provider: Source,
+    turn: Option<DjTurn>,
+  ) -> bool {
+    if *app.dj.index_mut(provider).1 {
       return true;
     }
     // A refill checks the index inline if it queues with exclude_owned. A
@@ -900,8 +1069,12 @@ impl Network {
     if turn.is_some() && app.dj.turn_kind == TurnKind::Refill {
       return false;
     }
+    let event = match provider {
+      Source::YouTubeMusic => IoEvent::YtMusic(Box::new(IoEvent::DjIndexLibrary)),
+      _ => IoEvent::DjIndexLibrary,
+    };
     match app.io_tx_clone() {
-      Some(sender) => sender.send(IoEvent::DjIndexLibrary).is_ok(),
+      Some(sender) => sender.send(event).is_ok(),
       // Shutdown only, and unreachable in practice: `App::new` always sets the
       // channel, `close_io_channel` is the sole path that clears it, and
       // `mcp::spawn_listener` refuses to start without it — so an MCP call cannot
@@ -912,6 +1085,32 @@ impl Network {
       }
     }
   }
+}
+
+#[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+fn album_outcome(name: &str, artists: &str, year: &str, tracks: Vec<Value>) -> ToolOutcome {
+  let text = format!(
+    "{name} by {artists} ({year}), {} tracks:\n{}",
+    tracks.len(),
+    numbered(&tracks)
+  );
+  ToolOutcome::with_data(
+    text,
+    json!({ "name": name, "artists": artists, "year": year, "tracks": tracks }),
+  )
+}
+
+#[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+fn artist_outcome(name: &str, top: Vec<Value>, albums: Vec<Value>) -> ToolOutcome {
+  let text = format!(
+    "{name}\nTop tracks:\n{}\nAlbums:\n{}",
+    numbered(&top),
+    numbered(&albums)
+  );
+  ToolOutcome::with_data(
+    text,
+    json!({ "name": name, "top_tracks": top, "albums": albums }),
+  )
 }
 
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
@@ -984,8 +1183,99 @@ enum PlaylistOwnership {
   Unchecked,
 }
 
+/// The YouTube Music lookups of the tools.
+#[cfg(feature = "youtube-music")]
+impl Network {
+  async fn youtube_music(&self) -> anyhow::Result<std::sync::Arc<youtube_music::Service>> {
+    youtube_music::service(&self.app)
+      .await
+      .context("YouTube Music did not start")
+  }
+
+  async fn youtube_music_songs(&self, query: &str, limit: usize) -> anyhow::Result<Vec<TrackInfo>> {
+    use ::ytmusic::{model::Item, SearchFilter};
+    let service = self.youtube_music().await?;
+    let page = service.client().search(query, SearchFilter::Songs).await?;
+    let songs = page.items.iter().filter_map(|item| match item {
+      Item::Track(track) => map::track(track),
+      _ => None,
+    });
+    Ok(songs.take(limit).collect())
+  }
+
+  /// Whether each of these tracks is liked. The app takes over the ratings.
+  async fn youtube_music_likes(
+    &self,
+    uris: &[String],
+  ) -> anyhow::Result<std::collections::HashMap<String, bool>> {
+    let service = self.youtube_music().await?;
+    let epoch = self.app.lock().await.liked_state_epoch;
+    let ids: Vec<_> = uris.iter().filter_map(|uri| map::video_id(uri)).collect();
+    let tracks = service.client().tracks(&ids).await?;
+    let mut app = self.app.lock().await;
+    youtube_music::note_likes(&mut app, &tracks, epoch);
+    Ok(
+      tracks
+        .iter()
+        .filter_map(|track| track.video_id.as_ref())
+        .map(map::track_uri)
+        .map(|uri| {
+          let liked = app.liked_song_ids_set().contains(&uri);
+          (uri, liked)
+        })
+        .collect(),
+    )
+  }
+
+  async fn youtube_music_tracks(&self, uris: &[&String], report: &mut ResolveReport) {
+    let ids: Vec<_> = uris.iter().filter_map(|uri| map::video_id(uri)).collect();
+    let found = match self.youtube_music().await {
+      Ok(service) => service.client().tracks(&ids).await.map_err(Into::into),
+      Err(e) => Err(e),
+    };
+    let tracks = match found {
+      Ok(tracks) => map::tracks(&tracks),
+      Err(e) => {
+        let failed = uris.iter().map(|uri| format!("{uri}: {e}"));
+        report.lookup_errors.extend(failed);
+        return;
+      }
+    };
+    for uri in uris {
+      match tracks.iter().find(|track| track.uri.as_ref() == Some(*uri)) {
+        Some(track) if track.is_playable => report.resolved.push(track.clone()),
+        Some(_) => report.unresolved.push(format!("{uri} (not playable)")),
+        None => report.unresolved.push(uri.to_string()),
+      }
+    }
+  }
+}
+
 /// Helpers shared by both front doors.
 impl Network {
+  /// The YouTube Music track for a name, or `None` while no tool search goes there.
+  pub(crate) async fn youtube_music_match(
+    &self,
+    title: &str,
+    artist: &str,
+  ) -> Option<anyhow::Result<Option<TrackInfo>>> {
+    #[cfg(feature = "youtube-music")]
+    {
+      if !self.app.lock().await.tools_search_youtube_music() {
+        return None;
+      }
+      let songs = self
+        .youtube_music_songs(&format!("{artist} {title}"), resolve::CANDIDATES)
+        .await;
+      Some(songs.map(|songs| resolve::best_match(songs.into_iter(), title, artist)))
+    }
+    #[cfg(not(feature = "youtube-music"))]
+    {
+      let _ = (title, artist);
+      None
+    }
+  }
+
   /// Look up exact Spotify URIs so the queue shows real titles rather than raw
   /// URIs. Non-Spotify URIs are queued as-is, since only their own source can
   /// describe them.
@@ -1027,7 +1317,20 @@ impl Network {
       }
     }
 
-    for uri in uris.iter().filter(|uri| !uri.starts_with("spotify:track:")) {
+    let is_youtube_music =
+      |uri: &String| cfg!(feature = "youtube-music") && uri.starts_with("ytmusic:track:");
+    #[cfg(feature = "youtube-music")]
+    {
+      let youtube_music: Vec<&String> = uris.iter().filter(|uri| is_youtube_music(uri)).collect();
+      if !youtube_music.is_empty() {
+        self.youtube_music_tracks(&youtube_music, &mut report).await;
+      }
+    }
+
+    for uri in uris
+      .iter()
+      .filter(|uri| !uri.starts_with("spotify:track:") && !is_youtube_music(uri))
+    {
       if uri.starts_with("radio:") {
         // A live stream is not a finite track; `add_track_to_native_queue`
         // rejects these, so report rather than silently dropping.
@@ -1095,39 +1398,77 @@ impl Network {
     }
   }
 
-  /// Spotify lane: crawl the listener's own playlists for the avoid-library
-  /// filter, and cache the result on `App`.
+  /// Crawl the listener's own playlists for the avoid-library filter, and cache
+  /// the result on `App`. The Spotify crawl runs on the Spotify lane.
   ///
   /// Idempotent by way of `library_indexing`: the in-TUI toggle, the first turn,
   /// and an MCP `search_tracks` can all ask for this, and a second crawl would be
   /// pure cost.
-  pub async fn dj_index_library(&mut self) {
-    let _ = self.dj_library_index(false).await;
+  pub async fn dj_index_library(&mut self, provider: Source) {
+    let _ = self.dj_library_index(provider, false).await;
   }
 
   /// Inline failures are returned to the tool so only the final failed refill
   /// raises an error toast. Background crawls report on their own.
-  async fn dj_library_index(&self, inline: bool) -> anyhow::Result<DjLibrary> {
+  async fn dj_library_index(&self, provider: Source, inline: bool) -> anyhow::Result<DjLibrary> {
     {
       let mut app = self.app.lock().await;
-      if let Some(library) = &app.dj.library {
+      let (library, indexing) = app.dj.index_mut(provider);
+      if let Some(library) = library {
         return Ok(library.clone());
       }
-      if app.dj.library_indexing {
-        anyhow::bail!("the Spotify playlist index is still being built");
+      if *indexing {
+        anyhow::bail!(
+          "the {} playlist index is still being built",
+          provider.label()
+        );
       }
-      app.dj.library_indexing = true;
+      *indexing = true;
       app.dj.bump_revision();
     }
 
-    let outcome = self.build_dj_library().await;
+    #[cfg(feature = "youtube-music")]
+    if provider == Source::YouTubeMusic {
+      // Its tool calls can time out: the crawl goes on, or the flag would stay up.
+      let network = Network::new(None, &self.app);
+      return tokio::spawn(async move {
+        let request = match network.youtube_music().await {
+          Ok(service) => youtube_music::Request::new(&network.app, &service),
+          Err(e) => {
+            return network
+              .finish_index(provider, inline, Err(e), || true)
+              .await
+          }
+        };
+        let library = library::build_youtube_music_index(request.client()).await;
+        network
+          .finish_index(provider, inline, library, || request.is_current())
+          .await
+      })
+      .await?;
+    }
+    let library = self.build_dj_library().await;
+    self.finish_index(provider, inline, library, || true).await
+  }
+
+  /// `is_current` is asked under the lock, so no index outlives its account.
+  async fn finish_index(
+    &self,
+    provider: Source,
+    inline: bool,
+    mut outcome: anyhow::Result<DjLibrary>,
+    is_current: impl Fn() -> bool,
+  ) -> anyhow::Result<DjLibrary> {
     let mut app = self.app.lock().await;
-    app.dj.library_indexing = false;
+    if !is_current() {
+      outcome = Err(anyhow::anyhow!("the account changed"));
+    }
+    *app.dj.index_mut(provider).1 = false;
     app.dj.bump_revision();
     match &outcome {
       Ok(library) => {
         let summary = library.summary_with(app.strings());
-        app.dj.library = Some(library.clone());
+        *app.dj.index_mut(provider).0 = Some(library.clone());
         if !inline {
           let strings = app.strings();
           app.set_status_message(strings.status.infra.dj_status(&summary), 5);
@@ -1180,9 +1521,7 @@ impl Network {
   ///
   /// This is the exact gate, and it catches what the name-based one cannot: the
   /// title was written differently enough to normalise apart, but search landed
-  /// on the very copy sitting in their playlist. Two sources of truth: the
-  /// crawled playlist IDs, and one `me/library/contains` call for Liked Songs,
-  /// which needs no index at all.
+  /// on the very copy sitting in their playlist.
   async fn reject_owned_tracks(&mut self, report: &mut ResolveReport) {
     let ids: Vec<String> = report
       .resolved
@@ -1193,23 +1532,10 @@ impl Network {
       return;
     }
 
-    let playlist_ids = {
-      let app = self.app.lock().await;
-      app
-        .dj
-        .library
-        .as_ref()
-        .map(|library| library.ids.clone())
-        .unwrap_or_default()
-    };
-    let liked = library::liked_among(self, &ids).await;
-
+    let owned_ids = self.owned_among(&ids).await;
     let mut kept = Vec::with_capacity(report.resolved.len());
     for track in std::mem::take(&mut report.resolved) {
-      let owned = track
-        .id
-        .as_ref()
-        .is_some_and(|id| liked.contains(id) || playlist_ids.contains(id));
+      let owned = track.id.as_ref().is_some_and(|id| owned_ids.contains(id));
       if owned {
         report
           .in_library
@@ -1220,7 +1546,52 @@ impl Network {
     }
     report.resolved = kept;
   }
+
+  /// Which of these track IDs the listener has. Two sources of truth: the
+  /// crawled playlist IDs, and one call for Liked Songs, which needs no index at
+  /// all. A failed call counts as "not liked", as in [`library::liked_among`].
+  async fn owned_among(&self, ids: &[String]) -> HashSet<String> {
+    let (theirs, spotify): (Vec<String>, Vec<String>) = ids
+      .iter()
+      .cloned()
+      .partition(|id| provider_of(id) == Source::YouTubeMusic);
+    let mut owned = HashSet::new();
+    if !spotify.is_empty() {
+      owned = library::liked_among(self, &spotify).await;
+    }
+    #[cfg(feature = "youtube-music")]
+    if !theirs.is_empty() {
+      match self.youtube_music_likes(&theirs).await {
+        Ok(likes) => owned.extend(
+          likes
+            .into_iter()
+            .filter(|(_, liked)| *liked)
+            .map(|(id, _)| id),
+        ),
+        Err(e) => log::debug!("DJ: YouTube Music like check failed, keeping the batch: {e}"),
+      }
+    }
+    let mut app = self.app.lock().await;
+    for id in spotify.into_iter().chain(theirs) {
+      let index = app.dj.index_mut(provider_of(&id)).0;
+      if index
+        .as_ref()
+        .is_some_and(|library| library.ids.contains(&id))
+      {
+        owned.insert(id);
+      }
+    }
+    owned
+  }
 }
+
+#[cfg(all(
+  test,
+  feature = "youtube-music",
+  any(feature = "mcp-server", feature = "ai-dj")
+))]
+#[path = "dj_ytmusic_tests.rs"]
+mod ytmusic_tests;
 
 /// Tests for the shared tool handlers, which exist under either front door.
 #[cfg(all(test, any(feature = "mcp-server", feature = "ai-dj")))]
@@ -1997,7 +2368,7 @@ mod tests {
     let mut network = unauthenticated_network().await;
     let before = network.app.lock().await.dj.revision;
 
-    network.dj_index_library().await;
+    network.dj_index_library(Source::Spotify).await;
 
     let app = network.app.lock().await;
     assert!(

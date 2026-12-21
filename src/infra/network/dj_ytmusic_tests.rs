@@ -1,0 +1,321 @@
+//! The DJ tools on YouTube Music, against the mock service.
+
+use super::tests::spotify_reply;
+use super::*;
+use crate::infra::ytmusic::test_answers::{self, Song};
+use crate::infra::ytmusic::testing::{Answer, Mock};
+
+const ONE: Song = ("video-00001", "One", "Ann", true);
+const TWO: Song = ("video-00002", "Two", "Ann", false);
+const THREE: Song = ("video-00003", "Three", "Ann", false);
+const ONE_URI: &str = "ytmusic:track:video-00001";
+const TWO_URI: &str = "ytmusic:track:video-00002";
+const THREE_URI: &str = "ytmusic:track:video-00003";
+
+/// An account with one own playlist that holds `THREE`, and a saved one with `TWO`.
+fn service(endpoint: &str, body: &Value) -> Answer {
+  let songs = [ONE, TWO, THREE];
+  Ok(match endpoint {
+    "search" => test_answers::search(&songs),
+    "music/get_queue" => {
+      let asked = body["videoIds"].as_array().unwrap();
+      let known: Vec<Song> = songs
+        .into_iter()
+        .filter(|song| asked.contains(&json!(song.0)))
+        .collect();
+      test_answers::queue(&known)
+    }
+    _ => match body["browseId"].as_str().unwrap_or_default() {
+      "FEmusic_liked_playlists" => {
+        test_answers::library_playlists(&[("PLown", "Mine", true), ("PLsaved", "Saved", false)])
+      }
+      "VLPLown" => test_answers::playlist("Mine", &[THREE], None),
+      "VLPLsaved" => test_answers::playlist("Saved", &[TWO], None),
+      id if id.starts_with("MPREb") => test_answers::album("Album", "Ann", &[ONE, TWO]),
+      _ => test_answers::artist("Ann", &[ONE]),
+    },
+  })
+}
+
+async fn call(mock: &Mock, call: DjToolCall) -> ToolOutcome {
+  Network::answer_dj_tool_call_without_spotify(&mock.app, call, None).await
+}
+
+fn search() -> DjToolCall {
+  DjToolCall::SearchTracks {
+    query: "song".to_string(),
+    limit: 2,
+  }
+}
+
+fn queue(items: Vec<QueueItem>, exclude_owned: bool) -> DjToolCall {
+  DjToolCall::QueueTracks {
+    items,
+    exclude_owned,
+    extra_skip_keys: Vec::new(),
+  }
+}
+
+fn uris(uris: &[&str]) -> Vec<QueueItem> {
+  uris
+    .iter()
+    .map(|uri| QueueItem::Uri(uri.to_string()))
+    .collect()
+}
+
+async fn queued_uris(mock: &Mock) -> Vec<String> {
+  let app = mock.app.lock().await;
+  app
+    .native_queue
+    .iter()
+    .filter_map(|track| track.uri.clone())
+    .collect()
+}
+
+#[tokio::test]
+async fn a_search_marks_the_liked_songs_and_asks_for_the_playlist_index() {
+  let mock = Mock::signed_in(service).await;
+  while mock.events.try_recv().is_ok() {}
+  let outcome = call(&mock, search()).await;
+  let data = outcome.structured.unwrap();
+  assert_eq!(data["tracks"][0]["uri"], ONE_URI);
+  assert_eq!(data["tracks"][0]["owned"], true);
+  assert_eq!(data["tracks"][1]["owned"], false);
+  assert_eq!(data["tracks"].as_array().unwrap().len(), 2);
+  assert_eq!(data["ownership_complete"], false);
+  assert!(matches!(
+    mock.events.try_recv(),
+    Ok(IoEvent::YtMusic(event)) if matches!(*event, IoEvent::DjIndexLibrary)
+  ));
+
+  let mut network = Network::new(None, &mock.app);
+  network.dj_index_library(Source::YouTubeMusic).await;
+  let app = mock.app.lock().await;
+  let index = app.dj.youtube_music_library.as_ref().unwrap();
+  assert_eq!((index.playlists, index.tracks), (1, 1));
+  assert!(index.ids.contains(THREE_URI) && !index.ids.contains(TWO_URI));
+  assert!(app.dj.library.is_none(), "the Spotify index stays its own");
+}
+
+#[tokio::test]
+async fn a_guest_search_gives_no_ownership_marks() {
+  let mock = Mock::guest(service).await;
+  let data = call(&mock, search()).await.structured.unwrap();
+  assert_eq!(data["source"], "youtube_music");
+  assert_eq!(data["ownership"], "unknown");
+  assert!(data["tracks"][0].get("owned").is_none());
+}
+
+#[tokio::test]
+async fn spotify_answers_a_search_first_and_youtube_music_only_when_it_finds_nothing() {
+  let page = |items: Value| {
+    json!({ "tracks": {
+      "items": items, "href": "", "limit": 2, "offset": 0, "next": null, "previous": null, "total": 1
+    } })
+    .to_string()
+  };
+  let track = crate::core::test_helpers::full_track(super::tests::TEST_TRACK_ID, "Pick");
+  for (items, first_uri) in [
+    (
+      json!([track]),
+      format!("spotify:track:{}", super::tests::TEST_TRACK_ID),
+    ),
+    (json!([]), ONE_URI.to_string()),
+  ] {
+    let mock = Mock::signed_in(service).await;
+    let (login, _fake, _request, release) = spotify_reply("200 OK", page(items)).await;
+    release.send(()).unwrap();
+    let mut network = Network::new(Some(login), &mock.app);
+    let outcome = network.dj_tool_outcome(search(), None).await;
+    assert_eq!(outcome.structured.unwrap()["tracks"][0]["uri"], first_uri);
+    let asked_youtube_music = !mock.requests().is_empty();
+    assert_eq!(asked_youtube_music, first_uri == ONE_URI);
+  }
+}
+
+#[tokio::test]
+async fn a_queued_uri_gets_its_title_and_an_unknown_one_is_reported() {
+  let mock = Mock::guest(service).await;
+  let items = uris(&[TWO_URI, "ytmusic:track:video-00009"]);
+  let data = call(&mock, queue(items, false)).await.structured.unwrap();
+  assert_eq!(data["queued"], json!(["Two — Ann"]));
+  assert_eq!(data["not_found"], json!(["ytmusic:track:video-00009"]));
+  assert_eq!(queued_uris(&mock).await, [TWO_URI]);
+}
+
+#[tokio::test]
+async fn exclude_owned_skips_liked_songs_and_those_of_the_own_playlists() {
+  let mock = Mock::signed_in(service).await;
+  let items = uris(&[ONE_URI, TWO_URI, THREE_URI]);
+  let data = call(&mock, queue(items, true)).await.structured.unwrap();
+  assert_eq!(data["queued"], json!(["Two — Ann"]));
+  assert_eq!(data["in_library"], json!(["One — Ann", "Three — Ann"]));
+}
+
+#[tokio::test]
+async fn exclude_owned_queues_nothing_when_the_playlists_cannot_be_read() {
+  let mock = Mock::signed_in(|endpoint, body| match endpoint {
+    "browse" => Err(400),
+    _ => service(endpoint, body),
+  })
+  .await;
+  let outcome = call(&mock, queue(uris(&[TWO_URI]), true)).await;
+  assert!(outcome.is_error, "{}", outcome.text);
+  assert!(queued_uris(&mock).await.is_empty());
+  assert!(!mock.app.lock().await.dj.youtube_music_indexing);
+}
+
+#[tokio::test]
+async fn a_guest_cannot_exclude_owned_songs_and_is_told_so() {
+  let mock = Mock::guest(service).await;
+  let outcome = call(&mock, queue(uris(&[ONE_URI]), true)).await;
+  assert!(!outcome.is_error);
+  assert!(outcome.text.contains("skipped nothing"), "{}", outcome.text);
+}
+
+#[tokio::test]
+async fn a_name_resolves_on_youtube_music_and_an_invented_one_does_not() {
+  let mock = Mock::guest(service).await;
+  let named = |title: &str, artist: &str| {
+    QueueItem::Named(DjSuggestion {
+      title: title.to_string(),
+      artist: artist.to_string(),
+      why: None,
+    })
+  };
+  let network = Network::new(None, &mock.app);
+  let found = network.youtube_music_match("Two", "Ann").await.unwrap();
+  assert_eq!(found.unwrap().unwrap().uri.as_deref(), Some(TWO_URI));
+  let cover = network.youtube_music_match("Two", "Bob").await.unwrap();
+  assert_eq!(cover.unwrap(), None);
+
+  let data = call(&mock, queue(vec![named("Two", "Ann")], false))
+    .await
+    .structured
+    .unwrap();
+  assert_eq!(data["queued"], json!(["Two — Ann"]));
+}
+
+#[tokio::test]
+async fn play_now_starts_a_song_that_exists_and_leaves_playback_alone_for_another() {
+  let mock = Mock::guest(service).await;
+  while mock.events.try_recv().is_ok() {}
+  let play = |uri: &str| DjToolCall::PlayNow {
+    uri: uri.to_string(),
+  };
+  let outcome = call(&mock, play("ytmusic:track:video-00009")).await;
+  assert!(outcome.is_error);
+  assert!(mock.events.try_recv().is_err());
+
+  let outcome = call(&mock, play(TWO_URI)).await;
+  assert!(
+    !outcome.is_error && outcome.text.contains("Two — Ann"),
+    "{}",
+    outcome.text
+  );
+  assert!(matches!(
+    mock.events.try_recv(),
+    Ok(IoEvent::StartPlayback(_, Some(uris), _)) if uris == [TWO_URI]
+  ));
+}
+
+#[tokio::test]
+async fn liking_changes_only_the_songs_that_are_not_liked_yet() {
+  let mock = Mock::signed_in(service).await;
+  while mock.events.try_recv().is_ok() {}
+  let like = |liked| DjToolCall::LikeTracks {
+    uris: vec![ONE_URI.to_string(), TWO_URI.to_string()],
+    liked,
+  };
+  let outcome = call(&mock, like(true)).await;
+  assert!(!outcome.is_error, "{}", outcome.text);
+  let changed: Vec<IoEvent> = mock.events.try_iter().collect();
+  assert_eq!(changed.len(), 1);
+  assert!(matches!(
+    &changed[0],
+    IoEvent::YtMusic(event) if matches!(&**event, IoEvent::ToggleSaveTrack(uri) if uri == TWO_URI)
+  ));
+
+  let guest = Mock::guest(service).await;
+  while guest.events.try_recv().is_ok() {}
+  assert!(call(&guest, like(true)).await.is_error);
+  assert!(guest.requests().is_empty() && guest.events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn an_album_and_an_artist_give_playable_uris() {
+  let mock = Mock::guest(service).await;
+  let album = DjToolCall::GetAlbum {
+    album: "ytmusic:album:MPREb_album00001".to_string(),
+  };
+  let data = call(&mock, album).await.structured.unwrap();
+  assert_eq!(data["name"], "Album");
+  assert_eq!(data["artists"], "Ann");
+  assert_eq!(data["year"], "2020");
+  assert_eq!(data["tracks"][1]["uri"], TWO_URI);
+
+  let artist = DjToolCall::GetArtist {
+    artist: "ytmusic:artist:UCabc".to_string(),
+  };
+  let data = call(&mock, artist).await.structured.unwrap();
+  assert_eq!(data["name"], "Ann");
+  assert_eq!(data["top_tracks"][0]["uri"], ONE_URI);
+}
+
+#[cfg(feature = "ai-dj")]
+#[tokio::test]
+async fn the_dj_filter_indexes_the_library_of_the_account_that_answers_names() {
+  let mock = Mock::signed_in(service).await;
+  let mut app = mock.app.lock().await;
+  app.dj.avoid_library = true;
+  let mut indexed = |spotify: bool| {
+    app.spotify_connected = spotify;
+    while mock.events.try_recv().is_ok() {}
+    app.request_dj_library_index();
+    let events: Vec<IoEvent> = mock.events.try_iter().collect();
+    let youtube_music = events.iter().any(|e| matches!(e, IoEvent::YtMusic(_)));
+    let spotify = events.iter().any(|e| matches!(e, IoEvent::DjIndexLibrary));
+    (youtube_music, spotify)
+  };
+  assert_eq!(indexed(false), (true, false));
+  assert_eq!(indexed(true), (true, true));
+}
+
+#[tokio::test]
+async fn an_index_of_an_account_that_signed_out_is_not_kept() {
+  let mock = Mock::signed_in(service).await;
+  let network = Network::new(None, &mock.app);
+  mock.app.lock().await.dj.youtube_music_indexing = true;
+  let signed_out = || false;
+  let outcome = network
+    .finish_index(
+      Source::YouTubeMusic,
+      true,
+      Ok(DjLibrary::default()),
+      signed_out,
+    )
+    .await;
+  assert!(outcome.is_err());
+  let app = mock.app.lock().await;
+  assert!(app.dj.youtube_music_library.is_none() && !app.dj.youtube_music_indexing);
+}
+
+#[tokio::test]
+async fn a_tool_call_that_gives_up_leaves_the_crawl_running() {
+  let mock = Mock::signed_in(service).await;
+  let network = Network::new(None, &mock.app);
+  {
+    let crawl = network.dj_library_index(Source::YouTubeMusic, true);
+    tokio::pin!(crawl);
+    assert!(futures::poll!(&mut crawl).is_pending());
+  }
+  let finished = async {
+    while mock.app.lock().await.dj.youtube_music_library.is_none() {
+      tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+  };
+  tokio::time::timeout(std::time::Duration::from_secs(10), finished)
+    .await
+    .expect("the crawl ends without its caller");
+  assert!(!mock.app.lock().await.dj.youtube_music_indexing);
+}
