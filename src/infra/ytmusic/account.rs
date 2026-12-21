@@ -126,6 +126,12 @@ async fn browser_session(
 
 /// Uses `session` after the server accepted it, and stores it.
 pub async fn adopt(app: &Arc<Mutex<App>>, service: &Arc<Service>, session: Session) -> Result<()> {
+  let _turn = service.turn().await;
+  switch_to(app, service, session).await
+}
+
+/// The work of [`adopt`], for a caller that has the turn.
+async fn switch_to(app: &Arc<Mutex<App>>, service: &Arc<Service>, session: Session) -> Result<()> {
   let previous = service.client().session();
   service.client().set_session(Some(session));
   let account = match service.client().account().await {
@@ -165,6 +171,8 @@ pub async fn sign_out(request: &Request) -> Result<()> {
 
 /// Acts for another channel of the same sign-in. `None` is the login itself.
 pub async fn use_channel(request: &Request, id: Option<String>) -> Result<()> {
+  // A running change can still get new cookies.
+  let _turn = request.service.turn().await;
   let session = request.client().session().context("no session")?;
   let identity = Identity {
     auth_user: session.identity().auth_user,
@@ -173,7 +181,7 @@ pub async fn use_channel(request: &Request, id: Option<String>) -> Result<()> {
   if *session.identity() == identity {
     return Ok(());
   }
-  adopt(
+  switch_to(
     &request.app,
     &request.service,
     session.with_identity(identity),

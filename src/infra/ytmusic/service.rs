@@ -38,14 +38,16 @@ pub struct Service {
   lists: SyncMutex<HashMap<String, ListState>>,
   /// When the user changed each item, and whether it is in the library now.
   changed: SyncMutex<HashMap<String, (Instant, bool)>>,
-  /// The changes go out one after the other, in the order of the user, each
-  /// with the account that it is for.
-  changes: mpsc::UnboundedSender<(u64, IoEvent)>,
+  /// The changes go out one after the other, in the order of the user.
+  changes: mpsc::UnboundedSender<(Request, IoEvent)>,
+  /// Held by a running change and by a switch of the account, so that all calls
+  /// of a change go to the account that it is for.
+  turn: Mutex<()>,
   pub(super) sign_in: super::account::SignInSlot,
 }
 
 impl Service {
-  fn start(app: &Arc<Mutex<App>>, client: YtMusic, credentials: Option<PathBuf>) -> Arc<Self> {
+  fn start(client: YtMusic, credentials: Option<PathBuf>) -> Arc<Self> {
     let (changes, queue) = mpsc::unbounded_channel();
     let service = Arc::new(Self {
       client,
@@ -54,27 +56,24 @@ impl Service {
       lists: SyncMutex::default(),
       changed: SyncMutex::default(),
       changes,
+      turn: Mutex::default(),
       sign_in: Default::default(),
     });
-    super::dispatch::spawn_change_worker(app, &service, queue);
+    super::dispatch::spawn_change_worker(queue);
     service.keep_session_stored();
     service
   }
 
   /// A client that talks to a mock server and stores nothing.
   #[cfg(test)]
-  pub(crate) fn mock(
-    app: &Arc<Mutex<App>>,
-    base_url: &str,
-    session: Option<ytmusic::auth::Session>,
-  ) -> Arc<Self> {
+  pub(crate) fn mock(base_url: &str, session: Option<ytmusic::auth::Session>) -> Arc<Self> {
     let client = YtMusic::builder()
       .base_url(base_url)
       .visitor_id(Some("visitor".to_string()))
       .session(session)
       .build()
       .unwrap();
-    Self::start(app, client, None)
+    Self::start(client, None)
   }
 
   pub fn client(&self) -> &YtMusic {
@@ -184,9 +183,12 @@ impl Service {
     self.lists().remove(list);
   }
 
-  pub(super) fn send_change(&self, event: IoEvent) {
-    let account = self.account.load(Ordering::SeqCst);
-    let _ = self.changes.send((account, event));
+  pub(super) fn send_change(&self, request: Request, event: IoEvent) {
+    let _ = self.changes.send((request, event));
+  }
+
+  pub(super) async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+    self.turn.lock().await
   }
 }
 
@@ -214,7 +216,7 @@ pub async fn service(app: &Arc<Mutex<App>>) -> Option<Arc<Service>> {
     .and_then(|result| result)
   {
     Ok((client, path)) => {
-      let service = Service::start(app, client, path);
+      let service = Service::start(client, path);
       guard.set_youtube_music(Arc::clone(&service));
       Some(service)
     }
@@ -254,14 +256,10 @@ pub struct Request {
 
 impl Request {
   pub fn new(app: &Arc<Mutex<App>>, service: &Arc<Service>) -> Self {
-    Self::of_account(app, service, service.account.load(Ordering::SeqCst))
-  }
-
-  pub(super) fn of_account(app: &Arc<Mutex<App>>, service: &Arc<Service>, account: u64) -> Self {
     Self {
       app: Arc::clone(app),
       service: Arc::clone(service),
-      account,
+      account: service.account.load(Ordering::SeqCst),
     }
   }
 

@@ -102,12 +102,14 @@ pub async fn save_playlist(request: &Request, uri: &str) -> Result<()> {
 /// Delete an own playlist, or take another one out of the library.
 pub async fn remove_playlist(request: &Request, uri: &str) -> Result<()> {
   let id = map::playlist_id(uri).context("not a YouTube Music playlist")?;
-  let own = request.library().await.is_some_and(|app| {
-    app
-      .all_playlists()
-      .iter()
-      .any(|playlist| playlist.uri == uri && playlist.owner_id.as_deref() == Some(OWNER))
-  });
+  let Some(app) = request.library().await else {
+    return Ok(());
+  };
+  let own = app
+    .all_playlists()
+    .iter()
+    .any(|playlist| playlist.uri == uri && playlist.owner_id.as_deref() == Some(OWNER));
+  drop(app);
   let result = if own {
     remove_own(request, &id).await
   } else {
@@ -761,6 +763,16 @@ mod tests {
     assert!(add_to_playlist(&request, LIST, "ytmusic:track:more")
       .await
       .is_ok());
+  }
+
+  #[tokio::test]
+  async fn a_playlist_stays_when_the_account_changed() {
+    let mock = Mock::signed_in(|_, _| Ok(json!({}))).await;
+    show_lists(&mock).await;
+    let request = mock.request();
+    mock.service.new_account();
+    remove_playlist(&request, LIST).await.unwrap();
+    assert!(mock.requests().is_empty());
   }
 
   #[tokio::test]
