@@ -9,7 +9,9 @@ use ytmusic::{Duplicates, Error, PlaylistEdit, PlaylistId, SearchFilter, SetVide
 
 use super::{PlaylistRead, SyncClient};
 use crate::core::app::App;
-use crate::core::playlist_sync::{is_personal_list, pick_candidate, SyncReason, SyncTrack};
+use crate::core::playlist_sync::{
+  duration_tolerance_ms, is_personal_list, pick_candidate_within, SyncReason, SyncTrack,
+};
 use crate::core::source::Source;
 use crate::infra::ytmusic::{account, map, service, Request};
 
@@ -272,7 +274,8 @@ impl SyncClient for YouTubeMusicClient {
         _ => None,
       })
       .collect();
-    Ok(pick_candidate(target, &found).map(|index| found.swap_remove(index)))
+    let tolerance = duration_tolerance_ms(Source::YouTubeMusic);
+    Ok(pick_candidate_within(target, &found, tolerance).map(|index| found.swap_remove(index)))
   }
 
   async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>> {

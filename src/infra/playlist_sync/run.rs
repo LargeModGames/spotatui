@@ -12,8 +12,8 @@ use super::{PlaylistRead, SyncClient, SyncClients};
 use crate::core::app::App;
 use crate::core::playlist_sync::store;
 use crate::core::playlist_sync::{
-  pick_candidate, plan, Endpoint, Link, LinkOutcome, LinkReport, Mirror, MirrorRun, SyncPlan,
-  SyncReason, SyncReport, SyncTrack, UnmatchReason, Unmatched,
+  duration_tolerance_ms, pick_candidate_within, plan, Endpoint, Link, LinkOutcome, LinkReport,
+  Mirror, MirrorRun, SyncPlan, SyncReason, SyncReport, SyncTrack, UnmatchReason, Unmatched,
 };
 use crate::core::source::Source;
 use crate::infra::network::requests;
@@ -614,9 +614,11 @@ async fn sync_mirror<C: SyncClient>(
   };
 
   // Pair what the mirror already holds before any search is paid for.
+  let tolerance = duration_tolerance_ms(link.master.source)
+    .max(duration_tolerance_ms(link.mirrors[index].endpoint.source));
   let mut to_resolve = Vec::new();
   for track in plan(&master, &work.on_mirror, &work.pairs).to_resolve {
-    match pick_candidate(&track, &read.tracks) {
+    match pick_candidate_within(&track, &read.tracks, tolerance) {
       Some(found) => work.pair(&track.key, read.tracks[found].clone()),
       None => to_resolve.push(track),
     }
