@@ -485,7 +485,7 @@ export const youTubeMusic = (account: YouTubeMusicAccount): ServerMessage[] => [
   }),
 ];
 
-/** The YouTube Music home: a shelf can hold albums and artists beside playlists. */
+/** The YouTube Music home: an album is its playlist, a song is its radio. */
 export const youTubeMusicHome: ServerMessage = {
   kind: "discover",
   rev: 1,
@@ -498,8 +498,8 @@ export const youTubeMusicHome: ServerMessage = {
         playlists: (
           [
             ["ytmusic:playlist:RDTMAK1", "My Supermix", null],
-            ["ytmusic:album:MPREb_1", "Hurry Up, We're Dreaming", "M83"],
-            ["ytmusic:artist:UC1", "Kavinsky", "Artist"],
+            ["ytmusic:playlist:OLAK1", "Hurry Up, We're Dreaming", "M83"],
+            ["ytmusic:playlist:RDAMVM1", "Nightcall", "Kavinsky"],
           ] as const
         ).map(([uri, name, description]) => ({
           uri,

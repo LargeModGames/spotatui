@@ -23,17 +23,14 @@ export function asksDiscover(
   );
 }
 
-/** The page a Discover card opens; the YouTube Music home also holds albums and artists. */
-export function discoverView({ uri, name, image_url }: DiscoverPlaylist): View {
-  if (uri.startsWith("ytmusic:album:")) return { page: "album", id: uri };
-  if (uri.startsWith("ytmusic:artist:"))
-    return { page: "artist", id: uri, name };
+/** The playlist page a Discover card opens. */
+export function discoverView(playlist: DiscoverPlaylist): View {
   return {
     page: "playlist",
-    uri,
-    name,
-    source: sourceOf(uri) ?? "Spotify",
-    image: image_url,
+    uri: playlist.uri,
+    name: playlist.name,
+    source: sourceOf(playlist.uri) ?? "Spotify",
+    image: playlist.image_url,
   };
 }
 

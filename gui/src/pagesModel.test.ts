@@ -88,18 +88,6 @@ describe("discoverView", () => {
       source: "YouTubeMusic",
     });
   });
-
-  it("opens an album or an artist of the YouTube Music home on its own page", () => {
-    expect(discoverView(mix("ytmusic:album:a"))).toEqual({
-      page: "album",
-      id: "ytmusic:album:a",
-    });
-    expect(discoverView(mix("ytmusic:artist:a"))).toEqual({
-      page: "artist",
-      id: "ytmusic:artist:a",
-      name: "ytmusic:artist:a",
-    });
-  });
 });
 
 describe("album lines", () => {
