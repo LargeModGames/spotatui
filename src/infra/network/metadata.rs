@@ -29,7 +29,7 @@ use tokio::sync::Mutex;
 /// album/artist from a list within the TTL doesn't pay a fresh round trip plus
 /// the pacing tax. Deliberately tiny: no LRU crate, oldest-entry eviction at
 /// capacity, entries expire on read.
-pub(super) struct MetadataTtlCache<T> {
+pub(crate) struct MetadataTtlCache<T> {
   entries: std::collections::HashMap<String, (std::time::Instant, T)>,
 }
 
@@ -49,7 +49,7 @@ impl<T> Default for MetadataTtlCache<T> {
 }
 
 impl<T: Clone> MetadataTtlCache<T> {
-  pub(super) fn get(&mut self, key: &str) -> Option<T> {
+  pub(crate) fn get(&mut self, key: &str) -> Option<T> {
     match self.entries.get(key) {
       Some((stored_at, value)) if stored_at.elapsed() < METADATA_CACHE_TTL => Some(value.clone()),
       Some(_) => {
@@ -60,7 +60,7 @@ impl<T: Clone> MetadataTtlCache<T> {
     }
   }
 
-  pub(super) fn put(&mut self, key: String, value: T) {
+  pub(crate) fn put(&mut self, key: String, value: T) {
     if self.entries.len() >= METADATA_CACHE_CAP && !self.entries.contains_key(&key) {
       if let Some(oldest) = self
         .entries

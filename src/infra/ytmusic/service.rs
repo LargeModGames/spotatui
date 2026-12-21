@@ -34,6 +34,7 @@ pub struct Service {
   lists: SyncMutex<HashMap<String, ListState>>,
   /// The changes go out one after the other, in the order of the user.
   changes: mpsc::UnboundedSender<IoEvent>,
+  pub(super) catalog: super::catalog::Catalog,
   pub(super) sign_in: super::account::SignInSlot,
 }
 
@@ -46,6 +47,7 @@ impl Service {
       account: AtomicU64::new(0),
       lists: SyncMutex::default(),
       changes,
+      catalog: Default::default(),
       sign_in: Default::default(),
     });
     super::dispatch::spawn_change_worker(app, &service, queue);
@@ -105,6 +107,7 @@ impl Service {
   pub(super) fn new_account(&self) {
     self.account.fetch_add(1, Ordering::SeqCst);
     self.lists().clear();
+    self.catalog.forget_pages();
   }
 
   fn lists(&self) -> std::sync::MutexGuard<'_, HashMap<String, ListState>> {
