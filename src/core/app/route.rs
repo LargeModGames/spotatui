@@ -532,7 +532,7 @@ impl App {
         return;
       }
       PlayingItem::NotSpotify => {
-        self.set_status_message(self.strings().status.app.jump_context_spotify, 4);
+        self.jump_to_youtube_music_context();
         return;
       }
     }
@@ -554,6 +554,30 @@ impl App {
         }
       }
       _ => {}
+    }
+  }
+
+  fn jump_to_youtube_music_context(&mut self) {
+    let playing =
+      crate::infra::media_metadata::tracking_playback_snapshot(self).filter(|playing| {
+        let uri = playing.item_uri.as_deref();
+        uri.is_some_and(|uri| uri.starts_with("ytmusic:"))
+      });
+    let status = &self.strings().status.app;
+    match playing.map(|playing| playing.context_uri) {
+      Some(Some(uri)) => self.open_youtube_music_context(&uri),
+      Some(None) => self.set_status_message(status.queue_no_context, 4),
+      None => self.set_status_message(status.jump_context_spotify, 4),
+    }
+  }
+
+  fn open_youtube_music_context(&mut self, uri: &str) {
+    if let Some(playlist_id) = account_playlist_id(uri) {
+      self.open_playlist_tracks(playlist_id, TrackTableContext::MyPlaylists);
+    } else if uri.starts_with("ytmusic:album:") {
+      self.dispatch(IoEvent::GetAlbum(uri.to_string()));
+    } else if uri.starts_with("ytmusic:artist:") {
+      self.jump_to_artist_album();
     }
   }
 
@@ -697,6 +721,36 @@ mod tests {
 
     assert!(rx.try_recv().is_err());
     assert_eq!(app.status_message(), Some(NOTHING_PLAYING_STATUS));
+  }
+
+  #[test]
+  fn a_youtube_music_context_opens_its_playlist_or_its_album() {
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    let mut sent = |uri: &str| {
+      app.open_youtube_music_context(uri);
+      match rx.try_recv() {
+        Ok(IoEvent::YtMusic(event)) => *event,
+        _ => panic!("no request for YouTube Music"),
+      }
+    };
+    let playlist = "ytmusic:playlist:PL1";
+    assert!(matches!(sent(playlist), IoEvent::GetPlaylistItems(id, _) if id == playlist));
+    let album = "ytmusic:album:MPREb_1";
+    assert!(matches!(sent(album), IoEvent::GetAlbum(id) if id == album));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_queued_youtube_music_track_has_no_context_to_open() {
+    use crate::core::test_helpers::{play_on_youtube_music, youtube_music_track};
+    let mut app = App::default();
+    play_on_youtube_music(&mut app, youtube_music_track("song1", "Song One"));
+    app.jump_to_context();
+    assert_eq!(
+      app.status_message(),
+      Some("The queue slot has no play context")
+    );
   }
 
   #[test]

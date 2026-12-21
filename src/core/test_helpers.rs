@@ -279,7 +279,7 @@ pub fn youtube_music_channel(
   }
 }
 
-#[cfg(feature = "tui")]
+#[cfg(any(feature = "tui", feature = "youtube-music"))]
 pub fn youtube_music_track(id: &str, name: &str) -> crate::core::plugin_api::TrackInfo {
   use crate::core::plugin_api::{ArtistRef, TrackInfo};
   let uri = format!("ytmusic:track:{id}");
@@ -306,7 +306,7 @@ pub fn youtube_music_track(id: &str, name: &str) -> crate::core::plugin_api::Tra
 }
 
 /// Play `track` from the queue, with no audio device.
-#[cfg(all(feature = "tui", feature = "youtube-music"))]
+#[cfg(feature = "youtube-music")]
 pub fn play_on_youtube_music(app: &mut App, track: crate::core::plugin_api::TrackInfo) {
   use crate::infra::queue::{DecodedQueuePlayback, QueueNowPlaying};
   app.queue_now = Some(QueueNowPlaying::Decoded(DecodedQueuePlayback {

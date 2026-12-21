@@ -527,9 +527,14 @@ pub(super) fn open_global_search(app: &mut App) -> bool {
   }
 }
 
-/// The copy keys read the Spotify playback, so Spotify must own it and have an item.
+/// Only a Spotify or a YouTube Music item has a link to copy.
 fn copy_url(app: &mut App, copy: Action) {
   match app.playback_owner() {
+    PlaybackOwner::Queue | PlaybackOwner::Decoded
+      if crate::tui::ui::util::playing_youtube_music_uri(app).is_some() =>
+    {
+      app.apply(copy);
+    }
     PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify => {
       let has_item = app
         .current_playback_context
@@ -1549,6 +1554,33 @@ mod tests {
     app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
     handle_app(app.user_config.keys.copy_album_url, &mut app);
     assert_eq!(app.status_message(), Some("Clipboard not available"));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn copy_url_keys_work_for_a_youtube_music_track_and_not_for_another_queued_one() {
+    use crate::core::test_helpers::{play_on_youtube_music, youtube_music_track};
+    let song = youtube_music_track("song1", "Song One");
+    let local = crate::core::plugin_api::TrackInfo {
+      uri: Some("file:///music/song.flac".to_string()),
+      ..song.clone()
+    };
+    // With no clipboard, the copy itself says so.
+    for (track, status) in [
+      (song, "Clipboard not available"),
+      (local, "Copy URL needs a Spotify track playing"),
+    ] {
+      let mut app = App::default().without_clipboard();
+      play_on_youtube_music(&mut app, track);
+      for key in [
+        app.user_config.keys.copy_song_url,
+        app.user_config.keys.copy_album_url,
+      ] {
+        app.set_status_message("cleared", 1);
+        handle_app(key, &mut app);
+        assert_eq!(app.status_message(), Some(status));
+      }
+    }
   }
 
   #[test]

@@ -22,13 +22,17 @@ pub fn main_highlight_state(app: &App, highlight_state: (bool, bool)) -> (bool, 
   }
 }
 
+/// The URI of the YouTube Music track that plays now.
+pub fn playing_youtube_music_uri(app: &App) -> Option<String> {
+  crate::infra::media_metadata::tracking_playback_snapshot(app)?
+    .item_uri
+    .filter(|uri| uri.starts_with("ytmusic:track:"))
+}
+
 /// The id of the item that plays now, as the rows of an account provider have it.
 pub fn playing_row_id(app: &App) -> Option<String> {
-  let decoded = crate::infra::media_metadata::tracking_playback_snapshot(app)
-    .and_then(|snapshot| snapshot.item_uri)
-    .filter(|uri| uri.starts_with("ytmusic:"));
-  if decoded.is_some() {
-    return decoded;
+  if let Some(uri) = playing_youtube_music_uri(app) {
+    return Some(uri);
   }
   match app.current_playback_context.as_ref()?.item.as_ref()? {
     PlayableItem::Track(track) => track.id.as_ref().map(|id| id.id().to_string()),
