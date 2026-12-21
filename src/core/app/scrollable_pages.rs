@@ -75,6 +75,12 @@ impl<T> ScrollableResultPages<Paged<T>> {
   pub fn upsert_page_by_offset(&mut self, new_page: Paged<T>) -> usize {
     let active_page_offset = self.pages.get(self.index).map(|page| page.offset);
     let new_page_offset = new_page.offset;
+    // The pages of some services have no fixed size: a page that starts inside
+    // the new one would never join the others.
+    let new_page_end = new_page_offset.saturating_add(new_page.limit);
+    self
+      .pages
+      .retain(|page| page.offset <= new_page_offset || page.offset >= new_page_end);
 
     match self
       .pages
@@ -88,38 +94,32 @@ impl<T> ScrollableResultPages<Paged<T>> {
       }
     };
 
-    if let Some(active_page_offset) = active_page_offset {
-      if let Some(active_page_index) = self.page_index_for_offset(active_page_offset) {
-        self.index = active_page_index;
-      }
-    } else if !self.pages.is_empty() {
-      self.index = 0;
-    }
-
-    self
+    let new_page_index = self
       .page_index_for_offset(new_page_offset)
-      .expect("upserted page offset must exist in cache")
+      .expect("upserted page offset must exist in cache");
+    self.index = active_page_offset.map_or(0, |offset| {
+      self.page_index_for_offset(offset).unwrap_or(new_page_index)
+    });
+    new_page_index
   }
 
   /// Returns `true` if all pages from offset 0 to the end of the collection
   /// are cached contiguously with no missing gaps.
   pub fn is_complete(&self) -> bool {
-    if self.stale || self.pages.is_empty() {
-      return false;
-    }
+    !self.stale && self.first_missing_offset().is_none()
+  }
 
+  /// Where the first page that is not cached starts. `None` when all pages are.
+  pub fn first_missing_offset(&self) -> Option<u32> {
     let mut expected_offset = 0;
     for page in &self.pages {
       if page.offset != expected_offset {
-        return false;
+        break;
       }
-      if page.next.is_none() {
-        return true;
-      }
+      page.next.as_ref()?;
       expected_offset = page.offset + page.limit;
     }
-
-    false
+    Some(expected_offset)
   }
 }
 
@@ -185,6 +185,32 @@ mod tests {
       pages.pages[0].items[0].id.as_deref().unwrap(),
       "0000000000000000000003"
     );
+  }
+
+  #[test]
+  fn a_longer_page_replaces_the_pages_that_start_inside_it() {
+    let page = |offset: u32, items: Vec<u32>, next: bool| Paged {
+      offset,
+      limit: items.len() as u32,
+      items,
+      next: next.then(|| "next".to_string()),
+      ..Default::default()
+    };
+    let mut cache = ScrollableResultPages::new();
+    cache.upsert_page_by_offset(page(0, vec![0, 1], true));
+    cache.upsert_page_by_offset(page(2, vec![2], true));
+    cache.upsert_page_by_offset(page(3, vec![3], false));
+    cache.index = 2;
+
+    cache.upsert_page_by_offset(page(0, vec![0, 1, 2], true));
+
+    let offsets: Vec<u32> = cache.pages.iter().map(|page| page.offset).collect();
+    assert_eq!(offsets, [0, 3]);
+    assert_eq!(cache.index, 1);
+    assert!(cache.is_complete());
+
+    cache.upsert_page_by_offset(page(0, vec![0, 1, 2, 3, 4], false));
+    assert_eq!((cache.pages.len(), cache.index), (1, 0));
   }
 
   #[test]
@@ -330,6 +356,7 @@ mod tests {
       previous: None,
     });
     assert!(!cache.is_complete());
+    assert_eq!(cache.first_missing_offset(), Some(2));
   }
 
   #[test]

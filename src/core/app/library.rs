@@ -157,6 +157,236 @@ impl App {
   }
 }
 
+/// The selected playlist of the sidebar, the open folder and the selected row.
+type PlaylistSelection = (Option<String>, usize, Option<usize>);
+
+/// The folders of the sidebar playlists and the rows that show them.
+pub(crate) type PlaylistFolders = (Vec<PlaylistFolderNode>, Vec<PlaylistFolderItem>);
+
+type PlaylistTree = (
+  Vec<PlaylistInfo>,
+  Option<Vec<PlaylistFolderNode>>,
+  Vec<PlaylistFolderItem>,
+);
+
+/// A refresh of the playlists that has shown its first page.
+pub(crate) struct PlaylistsRefresh {
+  generation: u64,
+  selection_before: PlaylistSelection,
+  selection_shown: PlaylistSelection,
+  /// The list from before the refresh, while a later page can still fail.
+  previous: Option<PlaylistTree>,
+}
+
+fn build_flat_playlist_items(playlists: &[PlaylistInfo]) -> Vec<PlaylistFolderItem> {
+  playlists
+    .iter()
+    .enumerate()
+    .map(|(index, _)| PlaylistFolderItem::Playlist {
+      index,
+      current_id: 0,
+    })
+    .collect()
+}
+
+impl App {
+  fn playlist_selection(&self) -> PlaylistSelection {
+    (
+      self.get_selected_playlist_id(),
+      self.current_playlist_folder_id,
+      self.view.selected_playlist_index,
+    )
+  }
+
+  /// Show the first page of a playlist refresh at once, unless the selected
+  /// playlist is on a later page. `has_more` tells that later pages follow.
+  pub(crate) fn begin_playlists_refresh(
+    &mut self,
+    first_page: Paged<PlaylistInfo>,
+    has_more: bool,
+  ) -> PlaylistsRefresh {
+    let selection_before = self.playlist_selection();
+    let had_playlists = !self.all_playlists.is_empty();
+    let previous = (has_more && had_playlists).then(|| {
+      (
+        self.all_playlists.clone(),
+        self.playlist_folder_nodes().clone(),
+        self.playlist_folder_items.clone(),
+      )
+    });
+    self.playlist_refresh_generation = self.playlist_refresh_generation.wrapping_add(1);
+    let first_items = first_page.items.clone();
+    *self.playlists_mut() = Some(first_page);
+    let selected_is_in_first_page = selection_before.0.is_some()
+      && first_items
+        .iter()
+        .any(|playlist| playlist.id == selection_before.0);
+    if !had_playlists || selection_before.0.is_none() || selected_is_in_first_page {
+      *self.playlist_folder_items_mut() = build_flat_playlist_items(&first_items);
+      *self.all_playlists_mut() = first_items;
+      self.plugin_data_generations.bump(PluginDataKind::Playlists);
+      self.restore_playlist_selection(selection_before.clone());
+    }
+    PlaylistsRefresh {
+      generation: self.playlist_refresh_generation,
+      selection_shown: self.playlist_selection(),
+      selection_before,
+      previous,
+    }
+  }
+
+  /// Whether no newer refresh started since `refresh`.
+  pub(crate) fn is_current_playlists_refresh(&self, refresh: &PlaylistsRefresh) -> bool {
+    self.playlist_refresh_generation == refresh.generation
+  }
+
+  /// Show the complete list. Without `folders` it is flat. `rootlist_account`
+  /// names the account whose missing pins go, when the folders are complete.
+  pub(crate) fn finish_playlists_refresh(
+    &mut self,
+    refresh: PlaylistsRefresh,
+    playlists: Vec<PlaylistInfo>,
+    folders: Option<PlaylistFolders>,
+    rootlist_account: Option<&str>,
+  ) -> bool {
+    if !self.is_current_playlists_refresh(&refresh) {
+      return false;
+    }
+    // A choice that the user made since the first page wins.
+    let current = self.playlist_selection();
+    let selection = if current == refresh.selection_shown {
+      refresh.selection_before
+    } else {
+      current
+    };
+    let (nodes, items) = match folders {
+      Some((nodes, items)) => (Some(nodes), items),
+      None => (None, build_flat_playlist_items(&playlists)),
+    };
+    *self.all_playlists_mut() = playlists;
+    self.plugin_data_generations.bump(PluginDataKind::Playlists);
+    *self.playlist_folder_items_mut() = items;
+    if let Some(nodes) = &nodes {
+      self.prune_playlist_pins(nodes, rootlist_account);
+    }
+    *self.playlist_folder_nodes_mut() = nodes;
+    self.restore_playlist_selection(selection);
+    true
+  }
+
+  /// End a refresh whose later page failed: a complete old list comes back.
+  pub(crate) fn abort_playlists_refresh(&mut self, refresh: PlaylistsRefresh) {
+    if !self.is_current_playlists_refresh(&refresh) {
+      return;
+    }
+    if let Some((playlists, nodes, items)) = refresh.previous {
+      *self.all_playlists_mut() = playlists;
+      *self.playlist_folder_nodes_mut() = nodes;
+      *self.playlist_folder_items_mut() = items;
+      self.restore_playlist_selection(refresh.selection_before);
+    }
+    let message = self.strings().status.infra.playlist_refresh_partial;
+    self.set_status_message(message, 8);
+  }
+
+  /// Put the sidebar cursor back on a playlist, or near its old row when it is gone.
+  fn restore_playlist_selection(
+    &mut self,
+    (preferred_playlist_id, preferred_folder_id, preferred_selected_index): PlaylistSelection,
+  ) {
+    if self.playlist_folder_items.is_empty() {
+      self.current_playlist_folder_id = 0;
+      self.view.selected_playlist_index = None;
+      return;
+    }
+
+    let folder_has_visible = |folder_id: usize| {
+      self.playlist_folder_items.iter().any(|item| match item {
+        PlaylistFolderItem::Folder(folder) => folder.current_id == folder_id,
+        PlaylistFolderItem::Playlist { current_id, .. } => *current_id == folder_id,
+        PlaylistFolderItem::CommunityPin => false,
+      })
+    };
+
+    self.current_playlist_folder_id = if folder_has_visible(preferred_folder_id) {
+      preferred_folder_id
+    } else {
+      0
+    };
+
+    if let Some(playlist_id) = preferred_playlist_id.as_deref() {
+      let visible_playlist_index = self
+        .get_playlist_display_items()
+        .into_iter()
+        .enumerate()
+        .find_map(|(display_idx, item)| match item {
+          PlaylistFolderItem::Playlist { index, .. } => self
+            .all_playlists
+            .get(*index)
+            .filter(|playlist| playlist.id.as_deref() == Some(playlist_id))
+            .map(|_| display_idx),
+          PlaylistFolderItem::Folder(_) | PlaylistFolderItem::CommunityPin => None,
+        });
+
+      if let Some(display_idx) = visible_playlist_index {
+        // Sidebar rows are offset by the leading "+ Add Playlist" row.
+        self.view.selected_playlist_index = Some(display_idx + 1);
+        return;
+      }
+
+      let mut target_folder: Option<usize> = None;
+      for item in &self.playlist_folder_items {
+        if let PlaylistFolderItem::Playlist { index, current_id } = item {
+          if let Some(playlist) = self.all_playlists.get(*index) {
+            if playlist.id.as_deref() == Some(playlist_id) {
+              target_folder = Some(*current_id);
+              break;
+            }
+          }
+        }
+      }
+
+      if let Some(folder_id) = target_folder {
+        self.current_playlist_folder_id = folder_id;
+        let display_idx = self
+          .get_playlist_display_items()
+          .into_iter()
+          .enumerate()
+          .find_map(|(idx, item)| match item {
+            PlaylistFolderItem::Playlist { index, .. } => self
+              .all_playlists
+              .get(*index)
+              .filter(|playlist| playlist.id.as_deref() == Some(playlist_id))
+              .map(|_| idx),
+            PlaylistFolderItem::Folder(_) | PlaylistFolderItem::CommunityPin => None,
+          });
+        if let Some(idx) = display_idx {
+          // Sidebar rows are offset by the leading "+ Add Playlist" row.
+          self.view.selected_playlist_index = Some(idx + 1);
+          return;
+        }
+      }
+    }
+
+    // Sidebar rows run 0..=count: row 0 is "+ Add Playlist", items follow, so a
+    // preferred row clamps to `count` (the last item), not `count - 1`.
+    let visible_count = self.get_playlist_display_count();
+    if visible_count == 0 {
+      self.current_playlist_folder_id = 0;
+      let root_count = self.get_playlist_display_count();
+      self.view.selected_playlist_index = if root_count == 0 {
+        None
+      } else {
+        Some(preferred_selected_index.unwrap_or(0).min(root_count))
+      };
+      return;
+    }
+
+    self.view.selected_playlist_index =
+      Some(preferred_selected_index.unwrap_or(0).min(visible_count));
+  }
+}
+
 #[derive(Clone, Default)]
 pub struct Library {
   pub saved_tracks: ScrollableResultPages<Paged<TrackInfo>>,
@@ -164,6 +394,8 @@ pub struct Library {
   pub saved_shows: ScrollableResultPages<Paged<ShowInfo>>,
   pub saved_artists: ScrollableResultPages<CursorPaged<ArtistInfo>>,
   pub show_episodes: ScrollableResultPages<Paged<EpisodeInfo>>,
+  /// The place in the library of each saved album that came without a save date.
+  album_places: std::collections::HashMap<String, u32>,
 }
 
 // Is it possible to compose enums?
@@ -270,6 +502,40 @@ impl App {
     lands
   }
 
+  /// Show the listening history of `read`, unless a newer read already did.
+  /// `context` and `album` are the URIs behind the newest play. `open` goes to
+  /// the screen of the history.
+  pub(crate) fn store_recently_played(
+    &mut self,
+    read: u64,
+    history: CursorPaged<TrackInfo>,
+    context: Option<String>,
+    album: Option<String>,
+    open: bool,
+  ) {
+    if self.land_recently_played_read(read) {
+      let ids: Vec<String> = history
+        .items
+        .iter()
+        .filter_map(|track| track.id.clone())
+        .collect();
+      if !ids.is_empty() {
+        self.dispatch(IoEvent::CurrentUserSavedTracksContains(ids));
+      }
+      self.recently_played = Some(history);
+      self.set_last_played_context(context);
+      self.set_last_played_album(album);
+      self.sort_recently_played_items();
+      self.bump_display(DisplayDomain::RecentlyPlayed);
+      self
+        .plugin_data_generations
+        .bump(PluginDataKind::RecentlyPlayed);
+    }
+    if open && self.library_is_shown() {
+      self.push_navigation_stack(RouteId::RecentlyPlayed, ActiveBlock::RecentlyPlayed);
+    }
+  }
+
   /// Sort the recently-played track list in place per `recently_played_sort`.
   /// `Default` keeps the API's play order (a re-fetch restores it).
   pub fn sort_recently_played_items(&mut self) {
@@ -365,8 +631,16 @@ impl App {
 
     let sort_state = self.album_sort;
 
+    let library = self.library_mut();
+    let places = &library.album_places;
+    // The library arrives newest saved first, with or without the dates.
+    let added = |a: &SavedAlbumInfo| {
+      let place = a.album.id.as_ref().and_then(|id| places.get(id));
+      (a.added_at.clone(), std::cmp::Reverse(place))
+    };
+
     // Sort library.saved_albums pages
-    for page in &mut self.library_mut().saved_albums.pages {
+    for page in &mut library.saved_albums.pages {
       match sort_state.field {
         SortField::Name => sort_by_key_with_order(&mut page.items, sort_state.order, |a| {
           a.album.name.to_lowercase()
@@ -378,19 +652,14 @@ impl App {
             .map(|artist| artist.name.to_lowercase())
             .unwrap_or_default()
         }),
-        SortField::DateAdded => {
-          sort_by_key_with_order(&mut page.items, sort_state.order, |a| a.added_at.clone())
-        }
+        SortField::DateAdded => sort_by_key_with_order(&mut page.items, sort_state.order, added),
         // Spotify dates are `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, so the strings
         // order chronologically; an album without one sorts first.
         SortField::ReleaseDate => sort_by_key_with_order(&mut page.items, sort_state.order, |a| {
           a.album.release_date.clone()
         }),
-        // The library arrives newest saved first, whatever order the user
-        // picked since, so Default is always descending by `added_at`.
-        SortField::Default => sort_by_key_with_order(&mut page.items, SortOrder::Descending, |a| {
-          a.added_at.clone()
-        }),
+        // Whatever order the user picked since, Default is the newest first.
+        SortField::Default => sort_by_key_with_order(&mut page.items, SortOrder::Descending, added),
         _ => {}
       }
     }
@@ -498,6 +767,31 @@ impl App {
   pub(crate) fn saved_tracks_mut(&mut self) -> &mut ScrollableResultPages<Paged<TrackInfo>> {
     self.display_revisions.bump(DisplayDomain::LikedSongs);
     &mut self.library.saved_tracks
+  }
+
+  /// Whether the read of a later Liked Songs page can start now. It marks the
+  /// page as in flight.
+  pub(crate) fn begin_saved_tracks_prefetch(&mut self, offset: u32, generation: u64) -> bool {
+    self.saved_tracks_prefetch_generation == generation
+      && self
+        .library
+        .saved_tracks
+        .page_index_for_offset(offset)
+        .is_none()
+      && self.saved_tracks_prefetch_in_flight.insert(offset)
+  }
+
+  /// Keep a Liked Songs page, mark its songs as liked and return its index.
+  pub(crate) fn store_saved_tracks_page(&mut self, page: Paged<TrackInfo>) -> usize {
+    let ids: Vec<String> = page
+      .items
+      .iter()
+      .filter_map(|track| track.id.clone())
+      .collect();
+    self.liked_song_ids_set_mut().extend(ids);
+    let index = self.saved_tracks_mut().upsert_page_by_offset(page);
+    self.refresh_saved_tracks_table();
+    index
   }
 
   pub fn set_saved_tracks_to_table_continuous(&mut self) {
@@ -738,6 +1032,27 @@ impl App {
       .and_then(|page| page.cursor_after.clone())
   }
 
+  /// Show a page of the followed artists: the first one, or the one after the
+  /// cursor `after`. A page of a list that was loaded again since is dropped.
+  pub(crate) fn store_saved_artists_page(
+    &mut self,
+    generation: usize,
+    after: Option<&str>,
+    page: CursorPaged<ArtistInfo>,
+  ) {
+    if self.saved_artists_prefetch_generation != generation
+      || (after.is_some() && self.next_saved_artists_cursor().as_deref() != after)
+    {
+      return;
+    }
+    let artists = &mut self.library_mut().saved_artists;
+    if after.is_none() {
+      artists.clear();
+    }
+    artists.add_pages(page);
+    self.set_saved_artists_to_table_continuous();
+  }
+
   /// Replace `self.artists` with all cached pages and apply any pending landing selection.
   pub fn set_saved_artists_to_table_continuous(&mut self) {
     self.saved_artists_prefetch_in_flight = None;
@@ -755,6 +1070,9 @@ impl App {
 
     self.display_revisions.bump(DisplayDomain::Artist);
 
+    if !self.library_is_shown() {
+      return;
+    }
     let max_idx = self.artists.len().saturating_sub(1);
 
     // Resolve landing by artist ID after sorting
@@ -845,10 +1163,17 @@ impl App {
         self.saved_album_ids_set_mut().insert(id.to_string());
       }
     }
-    let albums = &mut self.library_mut().saved_albums;
+    let library = self.library_mut();
     if first {
-      *albums = ScrollableResultPages::new();
+      library.saved_albums = ScrollableResultPages::new();
+      library.album_places.clear();
     }
+    for (place, saved_album) in (page.offset..).zip(&page.items) {
+      if let (Some(id), true) = (&saved_album.album.id, saved_album.added_at.is_empty()) {
+        library.album_places.insert(id.clone(), place);
+      }
+    }
+    let albums = &mut library.saved_albums;
     match albums
       .pages
       .iter()
@@ -970,9 +1295,10 @@ impl App {
     };
     // The library cache embeds only the first page of each album's
     // tracklist (50 tracks max); refetch longer albums in full.
-    let cached_is_complete = album
-      .total_tracks
-      .is_none_or(|total| album.tracks.len() as u32 >= total);
+    let cached_is_complete = match album.total_tracks {
+      Some(total) => album.tracks.len() as u32 >= total,
+      None => !album.tracks.is_empty(),
+    };
     if !cached_is_complete {
       // GetAlbum sets the Full context and pushes AlbumTracks itself.
       self.dispatch(IoEvent::GetAlbum(album_id));
@@ -1083,6 +1409,56 @@ impl App {
 mod tests {
   use super::*;
   use crate::core::app::test_support::*;
+
+  #[test]
+  fn reconcile_restores_selection_against_folders_first_order() {
+    // Root order: P0, folderA, P1, folderB. Restore selection to P1.
+    let mut app = App::default();
+    // Keep this test about folder-first ordering; the community pin is covered
+    // by its own tests.
+    app.user_config.behavior.pin_community_playlist = false;
+    *app.all_playlists_mut() = vec![
+      playlist_info("00000000000000000000p0", "P0", "me", false),
+      playlist_info("00000000000000000000p1", "P1", "me", false),
+    ];
+    *app.playlist_folder_items_mut() = vec![
+      PlaylistFolderItem::Playlist {
+        index: 0,
+        current_id: 0,
+      },
+      PlaylistFolderItem::Folder(PlaylistFolder {
+        generated_name: false,
+        name: "A".to_string(),
+        current_id: 0,
+        target_id: 1,
+      }),
+      PlaylistFolderItem::Playlist {
+        index: 1,
+        current_id: 0,
+      },
+      PlaylistFolderItem::Folder(PlaylistFolder {
+        generated_name: false,
+        name: "B".to_string(),
+        current_id: 0,
+        target_id: 2,
+      }),
+    ];
+    app.user_config.behavior.group_folders_first = true;
+
+    app.restore_playlist_selection((Some("00000000000000000000p1".to_string()), 0, None));
+
+    // Sorted display view is [A, B, P0, P1]; P1 is display index 3, which maps
+    // to sidebar row 4 (row 0 is the leading "+ Add Playlist" entry).
+    let idx = app
+      .view
+      .selected_playlist_index
+      .expect("selection restored");
+    assert_eq!(idx, 4);
+    assert!(matches!(
+      app.get_playlist_display_item_at(idx - 1),
+      Some(PlaylistFolderItem::Playlist { index: 1, .. })
+    ));
+  }
 
   #[test]
   fn an_older_history_read_lands_only_until_a_newer_one_lands() {
@@ -1338,6 +1714,39 @@ mod tests {
       .filter_map(|a| a.album.id.as_deref())
       .collect();
     assert_eq!(ids, ["new", "mid", "old", "undated"]);
+  }
+
+  #[test]
+  fn albums_without_a_save_date_sort_by_their_place_in_the_library() {
+    let mut app = App::default();
+    app.store_saved_albums_page(saved_album_page(0, &["newest", "middle"], true), true);
+    app.store_saved_albums_page(saved_album_page(2, &["older", "oldest"], false), false);
+    let order = |app: &App| {
+      let pages = &app.library.saved_albums.pages;
+      let ids = pages.iter().flat_map(|page| &page.items);
+      ids
+        .map(|saved| saved.album.id.clone().unwrap())
+        .collect::<Vec<_>>()
+    };
+
+    app.apply_sort_field(SortContext::SavedAlbums, SortField::DateAdded);
+    assert_eq!(order(&app), ["middle", "newest", "oldest", "older"]);
+    app.apply_sort_field(SortContext::SavedAlbums, SortField::Default);
+    assert_eq!(order(&app), ["newest", "middle", "older", "oldest"]);
+  }
+
+  #[test]
+  fn a_saved_album_with_no_known_length_is_read_before_it_opens() {
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.store_saved_albums_page(saved_album_page(0, &["ytmusic:album:a"], false), true);
+
+    app.open_saved_album("ytmusic:album:a".to_string());
+
+    assert!(
+      matches!(rx.try_recv(), Ok(IoEvent::YtMusic(event)) if matches!(&*event, IoEvent::GetAlbum(id) if id == "ytmusic:album:a"))
+    );
+    assert_ne!(app.get_current_route().id, RouteId::AlbumTracks);
   }
 
   fn saved_album_ids(app: &App) -> Vec<&str> {
@@ -1874,6 +2283,21 @@ mod tests {
 
     assert!(app.saved_artists_prefetch_in_flight.is_none());
     assert!(app.pending_artist_selection.is_none());
+  }
+
+  #[test]
+  fn artists_of_the_library_in_the_background_keep_the_cursor_of_the_screen() {
+    let mut app = App::default();
+    app.set_active_source(Source::YouTubeMusic);
+    app.store_saved_artists_page(0, None, saved_artist_page(&["a1", "a2", "a3"], false));
+    app.view.artists_list_index = 2;
+
+    app.with_library(Source::Spotify, |app| {
+      app.store_saved_artists_page(0, None, saved_artist_page(&["b1"], false));
+    });
+
+    assert_eq!(app.view.artists_list_index, 2);
+    assert_eq!(app.artists.len(), 3);
   }
 
   #[test]

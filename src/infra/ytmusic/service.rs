@@ -1,7 +1,7 @@
 //! The one YouTube Music client of the process, with what the app must keep
 //! between two calls: the session file, the page tokens and the row identities.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex};
@@ -32,6 +32,8 @@ pub struct Service {
   /// Rises with each sign-in, sign-out and channel switch.
   account: AtomicU64,
   lists: SyncMutex<HashMap<String, ListState>>,
+  /// The track URIs whose rating the server told already.
+  rated: SyncMutex<HashSet<String>>,
   /// The changes go out one after the other, in the order of the user.
   changes: mpsc::UnboundedSender<IoEvent>,
   pub(super) sign_in: super::account::SignInSlot,
@@ -45,6 +47,7 @@ impl Service {
       credentials,
       account: AtomicU64::new(0),
       lists: SyncMutex::default(),
+      rated: SyncMutex::default(),
       changes,
       sign_in: Default::default(),
     });
@@ -105,6 +108,7 @@ impl Service {
   pub(super) fn new_account(&self) {
     self.account.fetch_add(1, Ordering::SeqCst);
     self.lists().clear();
+    self.rated().clear();
   }
 
   fn lists(&self) -> std::sync::MutexGuard<'_, HashMap<String, ListState>> {
@@ -114,20 +118,58 @@ impl Service {
       .unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 
-  /// Remember how to read the page of `list` that starts at `offset`.
-  pub fn remember_page(&self, list: &str, offset: u32, token: Option<Continuation>) {
-    if let Some(token) = token {
-      let mut lists = self.lists();
-      let state = lists.entry(list.to_string()).or_default();
-      state.tokens.insert(offset, token);
+  fn rated(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+    self
+      .rated
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+
+  /// The tracks of `uris` with no known rating. They count as rated from now on.
+  pub(super) fn take_unrated(&self, uris: &[String]) -> Vec<String> {
+    let mut rated = self.rated();
+    uris
+      .iter()
+      .filter(|uri| rated.insert(uri.to_string()))
+      .cloned()
+      .collect()
+  }
+
+  /// Ask for these ratings again the next time.
+  pub(super) fn forget_ratings(&self, uris: &[String]) {
+    let mut rated = self.rated();
+    for uri in uris {
+      rated.remove(uri);
     }
+  }
+
+  /// Remember how to read the page of `list` that starts at `offset`. `None`
+  /// when no page starts there.
+  pub fn remember_page(&self, list: &str, offset: u32, token: Option<Continuation>) {
+    let mut lists = self.lists();
+    let tokens = &mut lists.entry(list.to_string()).or_default().tokens;
+    match token {
+      Some(token) => tokens.insert(offset, token),
+      None => tokens.remove(&offset),
+    };
+  }
+
+  /// The last known page of `list` that starts at or before `offset`.
+  pub(super) fn nearest_page(&self, list: &str, offset: u32) -> Option<(u32, Continuation)> {
+    let lists = self.lists();
+    let tokens = lists.get(list)?.tokens.iter();
+    tokens
+      .filter(|(start, _)| **start <= offset)
+      .max_by_key(|(start, _)| **start)
+      .map(|(start, token)| (*start, token.clone()))
   }
 
   pub fn page_token(&self, list: &str, offset: u32) -> Option<Continuation> {
     self.lists().get(list)?.tokens.get(&offset).cloned()
   }
 
-  /// Remember the identities of the playlist rows from `offset` on.
+  /// Remember the identities of the playlist rows from `offset` on. The first
+  /// page starts the list over.
   pub fn remember_rows<'a>(
     &self,
     playlist: &str,
@@ -136,6 +178,9 @@ impl Service {
   ) {
     let mut lists = self.lists();
     let state = lists.entry(playlist.to_string()).or_default();
+    if offset == 0 {
+      state.rows.clear();
+    }
     for (position, row) in (offset..).zip(rows) {
       match row {
         Some(row) => state.rows.insert(position, row.clone()),
@@ -198,11 +243,15 @@ pub fn note_likes(app: &mut App, tracks: &[Track], epoch: u64) {
   if app.liked_state_epoch != epoch {
     return;
   }
+  let service = app.youtube_music();
   for track in tracks {
     let (Some(id), Some(like)) = (&track.video_id, track.like) else {
       continue;
     };
     let uri = super::map::track_uri(id);
+    if let Some(service) = &service {
+      service.rated().insert(uri.clone());
+    }
     if like == LikeStatus::Liked {
       app.liked_song_ids_set_mut().insert(uri);
     } else {
@@ -279,6 +328,9 @@ mod tests {
     note_likes(&mut app, &rows, epoch);
     let liked: Vec<_> = app.liked_song_ids_set().iter().cloned().collect();
     assert_eq!(liked, ["ytmusic:track:a"]);
+    let uris = ["a", "b", "c"].map(|id| format!("ytmusic:track:{id}"));
+    assert_eq!(mock.service.take_unrated(&uris), [uris[2].clone()]);
+    assert!(mock.service.take_unrated(&uris).is_empty());
 
     app.liked_state_epoch += 1;
     note_likes(&mut app, &[track("c", Some(LikeStatus::Liked))], epoch);
@@ -298,5 +350,16 @@ mod tests {
     service.forget_list("list");
     assert!(service.page_token("list", 100).is_none());
     assert_eq!(service.row("list", 100), None);
+  }
+
+  #[tokio::test]
+  async fn a_first_page_drops_the_rows_of_a_longer_list() {
+    let mock = Mock::guest(|_, _| Err(400)).await;
+    let service = &mock.service;
+    let rows = ["a", "b", "c"].map(|id| SetVideoId::new(id).unwrap());
+    service.remember_rows("list", 0, rows.iter().map(Some));
+    service.remember_rows("list", 0, rows[..1].iter().map(Some));
+    assert_eq!(service.row("list", 0).as_ref(), Some(&rows[0]));
+    assert_eq!(service.row("list", 2), None);
   }
 }

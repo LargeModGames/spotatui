@@ -62,12 +62,18 @@ pub fn artist_refs(artists: &[model::ArtistRef]) -> Vec<ArtistRef> {
 
 /// `None` for a deleted or private entry, which has no video.
 pub fn track(track: &Track) -> Option<TrackInfo> {
-  let uri = track_uri(track.video_id.as_ref()?);
+  track.video_id.as_ref().map(|_| row(track))
+}
+
+/// The row of a playlist entry. A deleted or private one has no id and cannot play.
+pub fn row(track: &Track) -> TrackInfo {
+  let uri = track.video_id.as_ref().map(track_uri);
   let artist_refs = artist_refs(&track.artists);
   let album = track.album.as_ref();
-  Some(TrackInfo {
-    id: Some(uri.clone()),
-    uri: Some(uri),
+  TrackInfo {
+    id: uri.clone(),
+    is_playable: track.available && uri.is_some(),
+    uri,
     name: track.title.clone(),
     artists: artist_refs
       .iter()
@@ -77,14 +83,13 @@ pub fn track(track: &Track) -> Option<TrackInfo> {
     duration_ms: track.duration.map_or(0, |time| time.as_millis() as u64),
     album_id: album.and_then(|album| album.id.as_ref()).map(album_uri),
     artist_refs,
-    is_playable: track.available,
     is_local: false,
     track_number: track.track_number.unwrap_or(0),
     explicit: track.explicit,
     image_url: cover(&track.thumbnails),
     release_date: None,
     generated_name: None,
-  })
+  }
 }
 
 /// The songs of a list, without the entries that have no video.
