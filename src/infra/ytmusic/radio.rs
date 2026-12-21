@@ -9,7 +9,7 @@ use super::service::{note_likes, Request};
 use crate::core::app::{ActiveBlock, RouteId, TrackTableContext};
 use crate::core::plugin_api::TrackInfo;
 
-/// Show the radio of `seed` in the track table and play it from `first`.
+/// Show the radio of `seed` in the track table, and play it from `first` when the user asked for that.
 pub async fn open(request: &Request, seed: Option<&str>, first: Option<TrackInfo>) -> Result<()> {
   let seed = seed.context("no song for the radio")?;
   let open = Open::start(request).await;
@@ -42,7 +42,9 @@ pub async fn open(request: &Request, seed: Option<&str>, first: Option<TrackInfo
   if open.is_last(request, &app) {
     open.show(&mut app, RouteId::Recommendations, ActiveBlock::TrackTable);
   }
-  app.start_playback_uris(uris, Some(0));
+  if app.radio_plays() {
+    app.start_playback_uris(uris, Some(0));
+  }
   Ok(())
 }
 
@@ -93,6 +95,7 @@ mod tests {
   use super::super::catalog::pages::{artist, queue_row};
   use super::super::testing::Mock;
   use super::*;
+  use crate::core::action::Action;
   use crate::infra::network::IoEvent;
 
   fn queue(ids: &[&str]) -> Value {
@@ -145,13 +148,27 @@ mod tests {
   async fn a_radio_does_not_replace_a_list_that_opened_after_it() {
     let mock = Mock::guest(|_, _| Ok(queue(&["song-1"]))).await;
     let mut app = mock.app.lock().await;
-    app.load_recommendations_for_track_id("ytmusic:track:song-1".to_string(), String::new());
+    app.load_recommendations_for_track_id("ytmusic:track:song-1".to_string(), String::new(), true);
     app.set_track_table(Vec::new(), TrackTableContext::SavedTracks);
     drop(app);
     open(&mock.request(), Some("ytmusic:track:song-1"), None)
       .await
       .unwrap();
     assert!(mock.app.lock().await.track_table.tracks.is_empty());
+    assert!(starts(&mock).is_empty());
+  }
+
+  #[tokio::test]
+  async fn a_radio_that_a_frontend_shows_again_leaves_the_playback_alone() {
+    let mock = Mock::guest(|_, _| Ok(queue(&["song-1"]))).await;
+    let id = "ytmusic:track:song-1".to_string();
+    mock.app.lock().await.apply(Action::RecommendFromTrackId {
+      id: id.clone(),
+      name: String::new(),
+      play: false,
+    });
+    open(&mock.request(), Some(&id), None).await.unwrap();
+    assert_eq!(mock.app.lock().await.track_table.tracks.len(), 1);
     assert!(starts(&mock).is_empty());
   }
 
@@ -167,7 +184,7 @@ mod tests {
     let seeds = ["ytmusic:track:slow", "ytmusic:track:last"];
     for seed in seeds {
       let mut app = mock.app.lock().await;
-      app.load_recommendations_for_track_id(seed.to_string(), String::new());
+      app.load_recommendations_for_track_id(seed.to_string(), String::new(), true);
     }
     for seed in seeds {
       open(&mock.request(), Some(seed), None).await.unwrap();
@@ -175,7 +192,12 @@ mod tests {
 
     let uris = ["ytmusic:track:last", "ytmusic:track:new"].map(str::to_string);
     let app = mock.app.lock().await;
-    let rows: Vec<_> = app.track_table.tracks.iter().map(|track| &track.name).collect();
+    let rows: Vec<_> = app
+      .track_table
+      .tracks
+      .iter()
+      .map(|track| &track.name)
+      .collect();
     assert_eq!(rows, ["last", "new"]);
     assert_eq!(starts(&mock), [(uris.to_vec(), Some(0))]);
   }

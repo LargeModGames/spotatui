@@ -1137,7 +1137,7 @@ mod tests {
   fn a_radio_result_is_dropped_once_liked_songs_opened_after_the_request() {
     let (tx, _rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    app.get_recommendations_for_track_id("0000000000000000000001".to_string());
+    app.get_recommendations_for_track_id("0000000000000000000001".to_string(), true);
     assert!(app.radio_result_is_current());
 
     app.reset_saved_tracks_view();

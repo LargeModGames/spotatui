@@ -74,7 +74,7 @@ describe("openAction", () => {
       Open: { Show: "s1" },
     });
     expect(openAction({ page: "radio", id: "t1", name: "Song" })).toEqual({
-      RecommendFromTrackId: { id: "t1", name: "Song" },
+      RecommendFromTrackId: { id: "t1", name: "Song", play: true },
     });
     expect(openAction({ page: "recent" })).toEqual({
       Navigate: "RecentlyPlayed",
@@ -121,7 +121,9 @@ describe("fetchFor", () => {
     expect(fetchFor({ page: "recent" }, false, loaded)).toBeNull();
     expect(
       fetchFor({ page: "radio", id: "t2", name: "Other" }, false, loaded),
-    ).toEqual({ RecommendFromTrackId: { id: "t2", name: "Other" } });
+    ).toEqual({
+      RecommendFromTrackId: { id: "t2", name: "Other", play: false },
+    });
   });
 
   it("back to an album the channel no longer holds fetches it again", () => {

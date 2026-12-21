@@ -41,7 +41,7 @@ impl App {
     first_track: Option<TrackInfo>,
   ) {
     let seed = seed_artists.iter().chain(&seed_tracks).flatten().next();
-    self.begin_radio_request(seed.cloned());
+    self.begin_radio_request(seed.cloned(), true);
     let user_country = self.get_user_country();
     self.dispatch(IoEvent::GetRecommendationsForSeed(
       seed_artists,
@@ -51,8 +51,8 @@ impl App {
     ));
   }
 
-  pub fn get_recommendations_for_track_id(&mut self, id: String) {
-    self.begin_radio_request(Some(id.clone()));
+  pub fn get_recommendations_for_track_id(&mut self, id: String, play: bool) {
+    self.begin_radio_request(Some(id.clone()), play);
     let user_country = self.get_user_country();
     self.dispatch(IoEvent::GetRecommendationsForTrackId(id, user_country));
   }
@@ -82,10 +82,10 @@ impl App {
 
   /// Unlike [`Self::load_recommendations_for_track`], no context row is
   /// prepended to the results table.
-  pub fn load_recommendations_for_track_id(&mut self, id: String, name: String) {
+  pub fn load_recommendations_for_track_id(&mut self, id: String, name: String, play: bool) {
     self.recommendations_context = Some(RecommendationsContext::Song);
     self.recommendations_seed = name;
-    self.get_recommendations_for_track_id(id);
+    self.get_recommendations_for_track_id(id, play);
   }
 
   /// The mobile Home screen shows both shelves without opening either route.

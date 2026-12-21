@@ -1756,6 +1756,7 @@ mod tests {
       Action::RecommendFromTrackId {
         id: text(),
         name: text(),
+        play: true,
       },
       Action::StartParty,
       Action::JoinParty {
