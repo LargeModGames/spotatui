@@ -47,18 +47,15 @@ impl YouTubeSyncClient {
 }
 
 impl SyncClient for YouTubeSyncClient {
-  async fn find_playlist(&self, name: &str) -> Result<Option<String>> {
+  async fn find_playlist(&self, wanted: &str) -> Result<Option<String>> {
     let path = self.path.clone();
     let file = tokio::task::spawn_blocking(move || playlists::load(&path))
       .await
       .context("YouTube playlists task failed")??;
-    Ok(
-      file
-        .playlists
-        .iter()
-        .find(|playlist| super::same_name(&playlist.name, name))
-        .map(|playlist| playlists::uri_for_playlist_id(&playlist.id)),
-    )
+    Ok(file.playlists.iter().find_map(|playlist| {
+      let uri = playlists::uri_for_playlist_id(&playlist.id);
+      super::is_wanted(wanted, &uri, &playlist.name).then_some(uri)
+    }))
   }
 
   async fn create_playlist(&self, name: &str) -> Result<String> {

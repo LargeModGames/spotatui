@@ -226,8 +226,9 @@ fn save_synced_link(path: &Path, mut synced: Link) -> Result<Vec<Link>> {
   Ok(current.links)
 }
 
-/// Adopt the mirror source's playlist named after the master, or create one; store
-/// the link, publish it, and answer the link id and whether a playlist was adopted.
+/// Adopt the mirror source's playlist that already links to the master, or the one
+/// with its name, or create one; store the link, publish it, and answer the link id
+/// and whether a playlist was adopted.
 pub(crate) async fn link_mirror<C: SyncClients>(
   clients: &C,
   app: &Arc<Mutex<App>>,
@@ -242,7 +243,19 @@ pub(crate) async fn link_mirror<C: SyncClients>(
       name: master.name.clone(),
     })
     .await?;
-  let (playlist_uri, adopted) = match client.find_playlist(&master.name).await? {
+  let owned = path.to_owned();
+  let file = tokio::task::spawn_blocking(move || store::load(&owned))
+    .await
+    .context("playlist sync task failed")??;
+  let mut found = None;
+  if let Some(known) = file.master_of(&master.playlist_uri, mirror) {
+    // The names can differ, for example after a rename.
+    found = client.find_playlist(known).await?;
+  }
+  if found.is_none() {
+    found = client.find_playlist(&master.name).await?;
+  }
+  let (playlist_uri, adopted) = match found {
     Some(uri) => (uri, true),
     None => (client.create_playlist(&master.name).await?, false),
   };
@@ -859,8 +872,10 @@ mod tests {
   }
 
   impl SyncClient for Arc<FakeClient> {
-    async fn find_playlist(&self, name: &str) -> Result<Option<String>> {
-      Ok(self.existing.get(name).cloned())
+    async fn find_playlist(&self, wanted: &str) -> Result<Option<String>> {
+      let mut existing = self.existing.iter();
+      let found = existing.find(|(name, uri)| *name == wanted || *uri == wanted);
+      Ok(found.map(|(_, uri)| uri.clone()))
     }
 
     async fn create_playlist(&self, name: &str) -> Result<String> {
@@ -2403,6 +2418,36 @@ mod tests {
       file.links[0].mirrors[0].endpoint.playlist_uri,
       "fake:playlist:kept"
     );
+  }
+
+  #[tokio::test]
+  async fn the_way_back_finds_the_first_playlist_under_another_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _rx) = test_app();
+    let first = link_at("aaa", "Love <3", SPOTIFY, vec![mirror_at(QOBUZ, &[])]);
+    let path = seeded_store(&dir, vec![first]);
+    let owned = |uri: &str| FakeClient {
+      existing: BTreeMap::from([("Love <3".to_string(), uri.to_string())]),
+      ..Default::default()
+    };
+    let master = || endpoint(Source::Qobuz, QOBUZ, "Love ‹3");
+
+    // The playlist of somebody else takes no songs.
+    let other = fake_clients(vec![("", owned("spotify:playlist:9"))]);
+    let (id, adopted) = link_mirror(&other, &app, &path, master(), Source::Spotify)
+      .await
+      .unwrap();
+    assert!(!adopted);
+    remove_link(&app, &path, &id).await.unwrap();
+
+    let own = fake_clients(vec![("", owned(SPOTIFY))]);
+    let (_, adopted) = link_mirror(&own, &app, &path, master(), Source::Spotify)
+      .await
+      .unwrap();
+    assert!(adopted);
+    assert!(own.by_uri[""].created_names().is_empty());
+    let mirror = saved_mirror(&path, 1, 0);
+    assert_eq!(mirror.endpoint.playlist_uri, SPOTIFY);
   }
 
   #[tokio::test]

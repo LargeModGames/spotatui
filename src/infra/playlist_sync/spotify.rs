@@ -46,7 +46,7 @@ impl SpotifyClient {
 }
 
 impl SyncClient for SpotifyClient {
-  async fn find_playlist(&self, name: &str) -> Result<Option<String>> {
+  async fn find_playlist(&self, wanted: &str) -> Result<Option<String>> {
     let me = spotify_api_request_json_for(Method::GET, "me", &[], None).await?;
     let me = me
       .get("id")
@@ -61,7 +61,7 @@ impl SyncClient for SpotifyClient {
         ("offset", offset.to_string()),
       ];
       let value = spotify_api_request_json_for(Method::GET, "me/playlists", &params, None).await?;
-      let (hit, count, has_next) = owned_playlist_on_page(&value, name, &me);
+      let (hit, count, has_next) = owned_playlist_on_page(&value, wanted, &me);
       if hit.is_some() {
         return Ok(hit);
       }
@@ -311,27 +311,22 @@ fn create_body(name: &str) -> Value {
 
 /// The user's own playlist named `name` on one `me/playlists` page, as a URI, with
 /// the page's size and whether a next page exists.
-fn owned_playlist_on_page(page: &Value, name: &str, me: &str) -> (Option<String>, usize, bool) {
+fn owned_playlist_on_page(page: &Value, wanted: &str, me: &str) -> (Option<String>, usize, bool) {
   let empty = Vec::new();
   let items = page
     .get("items")
     .and_then(Value::as_array)
     .unwrap_or(&empty);
-  let hit = items
-    .iter()
-    .find(|item| {
-      let owner = item
-        .get("owner")
-        .and_then(|owner| owner.get("id"))
-        .and_then(Value::as_str);
-      owner == Some(me)
-        && item
-          .get("name")
-          .and_then(Value::as_str)
-          .is_some_and(|listed| super::same_name(listed, name))
-    })
-    .and_then(|item| item.get("id").and_then(Value::as_str))
-    .map(|id| format!("spotify:playlist:{id}"));
+  let hit = items.iter().find_map(|item| {
+    let owner = item
+      .get("owner")
+      .and_then(|owner| owner.get("id"))
+      .and_then(Value::as_str);
+    let id = item.get("id").and_then(Value::as_str)?;
+    let uri = format!("spotify:playlist:{id}");
+    let name = item.get("name").and_then(Value::as_str)?;
+    (owner == Some(me) && super::is_wanted(wanted, &uri, name)).then_some(uri)
+  });
   let has_next = page.get("next").is_some_and(|next| !next.is_null());
   (hit, items.len(), has_next)
 }
@@ -553,6 +548,10 @@ mod tests {
     assert_eq!(
       owned_playlist_on_page(&page, "Road Trip", "me"),
       (Some("spotify:playlist:mine".to_string()), 2, false)
+    );
+    assert_eq!(
+      owned_playlist_on_page(&page, "spotify:playlist:mine", "me").0,
+      Some("spotify:playlist:mine".to_string())
     );
     assert_eq!(owned_playlist_on_page(&page, "Gym", "me"), (None, 2, false));
 

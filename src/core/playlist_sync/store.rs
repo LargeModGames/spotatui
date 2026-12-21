@@ -6,6 +6,7 @@
 //! a crash mid-write cannot leave a half-written file behind.
 
 use super::{Endpoint, Link, Mirror};
+use crate::core::source::Source;
 use anyhow::{anyhow, Context, Result};
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,16 @@ impl PlaylistSyncFile {
       mirrors: vec![Mirror::new(mirror)],
     });
     id
+  }
+
+  /// The playlist on `source` that a link copies to this mirror.
+  pub fn master_of(&self, mirror_uri: &str, source: Source) -> Option<&str> {
+    let is_mirror = |mirror: &Mirror| mirror.endpoint.playlist_uri == mirror_uri;
+    let link = self
+      .links
+      .iter()
+      .find(|link| link.master.source == source && link.mirrors.iter().any(is_mirror))?;
+    Some(&link.master.playlist_uri)
   }
 
   /// Twelve lowercase base-36 characters no other link uses.

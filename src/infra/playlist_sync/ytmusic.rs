@@ -88,16 +88,17 @@ impl YouTubeMusicClient {
     }
   }
 
-  async fn own_playlist(&self, title: &str) -> Result<Option<String>, Error> {
+  async fn own_playlist(&self, wanted: &str) -> Result<Option<String>, Error> {
     let client = self.request.client();
     let mut page = client.library_playlists().await?;
     for _ in 0..MAX_PAGES {
-      let own = page
-        .items
-        .iter()
-        .find(|playlist| playlist.owned == Some(true) && super::same_name(&playlist.title, title));
-      if let Some(playlist) = own {
-        return Ok(Some(map::playlist_uri(&playlist.id)));
+      let own = page.items.iter().find_map(|playlist| {
+        let uri = map::playlist_uri(&playlist.id);
+        let is_own = playlist.owned == Some(true);
+        (is_own && super::is_wanted(wanted, &uri, &playlist.title)).then_some(uri)
+      });
+      if own.is_some() {
+        return Ok(own);
       }
       let Some(token) = page.next else {
         return Ok(None);
@@ -202,8 +203,8 @@ impl YouTubeMusicClient {
 }
 
 impl SyncClient for YouTubeMusicClient {
-  async fn find_playlist(&self, name: &str) -> Result<Option<String>> {
-    match self.own_playlist(&title_of(name)).await {
+  async fn find_playlist(&self, wanted: &str) -> Result<Option<String>> {
+    match self.own_playlist(&title_of(wanted)).await {
       Ok(found) => Ok(found),
       Err(e) => Err(self.explain(e).await),
     }
@@ -902,7 +903,9 @@ mod tests {
     let uri = client.create_playlist("Love <3").await.unwrap();
 
     assert_eq!(uri, "ytmusic:playlist:PLnew0");
-    assert_eq!(client.find_playlist("love <3").await.unwrap(), Some(uri));
+    let named = client.find_playlist("love <3").await.unwrap();
+    assert_eq!(named.as_deref(), Some(uri.as_str()));
+    assert_eq!(client.find_playlist(&uri).await.unwrap(), Some(uri));
     assert_eq!(shared.lock().unwrap().playlists.len(), 1);
     assert_eq!(calls_of(&mock, "playlist/create"), 1);
   }

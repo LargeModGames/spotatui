@@ -82,8 +82,8 @@ impl From<Vec<SyncTrack>> for PlaylistRead {
 
 /// One playlist endpoint a run reads and writes, in [`SyncTrack`] terms.
 pub(crate) trait SyncClient {
-  /// The URI of this user's own playlist named `name`, if one exists.
-  async fn find_playlist(&self, name: &str) -> Result<Option<String>>;
+  /// The URI of this user's own playlist with this name or URI, if one exists.
+  async fn find_playlist(&self, wanted: &str) -> Result<Option<String>>;
 
   /// A new, empty, private playlist named `name`; returns its URI on this source.
   async fn create_playlist(&self, name: &str) -> Result<String>;
@@ -133,25 +133,25 @@ pub(crate) enum SourceClient {
 }
 
 impl SyncClient for SourceClient {
-  async fn find_playlist(&self, name: &str) -> Result<Option<String>> {
+  async fn find_playlist(&self, wanted: &str) -> Result<Option<String>> {
     match self {
-      SourceClient::Spotify(client) => client.find_playlist(name).await,
+      SourceClient::Spotify(client) => client.find_playlist(wanted).await,
       #[cfg(feature = "qobuz")]
-      SourceClient::Qobuz(source) => Ok(named_playlist(
+      SourceClient::Qobuz(source) => Ok(listed_playlist(
         &crate::core::source::MediaSource::playlists(source).await?,
         "qobuz:playlist:",
-        name,
+        wanted,
       )),
       #[cfg(feature = "subsonic")]
-      SourceClient::Subsonic(source) => Ok(named_playlist(
+      SourceClient::Subsonic(source) => Ok(listed_playlist(
         &crate::core::source::MediaSource::playlists(source).await?,
         "subsonic:playlist:",
-        name,
+        wanted,
       )),
       #[cfg(feature = "youtube")]
-      SourceClient::YouTube(client) => client.find_playlist(name).await,
+      SourceClient::YouTube(client) => client.find_playlist(wanted).await,
       #[cfg(feature = "youtube-music")]
-      SourceClient::YouTubeMusic(client) => client.find_playlist(name).await,
+      SourceClient::YouTubeMusic(client) => client.find_playlist(wanted).await,
     }
   }
 
@@ -260,21 +260,23 @@ impl SyncClient for SourceClient {
   }
 }
 
-/// Whether two playlist names are the same, trimmed and ignoring case.
-pub(crate) fn same_name(left: &str, right: &str) -> bool {
-  left.trim().eq_ignore_ascii_case(right.trim())
+/// Whether `wanted` is the URI of a playlist, or its name, trimmed and ignoring case.
+pub(crate) fn is_wanted(wanted: &str, uri: &str, name: &str) -> bool {
+  wanted == uri || wanted.trim().eq_ignore_ascii_case(name.trim())
 }
 
-/// The first listed playlist under `prefix` named `name`, as a URI.
+/// The first listed playlist under `prefix` with this name or URI, as a URI.
 #[cfg(any(feature = "qobuz", feature = "subsonic"))]
-fn named_playlist(
+fn listed_playlist(
   listing: &[crate::core::plugin_api::PlaylistInfo],
   prefix: &str,
-  name: &str,
+  wanted: &str,
 ) -> Option<String> {
   listing
     .iter()
-    .find(|playlist| playlist.uri.starts_with(prefix) && same_name(&playlist.name, name))
+    .find(|playlist| {
+      playlist.uri.starts_with(prefix) && is_wanted(wanted, &playlist.uri, &playlist.name)
+    })
     .map(|playlist| playlist.uri.clone())
 }
 
