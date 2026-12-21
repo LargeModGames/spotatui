@@ -29,10 +29,10 @@ const CHARTS: &str = "FEmusic_charts";
 
 /// Numbers the requests of one kind. Only the last one can write its answer.
 #[derive(Default)]
-struct Latest(AtomicU64);
+pub(super) struct Latest(AtomicU64);
 
 impl Latest {
-  fn start(&self) -> u64 {
+  pub(super) fn start(&self) -> u64 {
     self.0.fetch_add(1, Ordering::SeqCst) + 1
   }
 
@@ -44,8 +44,8 @@ impl Latest {
 /// What the catalog keeps between two requests.
 #[derive(Default)]
 pub struct Catalog {
-  searches: Latest,
-  playlist_searches: Latest,
+  pub(super) searches: Latest,
+  pub(super) playlist_searches: Latest,
   albums: SyncMutex<MetadataTtlCache<AlbumInfo>>,
   artists: SyncMutex<MetadataTtlCache<Artist>>,
 }
@@ -186,14 +186,18 @@ struct Search<'a> {
   request: &'a Request,
   query: &'a str,
   source_rev: u64,
-  number: u64,
   liked_epoch: u64,
 }
 
 impl Search<'_> {
   fn is_wanted(&self, app: &App) -> bool {
     app.source_revision() == self.source_rev
-      && self.request.service.catalog.searches.is(self.number)
+      && self
+        .request
+        .service
+        .catalog
+        .searches
+        .is(self.request.search)
   }
 
   /// False when nobody waits for the results.
@@ -308,7 +312,6 @@ pub async fn search(request: &Request, query: &str, source_rev: u64) -> Result<(
     request,
     query,
     source_rev,
-    number: request.service.catalog.searches.start(),
     liked_epoch: request.liked_epoch().await,
   };
   match search.run().await {
@@ -320,12 +323,11 @@ pub async fn search(request: &Request, query: &str, source_rev: u64) -> Result<(
 /// The songs that the dialog for a new playlist offers.
 pub async fn search_songs_for_playlist(request: &Request, query: &str) -> Result<()> {
   let searches = &request.service.catalog.playlist_searches;
-  let number = searches.start();
   let found = request.client().search(query, SearchFilter::Songs).await;
   let Some(mut app) = request.library().await else {
     return Ok(());
   };
-  if searches.is(number) {
+  if searches.is(request.search) {
     app.set_create_playlist_results(map::tracks(&tracks_of(&found?.items)));
   }
   Ok(())
@@ -877,6 +879,7 @@ mod tests {
   use super::pages::*;
   use super::*;
   use crate::core::action::{Action, OpenTarget};
+  use crate::infra::network::IoEvent;
 
   fn uris<'a, T: 'a>(rows: &'a Option<Paged<T>>, uri: impl Fn(&'a T) -> &'a str) -> Vec<&'a str> {
     rows.iter().flat_map(|page| &page.items).map(uri).collect()
@@ -997,17 +1000,14 @@ mod tests {
   #[tokio::test]
   async fn a_later_search_wins_over_a_slow_earlier_one() {
     let mock = Mock::signed_in(|_, body| search_answer(body)).await;
-    let request = mock.request();
     let source_rev = mock.app.lock().await.source_revision();
-    let old = Search {
-      request: &request,
-      query: "old",
-      source_rev,
-      number: request.service.catalog.searches.start(),
-      liked_epoch: 0,
+    let request = async |query: &str| {
+      let event = IoEvent::GetSearchResults(query.to_string(), None, source_rev);
+      Request::for_event(&mock.app, &mock.service, &event).await
     };
-    search(&request, "new", source_rev).await.unwrap();
-    old.run().await.unwrap();
+    let (old, new) = (request("old").await, request("new").await);
+    search(&new, "new", source_rev).await.unwrap();
+    search(&old, "old", source_rev).await.unwrap();
     let app = mock.app.lock().await;
     assert_eq!(app.search_results().query.as_deref(), Some("new"));
   }

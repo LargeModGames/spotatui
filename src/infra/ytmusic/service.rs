@@ -325,6 +325,8 @@ pub struct Request {
   account: u64,
   /// The identity of the playlist row to remove, when the screen shows it.
   pub(super) shown_row: Option<SetVideoId>,
+  /// The number of this search among the searches of its kind.
+  pub(super) search: u64,
 }
 
 impl Request {
@@ -334,22 +336,30 @@ impl Request {
       service: Arc::clone(service),
       account: service.account.load(Ordering::SeqCst),
       shown_row: None,
+      search: 0,
     }
   }
 
-  /// The request for `event`. Other changes and pages can move the rows before
-  /// its turn, so it keeps which row the user means.
+  /// The request for `event`, made in the order of the user. Other changes and
+  /// pages can move the rows before its turn, so it keeps which row the user means.
   pub(super) async fn for_event(
     app: &Arc<Mutex<App>>,
     service: &Arc<Service>,
     event: &IoEvent,
   ) -> Self {
     let mut request = Self::new(app, service);
-    if let IoEvent::RemoveTrackFromPlaylistAtPosition(playlist, track, position) = event {
-      let app = app.lock().await;
-      if app.shows_playlist_row(playlist, track, *position) {
-        request.shown_row = service.row(playlist, *position as u32);
+    match event {
+      IoEvent::RemoveTrackFromPlaylistAtPosition(playlist, track, position) => {
+        let app = app.lock().await;
+        if app.shows_playlist_row(playlist, track, *position) {
+          request.shown_row = service.row(playlist, *position as u32);
+        }
       }
+      IoEvent::GetSearchResults(..) => request.search = service.catalog.searches.start(),
+      IoEvent::SearchTracksForPlaylist(_) => {
+        request.search = service.catalog.playlist_searches.start();
+      }
+      _ => {}
     }
     request
   }
