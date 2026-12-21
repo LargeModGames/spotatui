@@ -1,16 +1,55 @@
 //! The library of the signed-in account: playlists, liked songs, albums, artists and history.
 
-use anyhow::Result;
-use ytmusic::model::Playlist;
+use std::future::Future;
+
+use anyhow::{Context, Result};
+use ytmusic::model::{Continuation, Page, Playlist, Track};
 use ytmusic::PlaylistId;
 
-use super::service::Request;
+use super::service::{note_likes, Request};
 use super::{map, needs_sign_in};
+use crate::core::app::LockLibrary;
 use crate::core::pagination::Paged;
-use crate::core::plugin_api::PlaylistInfo;
+use crate::core::plugin_api::{PlayableInfo, PlaylistInfo};
+use crate::core::source::Source;
 
 /// `Paged::next` of a page that is not the last one.
 const MORE: &str = "more";
+
+/// The rows of a server list from `offset` on, up to the end of a server page.
+struct Rows<T> {
+  items: Vec<T>,
+  offset: u32,
+  has_more: bool,
+  /// The length that the header of the list tells. It can be wrong.
+  count: Option<u32>,
+}
+
+impl<T> Rows<T> {
+  fn end(&self) -> u32 {
+    self.offset + self.items.len() as u32
+  }
+
+  /// The page of the app. `total` is the best known length of the list until now.
+  fn paged<U>(&self, total: Option<u32>, map: impl Fn(u32, &T) -> U) -> Paged<U> {
+    let end = self.end();
+    Paged {
+      items: (self.offset..)
+        .zip(&self.items)
+        .map(|(position, item)| map(position, item))
+        .collect(),
+      offset: self.offset,
+      limit: self.items.len() as u32,
+      total: if self.has_more {
+        self.count.or(total).unwrap_or(0).max(end)
+      } else {
+        end
+      },
+      next: self.has_more.then(|| MORE.to_string()),
+      previous: None,
+    }
+  }
+}
 
 /// `None` when the account changed during the call: the answer belongs to nobody then.
 fn of_account<T>(request: &Request, answer: ytmusic::Result<T>) -> Result<Option<T>> {
@@ -18,6 +57,66 @@ fn of_account<T>(request: &Request, answer: ytmusic::Result<T>) -> Result<Option
     return Ok(None);
   }
   Ok(Some(answer?))
+}
+
+/// Reads the rows of `list` from `offset` on. The server knows no offsets, so
+/// this goes from the last known page to the page that has the row. `read` gets
+/// `None` for the first page and tells the length of the list when it knows it.
+async fn read_at<T, R>(
+  request: &Request,
+  list: &str,
+  offset: u32,
+  read: impl Fn(Option<Continuation>) -> R,
+) -> Result<Option<Rows<T>>>
+where
+  R: Future<Output = ytmusic::Result<(Page<T>, Option<u32>)>>,
+{
+  let known = match offset {
+    0 => None,
+    _ => request.service.nearest_page(list, offset),
+  };
+  let (mut start, mut token) = known.map_or((0, None), |(start, token)| (start, Some(token)));
+  let mut count = None;
+  loop {
+    let answer = of_account(request, read(token.clone()).await);
+    if answer.is_err() && token.is_some() {
+      // A token gets old: the next try comes from an earlier page.
+      request.service.remember_page(list, start, None);
+    }
+    let Some((page, length)) = answer? else {
+      return Ok(None);
+    };
+    count = count.or(length);
+    let next = page.next.filter(|next| token.as_ref() != Some(next));
+    let end = start + page.items.len() as u32;
+    request.service.remember_page(list, end, next.clone());
+    if end > offset || next.is_none() {
+      let before = offset.saturating_sub(start) as usize;
+      return Ok(Some(Rows {
+        items: page.items.into_iter().skip(before).collect(),
+        offset,
+        has_more: next.is_some(),
+        count,
+      }));
+    }
+    (start, token) = (end, next);
+  }
+}
+
+async fn playlist_rows(
+  request: &Request,
+  id: &PlaylistId,
+  offset: u32,
+) -> Result<Option<Rows<Track>>> {
+  let client = request.client();
+  let read = |token: Option<Continuation>| async move {
+    if let Some(token) = token {
+      return Ok((client.playlist_next(&token).await?, None));
+    }
+    let page = client.playlist(id).await?;
+    Ok((page.tracks, page.playlist.track_count))
+  };
+  read_at(request, &map::playlist_uri(id), offset, read).await
 }
 
 /// A later page that fails stays away until the user scrolls to it. Only the
@@ -85,9 +184,63 @@ pub async fn playlists(request: &Request) -> Result<()> {
   Ok(())
 }
 
-/// One page of the open playlist: `IoEvent::GetPlaylistItems`.
-pub async fn playlist_page(_request: &Request, _uri: &str, _offset: u32) -> Result<()> {
-  anyhow::bail!("not supported yet")
+/// One page of the open playlist: `IoEvent::GetPlaylistItems`. The later pages follow.
+pub async fn playlist_page(request: &Request, uri: &str, offset: u32) -> Result<()> {
+  let id = map::playlist_id(uri).context("not a YouTube Music playlist")?;
+  let generation = request.app.lock().await.playlist_tracks_prefetch_generation;
+  let mut next = load_playlist_page(request, &id, generation, offset, true).await?;
+  request.app.lock().await.is_loading = false;
+  while let Some(offset) = next {
+    let begun = request
+      .app
+      .lock()
+      .await
+      .begin_playlist_tracks_prefetch(uri, offset, generation);
+    if !begun {
+      break;
+    }
+    next = later_page(load_playlist_page(request, &id, generation, offset, false).await)?;
+  }
+  Ok(())
+}
+
+/// Shows the page at `offset` and gives the offset of the next page to read.
+/// `asked` is the page that the user waits for.
+async fn load_playlist_page(
+  request: &Request,
+  id: &PlaylistId,
+  generation: u64,
+  offset: u32,
+  asked: bool,
+) -> Result<Option<u32>> {
+  let uri = map::playlist_uri(id);
+  let epoch = request.liked_epoch().await;
+  let answer = playlist_rows(request, id, offset).await;
+  // The marks end for an old account too.
+  let mut app = request.app.lock_library(Source::YouTubeMusic).await;
+  if asked {
+    app.end_playlist_tracks_read(&uri, offset);
+  } else if app.playlist_tracks_prefetch_generation == generation {
+    app.playlist_tracks_prefetch_in_flight.remove(&offset);
+  }
+  let Some(rows) = answer?.filter(|_| request.is_current()) else {
+    return Ok(None);
+  };
+  note_likes(&mut app, &rows.items, epoch);
+  let total = app
+    .playlist_track_pages
+    .pages
+    .first()
+    .map(|page| page.total);
+  let page = rows.paged(total, |position, track| {
+    (position, PlayableInfo::Track(map::row(track)))
+  });
+  let Some(index) = app.store_playlist_tracks_page(&uri, generation, page) else {
+    return Ok(None);
+  };
+  let identities = rows.items.iter().map(|track| track.set_video_id.as_ref());
+  request.service.remember_rows(&uri, offset, identities);
+  Ok(app.next_missing_playlist_tracks_offset(index))
 }
 
 /// All rows of a playlist that match `query`.
@@ -136,7 +289,58 @@ mod tests {
   use super::super::service::Service;
   use super::super::testing::{Answer, Mock};
   use super::*;
-  use crate::core::app::App;
+  use crate::core::app::{App, TrackTableContext};
+  use crate::infra::network::IoEvent;
+
+  const LIST: &str = "ytmusic:playlist:PLlist";
+
+  /// A song row of a playlist. The rows of one song differ by `entry`.
+  fn song(id: &str, entry: &str) -> Value {
+    json!({ "musicResponsiveListItemRenderer": {
+      "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{
+        "text": format!("Song {id}"),
+        "navigationEndpoint": { "watchEndpoint": { "videoId": id } }
+      }] } } }],
+      "playlistItemData": { "videoId": id, "playlistSetVideoId": entry },
+      "menu": { "menuRenderer": { "topLevelButtons": [
+        { "likeButtonRenderer": { "likeStatus": "INDIFFERENT" } }
+      ] } }
+    } })
+  }
+
+  fn deleted(entry: &str) -> Value {
+    json!({ "musicResponsiveListItemRenderer": {
+      "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+        { "text": "Song deleted" }
+      ] } } }],
+      "playlistItemData": { "playlistSetVideoId": entry }
+    } })
+  }
+
+  fn with_next(mut rows: Vec<Value>, next: Option<&str>) -> Vec<Value> {
+    rows.extend(next.map(|token| {
+      json!({ "continuationItemRenderer": {
+        "continuationEndpoint": { "continuationCommand": { "token": token } }
+      } })
+    }));
+    rows
+  }
+
+  fn first_songs(rows: Vec<Value>, next: Option<&str>) -> Answer {
+    Ok(
+      json!({ "contents": { "twoColumnBrowseResultsRenderer": { "secondaryContents": {
+      "sectionListRenderer": { "contents": [
+        { "musicPlaylistShelfRenderer": { "contents": with_next(rows, next) } }
+      ] }
+    } } } }),
+    )
+  }
+
+  fn later_songs(rows: Vec<Value>, next: Option<&str>) -> Answer {
+    Ok(json!({ "onResponseReceivedActions": [
+      { "appendContinuationItemsAction": { "continuationItems": with_next(rows, next) } }
+    ] }))
+  }
 
   fn card(kind: &str, id: &str, own: bool) -> Value {
     let list = id.trim_start_matches("VL");
@@ -189,6 +393,41 @@ mod tests {
     text("continuation")
       .or(text("browseId"))
       .unwrap_or_default()
+  }
+
+  fn targets(mock: &Mock) -> Vec<String> {
+    let requests = mock.requests();
+    requests
+      .iter()
+      .map(|(_, body)| target(body).to_string())
+      .collect()
+  }
+
+  /// Three pages with one song twice and a deleted entry.
+  fn three_pages(body: &Value) -> Answer {
+    match target(body) {
+      "VLPLlist" => first_songs(vec![song("a", "s1"), deleted("s2")], Some("two")),
+      "two" => later_songs(vec![song("b", "s3"), song("a", "s4")], Some("three")),
+      "three" => later_songs(vec![song("c", "s5")], None),
+      _ => Err(400),
+    }
+  }
+
+  async fn open_list(mock: &Mock) {
+    let mut app = mock.app.lock().await;
+    app.open_playlist_tracks(LIST.to_string(), TrackTableContext::MyPlaylists);
+  }
+
+  fn table_ids(app: &App) -> Vec<&str> {
+    let tracks = app.track_table.tracks.iter();
+    tracks
+      .map(|track| {
+        track
+          .id
+          .as_deref()
+          .map_or("-", |id| &id["ytmusic:track:".len()..])
+      })
+      .collect()
   }
 
   fn playlist_ids(app: &App) -> Vec<&str> {
@@ -265,6 +504,124 @@ mod tests {
     let app = mock.app.lock().await;
     let partial = app.strings().status.infra.playlist_refresh_partial;
     assert_eq!(app.status_message(), Some(partial));
+  }
+
+  #[tokio::test]
+  async fn a_playlist_has_one_row_for_each_entry_of_the_server() {
+    let mock = Mock::signed_in(|_, body| three_pages(body)).await;
+    open_list(&mock).await;
+
+    playlist_page(&mock.request(), LIST, 0).await.unwrap();
+
+    let app = mock.app.lock().await;
+    assert_eq!(table_ids(&app), ["a", "-", "b", "a", "c"]);
+    assert_eq!(app.playlist_track_positions, Some(vec![0, 1, 2, 3, 4]));
+    assert_eq!(app.current_playlist_track_total(), Some(5));
+    assert!(!app.current_playlist_has_more_tracks());
+    assert!(app.playlist_track_pages.is_complete());
+    assert_eq!(app.pending_playlist_open, None);
+    assert_eq!(app.track_table.tracks[1].name, "Song deleted");
+    assert!(!app.track_table.tracks[1].is_playable);
+    let rows: Vec<_> = (0..6)
+      .map(|position| mock.service.row(LIST, position))
+      .map(|row| row.map(|row| row.as_str().to_string()))
+      .collect();
+    let expected = ["s1", "s2", "s3", "s4", "s5"].map(|row| Some(row.to_string()));
+    assert_eq!(rows, [&expected[..], &[None]].concat());
+  }
+
+  #[tokio::test]
+  async fn a_jump_walks_from_the_last_known_page() {
+    let mock = Mock::signed_in(|_, body| three_pages(body)).await;
+    let id = map::playlist_id(LIST).unwrap();
+    let request = mock.request();
+
+    let rows = playlist_rows(&request, &id, 3).await.unwrap().unwrap();
+    assert_eq!((rows.offset, rows.items.len(), rows.has_more), (3, 1, true));
+    assert_eq!(targets(&mock), ["VLPLlist", "two"]);
+
+    let rows = playlist_rows(&request, &id, 4).await.unwrap().unwrap();
+    assert_eq!(
+      (rows.offset, rows.items.len(), rows.has_more),
+      (4, 1, false)
+    );
+    let rows = playlist_rows(&request, &id, 9).await.unwrap().unwrap();
+    assert_eq!((rows.items.len(), rows.has_more), (0, false));
+    assert_eq!(targets(&mock)[2..], ["three", "three"]);
+
+    mock.service.forget_list(LIST);
+    playlist_rows(&request, &id, 2).await.unwrap().unwrap();
+    assert_eq!(targets(&mock)[4..], ["VLPLlist", "two"]);
+  }
+
+  #[tokio::test]
+  async fn a_failed_second_page_loads_again_when_the_user_scrolls_to_it() {
+    let failed = OnceLock::new();
+    let mock = Mock::signed_in(move |_, body| match target(body) {
+      "two" if failed.set(()).is_ok() => Err(400),
+      _ => three_pages(body),
+    })
+    .await;
+    open_list(&mock).await;
+
+    playlist_page(&mock.request(), LIST, 0).await.unwrap();
+    {
+      let mut app = mock.app.lock().await;
+      assert_eq!(table_ids(&app), ["a", "-"]);
+      assert!(app.current_playlist_has_more_tracks());
+      while mock.events.try_recv().is_ok() {}
+      app.get_playlist_tracks_next();
+    }
+    let Ok(IoEvent::YtMusic(event)) = mock.events.try_recv() else {
+      panic!("expected a request for the next page");
+    };
+    assert!(matches!(&*event, IoEvent::GetPlaylistItems(uri, 2) if uri == LIST));
+    playlist_page(&mock.request(), LIST, 2).await.unwrap();
+    let app = mock.app.lock().await;
+    assert_eq!(table_ids(&app), ["a", "-", "b", "a", "c"]);
+  }
+
+  #[tokio::test]
+  async fn a_failed_first_page_ends_the_open_and_is_told() {
+    let mock = Mock::signed_in(|_, _| Err(400)).await;
+    open_list(&mock).await;
+    assert!(playlist_page(&mock.request(), LIST, 0).await.is_err());
+    assert_eq!(mock.app.lock().await.pending_playlist_open, None);
+  }
+
+  #[tokio::test]
+  async fn a_playlist_that_the_user_left_gets_no_rows() {
+    let mock = Mock::signed_in(|_, body| three_pages(body)).await;
+    open_list(&mock).await;
+    let request = mock.request();
+    let id = map::playlist_id(LIST).unwrap();
+    let generation = mock.app.lock().await.playlist_tracks_prefetch_generation;
+    let other = "ytmusic:playlist:PLother".to_string();
+    let mut app = mock.app.lock().await;
+    app.open_playlist_tracks(other.clone(), TrackTableContext::MyPlaylists);
+    drop(app);
+
+    let next = load_playlist_page(&request, &id, generation, 0, true).await;
+    assert_eq!(next.unwrap(), None);
+    let app = mock.app.lock().await;
+    assert!(app.track_table.tracks.is_empty());
+    assert_eq!(app.pending_playlist_open, Some(other));
+  }
+
+  #[tokio::test]
+  async fn an_account_switch_drops_the_rest_of_a_playlist() {
+    let (slot, answer) = switching(three_pages);
+    let mock = Mock::signed_in(answer).await;
+    slot.set(Arc::clone(&mock.service)).ok().unwrap();
+    open_list(&mock).await;
+
+    playlist_page(&mock.request(), LIST, 0).await.unwrap();
+
+    assert_eq!(targets(&mock), ["VLPLlist", "two"]);
+    let app = mock.app.lock().await;
+    assert_eq!(table_ids(&app), ["a", "-"]);
+    assert!(app.playlist_tracks_prefetch_in_flight.is_empty());
+    assert!(!app.status_message_is_error());
   }
 
   #[tokio::test]
