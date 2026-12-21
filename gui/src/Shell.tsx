@@ -37,7 +37,7 @@ import {
   frameGrid,
   moveBar,
 } from "./barsModel";
-import { libraryKey, sessionsOf } from "./accountModel";
+import { libraryKey, sessionsOf, settingsAccount } from "./accountModel";
 import { AlbumPage } from "./AlbumPage";
 import { AnnouncementDialog } from "./AnnouncementDialog";
 import { ArtistPage } from "./ArtistPage";
@@ -602,11 +602,7 @@ export function Shell({
       <Settings
         s={s}
         rows={channels.settings?.payload.rows ?? null}
-        youtubeMusic={
-          source?.compiled.includes("YouTubeMusic")
-            ? source.youtube_music
-            : null
-        }
+        youtubeMusic={settingsAccount(source)}
         update={channels.update?.payload ?? null}
         version={state.version}
         send={send}

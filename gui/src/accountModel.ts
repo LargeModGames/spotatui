@@ -9,6 +9,19 @@ export function selectedChannel(
   return account.channels.find((channel) => channel.selected) ?? null;
 }
 
+/** The account that Settings shows: once YouTube Music is the source or has a sign-in. */
+export function settingsAccount(
+  source: SourcePayload | null,
+): YouTubeMusicAccount | null {
+  if (!source) return null;
+  const account = source.youtube_music;
+  return source.active === "YouTubeMusic" ||
+    account.signed_in ||
+    account.signing_in
+    ? account
+    : null;
+}
+
 /** Names the library the page shows. YouTube Music has one per channel; every other source shows Spotify's. */
 export function libraryKey(source: SourcePayload | null): string {
   if (source?.active !== "YouTubeMusic") return "Spotify";

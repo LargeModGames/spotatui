@@ -21,7 +21,7 @@ export const Settings = memo(function Settings({
 }: {
   s?: GuiStrings;
   rows: SettingRow[] | null;
-  /** Null in a build without the source. */
+  /** Null while YouTube Music is not used. */
   youtubeMusic?: YouTubeMusicAccount | null;
   update: UpdateStatus | null;
   version: string | null;

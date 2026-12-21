@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { SIGNED_IN, SIGNED_OUT } from "../e2e/fixtures";
-import { libraryKey, selectedChannel, sessionsOf } from "./accountModel";
+import {
+  libraryKey,
+  selectedChannel,
+  sessionsOf,
+  settingsAccount,
+} from "./accountModel";
 import type { Source } from "./bindings/Source";
 import type { SourcePayload } from "./bindings/SourcePayload";
 
@@ -57,6 +62,19 @@ describe("sessionsOf", () => {
     expect(sessionsOf(source("YouTubeMusic", SIGNED_OUT), false, true)).toEqual(
       { spotify: true, library: false },
     );
+  });
+});
+
+describe("settingsAccount", () => {
+  it("stays out of the way until YouTube Music is used", () => {
+    expect(settingsAccount(null)).toBeNull();
+    expect(settingsAccount(source("Spotify", SIGNED_OUT))).toBeNull();
+    expect(settingsAccount(source("YouTubeMusic", SIGNED_OUT))).toBe(
+      SIGNED_OUT,
+    );
+    expect(settingsAccount(source("Spotify"))).toBe(SIGNED_IN);
+    const waiting = { ...SIGNED_OUT, signing_in: true };
+    expect(settingsAccount(source("Spotify", waiting))).toBe(waiting);
   });
 });
 

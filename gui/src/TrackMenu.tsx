@@ -21,9 +21,9 @@ import "./TrackMenu.css";
 export interface TrackActions {
   send: (action: Action) => void;
   open: OpenView;
-  /** The liked Spotify track ids among the rows on screen. */
+  /** The liked track ids among the rows on screen. */
   liked: ReadonlySet<string>;
-  /** The Spotify playlists the user can add tracks to. */
+  /** The playlists of the shown library the user can add tracks to. */
   playlists: PlaylistInfo[];
 }
 

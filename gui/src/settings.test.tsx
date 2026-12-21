@@ -91,7 +91,7 @@ const sent = (row: SettingRow, act: (handlers: Handlers) => void) => {
 };
 
 describe("Settings", () => {
-  it("shows the YouTube Music account under Sources in a build that has the source", () => {
+  it("shows the YouTube Music account under Sources", () => {
     const html = page(null, rows, SIGNED_IN);
     expect(html).toMatch(/>Sources<\/h2>.*>Sam<.*Sign out/);
     expect(page(null)).not.toContain(">Sources</h2>");
