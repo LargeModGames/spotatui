@@ -309,7 +309,7 @@ fn source_playback_snapshot(
   #[cfg(feature = "progressive-playback")]
   if let Some(session) = app.progressive_playback.as_ref() {
     let track = session.tracks.get(session.index)?;
-    return Some(source_snapshot(
+    let mut snapshot = source_snapshot(
       track.name.clone(),
       track.artists.clone(),
       track.album.clone(),
@@ -320,7 +320,9 @@ fn source_playback_snapshot(
       // Until the new stream commits, the sink still holds the old track.
       !session.player.is_paused() && !session.advancing,
       app,
-    ));
+    );
+    snapshot.context_uri = session.context.clone();
+    return Some(snapshot);
   }
 
   #[cfg(feature = "youtube")]
@@ -444,7 +446,8 @@ fn source_snapshot(
       duration_ms,
     },
     item_kind: PlaybackItemKind::Track,
-    item_id: None,
+    // Only a source with an account library has ids that can be liked.
+    item_id: item_uri.clone().filter(|uri| uri.starts_with("ytmusic:")),
     item_uri,
     context_uri: None,
     source: PlaybackSource::ExternalDevice,
