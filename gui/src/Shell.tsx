@@ -37,6 +37,7 @@ import {
   frameGrid,
   moveBar,
 } from "./barsModel";
+import { libraryKey, sessionsOf } from "./accountModel";
 import { AlbumPage } from "./AlbumPage";
 import { AnnouncementDialog } from "./AnnouncementDialog";
 import { ArtistPage } from "./ArtistPage";
@@ -55,6 +56,7 @@ import { ListPage } from "./ListPage";
 import { LyricsPage } from "./LyricsPage";
 import { miniCommand, MiniPlayer } from "./MiniPlayer";
 import {
+  canFetch,
   fetchFor,
   goBack,
   goForward,
@@ -169,7 +171,13 @@ export function Shell({
   const [views, setViews] = useState<Partial<Record<Page, View>>>({
     home: HOME.now,
   });
-  const spotify = channels.liked?.payload.available ?? false;
+  const source = channels.source?.payload ?? null;
+  const activeSource = source?.active ?? null;
+  const { spotify, library } = sessionsOf(
+    source,
+    channels.liked?.payload.available ?? false,
+    channels.party?.payload.available ?? false,
+  );
   const likedLoaded = channels.liked?.payload.loaded ?? false;
   const tableUri = channels.track_table?.payload.uri ?? null;
   const albumId = channels.album?.payload.album?.id ?? null;
@@ -208,7 +216,9 @@ export function Shell({
       // A late target can take focus from the control that opened it.
       navigationFocus.current = document.activeElement;
       const action = fetchFor(next.now, fresh, {
+        source: activeSource,
         spotify,
+        library,
         liked: likedLoaded,
         tableUri,
         albumId,
@@ -230,7 +240,9 @@ export function Shell({
     },
     [
       send,
+      activeSource,
       spotify,
+      library,
       likedLoaded,
       tableUri,
       albumId,
@@ -245,6 +257,17 @@ export function Shell({
     (next: View) => show(push(history, next), true),
     [history, show],
   );
+  // Another library starts empty, so an open page of the old one asks for its rows again.
+  const shownLibrary = libraryKey(source);
+  const libraryWas = useRef(shownLibrary);
+  useEffect(() => {
+    if (libraryWas.current === shownLibrary) return;
+    const follows = page === "liked" || page === "recent";
+    if (follows && !library) return;
+    libraryWas.current = shownLibrary;
+    const action = follows ? openAction(view) : null;
+    if (action) send(action);
+  }, [shownLibrary, library, page, view, send]);
   const playback = channels.playback?.payload ?? null;
   const item = playback?.item ?? null;
   const playingUri = item?.uri ?? null;
@@ -399,7 +422,7 @@ export function Shell({
         liked={channels.liked?.payload ?? null}
         table={channels.track_table?.payload ?? null}
         playlists={playlists}
-        source={channels.source?.payload ?? null}
+        source={source}
         playingUri={playingUri}
         statusRev={statusRev}
         defaultSort={trackSort}
@@ -416,7 +439,7 @@ export function Shell({
         liked={channels.liked?.payload ?? null}
         table={channels.track_table?.payload ?? null}
         playlists={playlists}
-        source={channels.source?.payload ?? null}
+        source={source}
         playingUri={playingUri}
         statusRev={statusRev}
         defaultSort={trackSort}
@@ -470,7 +493,11 @@ export function Shell({
         id={radioView.id}
         name={radioView.name}
         table={channels.track_table?.payload ?? null}
-        available={spotify}
+        available={canFetch(radioView, {
+          source: activeSource,
+          spotify,
+          library,
+        })}
         statusRev={statusRev}
         statusError={statusError}
         playingUri={playingUri}
@@ -483,7 +510,8 @@ export function Shell({
       <RecentlyPlayed
         s={s}
         recent={channels.recently_played?.payload.tracks ?? null}
-        available={spotify}
+        available={library}
+        source={activeSource}
         playingUri={playingUri}
         active={page === "recent"}
         open={open}
@@ -495,7 +523,7 @@ export function Shell({
         s={s}
         search={channels.search?.payload ?? null}
         waiting={searchWaiting}
-        source={channels.source?.payload ?? null}
+        source={source}
         playingUri={playingUri}
         query={query}
         run={runSearch}
@@ -530,6 +558,7 @@ export function Shell({
       <Discover
         s={s}
         discover={channels.discover?.payload ?? null}
+        source={activeSource}
         connected={state.connected}
         active={page === "discover"}
         open={open}
@@ -573,6 +602,11 @@ export function Shell({
       <Settings
         s={s}
         rows={channels.settings?.payload.rows ?? null}
+        youtubeMusic={
+          source?.compiled.includes("YouTubeMusic")
+            ? source.youtube_music
+            : null
+        }
         update={channels.update?.payload ?? null}
         version={state.version}
         send={send}
@@ -991,7 +1025,7 @@ export function Shell({
         artists={playlists?.followed_artists ?? null}
         albumSort={choice("behavior.default_sort_saved_albums")}
         artistSort={choice("behavior.default_sort_saved_artists")}
-        source={channels.source?.payload ?? null}
+        source={source}
         sync={channels.playlist_sync?.payload ?? null}
         loggedOut={channels.liked?.payload.available === false}
         errorRev={statusError ? statusRev : null}
@@ -1135,7 +1169,7 @@ export function Shell({
             s={s}
             search={channels.search?.payload ?? null}
             searchRev={channels.search?.rev ?? null}
-            source={channels.source?.payload ?? null}
+            source={source}
             devices={channels.devices?.payload ?? NO_DEVICES}
             storage={pageStorage()}
             send={send}

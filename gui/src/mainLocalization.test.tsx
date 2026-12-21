@@ -255,6 +255,7 @@ describe("main additions in the shared languages", () => {
           s={s}
           recent={null}
           available
+          source="Spotify"
           playingUri={null}
           active
           open={noop}

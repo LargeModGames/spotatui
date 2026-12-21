@@ -1,6 +1,7 @@
 import { EN, type GuiStrings, fmt } from "./i18n";
 import { useState, type KeyboardEvent } from "react";
 import type { Action } from "./bindings/Action";
+import type { Source } from "./bindings/Source";
 import type { TrackInfo } from "./bindings/TrackInfo";
 import { clampCursor, playRequest, songCount } from "./libraryModel";
 import "./ListPage.css";
@@ -16,19 +17,21 @@ export interface RecentlyPlayedProps {
   s?: GuiStrings;
   /** Most recent first; null before the first fetch. */
   recent: TrackInfo[] | null;
-  /** A Spotify session exists; without one the list cannot load. */
+  /** The shown library has its session; without one the list cannot load. */
   available: boolean;
+  source: Source | null;
   playingUri: string | null;
   active: boolean;
   open: OpenView;
   send: (action: Action) => void;
 }
 
-/** Spotify's recently played tracks. */
+/** The recently played tracks of the shown account. */
 export function RecentlyPlayed({
   s = EN,
   recent,
   available,
+  source,
   playingUri,
   open,
   send,
@@ -75,7 +78,9 @@ export function RecentlyPlayed({
             ? s.nothing_played
             : available
               ? s.loading_recent
-              : s.recent_needs_spotify}
+              : source === "YouTubeMusic"
+                ? s.needs_youtube_music
+                : s.recent_needs_spotify}
         </p>
       ) : (
         <TrackTable
