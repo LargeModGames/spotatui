@@ -4,9 +4,9 @@ Playlist sync keeps one playlist copied onto other sources. You pick a **master*
 playlist and one or more **mirrors**, and every run makes the mirrors hold the
 same tracks as the master.
 
-Spotify, Qobuz, Subsonic and YouTube can each be a master or a mirror. Local
-Files and Internet Radio cannot be linked: a local playlist is a directory on
-disk, and radio has stations rather than playlists.
+Spotify, Qobuz, Subsonic, YouTube and YouTube Music can each be a master or a
+mirror. Local Files and Internet Radio cannot be linked: a local playlist is a
+directory on disk, and radio has stations rather than playlists.
 
 ## What a link is
 
@@ -41,6 +41,25 @@ The sync is one way. On every run:
 
 Nothing is ever copied back from a mirror onto the master.
 
+Before a run removes anything, it reads the master a second time. When the two
+reads differ, or when one fails, the run removes nothing, and the next run looks
+again. A list that a source did not give completely is a failed read.
+
+A YouTube Music song can disappear from the service, and its entry then no
+longer tells which song it was. In a master, such an entry removes nothing from
+a mirror. In a mirror, the sync searches for another version of the song.
+
+## Both directions
+
+To carry changes both ways, make two links: from the first playlist to the
+second one, and from the second one back. Each link adds what its master has.
+A pair that one link knows also counts for the other, so no song is added a
+second time under another version.
+
+The links run in the order of the file, and the first one decides about a
+removal. A track that you remove from its master leaves both playlists. A track
+that you remove from the other playlist comes back.
+
 ## How tracks are matched
 
 For each master track the sync searches the mirror source and takes the first
@@ -61,7 +80,10 @@ candidate that is the same recording:
 3. **Nothing else.** A live version or a cover carrying the same title is left
    unmatched rather than silently substituted.
 
-YouTube carries no ISRC, so it has its own rule. The video title has to contain
+YouTube Music carries no ISRC, so a song there always matches by title, first
+artist and duration.
+
+YouTube has a rule of its own. The video title has to contain
 the master title, with the same trailing suffixes optional. A video on the
 artist's own channel (spaces, case and symbols in the channel name ignored)
 wins when its known duration is within three
@@ -88,8 +110,8 @@ screen, with one of three reasons:
 
 | Reason | Meaning |
 |--------|---------|
-| No candidate | The mirror source returned nothing that is the same recording |
-| Not syncable | The master track cannot be mirrored at all, such as a local file in a Spotify playlist or a podcast episode |
+| No candidate | The mirror source returned nothing that is the same recording, or its playlist refused the track |
+| Not syncable | The master track cannot be mirrored at all, such as a local file in a Spotify playlist, a podcast episode or a deleted YouTube Music song |
 | Search failed | The search itself failed, and the message is what the source said |
 
 The list is rebuilt on every run, so a track that becomes available simply stops
@@ -102,13 +124,14 @@ unmatched list does not cost a search per track on every launch.
 
 In the sidebar, highlight the playlist that is the master and press `M`. A
 picker lists the other sources that can take a mirror: the ones compiled into
-this build, with Spotify only while a session exists and Subsonic only with a
-server configured. Enter looks for a playlist of yours with the master's name
-on that source and adopts it, or creates an empty one when there is none;
-then it records the link and starts a run. An adopted playlist keeps every
-track it already has: the run pairs them with the master by ISRC, title and
-duration before it searches anything, adds what is missing, and leaves every
-row that matches nothing in the master alone. A paired row follows the master
+this build, with Spotify only while a session exists, Subsonic only with a
+server configured and YouTube Music only with a sign-in. Enter looks for a
+playlist of yours with the master's name on that source and adopts it, or
+creates an empty one when there is none; then it records the link and starts a
+run. An adopted playlist keeps every track it already has: the run pairs them
+with the master by ISRC, title and duration before it searches anything, adds
+what is missing, and leaves every row that matches nothing in the master alone.
+A paired row follows the master
 from then on, like a row the sync added. Enter also opens the sync screen, where the run's progress shows. Press
 `m` on the same master again to add a second mirror to the same link.
 
@@ -135,10 +158,10 @@ One run at a time: a second trigger while a run is in flight answers
 
 A mirror receives its tracks in batches of ten as they resolve, and the file
 is saved after every batch, so a run cut short by quitting continues where it
-stopped on the next start. A YouTube mirror is the slow one: spotatui sends at
-most one YouTube Music search per second, so a long playlist takes minutes on
-its first run. When YouTube Music rate limits spotatui, the run stops and the
-next run continues. The status bar counts the progress every ten tracks.
+stopped on the next start. YouTube and YouTube Music mirrors are the slow ones:
+spotatui sends about one YouTube Music search per second, so a long playlist
+takes minutes on its first run. When YouTube Music rate limits spotatui, the
+run stops and the next run continues. The status bar counts the progress every ten tracks.
 
 ## The CLI
 
@@ -159,7 +182,9 @@ The command needs no Spotify login when no link uses Spotify, so a Qobuz to
 Subsonic link syncs on a machine with no Spotify session (a fresh install
 still asks for the Spotify app credentials once, like every command). A link
 whose source is not connected, not logged in, not configured, or not compiled
-into your build is **skipped** with a message, and a skip is not a failure.
+into your build is **skipped** with a message, and a skip is not a failure. A
+YouTube Music sign-in that ends during a run is a failure: the link stops, and
+nothing is removed.
 
 Exit code: zero when every link ran or was skipped, non-zero when a link failed,
 for instance when a write was rejected or a rate limit stopped the run.
@@ -197,12 +222,18 @@ links:
 ```
 
 - `id` is any string, unique in the file. It is what `--link` matches exactly.
-- `source` is one of `Spotify`, `Qobuz`, `Subsonic`, `YouTube`, spelled exactly
-  like that.
+- `source` is one of `Spotify`, `Qobuz`, `Subsonic`, `YouTube`,
+  `YouTubeMusic`, spelled exactly like that.
 - `playlist_uri` is the URI spotatui uses for that playlist:
-  `spotify:playlist:<id>`, `qobuz:playlist:<id>`, `subsonic:playlist:<id>`, or
-  `youtube:playlist:<id>` from `youtube_playlists.yml`.
+  `spotify:playlist:<id>`, `qobuz:playlist:<id>`, `subsonic:playlist:<id>`,
+  `youtube:playlist:<id>` from `youtube_playlists.yml`, or
+  `ytmusic:playlist:<id>` with the id after `list=` in a YouTube Music link.
 - `name` is a label only, used in the report and by `--link`.
+
+A spotatui that does not know YouTube Music cannot read a file with a
+`YouTubeMusic` link. It reports a malformed file, syncs no link at all, and
+leaves the file as it is. A newer spotatui then goes on where it stopped. To use
+the file with the older one, remove those links first.
 
 ## Notes
 
@@ -211,3 +242,7 @@ links:
   no lock file, so do not run the CLI while the app is syncing.
 - **A YouTube mirror is local only.** It is the `youtube_playlists.yml` file on
   this machine, not a playlist in a YouTube account, so your phone never sees it.
+  A YouTube Music mirror is a private playlist in your account.
+- **Lists of the account are no playlists.** The liked songs, the saved episodes
+  and the mixes of YouTube Music cannot be linked: they show other songs after a
+  switch of the channel, and a run would replace the whole mirror.

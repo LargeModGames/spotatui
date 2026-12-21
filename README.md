@@ -50,7 +50,7 @@ spotatui is a music player with two frontends: a desktop app and a terminal app.
 
 - Synced lyrics, and a real-time audio visualizer.
 - A play queue that mixes tracks from different sources.
-- [Playlist sync](docs/playlist-sync.md): mirror one playlist onto Spotify, Qobuz, Subsonic or YouTube.
+- [Playlist sync](docs/playlist-sync.md): mirror one playlist onto Spotify, Qobuz, Subsonic, YouTube or YouTube Music.
 - [Lua plugins](PLUGINS.md) for commands, keys, popups and themes.
 - An [AI DJ](docs/ai-dj.md) inside the app, or your coding agent as the DJ over [MCP](docs/mcp-setup.md).
 - A local listening history with stats and a shareable recap.
