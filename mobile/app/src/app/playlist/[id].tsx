@@ -65,7 +65,8 @@ export default function PlaylistScreen() {
   }, [reordered, more, tracks.length, send]);
   const playAt = (index: number) => {
     const shown = rows.map((row) => row.track);
-    const action = shownPlayRequest(list, reordered, shown, index);
+    // The core plays no playlist of YouTube Music by its URI, so the loaded songs go as a list.
+    const action = shownPlayRequest(youtube ? null : list, reordered, shown, index);
     if (action) send(action);
   };
   const playAll = () => {
