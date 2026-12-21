@@ -85,13 +85,34 @@ impl App {
       }
       _ => return false,
     };
+    // The phone picker skips the selected value. Restore the previous choice
+    // and colors on a failed write so the user can retry the same selection.
+    let appearance = matches!(id, "behavior.mobile_look" | "theme.preset").then(|| {
+      let config = &self.user_config;
+      (
+        config.behavior.mobile_look.clone(),
+        config.current_preset,
+        config.theme,
+      )
+    });
+    #[cfg(feature = "art-decode")]
+    let album_theme = (self.cover_theme_state, self.theme_transition);
     let staged = std::mem::replace(&mut self.settings_items, vec![item]);
     let staged_saved = std::mem::take(&mut self.settings_saved_items);
     let saved = self.save_settings_from_items();
+    if let (false, Some((look, preset, theme))) = (saved, appearance) {
+      self.user_config.behavior.mobile_look = look;
+      self.user_config.current_preset = preset;
+      self.user_config.theme = theme;
+      #[cfg(feature = "art-decode")]
+      {
+        (self.cover_theme_state, self.theme_transition) = album_theme;
+      }
+    }
     self.settings_items = staged;
     self.settings_saved_items = staged_saved;
     self.refresh_settings_labels();
-    // Also after a failed write: the live value changed all the same.
+    // Publish the effective value even after a failed write.
     self.display_revisions.bump(DisplayDomain::Settings);
     saved
   }
@@ -1235,7 +1256,7 @@ mod tests {
   }
 
   #[test]
-  fn a_phone_sets_its_look_and_its_preset_and_another_frontend_cannot() {
+  fn phone_appearance_choices_are_validated_and_can_be_retried_after_a_failed_save() {
     use crate::core::action::SettingInput;
     use crate::core::user_config::{ThemePreset, UserConfigPaths};
 
@@ -1250,18 +1271,33 @@ mod tests {
     assert!(!app.set_setting_for("behavior.mobile_look", text("terminal"), false));
     assert!(!app.set_setting_for("theme.preset", text("Dracula"), false));
     assert!(!app.set_setting_for("behavior.mobile_look", text("paper"), true));
+    assert!(!app.set_setting_for("theme.preset", text("Terminal (ANSI)"), true));
+    assert!(!app.set_setting_for("theme.preset", text("Custom"), true));
+    assert!(app.api_error().is_empty());
+
+    // A directory in place of config.yml makes the save fail on any platform.
+    std::fs::create_dir(&path).unwrap();
+    let original = (app.user_config.current_preset, app.user_config.theme);
+    assert!(!app.set_setting_for("behavior.mobile_look", text("terminal"), true));
+    assert!(!app.set_setting_for("theme.preset", text("Dracula"), true));
+    assert!(!app.api_error().is_empty());
+    assert_eq!(app.user_config.behavior.mobile_look, "glass");
+    assert_eq!(
+      (app.user_config.current_preset, app.user_config.theme),
+      original
+    );
+
+    std::fs::remove_dir(&path).unwrap();
+    app.clear_api_error();
     assert!(app.set_setting_for("behavior.mobile_look", text("terminal"), true));
     assert_eq!(app.user_config.behavior.mobile_look, "terminal");
-    assert!(std::fs::read_to_string(&path)
-      .unwrap()
-      .contains("mobile_look: terminal"));
-
     let rev = app.display_revisions().get(DisplayDomain::Theme);
     assert!(app.set_setting_for("theme.preset", text("Dracula"), true));
     assert_eq!(app.user_config.current_preset, ThemePreset::Dracula);
     assert_eq!(app.display_revisions().get(DisplayDomain::Theme), rev + 1);
-    assert!(!app.set_setting_for("theme.preset", text("Terminal (ANSI)"), true));
-    assert!(!app.set_setting_for("theme.preset", text("Custom"), true));
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("mobile_look: terminal"));
+    assert!(saved.contains("preset: Dracula"));
 
     assert!(app.set_setting_for("theme.preset", text("Amber"), true));
     assert!(app.set_setting_for("behavior.mobile_look", text("glass"), true));
