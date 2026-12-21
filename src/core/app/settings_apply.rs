@@ -1263,10 +1263,12 @@ mod tests {
     assert!(!app.set_setting_for("theme.preset", text("Terminal (ANSI)"), true));
     assert!(!app.set_setting_for("theme.preset", text("Custom"), true));
 
+    assert!(app.set_setting_for("theme.preset", text("Amber"), true));
     assert!(app.set_setting_for("behavior.mobile_look", text("glass"), true));
-    assert!(!std::fs::read_to_string(&path)
-      .unwrap()
-      .contains("mobile_look"));
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("mobile_look"));
+    assert!(saved.contains("preset: Amber"));
+    assert_eq!(app.user_config.theme, ThemePreset::Amber.to_theme());
   }
 
   #[test]

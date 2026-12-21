@@ -149,7 +149,7 @@ function ChoiceSheet({ row, choice, onClose }: {
         </Popup>
       ) : (
         <>
-          <Pressable style={styles.backdrop} onPress={onClose} />
+          <Pressable style={styles.backdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
           <View style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
             <Text style={[type.bodyBold, styles.sheetTitle]}>{row.name}</Text>
             <ScrollView>{options}</ScrollView>

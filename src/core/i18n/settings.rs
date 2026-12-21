@@ -1182,6 +1182,10 @@ mod tests {
       "Default (Cyan)"
     );
     assert_eq!(ZH_HANS.option_label("theme.preset", "Nord"), "Nord");
+    let look = "behavior.mobile_look";
+    assert_eq!(EN.option_label(look, "glass"), "Glass Deck");
+    assert_eq!(ZH_HANS.option_label(look, "terminal"), "终端");
+    assert_eq!(ZH_HANT.option_label(look, "terminal"), "終端機");
   }
 
   #[test]

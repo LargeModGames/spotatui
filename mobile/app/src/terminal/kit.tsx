@@ -399,7 +399,7 @@ export function Popup({ title, onClose, children }: { title: string; onClose: ()
   const { cw, T: colors } = useTerm();
   return (
     <View style={styles.popup}>
-      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
+      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" />
       <View style={{ marginHorizontal: cw, backgroundColor: colors.bg }}>
         <Block title={title} titleColor={colors.sel} line={colors.sel}>
           {children}
