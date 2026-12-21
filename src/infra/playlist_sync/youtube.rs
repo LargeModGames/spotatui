@@ -90,9 +90,9 @@ impl SyncClient for YouTubeSyncClient {
     Ok(pick_youtube(target, &found).map(|index| found[index].clone()))
   }
 
-  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<()> {
+  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>> {
     if tracks.is_empty() {
-      return Ok(());
+      return Ok(Vec::new());
     }
     let uri = playlist_uri.to_string();
     let rows: Vec<StoredTrack> = tracks.iter().map(sync_to_stored_track).collect();
@@ -105,7 +105,7 @@ impl SyncClient for YouTubeSyncClient {
       })
       .await?;
     self.app.lock().await.dispatch(IoEvent::GetYouTubePlaylists);
-    Ok(())
+    Ok(Vec::new())
   }
 
   async fn remove(&self, playlist_uri: &str, keys: &[String]) -> Result<()> {

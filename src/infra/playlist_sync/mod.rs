@@ -88,8 +88,9 @@ pub(crate) trait SyncClient {
   /// The track on this source that is `target`, searched and picked here.
   async fn resolve(&self, target: &SyncTrack) -> Result<Option<SyncTrack>>;
 
-  /// Append `tracks` to `playlist_uri`, in the order given.
-  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<()>;
+  /// Append `tracks` to `playlist_uri`, in the order given. Answers the keys
+  /// that the source refused; every other track is on the playlist.
+  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>>;
 
   /// Remove every occurrence of each key from `playlist_uri`.
   async fn remove(&self, playlist_uri: &str, keys: &[String]) -> Result<()>;
@@ -201,18 +202,20 @@ impl SyncClient for SourceClient {
     }
   }
 
-  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<()> {
+  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>> {
     match self {
       SourceClient::Spotify(client) => client.add(playlist_uri, tracks).await,
       #[cfg(feature = "qobuz")]
       SourceClient::Qobuz(source) => {
         crate::core::source::PlaylistWriter::add_tracks(source, playlist_uri, &keys_of(tracks))
-          .await
+          .await?;
+        Ok(Vec::new())
       }
       #[cfg(feature = "subsonic")]
       SourceClient::Subsonic(source) => {
         crate::core::source::PlaylistWriter::add_tracks(source, playlist_uri, &keys_of(tracks))
-          .await
+          .await?;
+        Ok(Vec::new())
       }
       #[cfg(feature = "youtube")]
       SourceClient::YouTube(client) => client.add(playlist_uri, tracks).await,

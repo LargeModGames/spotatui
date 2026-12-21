@@ -321,23 +321,42 @@ impl<C: SyncClient> MirrorWork<'_, C> {
   /// Send every planned add and record the pairs that landed, also when a later
   /// batch fails.
   async fn flush(&mut self, mirror: &mut Mirror) -> Result<()> {
-    let result = self.send_adds().await;
+    let result = self.send_adds(mirror).await;
     record_resolutions(mirror, &mut self.pending, &self.on_mirror);
     result
   }
 
   /// Add what the mirror does not hold yet, in master order.
-  async fn send_adds(&mut self) -> Result<()> {
+  async fn send_adds(&mut self, mirror: &mut Mirror) -> Result<()> {
     let writes = plan(self.master, &self.on_mirror, &self.pairs);
     let rows = add_rows(self.master, &writes.to_add, &self.resolved);
     for chunk in rows.chunks(BATCH) {
-      self.client.add(&self.endpoint.playlist_uri, chunk).await?;
-      self
-        .on_mirror
-        .extend(chunk.iter().map(|row| row.key.clone()));
-      self.added += chunk.len();
+      let refused = self.client.add(&self.endpoint.playlist_uri, chunk).await?;
+      let landed = chunk.iter().filter(|row| !refused.contains(&row.key));
+      self.on_mirror.extend(landed.map(|row| row.key.clone()));
+      self.added += chunk.len() - refused.len();
+      self.give_up(mirror, &refused);
     }
     Ok(())
+  }
+
+  /// Forget the pairs of the refused tracks, so a later run looks for another version.
+  fn give_up(&mut self, mirror: &mut Mirror, refused: &[String]) {
+    for track in self.master {
+      if !self
+        .pairs
+        .get(&track.key)
+        .is_some_and(|key| refused.contains(key))
+      {
+        continue;
+      }
+      self.pairs.remove(&track.key);
+      self.pending.remove(&track.key);
+      mirror.matches.remove(&track.key);
+      self
+        .unmatched
+        .push(Unmatched::new(track, UnmatchReason::NoCandidate));
+    }
   }
 
   fn finished(&self, removed: usize, outcome: LinkOutcome) -> MirrorRun {
@@ -615,6 +634,8 @@ mod tests {
     existing: BTreeMap<String, String>,
     /// The add call, counted from one, from which every add fails.
     fail_add_from: Option<usize>,
+    /// The keys that an add refuses.
+    refuses: Vec<String>,
   }
 
   impl FakeClient {
@@ -676,13 +697,14 @@ mod tests {
       Ok(self.hits.get(&target.key).cloned())
     }
 
-    async fn add(&self, _playlist_uri: &str, tracks: &[SyncTrack]) -> Result<()> {
+    async fn add(&self, _playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>> {
       let call = self.added.lock().unwrap().len() + 1;
       if self.fail_add_from.is_some_and(|from| call >= from) {
         return Err(anyhow!("the mirror refused the write"));
       }
       self.added.lock().unwrap().push(tracks.to_vec());
-      Ok(())
+      let keys = tracks.iter().map(|track| track.key.clone());
+      Ok(keys.filter(|key| self.refuses.contains(key)).collect())
     }
 
     async fn remove(&self, _playlist_uri: &str, keys: &[String]) -> Result<()> {
@@ -1358,6 +1380,51 @@ mod tests {
     };
     assert_eq!(saved.matches, expected(1..=10));
     assert_eq!(saved.pending_matches, expected(11..=20));
+  }
+
+  #[tokio::test]
+  async fn a_refused_track_is_sent_once_and_its_pair_is_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _rx) = test_app();
+    let (master, mirror) = ("spotify:playlist:1", "qobuz:playlist:1");
+    let pairs = mirror_at(mirror, &[("m0", "gone")]);
+    let path = seeded_store(&dir, vec![link_at("aaa", "Master", master, vec![pairs])]);
+    let names: Vec<(String, String)> = (0..=12)
+      .map(|n| (format!("m{n}"), format!("Song {n}")))
+      .collect();
+    let clients = fake_clients(vec![
+      (
+        master,
+        fake(names.iter().map(|(key, title)| track(key, title)).collect()),
+      ),
+      (
+        mirror,
+        FakeClient {
+          hits: names[1..]
+            .iter()
+            .map(|(key, title)| (key.clone(), track(&key.replace('m', "x"), title)))
+            .collect(),
+          refuses: vec!["gone".to_string(), "x3".to_string()],
+          ..Default::default()
+        },
+      ),
+    ]);
+
+    let report = run_all(&clients, &app, &path, None, false, true).await;
+
+    let sent = clients.by_uri[mirror].added_keys().concat();
+    assert_eq!(sent.len(), 13);
+    assert_eq!(report.added(), 11);
+    let saved = saved_mirror(&path, 0, 0);
+    assert_eq!(saved.matches.len(), 11);
+    assert!(saved.pending_matches.is_empty());
+    let unmatched: Vec<_> = saved
+      .unmatched
+      .iter()
+      .map(|entry| (entry.master_key.as_str(), &entry.reason))
+      .collect();
+    let refused = &UnmatchReason::NoCandidate;
+    assert_eq!(unmatched, [("m0", refused), ("m3", refused)]);
   }
 
   #[tokio::test]

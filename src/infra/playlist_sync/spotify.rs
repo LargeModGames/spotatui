@@ -116,12 +116,12 @@ impl SyncClient for SpotifyClient {
     Ok(pick_candidate(target, &found).map(|index| found[index].clone()))
   }
 
-  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<()> {
+  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>> {
     let path = format!("playlists/{}/items", playlist_id_of(playlist_uri));
     for chunk in tracks.chunks(WRITE_CHUNK) {
       spotify_api_request_json_for(Method::POST, &path, &[], Some(add_body(chunk))).await?;
     }
-    Ok(())
+    Ok(Vec::new())
   }
 
   async fn remove(&self, playlist_uri: &str, keys: &[String]) -> Result<()> {
