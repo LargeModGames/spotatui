@@ -24,6 +24,15 @@ Running `spotatui` with no subcommand starts the terminal UI. `spotatui --help` 
 
 `--format` (on `playback`, `play`, `list` and `search`) takes these placeholders: `%a` artist, `%b` album, `%p` playlist, `%t` track, `%h` show, `%u` URI, `%f` flags, `%s` status, `%v` volume, `%d` device, `%r` progress.
 
+## Spotify and YouTube Music
+
+In a build with YouTube Music, `play`, `list`, `search` and `playback` also work on YouTube Music:
+
+- A `ytmusic:` URI or a `music.youtube.com` link always goes to YouTube Music, and a `spotify:` URI to Spotify.
+- Without a URI, YouTube Music answers when it is the source that spotatui last showed, or when it is your only account. Spotify answers otherwise.
+- The `--shows` and `--show` flags find nothing on YouTube Music.
+- Playback of YouTube Music needs a running spotatui with `behavior.mcp_enabled: true` (mcp-server builds), because the command itself has no player. `play` starts a list there with its first page of tracks, and `playback` offers the status, `--next`, `--like`, `--dislike` and the share flags. The other `playback` flags need a Spotify login.
+
 ## `playback` (alias `pb`)
 
 Control playback on the active device. With no flag it prints the status.
@@ -52,11 +61,11 @@ spotatui pb --volume 60
 
 ## `play` (alias `p`)
 
-Play a Spotify URI, or search by name and play the first match. Give exactly one of `--uri` or `--name`.
+Play a URI, or search by name and play the first match. Give exactly one of `--uri` or `--name`.
 
 | Flag | Purpose |
 | --- | --- |
-| `-u, --uri <URI>` | A `spotify:track:`, `album:`, `artist:`, `playlist:` or `show:` URI |
+| `-u, --uri <URI>` | A `spotify:track:`, `album:`, `artist:`, `playlist:` or `show:` URI, or a `ytmusic:track:`, `album:`, `artist:` or `playlist:` URI or its link |
 | `-n, --name <NAME>` | Search and play the first match; needs one type flag below |
 | `-b, --album` / `-a, --artist` / `-t, --track` / `-w, --show` / `-p, --playlist` | What to search for |
 | `-q, --queue` | Queue the track instead of playing it (tracks only) |
@@ -75,7 +84,7 @@ spotatui play --playlist --name "Your Playlist" --random
 | `-d, --devices` | List devices |
 | `-p, --playlists` | List your playlists |
 | `--liked` | List your liked songs |
-| `--playlist-tracks <URI>` | List the tracks of a playlist, given its `spotify:playlist:` URI or `open.spotify.com/playlist/` link |
+| `--playlist-tracks <URI>` | List the tracks of a playlist, given its `spotify:playlist:` or `ytmusic:playlist:` URI, or its `open.spotify.com` or `music.youtube.com` link |
 | `--limit <N>` | Maximum results: 1-50, or any number of tracks with `--playlist-tracks` |
 
 With `--playlist-tracks`, every track of the playlist is listed unless `--limit` stops it earlier, and the default format is `%t - %a (%u)`. A playlist episode fills `%t` with its name and `%h` with its show.
@@ -97,6 +106,19 @@ spotatui search "daft punk" --artists --limit 10
 | `<SEARCH>` | The query |
 | `-b, --albums` / `-a, --artists` / `-p, --playlists` / `-t, --tracks` / `-w, --shows` | What to search |
 | `--limit <1-10>` | Maximum results |
+
+## `youtube-music` (alias `ytm`)
+
+The YouTube Music sign-in (youtube-music builds). Search and playback work with no sign-in; the library and the likes need one.
+
+| Command | Purpose |
+| --- | --- |
+| `sign-in` | Open a separate browser window with the Google sign-in, and wait for it |
+| `sign-out` | Forget the sign-in |
+| `channels` | List the channels of the sign-in; `*` marks the one in use |
+| `use-channel <CHANNEL>` | Use the library of another channel, by its name, handle or id |
+
+YouTube Music has no official interface for apps, and Google can restrict an account that uses one. A spotatui that is already running reads the new sign-in at its next start.
 
 ## `sync`
 

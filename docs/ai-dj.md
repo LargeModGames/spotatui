@@ -406,6 +406,7 @@ model.
 ## How it decides, and where it fails
 
 The model returns *names*; spotatui resolves each one against Spotify (then
+YouTube Music, while it is the source on screen or the only account, then
 YouTube, if that feature is on) and **drops anything it cannot confidently match**.
 Search always returns something, so a fuzzy near-miss would otherwise be queued in
 place of a track that does not exist. A remaster or a "/ Arpeggi" suffix still
