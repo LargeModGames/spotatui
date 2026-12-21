@@ -8,6 +8,7 @@ use ytmusic::model::{Continuation, Page, Playlist, Track};
 use ytmusic::{PlaylistId, SortOrder};
 
 use super::service::{note_likes, Request};
+use super::songs::playlist_tracks;
 use super::{map, needs_sign_in};
 use crate::core::app::{App, LockLibrary, PluginDataKind};
 use crate::core::pagination::{CursorPaged, Paged};
@@ -129,8 +130,7 @@ async fn playlist_rows(
     if let Some(token) = token {
       return Ok((client.playlist_next(&token).await?, None));
     }
-    let page = client.playlist(id).await?;
-    Ok((page.tracks, page.playlist.track_count))
+    playlist_tracks(client, id).await
   };
   read_at(request, &map::playlist_uri(id), offset, read).await
 }
@@ -155,6 +155,11 @@ pub async fn playlists(request: &Request) -> Result<()> {
     let playlists = playlists.iter().filter(|playlist| playlist.id != liked);
     playlists.map(map::playlist).collect()
   };
+  let newest = |listed: Vec<PlaylistInfo>, app: &App| {
+    request
+      .service
+      .with_recent_changes(listed, app.all_playlists(), |row| Some(&row.uri))
+  };
   let Some(page) = of_account(request, request.client().library_playlists().await)? else {
     return Ok(());
   };
@@ -164,9 +169,10 @@ pub async fn playlists(request: &Request) -> Result<()> {
     let Some(mut app) = request.library().await else {
       return Ok(());
     };
-    let count = playlists.len() as u32;
+    let items = newest(playlists.clone(), &app);
+    let count = items.len() as u32;
     let first_page = Paged {
-      items: playlists.clone(),
+      items,
       limit: count,
       total: count,
       next: next.as_ref().map(|_| MORE.to_string()),
@@ -195,6 +201,7 @@ pub async fn playlists(request: &Request) -> Result<()> {
     }
   }
   if let Some(mut app) = request.library().await {
+    let playlists = newest(playlists, &app);
     app.finish_playlists_refresh(refresh, playlists, None, None);
   }
   Ok(())
@@ -477,10 +484,17 @@ pub async fn albums(request: &Request, offset: Option<u32>) -> Result<()> {
   };
   if let Some(mut app) = request.library().await {
     // The server gives no save date.
-    let page = rows.paged(None, |_, album| SavedAlbumInfo {
+    let mut page = rows.paged(None, |_, album| SavedAlbumInfo {
       album: map::album(album),
       added_at: String::new(),
     });
+    let shown = app.library().saved_albums.pages.first();
+    let shown = shown
+      .filter(|_| offset == 0)
+      .map_or(&[][..], |page| &page.items);
+    page.items = request
+      .service
+      .with_recent_changes(page.items, shown, |row| row.album.uri.as_deref());
     app.store_saved_albums_page(page, offset == 0);
     app
       .plugin_data_generations
@@ -517,7 +531,15 @@ pub async fn artists(request: &Request, after: Option<String>) -> Result<()> {
     app.clear_saved_artists_in_flight();
   }
   if let Some(rows) = answer? {
-    let items: Vec<_> = rows.items.iter().map(map::artist).collect();
+    let shown = app.library().saved_artists.pages.first();
+    let shown = shown
+      .filter(|_| offset == 0)
+      .map_or(&[][..], |page| &page.items);
+    let items = request.service.with_recent_changes(
+      rows.items.iter().map(map::artist).collect(),
+      shown,
+      |row| row.uri.as_deref(),
+    );
     let ids = items.iter().filter_map(|artist| artist.id.clone());
     app.followed_artist_ids_set_mut().extend(ids);
     let page = CursorPaged {

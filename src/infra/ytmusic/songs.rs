@@ -2,13 +2,10 @@
 
 use anyhow::Result;
 use ytmusic::model::{Continuation, Item, Page, Track};
-use ytmusic::{AlbumId, ArtistSection, ChannelId, PlaylistId, WatchTarget, YtMusic};
+use ytmusic::{AlbumId, ArtistSection, ChannelId, Error, PlaylistId, YtMusic};
 
-use super::map;
+use super::{map, radio};
 use crate::core::plugin_api::TrackInfo;
-
-/// A mix has no end: the radio at the end of the queue goes on after these pages.
-const MIX_PAGES: u8 = 3;
 
 /// Reads the songs of a list page by page.
 pub struct Songs {
@@ -21,8 +18,6 @@ pub struct Songs {
 enum Next {
   Playlist(PlaylistId),
   PlaylistPage(Continuation),
-  Mix(PlaylistId),
-  MixPage(Continuation, u8),
   Album(AlbumId),
   Artist(ChannelId),
 }
@@ -33,17 +28,28 @@ pub fn is_list(uri: &str) -> bool {
 }
 
 fn first_page(uri: &str) -> Option<Next> {
-  let playlist = |id: PlaylistId| {
-    if id.is_generated() {
-      Next::Mix(id)
-    } else {
-      Next::Playlist(id)
-    }
-  };
   map::playlist_id(uri)
-    .map(playlist)
+    .map(Next::Playlist)
     .or_else(|| map::album_id(uri).map(Next::Album))
     .or_else(|| map::artist_id(uri).map(Next::Artist))
+}
+
+/// The first tracks of a playlist, and its length when the server tells it. A
+/// mix has no end, so it is only this page: the radio of the player follows it.
+pub(super) async fn playlist_tracks(
+  client: &YtMusic,
+  id: &PlaylistId,
+) -> ytmusic::Result<(Page<Track>, Option<u32>)> {
+  let page = client.playlist(id).await;
+  if !id.is_generated() {
+    return page.map(|page| (page.tracks, page.playlist.track_count));
+  }
+  let mut tracks = match page {
+    Err(Error::NotFound) => client.watch(&radio::mix(id.clone())).await?.tracks,
+    page => page?.tracks,
+  };
+  tracks.next = None;
+  Ok((tracks, None))
 }
 
 impl Songs {
@@ -74,21 +80,9 @@ impl Songs {
 
   async fn read(&self, next: Next) -> ytmusic::Result<(Vec<Track>, Option<Next>)> {
     let playlist = |page: Page<Track>| (page.items, page.next.map(Next::PlaylistPage));
-    let mix = |page: Page<Track>, left: u8| {
-      let next = page.next.filter(|_| left > 0);
-      (page.items, next.map(|next| Next::MixPage(next, left - 1)))
-    };
     Ok(match next {
-      Next::Playlist(id) => playlist(self.client.playlist(&id).await?.tracks),
+      Next::Playlist(id) => playlist(playlist_tracks(&self.client, &id).await?.0),
       Next::PlaylistPage(token) => playlist(self.client.playlist_next(&token).await?),
-      Next::Mix(id) => {
-        let target = WatchTarget {
-          playlist_id: Some(id),
-          ..WatchTarget::default()
-        };
-        mix(self.client.watch(&target).await?.tracks, MIX_PAGES - 1)
-      }
-      Next::MixPage(token, left) => mix(self.client.watch_next(&token).await?, left),
       Next::Album(id) => (self.client.album(&id).await?.tracks, None),
       Next::Artist(id) => {
         let page = self.client.artist(&id).await?;
@@ -117,7 +111,7 @@ fn song(item: &Item) -> Option<&Track> {
 
 #[cfg(test)]
 mod tests {
-  use super::super::testing::{next_watch_page, watch_page, Mock};
+  use super::super::testing::{next_playlist_page, playlist_page, watch_page, Mock};
   use super::*;
 
   #[test]
@@ -130,20 +124,18 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_mix_ends_after_some_pages() {
-    let mock = Mock::guest(|_, body| {
-      Ok(match body["continuation"].as_str() {
-        None => watch_page(&["a", "b"], Some("more")),
-        Some(_) => next_watch_page(&["c"], Some("more")),
+  async fn a_mix_is_its_first_page() {
+    for has_page in [true, false] {
+      let mock = Mock::guest(move |endpoint, _| match endpoint {
+        "browse" if has_page => Ok(playlist_page(&["a", "b"], Some("more"))),
+        "browse" => Err(404),
+        _ => Ok(watch_page(&["a", "b"], Some("more"))),
       })
-    })
-    .await;
-    let mut songs = Songs::of(mock.service.client(), "ytmusic:playlist:RDa").unwrap();
-    let mut names = Vec::new();
-    while let Some(page) = songs.next_page().await.unwrap() {
-      names.extend(page.into_iter().flatten().map(|track| track.name));
+      .await;
+      let mut songs = Songs::of(mock.service.client(), "ytmusic:playlist:RDa").unwrap();
+      assert_eq!(songs.next_page().await.unwrap().unwrap().len(), 2);
+      assert!(songs.next_page().await.unwrap().is_none());
     }
-    assert_eq!(names, ["a", "b", "c", "c"]);
   }
 
   #[tokio::test]
@@ -151,18 +143,19 @@ mod tests {
     let failed = std::sync::atomic::AtomicBool::new(false);
     let mock = Mock::guest(move |_, body| match body["continuation"].as_str() {
       None => {
-        let mut page = watch_page(&["a", "b"], Some("more"));
-        let list = page
-          .pointer_mut("/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs/0/tabRenderer/content/musicQueueRenderer/content/playlistPanelRenderer/contents/0/playlistPanelVideoRenderer")
+        let mut page = playlist_page(&["a", "b"], Some("more"));
+        let row = page
+          .pointer_mut("/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer/contents/0/musicPlaylistShelfRenderer/contents/0/musicResponsiveListItemRenderer")
           .unwrap();
-        list["unplayableText"] = serde_json::json!({ "runs": [{ "text": "gone" }] });
+        row["musicItemRendererDisplayPolicy"] =
+          "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT".into();
         Ok(page)
       }
       Some(_) if !failed.swap(true, std::sync::atomic::Ordering::Relaxed) => Err(400),
-      Some(_) => Ok(next_watch_page(&["c"], None)),
+      Some(_) => Ok(next_playlist_page(&["c"], None)),
     })
     .await;
-    let mut songs = Songs::of(mock.service.client(), "ytmusic:playlist:RDa").unwrap();
+    let mut songs = Songs::of(mock.service.client(), "ytmusic:playlist:PLa").unwrap();
     let first = songs.next_page().await.unwrap().unwrap();
     assert!(first[0].is_none() && first[1].is_some());
     assert!(songs.next_page().await.is_err());

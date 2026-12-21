@@ -111,8 +111,36 @@ pub fn watch_page(ids: &[&str], next: Option<&str>) -> Value {
   } } } })
 }
 
-pub fn next_watch_page(ids: &[&str], next: Option<&str>) -> Value {
-  json!({ "continuationContents": { "playlistPanelContinuation": watch_panel(ids, next) } })
+/// The first page of a playlist, with the token of the next one.
+pub fn playlist_page(ids: &[&str], next: Option<&str>) -> Value {
+  json!({ "contents": { "twoColumnBrowseResultsRenderer": { "secondaryContents": {
+    "sectionListRenderer": { "contents": [
+      { "musicPlaylistShelfRenderer": { "contents": playlist_rows(ids, next) } }
+    ] }
+  } } } })
+}
+
+pub fn next_playlist_page(ids: &[&str], next: Option<&str>) -> Value {
+  json!({ "onResponseReceivedActions": [
+    { "appendContinuationItemsAction": { "continuationItems": playlist_rows(ids, next) } }
+  ] })
+}
+
+fn playlist_rows(ids: &[&str], next: Option<&str>) -> Vec<Value> {
+  let row = |id: &&str| {
+    json!({ "musicResponsiveListItemRenderer": {
+      "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{
+        "text": id, "navigationEndpoint": { "watchEndpoint": { "videoId": id } }
+      }] } } }],
+      "playlistItemData": { "videoId": id }
+    } })
+  };
+  let token = next.map(|token| {
+    json!({ "continuationItemRenderer": {
+      "continuationEndpoint": { "continuationCommand": { "token": token } }
+    } })
+  });
+  ids.iter().map(row).chain(token).collect()
 }
 
 fn watch_panel(ids: &[&str], next: Option<&str>) -> Value {

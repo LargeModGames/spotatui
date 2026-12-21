@@ -14,7 +14,6 @@ use ytmusic::{SetVideoId, YtMusic};
 
 use super::credentials::{self, Stored};
 use crate::core::app::{App, LibraryGuard, LockLibrary};
-use crate::core::plugin_api::PlaylistInfo;
 use crate::core::source::Source;
 use crate::infra::network::IoEvent;
 
@@ -177,20 +176,20 @@ impl Service {
     (at.elapsed() < LAG).then_some(*added)
   }
 
-  /// The playlists of a server list that can be older than the last changes of
-  /// the user. `shown` has the new ones that the list does not have yet.
-  pub fn with_recent_changes(
+  /// The rows of a server list that can be older than the last changes of the
+  /// user. `shown` has the new ones that the list does not have yet.
+  pub fn with_recent_changes<T: Clone>(
     &self,
-    listed: Vec<PlaylistInfo>,
-    shown: &[PlaylistInfo],
-  ) -> Vec<PlaylistInfo> {
-    let is_missing = |row: &&PlaylistInfo| {
-      self.recent_change(&row.uri) == Some(true) && listed.iter().all(|other| other.uri != row.uri)
-    };
-    let mut playlists: Vec<_> = shown.iter().filter(is_missing).cloned().collect();
-    let listed = listed.into_iter();
-    playlists.extend(listed.filter(|row| self.recent_change(&row.uri) != Some(false)));
-    playlists
+    listed: Vec<T>,
+    shown: &[T],
+    uri: impl Fn(&T) -> Option<&str>,
+  ) -> Vec<T> {
+    let change = |row: &T| uri(row).and_then(|uri| self.recent_change(uri));
+    let is_missing =
+      |row: &&T| change(row) == Some(true) && listed.iter().all(|other| uri(other) != uri(row));
+    let mut rows: Vec<_> = shown.iter().filter(is_missing).cloned().collect();
+    rows.extend(listed.into_iter().filter(|row| change(row) != Some(false)));
+    rows
   }
 
   /// Remember how to read the page of `list` that starts at `offset`. `None`
@@ -212,10 +211,6 @@ impl Service {
       .filter(|(start, _)| **start <= offset)
       .max_by_key(|(start, _)| **start)
       .map(|(start, token)| (*start, token.clone()))
-  }
-
-  pub fn page_token(&self, list: &str, offset: u32) -> Option<Continuation> {
-    self.lists().get(list)?.tokens.get(&offset).cloned()
   }
 
   /// Remember the identities of the playlist rows from `offset` on. The first
@@ -385,6 +380,7 @@ impl Request {
 mod tests {
   use super::super::testing::Mock;
   use super::*;
+  use crate::core::plugin_api::PlaylistInfo;
   use crate::core::test_helpers::playlist_info;
   use ytmusic::VideoId;
 
@@ -453,7 +449,9 @@ mod tests {
     }
     let listed = lists(&["saved", "deleted", "from another device"]);
     let shown = lists(&["new", "saved", "removed on another device"]);
-    let merged = mock.service.with_recent_changes(listed, &shown);
+    let merged = mock
+      .service
+      .with_recent_changes(listed, &shown, |row| Some(&row.uri));
     assert_eq!(merged, lists(&["new", "saved", "from another device"]));
   }
 
@@ -464,11 +462,11 @@ mod tests {
     let row = SetVideoId::new("row").unwrap();
     service.remember_page("list", 100, Some(Continuation::from_token("next")));
     service.remember_rows("list", 100, [Some(&row), None]);
-    assert!(service.page_token("list", 100).is_some());
+    assert!(service.nearest_page("list", 100).is_some());
     assert_eq!(service.row("list", 100), Some(row));
     assert_eq!(service.row("list", 101), None);
     service.forget_pages("list");
-    assert!(service.page_token("list", 100).is_none());
+    assert!(service.nearest_page("list", 100).is_none());
     assert!(service.row("list", 100).is_some());
     service.forget_list("list");
     assert_eq!(service.row("list", 100), None);
