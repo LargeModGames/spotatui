@@ -6,7 +6,6 @@ use crate::infra::dj::exec::{AppExecutor, ToolExecutor};
 use crate::infra::ytmusic::test_answers::{self, Song};
 use crate::infra::ytmusic::testing::{Answer, Mock};
 use std::sync::{mpsc, Arc, Mutex as SyncMutex};
-use std::time::Duration;
 
 const ONE: Song = ("video-00001", "One", "Ann", true);
 const TWO: Song = ("video-00002", "Two", "Ann", false);
@@ -279,6 +278,40 @@ async fn exclude_owned_queues_nothing_when_the_playlists_cannot_be_read() {
   assert!(outcome.is_error, "{}", outcome.text);
   assert!(queued_uris(&mock).await.is_empty());
   assert!(!mock.app.lock().await.dj.youtube_music_indexing);
+}
+
+#[tokio::test]
+async fn exclude_owned_waits_for_the_index_that_is_being_built() {
+  let mock = Mock::signed_in(service).await;
+  let mut network = Network::new(None, &mock.app);
+  let (_, outcome) = tokio::join!(
+    network.dj_index_library(Source::YouTubeMusic),
+    call(&mock, queue(uris(&[TWO_URI, THREE_URI]), true))
+  );
+  let data = outcome.structured.expect(&outcome.text);
+  assert_eq!(data["queued"], json!(["Two \u{2014} Ann"]));
+  let is_list = |(_, body): &&(String, Value)| body["browseId"] == "FEmusic_liked_playlists";
+  assert_eq!(mock.requests().iter().filter(is_list).count(), 1);
+}
+
+#[tokio::test]
+async fn the_playlist_list_tells_that_the_youtube_music_playlists_are_missing() {
+  let mock = Mock::signed_in(|_, _| Err(400)).await;
+  let spotify = crate::core::test_helpers::playlist_info("37", "Spot", "me", false);
+  mock.app.lock().await.with_library(Source::Spotify, |app| {
+    *app.all_playlists_mut() = vec![spotify]
+  });
+  let mut mock = mock;
+  let tools = running_tools(&mut mock).await;
+  let outcome = tools.call(DjToolCall::ListPlaylists).await;
+  assert!(outcome.text.contains("Spot ["), "{}", outcome.text);
+  let missing = "The YouTube Music playlists could not be read: ";
+  assert!(outcome.text.contains(missing), "{}", outcome.text);
+  let data = outcome.structured.unwrap();
+  assert!(data["lookup_errors"][0]
+    .as_str()
+    .unwrap()
+    .starts_with(missing));
 }
 
 #[tokio::test]

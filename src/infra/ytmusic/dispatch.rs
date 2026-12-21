@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tokio::sync::{mpsc, Mutex};
 
 use super::service::{service, Request, Service};
@@ -32,6 +32,13 @@ pub async fn answer_now(app: &Arc<Mutex<App>>, event: IoEvent) {
   if let Some(service) = service(app).await {
     answer(&Request::new(app, &service), event).await;
   }
+}
+
+/// Answers one read for a caller that shows its failure itself.
+#[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+pub async fn try_answer(app: &Arc<Mutex<App>>, event: IoEvent) -> Result<()> {
+  let service = service(app).await.context("YouTube Music did not start")?;
+  run(&Request::new(app, &service), event).await
 }
 
 pub(super) fn spawn_change_worker(

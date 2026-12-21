@@ -987,7 +987,7 @@ pub fn queue_has_library_items(items: &[QueueItem]) -> bool {
 }
 
 /// Execute the calls that only need the `App` lock (plus, for history, a
-/// blocking file read).
+/// blocking file read, and for the playlists, a first read of YouTube Music).
 ///
 /// Returns `None` for calls that run the network handlers: on the Spotify lane
 /// when they need the client, else in the executor with none — see
@@ -1207,7 +1207,33 @@ fn account_playlists(app: &mut App, provider: Source) -> Vec<Value> {
   })
 }
 
+/// Reads the YouTube Music playlists of a signed-in user, unless they are loaded:
+/// at start, spotatui reads them only while that source is on screen.
+async fn load_youtube_music_playlists(app: &Arc<Mutex<App>>) -> anyhow::Result<()> {
+  let missing = {
+    let mut app = app.lock().await;
+    app.sessions().youtube_music
+      && app.with_library(Source::YouTubeMusic, |app| {
+        app.playlists().is_none() && app.all_playlists().is_empty()
+      })
+  };
+  #[cfg(feature = "youtube-music")]
+  if missing {
+    use crate::infra::{network::IoEvent, ytmusic::dispatch};
+    dispatch::try_answer(app, IoEvent::GetPlaylists).await?;
+  }
+  #[cfg(not(feature = "youtube-music"))]
+  let _ = missing;
+  Ok(())
+}
+
 async fn playlists_outcome(app: &Arc<Mutex<App>>) -> ToolOutcome {
+  let lookup_errors: Vec<String> = load_youtube_music_playlists(app)
+    .await
+    .err()
+    .map(|e| format!("The YouTube Music playlists could not be read: {e:#}"))
+    .into_iter()
+    .collect();
   let mut app = app.lock().await;
   let (shown, other) = match shown_provider(&app) {
     Source::YouTubeMusic => (Source::YouTubeMusic, Source::Spotify),
@@ -1215,13 +1241,8 @@ async fn playlists_outcome(app: &Arc<Mutex<App>>) -> ToolOutcome {
   };
   let mut playlists = account_playlists(&mut app, shown);
   playlists.extend(account_playlists(&mut app, other));
-  if playlists.is_empty() {
-    return ToolOutcome::with_data(
-      "No Spotify or YouTube Music playlists are loaded",
-      json!({ "playlists": [] }),
-    );
-  }
-  let text = playlists
+  let data = json!({ "playlists": playlists, "lookup_errors": lookup_errors });
+  let mut lines: Vec<String> = playlists
     .iter()
     .map(|playlist| {
       format!(
@@ -1236,9 +1257,12 @@ async fn playlists_outcome(app: &Arc<Mutex<App>>) -> ToolOutcome {
         }
       )
     })
-    .collect::<Vec<_>>()
-    .join("\n");
-  ToolOutcome::with_data(text, json!({ "playlists": playlists }))
+    .collect();
+  if lines.is_empty() {
+    lines.push("No Spotify or YouTube Music playlists are loaded".to_string());
+  }
+  lines.extend(lookup_errors);
+  ToolOutcome::with_data(lines.join("\n"), data)
 }
 
 /// What, if anything, will actually act on a vibe that was just set.

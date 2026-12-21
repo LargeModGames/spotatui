@@ -37,8 +37,13 @@ use serde_json::{json, Value};
 #[cfg(feature = "youtube-music")]
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::time::Duration;
 #[cfg(all(test, any(feature = "mcp-server", feature = "ai-dj")))]
 use tokio::sync::oneshot;
+
+/// How long a tool call waits for a running crawl: less than its own deadline.
+const INDEX_TIMEOUT: Duration = Duration::from_secs(40);
+const INDEX_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 fn artist_names(artists: &[rspotify::model::SimplifiedArtist]) -> String {
@@ -1458,20 +1463,27 @@ impl Network {
   /// Inline failures are returned to the tool so only the final failed refill
   /// raises an error toast. Background crawls report on their own.
   async fn dj_library_index(&self, provider: Source, inline: bool) -> anyhow::Result<DjLibrary> {
-    {
+    let give_up = tokio::time::Instant::now() + INDEX_TIMEOUT;
+    loop {
       let mut app = self.app.lock().await;
       let (library, indexing) = app.dj.index_mut(provider);
       if let Some(library) = library {
         return Ok(library.clone());
       }
-      if *indexing {
+      if !*indexing {
+        *indexing = true;
+        app.dj.bump_revision();
+        break;
+      }
+      drop(app);
+      // The YouTube Music crawl runs beside the tool calls, so a call waits for it.
+      if !inline || tokio::time::Instant::now() >= give_up {
         anyhow::bail!(
           "the {} playlist index is still being built",
           provider.label()
         );
       }
-      *indexing = true;
-      app.dj.bump_revision();
+      tokio::time::sleep(INDEX_POLL_INTERVAL).await;
     }
 
     #[cfg(feature = "youtube-music")]
