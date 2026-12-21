@@ -366,23 +366,25 @@ async fn show_album(request: &Request, open: &Open<'_>, id: &ytmusic::AlbumId) -
   let cache = &request.service.catalog.albums;
   let epoch = request.liked_epoch().await;
   let cached = lock(cache).get(&uri);
-  let page = match cached {
-    Some(_) => None,
-    None => Some(request.client().album(id).await?),
+  let album = match cached {
+    Some(album) => album,
+    None => {
+      let page = request.client().album(id).await?;
+      let Some(mut app) = request.library().await else {
+        return Ok(());
+      };
+      note_likes(&mut app, &page.tracks, epoch);
+      if let Some(saved) = page.saved {
+        note_mark(request, app.saved_album_ids_set_mut(), &uri, saved);
+      }
+      let album = album_info(&page);
+      lock(cache).put(uri, album.clone());
+      album
+    }
   };
   let Some(mut app) = request.library().await else {
     return Ok(());
   };
-  if let Some(page) = &page {
-    note_likes(&mut app, &page.tracks, epoch);
-    if let Some(saved) = page.saved {
-      note_mark(request, app.saved_album_ids_set_mut(), &uri, saved);
-    }
-  }
-  let Some(album) = cached.or_else(|| page.as_ref().map(album_info)) else {
-    return Ok(());
-  };
-  lock(cache).put(uri, album.clone());
   if open.show(&mut app, RouteId::AlbumTracks, ActiveBlock::AlbumTracks) {
     app.selected_album_full = Some(SelectedFullAlbum {
       album,
