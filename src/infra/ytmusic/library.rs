@@ -5,15 +5,18 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use ytmusic::model::{Continuation, Page, Playlist, Track};
-use ytmusic::PlaylistId;
+use ytmusic::{PlaylistId, SortOrder};
 
 use super::service::{note_likes, Request};
 use super::{map, needs_sign_in};
 use crate::core::app::{App, LockLibrary, PluginDataKind};
-use crate::core::pagination::Paged;
-use crate::core::plugin_api::{PlayableInfo, PlaylistInfo};
+use crate::core::pagination::{CursorPaged, Paged};
+use crate::core::plugin_api::{PlayableInfo, PlaylistInfo, SavedAlbumInfo};
 use crate::core::source::Source;
 
+/// The lists of the page tokens that are not a playlist.
+const ALBUMS: &str = "library:albums";
+const ARTISTS: &str = "library:artists";
 /// `Paged::next` of a page that is not the last one.
 const MORE: &str = "more";
 /// The ids of one rating call.
@@ -446,13 +449,74 @@ pub async fn check_likes(request: &Request, uris: &[String]) -> Result<()> {
 }
 
 /// One page of the saved albums.
-pub async fn albums(_request: &Request, _offset: Option<u32>) -> Result<()> {
-  anyhow::bail!("not supported yet")
+pub async fn albums(request: &Request, offset: Option<u32>) -> Result<()> {
+  let offset = offset.unwrap_or(0);
+  let client = request.client();
+  let read = |token: Option<Continuation>| async move {
+    let page = match token {
+      Some(token) => client.library_albums_next(&token).await?,
+      None => client.library_albums(SortOrder::Recent).await?,
+    };
+    Ok((page, None))
+  };
+  let Some(rows) = read_at(request, ALBUMS, offset, read).await? else {
+    return Ok(());
+  };
+  if let Some(mut app) = request.library().await {
+    // The server gives no save date.
+    let page = rows.paged(None, |_, album| SavedAlbumInfo {
+      album: map::album(album),
+      added_at: String::new(),
+    });
+    app.store_saved_albums_page(page, offset == 0);
+    app
+      .plugin_data_generations
+      .bump(PluginDataKind::SavedAlbums);
+  }
+  Ok(())
 }
 
-/// One page of the subscribed artists, after the artist `after`.
-pub async fn artists(_request: &Request, _after: Option<String>) -> Result<()> {
-  anyhow::bail!("not supported yet")
+/// One page of the subscribed artists. The cursor `after` is the count of the
+/// artists before the page.
+pub async fn artists(request: &Request, after: Option<String>) -> Result<()> {
+  let offset = match &after {
+    Some(after) => after.parse().context("not a cursor of YouTube Music")?,
+    None => 0,
+  };
+  let Some(app) = request.library().await else {
+    return Ok(());
+  };
+  let generation = app.saved_artists_prefetch_generation();
+  drop(app);
+  let client = request.client();
+  let read = |token: Option<Continuation>| async move {
+    let page = match token {
+      Some(token) => client.library_artists_next(&token).await?,
+      None => client.library_artists(SortOrder::Recent).await?,
+    };
+    Ok((page, None))
+  };
+  let answer = read_at(request, ARTISTS, offset, read).await;
+  let Some(mut app) = request.library().await else {
+    return Ok(());
+  };
+  if answer.is_err() && app.saved_artists_prefetch_generation() == generation {
+    app.clear_saved_artists_in_flight();
+  }
+  if let Some(rows) = answer? {
+    let items: Vec<_> = rows.items.iter().map(map::artist).collect();
+    let ids = items.iter().filter_map(|artist| artist.id.clone());
+    app.followed_artist_ids_set_mut().extend(ids);
+    let page = CursorPaged {
+      limit: items.len() as u32,
+      items,
+      next: rows.has_more.then(|| MORE.to_string()),
+      cursor_after: rows.has_more.then(|| rows.end().to_string()),
+      total: None,
+    };
+    app.store_saved_artists_page(generation, after.as_deref(), page);
+  }
+  Ok(())
 }
 
 /// The listening history. `open` shows its screen.
@@ -1082,5 +1146,72 @@ mod tests {
       app.liked_song_ids_set().iter().collect::<Vec<_>>(),
       [&uris[0]]
     );
+  }
+
+  #[tokio::test]
+  async fn the_saved_albums_page_by_offset() {
+    let mock = Mock::signed_in(|_, body| match target(body) {
+      "FEmusic_liked_albums" => first_cards(cards("ALBUM", &["MPREb_a", "MPREb_b"]), Some("two")),
+      "two" => later_cards(cards("ALBUM", &["MPREb_c"]), Some("three")),
+      "three" => later_cards(cards("ALBUM", &["MPREb_d"]), None),
+      _ => Err(400),
+    })
+    .await;
+    albums(&mock.request(), None).await.unwrap();
+    for offset in [2, 3] {
+      let mut app = mock.app.lock().await;
+      while mock.events.try_recv().is_ok() {}
+      app.get_current_user_saved_albums_next();
+      drop(app);
+      let Ok(IoEvent::YtMusic(event)) = mock.events.try_recv() else {
+        panic!("expected a request for the next page");
+      };
+      assert!(matches!(*event, IoEvent::GetCurrentUserSavedAlbums(Some(at)) if at == offset));
+      albums(&mock.request(), Some(offset)).await.unwrap();
+    }
+    let app = mock.app.lock().await;
+    let pages = &app.library().saved_albums.pages;
+    let offsets: Vec<_> = pages.iter().map(|page| page.offset).collect();
+    assert_eq!(offsets, [0, 2, 3]);
+    assert!(!pages[2].has_next());
+    assert!(app.saved_album_ids_set().contains("ytmusic:album:MPREb_d"));
+  }
+
+  #[tokio::test]
+  async fn the_artists_page_by_cursor() {
+    let mock = Mock::signed_in(|_, body| match target(body) {
+      "FEmusic_library_corpus_artists" => {
+        first_cards(cards("ARTIST", &["UCa", "UCb"]), Some("two"))
+      }
+      "two" => later_cards(cards("ARTIST", &["UCc"]), Some("three")),
+      "three" => Err(400),
+      _ => Err(404),
+    })
+    .await;
+    artists(&mock.request(), None).await.unwrap();
+    let cursor = mock.app.lock().await.next_saved_artists_cursor();
+    artists(&mock.request(), cursor.clone()).await.unwrap();
+    {
+      let app = mock.app.lock().await;
+      let names: Vec<_> = app
+        .artists
+        .iter()
+        .map(|artist| artist.name.as_str())
+        .collect();
+      assert_eq!(names, ["Name UCa", "Name UCb", "Name UCc"]);
+      assert!(app.followed_artist_ids_set().contains("ytmusic:artist:UCc"));
+    }
+    // The page after a cursor that is not the last one belongs to an older list.
+    artists(&mock.request(), cursor).await.unwrap();
+    let mut app = mock.app.lock().await;
+    assert_eq!(app.artists.len(), 3);
+    app.get_current_user_saved_artists_next();
+    let cursor = app.next_saved_artists_cursor();
+    drop(app);
+    assert!(artists(&mock.request(), cursor).await.is_err());
+    // The failed page can be asked for again.
+    while mock.events.try_recv().is_ok() {}
+    mock.app.lock().await.get_current_user_saved_artists_next();
+    assert!(mock.events.try_recv().is_ok());
   }
 }
