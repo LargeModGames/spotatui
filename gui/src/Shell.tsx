@@ -175,7 +175,6 @@ export function Shell({
   const activeSource = source?.active ?? null;
   const { spotify, library } = sessionsOf(
     source,
-    channels.liked?.payload.available ?? false,
     channels.party?.payload.available ?? false,
   );
   const likedLoaded = channels.liked?.payload.loaded ?? false;

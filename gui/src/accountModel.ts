@@ -34,14 +34,16 @@ export function libraryKey(source: SourcePayload | null): string {
 }
 
 /** The Spotify session, and the session of the shown library. The liked channel
- * reports only the shown one, so the party channel answers for Spotify beside YouTube Music. */
+ * lands after a source change, so it cannot answer for the library. */
 export function sessionsOf(
   source: SourcePayload | null,
-  liked: boolean,
-  party: boolean,
+  spotify: boolean,
 ): { spotify: boolean; library: boolean } {
   return {
-    spotify: source?.active === "YouTubeMusic" ? party : liked,
-    library: liked,
+    spotify,
+    library:
+      source?.active === "YouTubeMusic"
+        ? source.youtube_music.signed_in
+        : spotify,
   };
 }

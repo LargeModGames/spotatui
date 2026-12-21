@@ -6,6 +6,7 @@ import { openWith, shot } from "./bridge";
 import {
   discover,
   library,
+  libraryUnavailable,
   playing,
   settings,
   SIGNED_IN,
@@ -32,29 +33,39 @@ const nightcall = playing.map((message) =>
     : message,
 );
 
-/** Opens the page and keeps the actions it sends; `push` sends more messages. */
+/** Opens the page and counts the actions it sends; each `push` sends newer messages. */
 async function openLive(page: Page, messages: ServerMessage[]) {
-  const actions: Action[] = [];
+  const actions: string[] = [];
   let socket: WebSocketRoute;
-  const push = (next: ServerMessage[]) => {
-    for (const message of next) socket.send(JSON.stringify(message));
+  let rev = 1;
+  /** Waits until the page has rendered what it received. */
+  const settled = () => page.waitForTimeout(200);
+  // A render between two messages, as with a slow socket, shows each in-between state.
+  const push = async (next: ServerMessage[]) => {
+    rev += 1;
+    for (const message of next) {
+      socket.send(
+        JSON.stringify("rev" in message ? { ...message, rev } : message),
+      );
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(done)),
+      );
+    }
   };
   await page.routeWebSocket("**/ws", (ws) => {
     socket = ws;
     ws.onMessage((text) => {
       const message = JSON.parse(String(text)) as ClientMessage;
-      if (message.type === "action") actions.push(message.action);
+      if (message.type === "action")
+        actions.push(JSON.stringify(message.action));
     });
-    push(messages);
+    for (const message of messages) ws.send(JSON.stringify(message));
   });
   await page.goto("/#code=shot");
-  return { actions, push };
+  const count = (action: Action) =>
+    actions.filter((sent) => sent === JSON.stringify(action)).length;
+  return { count, push, settled };
 }
-
-const later = (messages: ServerMessage[]) =>
-  messages.map((message) =>
-    "rev" in message ? { ...message, rev: 2 } : message,
-  );
 
 const libraryPanel = (page: Page) =>
   page.getByRole("navigation", { name: "Your Library" });
@@ -104,30 +115,56 @@ test("the YouTube Music account in Settings", async ({ page }) => {
   await shot(page, "youtube-music-account");
 });
 
+const LIKED: Action = { OpenLibrary: "LikedSongs" };
+const HOME: Action = { OpenLibrary: "Discover" };
+
+const noHome: ServerMessage = {
+  kind: "discover",
+  rev: 1,
+  payload: { available: true, loading: false, shelves: null },
+};
+
 test("a source switch loads the open Liked Songs and the home page of the new account", async ({
   page,
 }) => {
-  const { actions, push } = await openLive(page, [
+  const { count, push } = await openLive(page, [
     ...playing,
     ...library,
     ...discover,
   ]);
-  const liked: Action = { OpenLibrary: "LikedSongs" };
-  const home: Action = { OpenLibrary: "Discover" };
-  const count = (action: Action) =>
-    actions.filter((sent) => JSON.stringify(sent) === JSON.stringify(action))
-      .length;
-  const empty: ServerMessage = {
-    ...youTubeMusicHome,
-    payload: { available: true, loading: false, shelves: null },
-  } as ServerMessage;
 
   await libraryPanel(page).getByRole("button", { name: "Liked Songs" }).click();
-  await expect.poll(() => count(liked)).toBe(1);
-  push(later([...youTubeMusic(SIGNED_IN), empty]));
-  await expect.poll(() => count(liked)).toBe(2);
-  expect(count(home)).toBe(0);
+  await expect.poll(() => count(LIKED)).toBe(1);
+  await push([...youTubeMusic(SIGNED_IN), noHome]);
+  await expect.poll(() => count(LIKED)).toBe(2);
+  expect(count(HOME)).toBe(0);
 
   await page.getByRole("button", { name: "Discover", exact: true }).click();
-  await expect.poll(() => count(home)).toBeGreaterThan(0);
+  await expect.poll(() => count(HOME)).toBeGreaterThan(0);
+});
+
+test("a switch to an account with no session sends no request for the open Liked Songs", async ({
+  page,
+}) => {
+  const { count, push, settled } = await openLive(page, [
+    ...playing,
+    ...library,
+  ]);
+  const partyWithoutSpotify: ServerMessage = {
+    kind: "party",
+    rev: 1,
+    payload: { phase: "disconnected", room: null, available: false },
+  };
+
+  await libraryPanel(page).getByRole("button", { name: "Liked Songs" }).click();
+  await expect.poll(() => count(LIKED)).toBe(1);
+  await push(youTubeMusic(SIGNED_OUT));
+  await settled();
+  expect(count(LIKED)).toBe(1);
+
+  await push([partyWithoutSpotify, ...youTubeMusic(SIGNED_IN, 1)]);
+  await expect.poll(() => count(LIKED)).toBe(2);
+  await push(libraryUnavailable);
+  await settled();
+  expect(count(LIKED)).toBe(2);
 });

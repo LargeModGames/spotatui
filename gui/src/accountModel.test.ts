@@ -43,25 +43,24 @@ describe("libraryKey", () => {
 });
 
 describe("sessionsOf", () => {
-  it("reads the Spotify session from the liked channel while its library shows", () => {
-    expect(sessionsOf(source("Spotify"), true, false)).toEqual({
-      spotify: true,
-      library: true,
-    });
-    expect(sessionsOf(null, false, true)).toEqual({
-      spotify: false,
-      library: false,
-    });
+  it("needs the Spotify session for the library of every other source", () => {
+    for (const shown of [source("Spotify"), source("Local"), null])
+      for (const spotify of [true, false])
+        expect(sessionsOf(shown, spotify)).toEqual({
+          spotify,
+          library: spotify,
+        });
   });
 
   it("keeps the two sessions apart while the YouTube Music library shows", () => {
-    expect(sessionsOf(source("YouTubeMusic"), true, false)).toEqual({
+    expect(sessionsOf(source("YouTubeMusic"), false)).toEqual({
       spotify: false,
       library: true,
     });
-    expect(sessionsOf(source("YouTubeMusic", SIGNED_OUT), false, true)).toEqual(
-      { spotify: true, library: false },
-    );
+    expect(sessionsOf(source("YouTubeMusic", SIGNED_OUT), true)).toEqual({
+      spotify: true,
+      library: false,
+    });
   });
 });
 

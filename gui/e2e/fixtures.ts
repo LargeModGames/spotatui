@@ -307,8 +307,18 @@ const likedRows: [string, string, string, number, string?][] = [
   ["Wake Me Up", "Avicii", "True", 247],
 ];
 
+/** No party, with a Spotify session. */
+export const partyNone: ServerMessage[] = [
+  {
+    kind: "party",
+    rev: 1,
+    payload: { phase: "disconnected", room: null, available: true },
+  },
+];
+
 /** The browse scope and the Spotify Liked Songs of a five-source build. */
 export const library: ServerMessage[] = [
+  ...partyNone,
   {
     kind: "source",
     rev: 1,
@@ -434,12 +444,16 @@ export const spotifyLoggedOut: ServerMessage[] = [
 ];
 
 /** YouTube Music as the source: its library after the sign-in, no lists without one. */
-export const youTubeMusic = (account: YouTubeMusicAccount): ServerMessage[] => [
+export const youTubeMusic = (
+  account: YouTubeMusicAccount,
+  library_epoch = 0,
+): ServerMessage[] => [
   {
     kind: "source",
     rev: 1,
     payload: {
       active: "YouTubeMusic",
+      library_epoch,
       compiled: ["Spotify", "YouTubeMusic", "Local"],
       youtube_music: account,
     },
@@ -683,15 +697,6 @@ export const stats: ServerMessage[] = [
         { name: "James Horner", kind: "new", from: null, to: 9 },
       ],
     },
-  },
-];
-
-/** No party, with a Spotify session. */
-export const partyNone: ServerMessage[] = [
-  {
-    kind: "party",
-    rev: 1,
-    payload: { phase: "disconnected", room: null, available: true },
   },
 ];
 
