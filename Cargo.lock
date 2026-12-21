@@ -6254,6 +6254,7 @@ dependencies = [
  "url",
  "vergen",
  "windows-sys 0.101.0",
+ "ytmusic",
 ]
 
 [[package]]
@@ -8784,7 +8785,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1 0.11.0",
- "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-tungstenite 0.30.0",

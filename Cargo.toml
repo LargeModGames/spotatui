@@ -1,8 +1,3 @@
-[workspace]
-members = ["crates/ytmusic"]
-# Both have a lock file and a feature set of their own.
-exclude = ["desktop", "mobile"]
-
 [package]
 name = "spotatui"
 description = "Terminal music player for Spotify, local files, Subsonic, radio, YouTube, Qobuz"
@@ -93,6 +88,8 @@ bytes = { version = "1", optional = true }
 # seeking. icy-metadata parses in-band StreamTitle now-playing metadata and is
 # only compiled under the opt-in `internet-radio` feature.
 stream-download = { version = "0.25", optional = true, default-features = false, features = ["reqwest-rustls"] }
+# YouTube Music (`youtube`). It uses the TLS backend of the `reqwest` line above.
+ytmusic = { version = "0.1", path = "../ytmusic", optional = true, default-features = false, features = ["browser-login"] }
 icy-metadata = { version = "0.6", optional = true, default-features = false }
 encoding_rs = { version = "0.8", optional = true }
 
@@ -268,7 +265,7 @@ internet-radio = ["audio-decode", "dep:stream-download", "dep:icy-metadata", "de
 # binary downloads the AAC/M4A audio (format 140, which
 # rodio's default `mp4` feature decodes) to a tempfile, play through the shared
 # LocalPlayer. Unofficial-fragile by design — see plan-multi-source.md.
-youtube = ["audio-decode-queue", "queue", "queue-download"]
+youtube = ["audio-decode-queue", "queue", "queue-download", "dep:ytmusic"]
 # In-pane and fullscreen YouTube video frames over the shared YouTube audio player.
 youtube-video = ["youtube", "tui", "dep:tidewarp-term"]
 # Qobuz through its encrypted CMAF stream: each track is decrypted and rebuilt
