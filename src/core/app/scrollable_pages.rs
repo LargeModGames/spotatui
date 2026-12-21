@@ -9,6 +9,9 @@ pub struct ScrollableResultPages<T> {
   /// honours it, so a search or sort walks Spotify again instead of reading
   /// pages that no longer match what is on the server. Cleared by `clear()`.
   pub stale: bool,
+  /// The next first page replaces the stale pages. A new change ends this,
+  /// because that page can be from before it.
+  pub reloading: bool,
 }
 
 impl<T> Default for ScrollableResultPages<T> {
@@ -23,6 +26,7 @@ impl<T> ScrollableResultPages<T> {
       index: 0,
       pages: vec![],
       stale: false,
+      reloading: false,
     }
   }
 
@@ -37,12 +41,14 @@ impl<T> ScrollableResultPages<T> {
   /// Mark the cached pages as stale (see the `stale` field).
   pub fn mark_stale(&mut self) {
     self.stale = true;
+    self.reloading = false;
   }
 
   pub fn clear(&mut self) {
     self.index = 0;
     self.pages.clear();
     self.stale = false;
+    self.reloading = false;
   }
 
   /// Append a page and jump the visible index to it.
@@ -73,6 +79,9 @@ impl<T> ScrollableResultPages<Paged<T>> {
   }
 
   pub fn upsert_page_by_offset(&mut self, new_page: Paged<T>) -> usize {
+    if self.reloading && new_page.offset == 0 {
+      self.clear();
+    }
     let active_page_offset = self.pages.get(self.index).map(|page| page.offset);
     let new_page_offset = new_page.offset;
     // The pages of some services have no fixed size: a page that starts inside

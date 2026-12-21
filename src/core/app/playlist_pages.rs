@@ -75,7 +75,7 @@ impl App {
     self.playlist_offset = 0;
     self.replace_track_table_tracks(tracks);
     self.playlist_track_positions = Some(positions);
-    self.dispatch(IoEvent::CurrentUserSavedTracksContains(track_ids));
+    self.check_liked_tracks(track_ids);
   }
 
   /// Whether the read of a later page of the open playlist can start now. It
@@ -450,16 +450,18 @@ impl App {
     self.dispatch(IoEvent::GetPlaylistItems(playlist_id, 0));
   }
 
-  /// Forget the cached pages from before an add or a remove, so that a search or
-  /// a sort reads the playlist again. The rows stay until the new pages land.
+  /// Whether the open playlist can be read again now, after an add or a remove.
+  /// It marks the first page as in flight. The old pages stay until that lands.
   #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
-  pub(crate) fn drop_stale_playlist_pages(&mut self) {
-    if self.playlist_track_pages.stale {
-      self.playlist_track_pages.clear();
-      self.playlist_tracks_prefetch_generation =
-        self.playlist_tracks_prefetch_generation.wrapping_add(1);
-      self.playlist_tracks_prefetch_in_flight.clear();
+  pub(crate) fn begin_playlist_tracks_reload(&mut self) -> bool {
+    if self.playlist_track_pages.reloading && self.playlist_tracks_prefetch_in_flight.contains(&0) {
+      return false;
     }
+    self.playlist_track_pages.reloading = true;
+    self.playlist_tracks_prefetch_generation =
+      self.playlist_tracks_prefetch_generation.wrapping_add(1);
+    self.playlist_tracks_prefetch_in_flight.clear();
+    self.playlist_tracks_prefetch_in_flight.insert(0)
   }
 
   pub fn apply_playlist_track_search_results(
@@ -488,7 +490,7 @@ impl App {
     self.view.track_table_index = 0;
     self.track_table.tracks = tracks;
     self.playlist_track_positions = Some(positions);
-    self.dispatch(IoEvent::CurrentUserSavedTracksContains(track_ids));
+    self.check_liked_tracks(track_ids);
     true
   }
 
@@ -882,12 +884,6 @@ mod tests {
       app.playlist_tracks.as_ref().map(|page| page.offset),
       Some(20)
     );
-    match rx.recv().unwrap() {
-      IoEvent::CurrentUserSavedTracksContains(track_ids) => {
-        assert!(track_ids.is_empty());
-      }
-      _ => panic!("unexpected event"),
-    }
     assert!(rx.try_recv().is_err());
   }
 
