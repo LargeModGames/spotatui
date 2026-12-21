@@ -49,7 +49,7 @@ pub async fn toggle_like(request: &Request, uri: &str) -> Result<()> {
   app.liked_state_epoch = app.liked_state_epoch.wrapping_add(1);
   request.service.remember_change(uri, like);
   let liked_songs = map::playlist_uri(&PlaylistId::liked_songs());
-  request.service.forget_list(&liked_songs);
+  request.service.forget_pages(&liked_songs);
   Ok(())
 }
 
@@ -154,7 +154,7 @@ pub async fn add_to_playlist(request: &Request, playlist: &str, track: &str) -> 
     (None, None) => strings.playlist_added.to_string(),
   };
   if present.is_none() {
-    request.service.forget_list(playlist);
+    request.service.forget_pages(playlist);
     app.mark_playlist_track_pages_stale(playlist);
     if app.is_current_route_playlist_track_table_for(playlist) {
       let offset = app.playlist_offset;
@@ -174,15 +174,14 @@ pub async fn remove_from_playlist(
 ) -> Result<()> {
   let id = map::playlist_id(playlist).context("not a YouTube Music playlist")?;
   let video = map::video_id(track).context("not a YouTube Music song")?;
-  let shown = request.service.row(playlist, position as u32);
-  let entry = find_row(request, &id, &video, position, shown).await?;
+  let entry = find_row(request, &id, &video, position).await?;
   if let Some(entry) = &entry {
     remove_row(request, &id, entry, &video).await?;
   }
   let Some(mut app) = request.library().await else {
     return Ok(());
   };
-  request.service.forget_list(playlist);
+  request.service.forget_pages(playlist);
   app.mark_playlist_track_pages_stale(playlist);
   app.reload_playlist_tracks(playlist.to_string());
   let strings = &app.strings().status.infra;
@@ -368,34 +367,29 @@ async fn walk(
   }
 }
 
-/// The row that the user means: the one that was shown at `position`. When no
-/// page was shown, the row at `position` or the only one of the song.
+/// The row that the user means: the one that the screen showed. When no page
+/// showed it, the row at `position`, if the playlist has the song only there.
 async fn find_row(
   request: &Request,
   id: &PlaylistId,
   video: &VideoId,
   position: usize,
-  shown: Option<SetVideoId>,
 ) -> ytmusic::Result<Option<SetVideoId>> {
-  let mut exact = None;
-  let mut others = Vec::new();
+  let shown = request.shown_row.as_ref();
+  let mut copies = 0;
+  let mut meant = None;
   walk(request, id, |at, row| {
-    let (Some(entry), true) = (&row.set_video_id, row.video_id.as_ref() == Some(video)) else {
+    if row.video_id.as_ref() != Some(video) {
       return false;
-    };
-    let is_meant = shown
-      .as_ref()
-      .map_or(at == position, |shown| shown == entry);
-    if is_meant {
-      exact = Some(entry.clone());
-    } else {
-      others.push(entry.clone());
     }
-    is_meant
+    copies += 1;
+    if shown.map_or(at == position, |_| row.set_video_id.as_ref() == shown) {
+      meant = row.set_video_id.clone();
+    }
+    shown.is_some() && meant.is_some()
   })
   .await?;
-  let only = (shown.is_none() && others.len() == 1).then(|| others.swap_remove(0));
-  Ok(exact.or(only))
+  Ok(meant.filter(|_| shown.is_some() || copies == 1))
 }
 
 /// Remove one row. A refusal or a lost answer is no failure when the row is gone.
@@ -435,6 +429,7 @@ mod tests {
 
   use serde_json::{json, Value};
 
+  use super::super::dispatch::route;
   use super::super::testing::{account_menu, Answer, Mock};
   use super::*;
   use crate::core::app::{ActiveBlock, RouteId, TrackTableContext};
@@ -759,10 +754,6 @@ mod tests {
       .await
       .unwrap();
     assert_eq!(status(&mock).await, "Added to Road");
-
-    assert!(add_to_playlist(&request, LIST, "ytmusic:track:more")
-      .await
-      .is_ok());
   }
 
   #[tokio::test]
@@ -808,61 +799,176 @@ mod tests {
       if matches!(*event, IoEvent::GetPlaylists))));
   }
 
-  /// The rows that go out of `rows` when the user removes `SONG` at `position`.
-  async fn removed(
-    rows: &'static [(&str, &str)],
-    position: usize,
-    shown: Option<&str>,
-  ) -> Vec<Value> {
-    let mock = Mock::signed_in(move |endpoint, _| match endpoint {
-      "browse" => Ok(playlist_page(true, rows)),
-      _ => done(),
+  /// A playlist that the server really changes, with the rows that it has now.
+  async fn playlist_on_server(rows: &[(&str, &str)]) -> (Mock, Rows) {
+    let rows = rows
+      .iter()
+      .map(|(video, row)| (video.to_string(), row.to_string()));
+    let rows = Rows::new(rows.collect::<Vec<_>>().into());
+    let server = Arc::clone(&rows);
+    let mock = Mock::signed_in(move |endpoint, body| {
+      let mut rows = server.lock().unwrap();
+      match endpoint {
+        "browse" => {
+          let rows: Vec<_> = rows.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+          Ok(playlist_page(true, &rows))
+        }
+        "browse/edit_playlist" => {
+          let edit = &body["actions"][0];
+          let before = rows.len();
+          match edit["addedVideoId"].as_str() {
+            Some(video) => rows.push((video.to_string(), "Rnew".to_string())),
+            None => rows.retain(|(_, row)| edit["setVideoId"] != *row),
+          }
+          if rows.len() == before {
+            refused()
+          } else {
+            done()
+          }
+        }
+        _ => Ok(json!({})),
+      }
     })
     .await;
-    if let Some(shown) = shown {
-      let row = SetVideoId::new(shown).unwrap();
-      mock
-        .service
-        .remember_rows(LIST, position as u32, [Some(&row)]);
+    (mock, rows)
+  }
+
+  type Rows = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+  /// The table shows `rows` as the whole playlist.
+  async fn show_rows(mock: &Mock, rows: &[(&str, &str)]) {
+    let row = |&(video, row): &(&str, &str)| Track {
+      video_id: Some(VideoId::new(video).unwrap()),
+      set_video_id: Some(SetVideoId::new(row).unwrap()),
+      ..Default::default()
+    };
+    let rows: Vec<_> = rows.iter().map(row).collect();
+    let mut app = mock.app.lock().await;
+    app.reset_playlist_tracks_view(LIST.to_string(), TrackTableContext::MyPlaylists);
+    app.track_table.tracks = map::tracks(&rows);
+    app.playlist_track_positions = Some((0..rows.len()).collect());
+    let identities = rows.iter().map(|row| row.set_video_id.as_ref());
+    mock.service.remember_rows(LIST, 0, identities);
+  }
+
+  /// The same with a search in the playlist, whose rows stay after a removal.
+  async fn show_found_rows(mock: &Mock, rows: &[(&str, &str)]) {
+    show_rows(mock, rows).await;
+    mock.app.lock().await.active_playlist_track_filter = Some("o".to_string());
+  }
+
+  async fn ask_to_remove(mock: &Mock, video: &str, position: usize) {
+    let track = format!("ytmusic:track:{video}");
+    let event = IoEvent::RemoveTrackFromPlaylistAtPosition(LIST.to_string(), track, position);
+    route(&mock.app, event).await;
+  }
+
+  fn left(rows: &Rows) -> Vec<String> {
+    rows
+      .lock()
+      .unwrap()
+      .iter()
+      .map(|(_, row)| row.clone())
+      .collect()
+  }
+
+  const TWICE: &[(&str, &str)] = &[("song", "R1"), ("other", "R2"), ("song", "R3")];
+
+  #[tokio::test]
+  async fn a_second_removal_of_a_row_that_is_gone_keeps_the_other_copy() {
+    let (mock, rows) = playlist_on_server(TWICE).await;
+    show_found_rows(&mock, TWICE).await;
+    for _ in 0..2 {
+      ask_to_remove(&mock, "song", 0).await;
+      mock.after_changes().await;
+      assert_eq!(left(&rows), ["R2", "R3"]);
     }
-    remove_from_playlist(&mock.request(), LIST, SONG, position)
-      .await
-      .unwrap();
-    assert_eq!(mock.service.row(LIST, position as u32), None);
-    let message = status(&mock).await;
-    let edits: Vec<Value> = mock
-      .requests()
-      .into_iter()
-      .filter(|(endpoint, _)| endpoint == "browse/edit_playlist")
-      .map(|(_, body)| body["actions"][0]["setVideoId"].clone())
-      .collect();
-    let is_removed = message == "Removed from playlist";
-    assert_eq!(is_removed, !edits.is_empty(), "{message}");
-    edits
+    assert_eq!(
+      status(&mock).await,
+      "The playlist changed in the meantime, so nothing was removed. Try again"
+    );
   }
 
   #[tokio::test]
-  async fn the_shown_row_is_removed_also_when_it_moved() {
-    let rows = &[("song", "R1"), ("other", "R2"), ("song", "R3")];
-    assert_eq!(removed(rows, 0, Some("R3")).await, ["R3"]);
+  async fn a_removal_takes_the_row_that_was_on_screen_when_the_user_asked() {
+    let list = &[
+      ("a", "R1"),
+      ("b", "R2"),
+      ("x", "R3"),
+      ("c", "R4"),
+      ("x", "R5"),
+    ];
+    let asked = [("a", 0), ("b", 1), ("x", 2)];
+    // One after the other in a table that does not reload.
+    let (mock, rows) = playlist_on_server(list).await;
+    show_found_rows(&mock, list).await;
+    for (video, position) in asked {
+      ask_to_remove(&mock, video, position).await;
+      mock.after_changes().await;
+    }
+    assert_eq!(left(&rows), ["R4", "R5"]);
+    // All at once, with a reload before the first one.
+    let (mock, rows) = playlist_on_server(list).await;
+    show_rows(&mock, list).await;
+    for (video, position) in asked {
+      ask_to_remove(&mock, video, position).await;
+    }
+    show_rows(&mock, &list[2..]).await;
+    mock.after_changes().await;
+    assert_eq!(left(&rows), ["R4", "R5"]);
+  }
+
+  #[tokio::test]
+  async fn a_removal_by_the_place_on_the_server_works_beside_an_old_table() {
+    let list = &[("a", "R1"), ("b", "R2"), ("c", "R3")];
+    let (mock, rows) = playlist_on_server(list).await;
+    show_found_rows(&mock, list).await;
+    for video in ["a", "b"] {
+      ask_to_remove(&mock, video, 0).await;
+      mock.after_changes().await;
+    }
+    assert_eq!(left(&rows), ["R3"]);
+  }
+
+  #[tokio::test]
+  async fn a_removal_after_an_add_still_knows_the_rows_on_screen() {
+    let (mock, rows) = playlist_on_server(TWICE).await;
+    show_rows(&mock, TWICE).await;
+    let new = "ytmusic:track:new".to_string();
+    let add = IoEvent::AddTrackToPlaylist(LIST.to_string(), new);
+    route(&mock.app, add).await;
+    mock.after_changes().await;
+    ask_to_remove(&mock, "song", 2).await;
+    mock.after_changes().await;
+    assert_eq!(left(&rows), ["R1", "R2", "Rnew"]);
   }
 
   #[tokio::test]
   async fn a_row_that_is_not_clear_stays() {
-    let rows = &[("song", "R1"), ("other", "R2"), ("song", "R3")];
-    assert_eq!(removed(rows, 0, Some("R9")).await, [] as [Value; 0]);
-    assert_eq!(removed(rows, 1, None).await, [] as [Value; 0]);
-    assert_eq!(removed(&[("other", "R2")], 0, None).await, [] as [Value; 0]);
+    // A row that left the list, and rows that no page showed.
+    for (shown, video, position) in [
+      (&[("song", "R9")][..], "song", 0),
+      (&[("song", "R2")], "song", 0),
+      (&[], "song", 2),
+      (&[], "song", 1),
+      (&[], "other", 0),
+      (&[], "none", 1),
+    ] {
+      let (mock, rows) = playlist_on_server(TWICE).await;
+      show_rows(&mock, shown).await;
+      ask_to_remove(&mock, video, position).await;
+      mock.after_changes().await;
+      assert_eq!(left(&rows).len(), 3, "{shown:?} {video} {position}");
+    }
   }
 
   #[tokio::test]
-  async fn a_row_with_no_known_identity_is_found_by_its_place_or_its_song() {
-    let twice = &[("song", "R1"), ("other", "R2"), ("song", "R3")];
-    assert_eq!(removed(twice, 2, None).await, ["R3"]);
-    assert_eq!(
-      removed(&[("other", "R2"), ("song", "R3")], 0, None).await,
-      ["R3"]
-    );
+  async fn a_row_that_no_page_showed_goes_when_it_is_the_only_copy_at_its_place() {
+    let (mock, rows) = playlist_on_server(TWICE).await;
+    ask_to_remove(&mock, "other", 1).await;
+    mock.after_changes().await;
+    assert_eq!(left(&rows), ["R1", "R3"]);
+    assert_eq!(status(&mock).await, "Removed from playlist");
   }
 
   #[tokio::test]

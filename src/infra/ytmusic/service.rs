@@ -183,6 +183,14 @@ impl Service {
     self.lists().remove(list);
   }
 
+  /// Forget the page tokens of a list that changed. The rows stay known,
+  /// because the screen shows them until a new page lands.
+  pub(super) fn forget_pages(&self, list: &str) {
+    if let Some(state) = self.lists().get_mut(list) {
+      state.tokens.clear();
+    }
+  }
+
   pub(super) fn send_change(&self, request: Request, event: IoEvent) {
     let _ = self.changes.send((request, event));
   }
@@ -252,6 +260,8 @@ pub struct Request {
   pub app: Arc<Mutex<App>>,
   pub service: Arc<Service>,
   account: u64,
+  /// The identity of the playlist row to remove, when the screen shows it.
+  pub(super) shown_row: Option<SetVideoId>,
 }
 
 impl Request {
@@ -260,7 +270,25 @@ impl Request {
       app: Arc::clone(app),
       service: Arc::clone(service),
       account: service.account.load(Ordering::SeqCst),
+      shown_row: None,
     }
+  }
+
+  /// The request for `event`. Other changes and pages can move the rows before
+  /// its turn, so it keeps which row the user means.
+  pub(super) async fn for_event(
+    app: &Arc<Mutex<App>>,
+    service: &Arc<Service>,
+    event: &IoEvent,
+  ) -> Self {
+    let mut request = Self::new(app, service);
+    if let IoEvent::RemoveTrackFromPlaylistAtPosition(playlist, track, position) = event {
+      let app = app.lock().await;
+      if app.shows_playlist_row(playlist, track, *position) {
+        request.shown_row = service.row(playlist, *position as u32);
+      }
+    }
+    request
   }
 
   pub fn client(&self) -> &YtMusic {
@@ -347,8 +375,10 @@ mod tests {
     assert!(service.page_token("list", 100).is_some());
     assert_eq!(service.row("list", 100), Some(row));
     assert_eq!(service.row("list", 101), None);
-    service.forget_list("list");
+    service.forget_pages("list");
     assert!(service.page_token("list", 100).is_none());
+    assert!(service.row("list", 100).is_some());
+    service.forget_list("list");
     assert_eq!(service.row("list", 100), None);
   }
 }

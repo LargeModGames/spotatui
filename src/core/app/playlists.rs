@@ -536,7 +536,17 @@ impl App {
     );
   }
 
-  /// The active playlist's (base62 id, name) pair for the removal flow.
+  /// Whether the table shows `track` as the row at `position` of the playlist.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  pub(crate) fn shows_playlist_row(&self, playlist: &str, track: &str, position: usize) -> bool {
+    let positions = self.playlist_track_positions.iter().flatten();
+    self.is_playlist_track_table_active_for(playlist)
+      && positions
+        .zip(&self.track_table.tracks)
+        .any(|(at, row)| *at == position && row.id.as_deref() == Some(track))
+  }
+
+  /// The active playlist's (id, name) pair for the removal flow.
   fn current_playlist_removal_target(&self) -> Option<(String, String)> {
     let playlist_id = self.current_playlist_track_table_id()?;
     let playlist_name = self

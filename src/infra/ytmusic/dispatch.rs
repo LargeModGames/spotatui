@@ -20,7 +20,7 @@ pub async fn route(app: &Arc<Mutex<App>>, event: IoEvent) {
     app.lock().await.is_loading = false;
     return;
   };
-  let request = Request::new(app, &service);
+  let request = Request::for_event(app, &service, &event).await;
   if is_change(&event) {
     service.send_change(request, event);
   } else {
@@ -31,7 +31,7 @@ pub async fn route(app: &Arc<Mutex<App>>, event: IoEvent) {
 /// Answers one request and waits for the end, for the command line.
 pub async fn answer_now(app: &Arc<Mutex<App>>, event: IoEvent) {
   if let Some(service) = service(app).await {
-    let request = Request::new(app, &service);
+    let request = Request::for_event(app, &service, &event).await;
     answer(&request, event).await;
   }
 }
