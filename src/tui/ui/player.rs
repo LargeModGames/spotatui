@@ -1025,6 +1025,16 @@ fn draw_subsonic_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   render_local_playbar(f, app, layout_chunk, &view);
 }
 
+/// The liked icon before the name of a liked song, as in the Spotify playbar.
+#[cfg(feature = "audio-decode-queue")]
+fn name_with_liked_icon(app: &App, uri: Option<&str>, name: String) -> String {
+  if uri.is_some_and(|uri| app.liked_song_ids_set().contains(uri)) {
+    format!("{}{name}", app.user_config.padded_liked_icon())
+  } else {
+    name
+  }
+}
+
 /// Render the playbar for an active progressive session; the download
 /// window (`advancing`) shows as a loading suffix, like the queue slot.
 #[cfg(feature = "progressive-playback")]
@@ -1034,12 +1044,13 @@ fn draw_progressive_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   };
   let track = session.current();
   let name = track.map(|t| t.name.clone()).unwrap_or_default();
+  let uri = track.and_then(|t| t.uri.as_deref());
   let view = LocalPlaybarView {
     source_label: crate::infra::progressive_playback::source_name(session.provider.source()),
     name: if session.advancing {
       app.strings().screens.loading_track(&name)
     } else {
-      name
+      name_with_liked_icon(app, uri, name)
     },
     artists: track.map(|t| t.artists.join(", ")).unwrap_or_default(),
     is_playing: !session.player.is_paused(),
@@ -1357,7 +1368,8 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
         .screens
         .loading_track(d.track.display_name(app.strings()))
     } else {
-      d.track.display_name(app.strings()).to_owned()
+      let name = d.track.display_name(app.strings()).to_owned();
+      name_with_liked_icon(app, d.track.uri.as_deref(), name)
     };
     let view = LocalPlaybarView {
       source_label,

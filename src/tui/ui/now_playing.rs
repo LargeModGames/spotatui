@@ -82,7 +82,7 @@ impl NowPlayingView {
       length: (!snapshot.is_live && metadata.duration_ms > 0)
         .then(|| millis_to_minutes(u128::from(metadata.duration_ms))),
       device: details.as_ref().and_then(|details| details.device.clone()),
-      liked: snapshot.item_id.as_deref().is_some_and(is_liked),
+      liked: snapshot.liked_id().is_some_and(is_liked),
       explicit: details.as_ref().is_some_and(|details| details.explicit),
       up_next,
     }
