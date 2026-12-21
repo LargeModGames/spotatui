@@ -32,9 +32,17 @@ struct RunState<'a> {
   stop: Option<String>,
   /// What this run wrote, by playlist URI.
   written: Mutex<BTreeMap<String, Written>>,
-  /// The pairs that a link in the other direction knows, as mirror URI to master
-  /// key to mirror key.
-  opposed: BTreeMap<String, BTreeMap<String, String>>,
+  /// What the links in the other direction know, by mirror URI.
+  opposed: BTreeMap<String, Opposed>,
+}
+
+/// The state of every link that copies one mirror of a link to its master.
+#[derive(Default)]
+struct Opposed {
+  /// Master key and mirror key of each pair, also of one that waits for its add.
+  pairs: Vec<(String, String)>,
+  /// The master keys that an earlier link paired. That link decides about removals.
+  decided: Option<BTreeSet<String>>,
 }
 
 /// The changes of this run to one playlist. A later read can miss them for a while.
@@ -63,15 +71,24 @@ impl RunState<'_> {
   }
 }
 
-/// The pairs of every link that mirrors onto the master of `link`, turned around.
-fn opposed_pairs(links: &[Link], link: &Link) -> BTreeMap<String, BTreeMap<String, String>> {
-  let mut opposed: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-  for other in links {
+/// What the links onto the master of `links[index]` know, by the URI of their master.
+fn opposed_links(links: &[Link], index: usize) -> BTreeMap<String, Opposed> {
+  let mut opposed: BTreeMap<String, Opposed> = BTreeMap::new();
+  for (position, other) in links.iter().enumerate() {
     for mirror in &other.mirrors {
-      if mirror.endpoint.playlist_uri == link.master.playlist_uri {
-        let pairs = mirror.matches.iter().map(|(a, b)| (b.clone(), a.clone()));
-        let uri = other.master.playlist_uri.clone();
-        opposed.entry(uri).or_default().extend(pairs);
+      if mirror.endpoint.playlist_uri != links[index].master.playlist_uri {
+        continue;
+      }
+      let known = opposed
+        .entry(other.master.playlist_uri.clone())
+        .or_default();
+      let pairs = mirror.matches.iter().chain(&mirror.pending_matches);
+      known
+        .pairs
+        .extend(pairs.map(|(a, b)| (b.clone(), a.clone())));
+      if position < index {
+        let decided = known.decided.get_or_insert_default();
+        decided.extend(mirror.matches.values().cloned());
       }
     }
   }
@@ -150,7 +167,7 @@ pub(crate) async fn run_all<C: SyncClients>(
 
   for index in selected {
     log::info!("playlist sync: link {} starts", file.links[index].id);
-    state.opposed = opposed_pairs(&file.links, &file.links[index]);
+    state.opposed = opposed_links(&file.links, index);
     let entry = sync_link(clients, &mut state, &mut file.links[index]).await;
     log::info!("playlist sync: {}", entry.line());
     report.links.push(entry);
@@ -451,8 +468,12 @@ async fn sync_mirror<C: SyncClient>(
   index: usize,
   source: &Master<C>,
 ) -> MirrorRun {
-  let master = source.read.tracks.as_slice();
+  let mut master = source.read.tracks.clone();
   let endpoint = link.mirrors[index].endpoint.clone();
+  let opposed = state
+    .opposed
+    .remove(&endpoint.playlist_uri)
+    .unwrap_or_default();
   let read = match state.read(client, &endpoint.playlist_uri).await {
     Ok(read) => read,
     Err(e) => {
@@ -463,7 +484,7 @@ async fn sync_mirror<C: SyncClient>(
     }
   };
   let mirror = &link.mirrors[index];
-  let master_keys: BTreeSet<_> = master.iter().map(|track| track.key.as_str()).collect();
+  let master_keys = keys_in(&source.read.tracks);
   // Forget pending pairs whose master track left before the mirror acquired it.
   let mut pending = mirror.pending_matches.clone();
   pending.retain(|key, _| master_keys.contains(key.as_str()) && !mirror.matches.contains_key(key));
@@ -474,15 +495,35 @@ async fn sync_mirror<C: SyncClient>(
     pairs.retain(|_, key| on_mirror.contains(key));
   }
   pairs.extend(pending.clone());
+  let held = keys_in(&read.tracks);
+  let is_held = |pairs: &BTreeMap<String, String>, master_key: &str| {
+    let mirror_key = pairs.get(master_key);
+    mirror_key.is_some_and(|key| held.contains(key.as_str()))
+  };
+  // A pair of the other direction that both sides hold stands in for one that lost its track.
+  for (master_key, mirror_key) in opposed.pairs {
+    if master_keys.contains(master_key.as_str())
+      && held.contains(mirror_key.as_str())
+      && !is_held(&pairs, &master_key)
+    {
+      pending.insert(master_key.clone(), mirror_key.clone());
+      pairs.insert(master_key, mirror_key);
+    }
+  }
+  if let Some(decided) = &opposed.decided {
+    // The earlier link still has to take these tracks from the master: they left the mirror.
+    master.retain(|track| !decided.contains(&track.key) || is_held(&pairs, &track.key));
+  }
   // Any missing key can be the one that a newly lost entry stands for.
   let lost_a_track = source.read.lost.iter().any(|entry| {
     let is_known = |known: &Unmatched| known.master_key == entry.key;
     !mirror.unmatched.iter().any(is_known)
   });
+  let keeps_all = lost_a_track || opposed.decided.is_some();
   let mut work = MirrorWork {
     client,
     endpoint,
-    master,
+    master: &master,
     on_mirror,
     pairs,
     pending,
@@ -499,13 +540,9 @@ async fn sync_mirror<C: SyncClient>(
   };
 
   // Pair what the mirror already holds before any search is paid for.
-  let opposed = state.opposed.get(&work.endpoint.playlist_uri);
   let mut to_resolve = Vec::new();
-  for track in plan(master, &work.on_mirror, &work.pairs).to_resolve {
-    let known = opposed
-      .and_then(|pairs| pairs.get(&track.key))
-      .and_then(|key| work.on_mirror.iter().position(|row| row == key));
-    match known.or_else(|| pick_candidate(&track, &read.tracks)) {
+  for track in plan(&master, &work.on_mirror, &work.pairs).to_resolve {
+    match pick_candidate(&track, &read.tracks) {
       Some(found) => work.pair(&track.key, read.tracks[found].clone()),
       None => to_resolve.push(track),
     }
@@ -574,11 +611,11 @@ async fn sync_mirror<C: SyncClient>(
   }
 
   if state.dry_run {
-    let mut writes = plan(master, &work.on_mirror, &work.pairs);
-    if lost_a_track {
+    let mut writes = plan(&master, &work.on_mirror, &work.pairs);
+    if keeps_all {
       writes.to_remove.clear();
     }
-    work.added = add_rows(master, &writes.to_add, &work.resolved).len();
+    work.added = add_rows(&master, &writes.to_add, &work.resolved).len();
     return work.finished(writes.to_remove.len(), LinkOutcome::Ran);
   }
 
@@ -586,8 +623,8 @@ async fn sync_mirror<C: SyncClient>(
   if let Err(e) = work.flush(mirror).await {
     return work.stopped(&e, &mut state.stop);
   }
-  let mut writes = plan(master, &work.on_mirror, &mirror.matches);
-  if lost_a_track {
+  let mut writes = plan(&master, &work.on_mirror, &mirror.matches);
+  if keeps_all {
     writes.to_remove.clear();
   }
   let mut removed = 0;
@@ -613,6 +650,10 @@ async fn sync_mirror<C: SyncClient>(
   let run = work.finished(removed, outcome);
   mirror.finish_run(work.unmatched, state.now.clone());
   run
+}
+
+fn keys_in(tracks: &[SyncTrack]) -> BTreeSet<&str> {
+  tracks.iter().map(|track| track.key.as_str()).collect()
 }
 
 /// Claim pairs observed on the mirror or sent in a successful add batch.
@@ -1208,6 +1249,84 @@ mod tests {
     assert!(clients.by_uri[QOBUZ].searched_keys().is_empty());
     assert!(clients.by_uri[QOBUZ].added_keys().is_empty());
     assert_eq!(links[0].mirrors[0].matches["m1"], "x1");
+  }
+
+  #[tokio::test]
+  async fn a_refill_that_fails_on_the_first_link_takes_nothing_from_its_master() {
+    let cleared = [
+      FakeClient {
+        fail_add_from: Some(1),
+        ..Default::default()
+      },
+      FakeClient {
+        refuses: vec!["x1".to_string(), "x2".to_string()],
+        ..Default::default()
+      },
+    ];
+    for qobuz in cleared {
+      let (clients, links) = run_both_ways(
+        fake(vec![track("m1", "Alpha"), track("m2", "Beta")]),
+        qobuz,
+        &[("m1", "x1"), ("m2", "x2")],
+        &[("x1", "m1"), ("x2", "m2")],
+      )
+      .await;
+      assert!(clients.by_uri[SPOTIFY].removed_keys().is_empty());
+      assert!(links[1].mirrors[0].matches.is_empty());
+    }
+  }
+
+  #[tokio::test]
+  async fn a_removal_that_waits_is_not_undone_through_the_opposed_link() {
+    let short = || Ok(vec![track("m1", "Alpha")]);
+    let second_reads = [Ok(Vec::new()), Err("HTTP 500".to_string())];
+    for second in second_reads {
+      let spotify = FakeClient {
+        first_reads: std::sync::Mutex::new(vec![short(), second].into()),
+        ..fake(vec![track("m1", "Alpha")])
+      };
+      let (clients, links) = run_both_ways(
+        spotify,
+        fake(vec![track("x1", "Alpha"), track("x2", "Beta")]),
+        &[("m1", "x1"), ("m2", "x2")],
+        &[("x1", "m1"), ("x2", "m2")],
+      )
+      .await;
+      assert!(clients.by_uri[QOBUZ].removed_keys().is_empty());
+      assert!(clients.by_uri[SPOTIFY].added_keys().is_empty());
+      assert!(clients.by_uri[SPOTIFY].searched_keys().is_empty());
+      assert_eq!(links[0].mirrors[0].matches.len(), 2);
+    }
+  }
+
+  #[tokio::test]
+  async fn a_track_of_an_unclear_add_is_paired_in_the_other_direction() {
+    let spotify = FakeClient {
+      hits: hits(vec![("x1", track("m9", "Alpha"))]),
+      ..fake(vec![track("m1", "Alpha - 2011 Remaster")])
+    };
+    let qobuz = FakeClient {
+      first_reads: std::sync::Mutex::new(vec![Ok(Vec::new())].into()),
+      hits: hits(vec![("m1", track("x1", "Alpha"))]),
+      fail_add_from: Some(1),
+      ..fake(vec![track("x1", "Alpha")])
+    };
+    let (clients, links) = run_both_ways(spotify, qobuz, &[], &[]).await;
+    assert!(clients.by_uri[SPOTIFY].added_keys().is_empty());
+    assert_eq!(links[1].mirrors[0].matches["x1"], "m1");
+  }
+
+  #[tokio::test]
+  async fn a_version_on_both_sides_stands_in_for_a_pair_that_lost_its_track() {
+    let (clients, links) = run_both_ways(
+      fake(vec![track("m1", "Alpha")]),
+      fake(vec![track("x9", "Alpha (Remaster)")]),
+      &[("m1", "x1")],
+      &[("x9", "m1")],
+    )
+    .await;
+    assert!(clients.by_uri[QOBUZ].added_keys().is_empty());
+    assert_eq!(links[0].mirrors[0].matches["m1"], "x9");
   }
 
   #[tokio::test]
