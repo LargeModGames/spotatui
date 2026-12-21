@@ -1,5 +1,11 @@
-import { EN, type GuiStrings, fmt, sourceLabel } from "./i18n";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { EN, type GuiStrings, fmt, sourceBadge, sourceLabel } from "./i18n";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from "react";
 import type { Action } from "./bindings/Action";
 import type { PlaylistSyncPayload } from "./bindings/PlaylistSyncPayload";
 import {
@@ -7,7 +13,7 @@ import {
   lastSync,
   reasonText,
   selectedIndex,
-  SYNC_SOURCES,
+  syncColumns,
 } from "./healthModel";
 import { Glyph } from "./Icon";
 import { KeyHints } from "./KeyHints";
@@ -34,6 +40,7 @@ export function LibraryHealth({
   onBack: () => void;
 }) {
   const links = sync?.links ?? [];
+  const columns = syncColumns(links);
   const running = sync?.running ?? false;
   const [id, setId] = useState<string | null>(null);
   // The confirm names its link, so a run that reorders the links cannot redirect it.
@@ -107,12 +114,15 @@ export function LibraryHealth({
             )}
           </div>
         ) : (
-          <>
+          <div
+            className="link-table"
+            style={{ "--sources": columns.length } as CSSProperties}
+          >
             <div className="link-row head" aria-hidden="true">
               <span>#</span>
               <span>{s.playlist}</span>
-              {SYNC_SOURCES.map((source) => (
-                <span key={source}>{source}</span>
+              {columns.map((source) => (
+                <span key={source}>{sourceLabel(source, s)}</span>
               ))}
               <span className="when">{s.last_sync}</span>
             </div>
@@ -136,7 +146,7 @@ export function LibraryHealth({
                   <span className="name">
                     <SourceIcon source={entry.source} /> <b>{entry.name}</b>
                   </span>
-                  {SYNC_SOURCES.map((source) => {
+                  {columns.map((source) => {
                     const cell = cellFor(entry, source);
                     return (
                       <span key={source} className={`cell ${cell.role}`}>
@@ -154,7 +164,7 @@ export function LibraryHealth({
                 </div>
               ))}
             </div>
-          </>
+          </div>
         )}
         <KeyHints
           hints={[s.hint_move, s.hint_sync, s.hint_remove_link, s.hint_back]}
@@ -186,7 +196,7 @@ export function LibraryHealth({
                 <div>
                   <span className="label">
                     <SourceIcon source={mirror.source} />
-                    {mirror.source.toUpperCase()}
+                    {sourceBadge(mirror.source, s)}
                   </span>
                   <span className="tag">
                     {mirror.last_run === null
