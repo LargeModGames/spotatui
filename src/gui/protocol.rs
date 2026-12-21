@@ -464,6 +464,10 @@ pub(crate) struct NowPlaying {
   context_name: Option<String>,
   /// The delivered Qobuz stream quality, such as `FLAC 24/96`; `null` for every other source.
   quality: Option<String>,
+  /// The entry of a YouTube Music song that plays from a list, with the ids of its album and its artists.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  song: Option<TrackInfo>,
 }
 
 #[derive(Serialize)]
@@ -1923,6 +1927,7 @@ fn playback(app: &App) -> PlaybackPayload {
       },
       context_name: context_name.clone(),
       quality: quality.clone(),
+      song: app.playing_youtube_music_track().cloned(),
     }),
     volume: *volume,
     device: device.clone(),
@@ -2808,6 +2813,42 @@ mod tests {
       next: has_next.then(|| "next".to_string()),
       previous: None,
     }
+  }
+
+  #[cfg(all(
+    feature = "youtube-music",
+    feature = "internet-radio",
+    feature = "streaming"
+  ))]
+  #[test]
+  fn a_youtube_music_song_carries_the_ids_of_its_pages_until_a_queued_song_plays() {
+    use crate::infra::progressive_playback::{ProgressivePlayback, Provider};
+    let client = ytmusic::YtMusic::builder().build().unwrap();
+    let mut song = crate::core::test_helpers::queued_track("ytmusic:track:dQw4w9WgXcQ", "Song");
+    song.album_id = Some("ytmusic:album:MPREb_1".to_string());
+    let (mut app, _rx) = app();
+    app.progressive_playback = Some(ProgressivePlayback {
+      player: std::sync::Arc::new(crate::infra::audio::LocalPlayer::without_audio_device()),
+      provider: std::sync::Arc::new(Provider::YouTubeMusic(client)),
+      tracks: vec![song],
+      index: 0,
+      advancing: false,
+      tempfile: None,
+      complete: Default::default(),
+      quality: None,
+      shuffle_backup: None,
+      fetch_id: 1,
+      resume_at: None,
+      fetch: None,
+    });
+    app.note_display_changes();
+    let item = &pushed(&resync(&app, None), "playback")["payload"]["item"];
+    assert_eq!(item["song"]["album_id"], "ytmusic:album:MPREb_1");
+
+    app.queue_now = Some(crate::infra::queue::QueueNowPlaying::Spotify {
+      track: crate::core::test_helpers::queued_track("spotify:track:q", "Queued"),
+    });
+    assert_eq!(app.playing_youtube_music_track(), None);
   }
 
   #[test]
