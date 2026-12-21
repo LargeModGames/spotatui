@@ -263,10 +263,9 @@ mod tests {
       availability(sync, Source::Spotify, true),
       Availability::Available
     );
-    assert_eq!(
-      availability(sync, Source::Qobuz, false),
-      Availability::Available
-    );
+    for source in [Source::Qobuz, Source::YouTubeMusic] {
+      assert_eq!(availability(sync, source, false), Availability::Available);
+    }
     assert_eq!(
       availability(sync, Source::Local, true),
       Availability::NotForSource(Source::Local)

@@ -160,6 +160,15 @@ impl Unmatched {
   }
 }
 
+/// Whether each account sees its own content under this URI, such as the liked
+/// songs or a mix. After a switch of the channel, a sync would replace all of it.
+pub fn is_personal_list(playlist_uri: &str) -> bool {
+  let Some(id) = playlist_uri.strip_prefix("ytmusic:playlist:") else {
+    return false;
+  };
+  matches!(id, "LM" | "SE") || (id.starts_with("RD") && !id.starts_with("RDCLAK"))
+}
+
 /// Diff one mirror against its master: what to search, add, remove and forget.
 pub fn plan(
   master: &[SyncTrack],
@@ -362,6 +371,13 @@ pub enum SyncReason {
   QobuzNotLoggedIn,
   #[cfg(feature = "subsonic")]
   SubsonicNotConfigured,
+  #[cfg(feature = "youtube-music")]
+  YouTubeMusicNotSignedIn,
+  #[cfg(feature = "youtube-music")]
+  YouTubeMusicSignInEnded,
+  /// See [`is_personal_list`].
+  #[cfg(feature = "youtube-music")]
+  PersonalList,
   SourceNotCompiled {
     source: Source,
     feature: &'static str,
@@ -386,6 +402,12 @@ impl SyncReason {
       Self::QobuzNotLoggedIn => status.sync_qobuz_not_logged_in.to_string(),
       #[cfg(feature = "subsonic")]
       Self::SubsonicNotConfigured => status.sync_subsonic_not_configured.to_string(),
+      #[cfg(feature = "youtube-music")]
+      Self::YouTubeMusicNotSignedIn => status.sync_ytmusic_not_signed_in.to_string(),
+      #[cfg(feature = "youtube-music")]
+      Self::YouTubeMusicSignInEnded => status.ytmusic_session_ended.to_string(),
+      #[cfg(feature = "youtube-music")]
+      Self::PersonalList => status.sync_ytmusic_personal_list.to_string(),
       Self::SourceNotCompiled { source, feature } => {
         status.sync_source_not_compiled(strings.sidebar.source_label(*source), feature)
       }
@@ -552,6 +574,18 @@ mod tests {
   use super::*;
 
   #[test]
+  fn a_list_that_follows_the_account_is_no_endpoint() {
+    let is_personal = |id: &str| is_personal_list(&format!("ytmusic:playlist:{id}"));
+    for id in ["LM", "SE", "RDPN", "RDMM", "RDTMAK5uy_a"] {
+      assert!(is_personal(id), "{id}");
+    }
+    for id in ["PLgym", "RDCLAK5uy_a", "OLAK5uy_a"] {
+      assert!(!is_personal(id), "{id}");
+    }
+    assert!(!is_personal_list("youtube:playlist:LM"));
+  }
+
+  #[test]
   fn structured_sync_reasons_keep_english_diagnostics_and_follow_the_display_table() {
     use crate::core::i18n::{EN, ZH_HANS, ZH_HANT};
     let reasons = [
@@ -574,6 +608,16 @@ mod tests {
       (
         SyncReason::UnsupportedSource(Source::Local),
         "Local Files playlists cannot be synced",
+      ),
+      #[cfg(feature = "youtube-music")]
+      (
+        SyncReason::YouTubeMusicNotSignedIn,
+        "YouTube Music is not signed in",
+      ),
+      #[cfg(feature = "youtube-music")]
+      (
+        SyncReason::PersonalList,
+        "this YouTube Music list belongs to the account and cannot be synced",
       ),
       (
         SyncReason::MasterChanged,

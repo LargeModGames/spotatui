@@ -12,7 +12,7 @@ mod radio;
 mod service;
 pub mod stream;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
 use anyhow::{Context, Result};
 use ytmusic::YtMusic;
@@ -20,7 +20,7 @@ use ytmusic::YtMusic;
 use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
 pub use map::video_id;
-pub use service::{service, Service};
+pub use service::{service, Request, Service};
 
 pub const SCHEME: &str = "ytmusic:";
 

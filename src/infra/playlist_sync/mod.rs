@@ -1,12 +1,14 @@
 //! Cross-source playlist sync: opening a client per endpoint and running the
 //! engine's plan against it. Compiled unconditionally; the Spotify arm is always
-//! present and the other three follow their source's feature, so a slim build
+//! present and the others follow their source's feature, so a slim build
 //! reduces to Spotify-to-Spotify links.
 
 mod run;
 mod spotify;
 #[cfg(feature = "youtube")]
 mod youtube;
+#[cfg(feature = "youtube-music")]
+mod ytmusic;
 
 use std::sync::Arc;
 
@@ -116,7 +118,7 @@ impl SyncClients for SyncContext {
   }
 }
 
-/// The one client type a run uses; the three optional arms follow their source's feature.
+/// The one client type a run uses; the optional arms follow their source's feature.
 pub(crate) enum SourceClient {
   Spotify(Box<spotify::SpotifyClient>),
   #[cfg(feature = "qobuz")]
@@ -125,6 +127,8 @@ pub(crate) enum SourceClient {
   Subsonic(crate::infra::subsonic::SubsonicSource),
   #[cfg(feature = "youtube")]
   YouTube(youtube::YouTubeSyncClient),
+  #[cfg(feature = "youtube-music")]
+  YouTubeMusic(ytmusic::YouTubeMusicClient),
 }
 
 impl SyncClient for SourceClient {
@@ -145,6 +149,8 @@ impl SyncClient for SourceClient {
       )),
       #[cfg(feature = "youtube")]
       SourceClient::YouTube(client) => client.find_playlist(name).await,
+      #[cfg(feature = "youtube-music")]
+      SourceClient::YouTubeMusic(client) => client.find_playlist(name).await,
     }
   }
 
@@ -163,6 +169,8 @@ impl SyncClient for SourceClient {
       )),
       #[cfg(feature = "youtube")]
       SourceClient::YouTube(client) => client.create_playlist(name).await,
+      #[cfg(feature = "youtube-music")]
+      SourceClient::YouTubeMusic(client) => client.create_playlist(name).await,
     }
   }
 
@@ -175,6 +183,8 @@ impl SyncClient for SourceClient {
       SourceClient::Subsonic(source) => Ok(source.sync_playlist_tracks(playlist_uri).await?.into()),
       #[cfg(feature = "youtube")]
       SourceClient::YouTube(client) => client.read_playlist(playlist_uri).await,
+      #[cfg(feature = "youtube-music")]
+      SourceClient::YouTubeMusic(client) => client.read_playlist(playlist_uri).await,
     }
   }
 
@@ -203,6 +213,8 @@ impl SyncClient for SourceClient {
       }
       #[cfg(feature = "youtube")]
       SourceClient::YouTube(client) => client.resolve(target).await,
+      #[cfg(feature = "youtube-music")]
+      SourceClient::YouTubeMusic(client) => client.resolve(target).await,
     }
   }
 
@@ -223,6 +235,8 @@ impl SyncClient for SourceClient {
       }
       #[cfg(feature = "youtube")]
       SourceClient::YouTube(client) => client.add(playlist_uri, tracks).await,
+      #[cfg(feature = "youtube-music")]
+      SourceClient::YouTubeMusic(client) => client.add(playlist_uri, tracks).await,
     }
   }
 
@@ -239,6 +253,8 @@ impl SyncClient for SourceClient {
       }
       #[cfg(feature = "youtube")]
       SourceClient::YouTube(client) => client.remove(playlist_uri, keys).await,
+      #[cfg(feature = "youtube-music")]
+      SourceClient::YouTubeMusic(client) => client.remove(playlist_uri, keys).await,
     }
   }
 }
@@ -262,7 +278,12 @@ fn named_playlist(
 }
 
 /// The query a catalog search uses for one master track.
-#[cfg(any(feature = "qobuz", feature = "subsonic", feature = "youtube"))]
+#[cfg(any(
+  feature = "qobuz",
+  feature = "subsonic",
+  feature = "youtube",
+  feature = "youtube-music"
+))]
 fn catalog_query(target: &SyncTrack) -> String {
   format!(
     "{} {}",
@@ -285,9 +306,8 @@ pub(crate) fn missing_sync_feature(source: Source) -> Option<&'static str> {
     Source::Qobuz => (!cfg!(feature = "qobuz")).then_some("qobuz"),
     Source::Subsonic => (!cfg!(feature = "subsonic")).then_some("subsonic"),
     Source::YouTube => (!cfg!(feature = "youtube")).then_some("youtube"),
-    Source::Spotify | Source::YouTubeMusic | Source::Local | Source::Radio | Source::AppleMusic => {
-      None
-    }
+    Source::YouTubeMusic => (!cfg!(feature = "youtube-music")).then_some("youtube-music"),
+    Source::Spotify | Source::Local | Source::Radio | Source::AppleMusic => None,
   }
 }
 
@@ -312,6 +332,11 @@ pub(crate) async fn for_source(endpoint: &Endpoint, ctx: &SyncContext) -> Result
       crate::infra::youtube::playlists::default_playlists_path()?,
       Arc::clone(&ctx.app),
     ))),
+    #[cfg(feature = "youtube-music")]
+    Source::YouTubeMusic => {
+      let client = ytmusic::YouTubeMusicClient::open(&ctx.app).await?;
+      Ok(SourceClient::YouTubeMusic(client))
+    }
     other => Err(anyhow!(match missing_sync_feature(other) {
       Some(feature) => SyncReason::SourceNotCompiled {
         source: other,
@@ -414,10 +439,9 @@ fn refresh_playlists_event(source: Source) -> Option<IoEvent> {
     Source::Spotify => Some(IoEvent::GetPlaylists),
     Source::Qobuz => Some(IoEvent::GetQobuzPlaylists),
     Source::Subsonic => Some(IoEvent::GetSubsonicPlaylists),
+    Source::YouTubeMusic => Some(IoEvent::YtMusic(Box::new(IoEvent::GetPlaylists))),
     // The YouTube client reloads the sidebar itself after every write.
-    Source::YouTube | Source::YouTubeMusic | Source::Local | Source::Radio | Source::AppleMusic => {
-      None
-    }
+    Source::YouTube | Source::Local | Source::Radio | Source::AppleMusic => None,
   }
 }
 

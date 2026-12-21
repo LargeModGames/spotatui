@@ -466,7 +466,7 @@ async fn sync_mirror<C: SyncClient>(
         .unmatched
         .push(Unmatched::new(track, UnmatchReason::NoCandidate)),
       Err(e) => {
-        if requests::is_rate_limited_error(&e) {
+        if ends_the_mirror(&e) {
           // Keep the searches this run paid for, so the next run resumes past them.
           if !state.dry_run {
             record_resolutions(&mut link.mirrors[index], &mut work.pending, &work.on_mirror);
@@ -601,6 +601,15 @@ fn add_rows(
   rows
 }
 
+/// Whether every later call of this run to the same source fails too.
+fn ends_the_mirror(e: &anyhow::Error) -> bool {
+  #[cfg(feature = "youtube-music")]
+  if let Some(SyncReason::YouTubeMusicSignInEnded) = e.downcast_ref() {
+    return true;
+  }
+  requests::is_rate_limited_error(e)
+}
+
 /// How a failed client call ends this mirror: a rate limit stops the run, an
 /// unreachable source is a skip, anything else is a failure.
 fn classify(source: Source, e: &anyhow::Error, stop: &mut Option<String>) -> LinkOutcome {
@@ -608,6 +617,9 @@ fn classify(source: Source, e: &anyhow::Error, stop: &mut Option<String>) -> Lin
     let text = format!("{e:#}");
     *stop = Some(text.clone());
     return LinkOutcome::Failed(text.into());
+  }
+  if let Some(reason @ SyncReason::Unreachable { .. }) = e.downcast_ref() {
+    return LinkOutcome::Skipped(reason.clone());
   }
   if requests::is_transient_network_error(e) {
     return LinkOutcome::Skipped(SyncReason::Unreachable {
