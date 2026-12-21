@@ -401,13 +401,17 @@ mod tests {
   #[tokio::test]
   async fn the_radio_goes_on_after_an_unavailable_last_track() {
     let test = session_app_with(&["f", "gone"], |endpoint, body| match endpoint {
-      "next" if body["playlistId"] == "RDAMVMf" => Ok(watch_page(&["f", "a", "g", "h"], None)),
+      "next" if body["playlistId"] == "RDAMVMf" => Ok(watch_page(&["f", "good"], None)),
       _ => only_good_plays(endpoint, body),
     })
     .await;
     let app = &test.mock.app;
     play_index(app, 1, None).await;
-    wait_for(app, |app| names(app) == ["f", "gone", "a", "g", "h"]).await;
+    wait_for(app, |app| names(app) == ["f", "gone", "good"]).await;
+    wait_for(app, |app| {
+      app.progressive_playback.as_ref().unwrap().index == 2
+    })
+    .await;
   }
 
   #[tokio::test]

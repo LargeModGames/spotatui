@@ -1386,6 +1386,11 @@ pub(super) mod tests {
       std::thread::sleep(Duration::from_millis(5));
       let seeking = Arc::clone(&player);
       let seek = std::thread::spawn(move || seeking.seek(Duration::from_secs(1)));
+      let stalled = player.player();
+      while Arc::strong_count(&stalled) < 4 {
+        std::thread::yield_now();
+      }
+      drop(stalled);
       std::thread::sleep(Duration::from_millis(5));
       player.stage_prepared(tone(0.5, 88_200)).unwrap();
       player.resume();
