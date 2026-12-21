@@ -166,6 +166,7 @@ impl App {
       || (playlist.collaborative && self.playlist_user(playlist).is_some())
   }
 
+  #[cfg_attr(not(feature = "gui"), allow(dead_code))]
   pub fn editable_playlists(&self) -> Vec<&PlaylistInfo> {
     self.editable_playlists_of(self.library_source)
   }
