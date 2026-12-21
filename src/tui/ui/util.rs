@@ -1,4 +1,4 @@
-use crate::core::app::{ActiveBlock, App, ArtistBlock, SearchResultBlock};
+use crate::core::app::{ActiveBlock, App, ArtistBlock, SearchResultBlock, YouTubeMusicRequest};
 use crate::core::user_config::Theme;
 use crate::tui::theme::{EmphasisExt, ThemeExt};
 use ratatui::{
@@ -27,6 +27,17 @@ pub fn playing_youtube_music_uri(app: &App) -> Option<String> {
   crate::infra::media_metadata::tracking_playback_snapshot(app)?
     .item_uri
     .filter(|uri| uri.starts_with("ytmusic:track:"))
+}
+
+/// The rows of the YouTube Music account dialog: the channels, then the sign-out.
+pub fn youtube_music_account_rows(app: &App) -> Vec<YouTubeMusicRequest> {
+  let channels = app.youtube_music_account().channels.iter();
+  channels
+    .map(|channel| YouTubeMusicRequest::UseChannel {
+      id: channel.id.clone(),
+    })
+    .chain([YouTubeMusicRequest::SignOut])
+    .collect()
 }
 
 /// The id of the item that plays now, as the rows of an account provider have it.

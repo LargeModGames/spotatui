@@ -5,6 +5,7 @@ use crate::core::app::{
   ActiveBlock, App, DialogContext, PlaylistPickerRow, RouteId, YouTubeMusicRequest,
 };
 use crate::tui::event::Key;
+use crate::tui::ui::util::youtube_music_account_rows;
 
 pub fn handler(key: Key, app: &mut App) {
   let dialog_context = match app.get_current_route().active_block {
@@ -245,32 +246,24 @@ fn handle_youtube_music_sign_in(key: Key, app: &mut App) {
   }
 }
 
-/// The channels of the sign-in, then the "Sign out" row.
+/// The cursor is the row itself, because the channels can arrive while the dialog is open.
 fn handle_youtube_music_account(key: Key, app: &mut App) {
-  let mut rows: Vec<YouTubeMusicRequest> = app
-    .youtube_music_account()
-    .channels
-    .iter()
-    .map(|channel| YouTubeMusicRequest::UseChannel {
-      id: channel.id.clone(),
-    })
-    .collect();
-  rows.push(YouTubeMusicRequest::SignOut);
-  let index = app.view.youtube_music_account_index;
+  let mut rows = youtube_music_account_rows(app);
+  let choice = app.view.youtube_music_account_choice.as_ref();
+  let index = rows.iter().position(|row| Some(row) == choice);
   let keys = &app.user_config.keys;
-  app.view.youtube_music_account_index = match key {
+  let next = match key {
     k if common_key_events::down_event(k, keys) => {
-      common_key_events::on_down_press_handler(&rows, Some(index))
+      common_key_events::on_down_press_handler(&rows, index)
     }
     k if common_key_events::up_event(k, keys) => {
-      common_key_events::on_up_press_handler(&rows, Some(index))
+      common_key_events::on_up_press_handler(&rows, index)
     }
     k if common_key_events::high_event(k) => common_key_events::on_high_press_handler(),
     k if common_key_events::low_event(k) => common_key_events::on_low_press_handler(&rows),
     Key::Enter => {
-      close_dialog(app);
-      // No clamp, like the mirror picker: a stale cursor picks nothing.
-      if index < rows.len() {
+      if let Some(index) = index {
+        close_dialog(app);
         app.apply(Action::YouTubeMusic(rows.swap_remove(index)));
       }
       return;
@@ -278,6 +271,7 @@ fn handle_youtube_music_account(key: Key, app: &mut App) {
     Key::Char('q') => return close_dialog(app),
     _ => return,
   };
+  app.view.youtube_music_account_choice = Some(rows.swap_remove(next));
 }
 
 /// Confirmed removal of the highlighted playlist-sync link.
@@ -423,6 +417,7 @@ mod tests {
 
   #[test]
   fn the_account_dialog_switches_the_channel_or_signs_out() {
+    let use_login = YouTubeMusicRequest::UseChannel { id: None };
     let use_band = YouTubeMusicRequest::UseChannel {
       id: Some("1001".to_string()),
     };
@@ -445,6 +440,8 @@ mod tests {
         ],
       });
 
+      app.view.youtube_music_account_choice = Some(use_login.clone());
+
       for key in keys {
         handler(key, &mut app);
       }
@@ -452,6 +449,24 @@ mod tests {
       assert_eq!(youtube_music_requests(&rx), [expected]);
       assert!(!shows(&app, context));
     }
+  }
+
+  #[test]
+  fn the_sign_out_row_needs_a_key_and_stays_chosen_when_the_channels_arrive() {
+    let context = DialogContext::YouTubeMusicAccount;
+    let (mut app, rx, _dir) = youtube_music_dialog(context);
+    handler(Key::Enter, &mut app);
+    assert!(youtube_music_requests(&rx).is_empty());
+    assert!(shows(&app, context));
+
+    handler(Key::Down, &mut app);
+    app.set_youtube_music_account(YouTubeMusicAccount {
+      signed_in: true,
+      signing_in: false,
+      channels: vec![youtube_music_channel(None, "Ann", true)],
+    });
+    handler(Key::Enter, &mut app);
+    assert_eq!(youtube_music_requests(&rx), [YouTubeMusicRequest::SignOut]);
   }
 
   #[test]

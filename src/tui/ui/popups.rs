@@ -10,7 +10,9 @@ use ratatui::{
   layout::{Alignment, Constraint, Direction, Layout, Rect},
   style::{Modifier, Style},
   text::{Line, Span},
-  widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Row, Table, Wrap},
+  widgets::{
+    Block, Borders, Clear, HighlightSpacing, List, ListItem, ListState, Paragraph, Row, Table, Wrap,
+  },
   Frame,
 };
 
@@ -1288,7 +1290,7 @@ fn draw_playlist_sync_picker_dialog(f: &mut Frame<'_>, app: &App) {
       .iter()
       .map(|source| app.strings().sidebar.source_label(*source).to_string())
       .collect(),
-    selected: app.view.playlist_sync_picker_index,
+    selected: Some(app.view.playlist_sync_picker_index),
     empty: popups.no_mirror_source,
     footer: popups.mirror_picker_controls(
       &app.user_config.keys.move_down.to_string(),
@@ -1312,6 +1314,7 @@ fn draw_youtube_music_account_dialog(f: &mut Frame<'_>, app: &App) {
     })
     .collect();
   rows.push(format!("  {}", popups.ytmusic_sign_out));
+  let choice = app.view.youtube_music_account_choice.as_ref();
   let name = app
     .user_of(Source::YouTubeMusic)
     .and_then(|user| user.display_name.as_deref());
@@ -1319,7 +1322,9 @@ fn draw_youtube_music_account_dialog(f: &mut Frame<'_>, app: &App) {
     title: popups.ytmusic_account_title,
     header: name.map_or_else(String::new, |name| popups.ytmusic_signed_in_as(name)),
     rows,
-    selected: app.view.youtube_music_account_index,
+    selected: super::util::youtube_music_account_rows(app)
+      .iter()
+      .position(|row| Some(row) == choice),
     empty: "",
     footer: popups.ytmusic_account_controls(
       &app.user_config.keys.move_down.to_string(),
@@ -1334,7 +1339,7 @@ struct PickerDialog<'a> {
   title: &'a str,
   header: String,
   rows: Vec<String>,
-  selected: usize,
+  selected: Option<usize>,
   /// The text in place of an empty list.
   empty: &'a str,
   footer: String,
@@ -1377,15 +1382,16 @@ fn draw_picker_dialog(f: &mut Frame<'_>, app: &App, picker: PickerDialog<'_>) {
       .alignment(Alignment::Center);
     f.render_widget(empty_text, vchunks[1]);
   } else {
-    let selected = picker.selected.min(picker.rows.len() - 1);
+    let last = picker.rows.len() - 1;
     let items: Vec<ListItem> = picker.rows.into_iter().map(ListItem::new).collect();
     let mut list_state = ListState::default();
-    list_state.select(Some(selected));
+    list_state.select(picker.selected.map(|selected| selected.min(last)));
 
     let list = List::new(items)
       .style(app.user_config.theme.base_style())
       .highlight_style(Style::default().fg(app.user_config.theme.hovered.into()))
-      .highlight_symbol("▶ ");
+      .highlight_symbol("▶ ")
+      .highlight_spacing(HighlightSpacing::Always);
 
     f.render_stateful_widget(list, vchunks[1], &mut list_state);
   }
