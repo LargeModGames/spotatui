@@ -37,7 +37,7 @@ fixtures are `pub(super) fn`s in `test_support.rs`, imported as
 
 ### Playback ownership
 
-- A decoded start (Local/Subsonic/Qobuz/Radio/YouTube) **parks** librespot when
+- A decoded start (Local/Subsonic/Qobuz/Radio/YouTube/YouTube Music) **parks** librespot when
   spotatui owned the sink (the active Connect device, a Spotify queue slot, a
   failed backend) and only **pauses** it otherwise (an idle device under a
   phone, a decoded queue slot over a Spotify context). A paused librespot keeps

@@ -6,8 +6,8 @@ worth knowing before adding an event:
 - **Source routing**: non-Spotify playback is routed by URI scheme *before* the
   Spotify handler, in this order: the Apple Music router (`applemusic:`; while
   Music owns playback it also takes the transports) → `route_queue_event` → `route_local_event`
-  (`file:`) → `route_subsonic_event` (`subsonic:`) → `route_qobuz_event`
-  (`qobuz:`) → `route_radio_event` (`radio:`) → `route_youtube_event`
+  (`file:`) → `route_subsonic_event` (`subsonic:`) →
+  `progressive_playback::route_event` (`qobuz:` and `ytmusic:`) → `route_radio_event` (`radio:`) → `route_youtube_event`
   (`youtube:`) → `Network::handle_network_event`.
   This is what keeps `infra/network/` Spotify-only.
   With a decoded player or Spotify queue slot active, explicit local file and
