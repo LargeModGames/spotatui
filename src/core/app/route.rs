@@ -469,16 +469,13 @@ impl App {
         Box::new(crate::core::plugin_api::ShowInfo::from(&episode.show)),
       )),
       PlayingItem::Spotify(_) => return,
-      // A track listed from an album page carries no album id of its own; the
-      // track lookup finds the album from the track instead.
       PlayingItem::QueuedSpotify(track) => {
-        match (&track.album_id, track.id.as_ref().or(track.uri.as_ref())) {
-          (Some(album_id), _) => Ok(IoEvent::GetAlbum(album_id.clone())),
-          (None, Some(track_id)) => Ok(IoEvent::GetAlbumForTrack(track_id.clone())),
-          (None, None) => Err(self.strings().status.app.queued_no_album),
-        }
+        album_request(track).ok_or(self.strings().status.app.queued_no_album)
       }
-      PlayingItem::NotSpotify => Err(self.strings().status.app.jump_album_spotify),
+      PlayingItem::NotSpotify => self
+        .playing_youtube_music_track()
+        .and_then(album_request)
+        .ok_or(self.strings().status.app.jump_album_spotify),
       PlayingItem::Nothing => Err(self.strings().status.app.nothing_playing),
     };
     match event {
@@ -502,12 +499,13 @@ impl App {
         })
         .ok_or(self.strings().status.app.playing_no_artist),
       PlayingItem::Spotify(_) => return,
-      PlayingItem::QueuedSpotify(track) => track
-        .artist_refs
-        .first()
-        .and_then(|artist| artist.id.clone().map(|id| (id, artist.name.clone())))
-        .ok_or(self.strings().status.app.queued_no_artist),
-      PlayingItem::NotSpotify => Err(self.strings().status.app.jump_artist_spotify),
+      PlayingItem::QueuedSpotify(track) => {
+        first_artist(track).ok_or(self.strings().status.app.queued_no_artist)
+      }
+      PlayingItem::NotSpotify => match self.playing_youtube_music_track() {
+        Some(track) => first_artist(track).ok_or(self.strings().status.app.playing_no_artist),
+        None => Err(self.strings().status.app.jump_artist_spotify),
+      },
       PlayingItem::Nothing => Err(self.strings().status.app.nothing_playing),
     };
     match artist {
@@ -568,6 +566,21 @@ impl App {
   pub(crate) fn generate_stats_recap(&mut self) {
     self.dispatch(IoEvent::GenerateRecap(self.stats_period));
   }
+}
+
+/// The request for the album page of a track. A track listed from an album page
+/// carries no album id of its own; the track lookup finds the album instead.
+fn album_request(track: &TrackInfo) -> Option<IoEvent> {
+  if let Some(album_id) = &track.album_id {
+    return Some(IoEvent::GetAlbum(album_id.clone()));
+  }
+  let track_id = track.id.as_ref().or(track.uri.as_ref())?;
+  Some(IoEvent::GetAlbumForTrack(track_id.clone()))
+}
+
+fn first_artist(track: &TrackInfo) -> Option<(String, String)> {
+  let artist = track.artist_refs.first()?;
+  Some((artist.id.clone()?, artist.name.clone()))
 }
 
 #[cfg(test)]
@@ -681,6 +694,36 @@ mod tests {
     app.jump_to_album();
 
     assert!(matches!(rx.try_recv(), Ok(IoEvent::GetAlbumForTrack(id)) if id == "queuedtrack"));
+  }
+
+  #[cfg(feature = "audio-decode-queue")]
+  #[test]
+  fn a_playing_youtube_music_song_opens_its_album_and_its_artist() {
+    use crate::infra::queue::{DecodedQueuePlayback, QueueNowPlaying};
+    let (mut app, rx) = session_free_app();
+    let mut track = queue_track(Some("ytmusic:track:song"), "Song");
+    track.album_id = Some("ytmusic:album:album".to_string());
+    track.artist_refs = vec![crate::core::plugin_api::ArtistRef {
+      id: Some("ytmusic:artist:artist".to_string()),
+      name: "Artist".to_string(),
+    }];
+    app.queue_now = Some(QueueNowPlaying::Decoded(DecodedQueuePlayback {
+      player: Arc::new(crate::infra::audio::LocalPlayer::without_audio_device()),
+      track,
+      advancing: false,
+      fetch_id: 0,
+      tempfile: None,
+      abort_handle: None,
+      quality: None,
+    }));
+
+    app.jump_to_album();
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(event))
+      if matches!(&*event, IoEvent::GetAlbum(id) if id == "ytmusic:album:album")));
+
+    app.jump_to_artist_album();
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(event))
+      if matches!(&*event, IoEvent::GetArtist(id, ..) if id == "ytmusic:artist:artist")));
   }
 
   #[test]

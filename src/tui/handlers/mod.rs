@@ -527,8 +527,13 @@ pub(super) fn open_global_search(app: &mut App) -> bool {
   }
 }
 
-/// The copy keys read the Spotify playback, so Spotify must own it and have an item.
+/// The copy keys read the playback of Spotify or YouTube Music, so one of them must
+/// own it and have an item.
 fn copy_url(app: &mut App, copy: Action) {
+  if app.playing_youtube_music_track().is_some() {
+    app.apply(copy);
+    return;
+  }
   match app.playback_owner() {
     PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify => {
       let has_item = app
