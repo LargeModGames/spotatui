@@ -22,7 +22,7 @@ use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
 pub use map::video_id;
 pub use radio::more;
-pub use service::{service, Service};
+pub use service::{service, Request, Service};
 pub use songs::{is_list, Songs};
 
 pub const SCHEME: &str = "ytmusic:";

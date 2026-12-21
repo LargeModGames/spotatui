@@ -89,19 +89,38 @@ type RunningApp = (tokio::runtime::Handle, std::sync::Weak<Mutex<App>>);
 #[cfg(feature = "youtube-music")]
 static RUNNING: std::sync::Mutex<Option<RunningApp>> = std::sync::Mutex::new(None);
 
-/// Signs in with the `Cookie` header that a web view of the host app sends to
-/// music.youtube.com. It blocks until YouTube Music accepted the session.
 #[cfg(feature = "youtube-music")]
-pub fn sign_in_youtube_music(cookies: &str, user_agent: Option<String>) -> Result<()> {
+fn running_app() -> Result<(tokio::runtime::Handle, Arc<Mutex<App>>)> {
   let running = RUNNING
     .lock()
     .unwrap_or_else(|poisoned| poisoned.into_inner())
     .clone();
   let (runtime, app) = running.context("spotatui is not running")?;
-  let app = app.upgrade().context("spotatui stopped")?;
+  Ok((runtime, app.upgrade().context("spotatui stopped")?))
+}
+
+/// Signs in with the `Cookie` header that a web view of the host app sends to
+/// music.youtube.com. It blocks until YouTube Music accepted the session.
+#[cfg(feature = "youtube-music")]
+pub fn sign_in_youtube_music(cookies: &str, user_agent: Option<String>) -> Result<()> {
+  let (runtime, app) = running_app()?;
   runtime.block_on(crate::infra::ytmusic::account::sign_in_with_cookies(
     &app, cookies, user_agent,
   ))
+}
+
+/// Ends a [`sign_in_youtube_music`] that still waits with an error, and does not block.
+#[cfg(feature = "youtube-music")]
+pub fn cancel_youtube_music_sign_in() {
+  use crate::infra::ytmusic::{account, service, Request};
+  let Ok((runtime, app)) = running_app() else {
+    return;
+  };
+  runtime.spawn(async move {
+    if let Some(service) = service(&app).await {
+      account::cancel_sign_in(&Request::new(&app, &service));
+    }
+  });
 }
 
 /// How far the position may move from where the controls extrapolate it before it is sent again.
