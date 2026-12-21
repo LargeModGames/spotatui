@@ -31,7 +31,7 @@ use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 
 use super::auth::{self, QobuzBundleCache};
-use super::stream::progressive;
+use super::stream::progressive::PREFETCH_BYTES;
 use super::{
   track_id_from_uri, NoFullStream, QobuzPlaybackState, QobuzSource, ResumePoint, StreamQuality,
   Unauthorized,
@@ -39,7 +39,7 @@ use super::{
 use crate::core::app::{App, TrackTableContext};
 use crate::core::source::{MediaSource, Searcher, Source};
 use crate::core::state::PersistedRuntimeState;
-use crate::infra::audio::{LocalPlayer, PreparedStream};
+use crate::infra::audio::{progressive, LocalPlayer, PreparedStream};
 use crate::infra::network::IoEvent;
 use crate::infra::queue::{
   advance_index, apply_resolved, placeholder_uri, replay_file, snapshot_tracks,
@@ -648,7 +648,7 @@ pub(crate) async fn download_for_queue(
   let tmp = NamedTempFile::new().context("creating temp file for Qobuz stream")?;
   let (init, stream) = source.begin_stream(track_id, quality).await?;
   let failure = stream.failure();
-  let mut reader = progressive::open(stream, &tmp).await?;
+  let mut reader = progressive::open(stream, &tmp, PREFETCH_BYTES).await?;
   let _cancel_on_abort = reader.cancellation_token().drop_guard();
   tokio::task::spawn_blocking(move || std::io::copy(&mut reader, &mut std::io::sink()))
     .await
@@ -685,7 +685,7 @@ async fn prepare_track(
   let total = init.total_bytes();
   let failure = stream.failure();
   let complete = stream.completion();
-  let reader = progressive::open(stream, &tmp).await?;
+  let reader = progressive::open(stream, &tmp, PREFETCH_BYTES).await?;
   let cancellation = reader.cancellation_token();
   let mime = if delivered.flac {
     "audio/flac"

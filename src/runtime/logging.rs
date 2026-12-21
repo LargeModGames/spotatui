@@ -154,6 +154,7 @@ feature_list![
   "audio-decode-queue",
   "queue",
   "queue-download",
+  "stream-playback",
   "alsa-backend",
   "pulseaudio-backend",
   "rodio-backend",

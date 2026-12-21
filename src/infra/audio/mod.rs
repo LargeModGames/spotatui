@@ -14,13 +14,16 @@ mod player;
 pub(crate) use player::tests::write_wav;
 #[cfg(feature = "audio-decode")]
 pub use player::LocalPlayer;
-#[cfg(any(feature = "internet-radio", feature = "qobuz"))]
+#[cfg(any(feature = "internet-radio", feature = "stream-playback"))]
 pub use player::PreparedStream;
 #[cfg(feature = "audio-decode-queue")]
 pub use player::Reopen;
 
 #[cfg(any(feature = "local-files", feature = "internet-radio"))]
 pub(crate) mod handoff;
+
+#[cfg(feature = "stream-playback")]
+pub mod progressive;
 
 #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
 mod analyzer;

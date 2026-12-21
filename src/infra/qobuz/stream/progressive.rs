@@ -1,96 +1,34 @@
-//! Progressive delivery: the track plays while it downloads.
+//! The encrypted segments as one byte stream for [`crate::infra::audio::progressive`].
 //!
 //! [`SegmentStream`] is a `stream-download` source over the segment transport.
 //! It yields the codec header, then each decrypted audio segment in order, and
 //! restarts at any byte offset when the decoder seeks past the downloaded
-//! part. `stream-download` writes the bytes into the session's tempfile
-//! ([`TempfileStorage`]), blocks the decoder's reads until they exist, and
-//! stops the download when the reader is dropped. The session keeps the
-//! `NamedTempFile`, so a finished file outlives the reader (repeat-one); a
-//! dropped reader leaves it partial, and [`Completion`] tells the two apart.
+//! part.
 
 use std::convert::Infallible;
-use std::fs::File;
 use std::future::Future;
-use std::io::{self, BufReader};
+use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use futures::Stream;
 use reqwest::Client;
 use stream_download::source::{ContentLength, SourceStream, StreamOutcome};
-use stream_download::storage::StorageProvider;
-use stream_download::{Settings, StreamDownload};
-use tempfile::NamedTempFile;
 use tokio::task::JoinHandle;
 
 use super::cmaf::InitSegment;
 use super::download::fetch_audio_segment;
+use crate::infra::audio::progressive::{Completion, Failure};
 
 /// Consecutive failed fetches of one segment before the stream fails.
 const MAX_ATTEMPTS: u32 = 3;
 /// Bytes downloaded before the first read returns: a cushion against jitter
 /// that costs well under a second on a normal connection.
-const PREFETCH_BYTES: u64 = 512 * 1024;
-/// Time without a chunk before `stream-download` asks for a reconnect. Above
-/// the HTTP client's request timeout, so a stalled segment fails there first
-/// and counts as an attempt.
-const STALL_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The reader the decoder pulls from; dropping it cancels the download.
-pub type TrackReader = StreamDownload<TempfileStorage>;
-
-/// The error of a segment that ran out of attempts. The reader only reports a
-/// failed download, so the caller reads the cause here.
-pub type Failure = Arc<OnceLock<String>>;
-
-/// Set once every byte of the track is in the tempfile.
-pub type Completion = Arc<AtomicBool>;
-
-/// Start the download into `file` and return the decoder's reader.
-pub async fn open(stream: SegmentStream, file: &NamedTempFile) -> Result<TrackReader> {
-  let storage = TempfileStorage::new(file).context("reopening stream file")?;
-  let settings = Settings::default()
-    .prefetch_bytes(PREFETCH_BYTES)
-    .retry_timeout(STALL_TIMEOUT);
-  StreamDownload::from_stream(stream, storage, settings)
-    .await
-    .map_err(|e| anyhow!("{e}"))
-}
-
-/// Storage over the session's own tempfile: one reopened handle for the
-/// download's writes and one for the decoder's reads.
-pub struct TempfileStorage {
-  reader: File,
-  writer: File,
-}
-
-impl TempfileStorage {
-  fn new(file: &NamedTempFile) -> io::Result<Self> {
-    Ok(Self {
-      reader: file.reopen()?,
-      writer: file.reopen()?,
-    })
-  }
-}
-
-impl StorageProvider for TempfileStorage {
-  type Reader = BufReader<File>;
-  type Writer = File;
-
-  fn into_reader_writer(
-    self,
-    _content_length: Option<u64>,
-  ) -> io::Result<(Self::Reader, Self::Writer)> {
-    Ok((BufReader::new(self.reader), self.writer))
-  }
-}
-
+pub const PREFETCH_BYTES: u64 = 512 * 1024;
 /// A track as a byte stream: chunk 0 is the codec header, chunk `i >= 1` is
 /// the decrypted audio segment `i`.
 pub struct SegmentStream {
@@ -314,12 +252,15 @@ impl SourceStream for SegmentStream {
 #[cfg(test)]
 mod tests {
   use std::io::{Read, Seek, SeekFrom};
+  use std::time::Duration;
 
   use futures::StreamExt;
+  use tempfile::NamedTempFile;
 
   use super::super::download::fetch_init;
   use super::super::download::test_support::*;
   use super::*;
+  use crate::infra::audio::progressive::open;
 
   fn stream_of(lengths: &[u32]) -> SegmentStream {
     let init = InitSegment {
@@ -450,7 +391,7 @@ mod tests {
     let (segments, expected) = fixture_track();
     let stream = fixture_stream(segments).await;
     let tmp = NamedTempFile::new().unwrap();
-    let mut reader = open(stream, &tmp).await.unwrap();
+    let mut reader = open(stream, &tmp, PREFETCH_BYTES).await.unwrap();
     let bytes = tokio::task::spawn_blocking(move || {
       let mut out = Vec::new();
       reader.read_to_end(&mut out).map(|_| out)
@@ -467,7 +408,7 @@ mod tests {
     let (segments, expected) = fixture_track();
     let stream = fixture_stream(segments).await;
     let tmp = NamedTempFile::new().unwrap();
-    let mut reader = open(stream, &tmp).await.unwrap();
+    let mut reader = open(stream, &tmp, PREFETCH_BYTES).await.unwrap();
     let tail_start = expected.len() - 15;
     let (tail, all) = tokio::task::spawn_blocking(move || {
       reader.seek(SeekFrom::Start(tail_start as u64)).unwrap();
@@ -490,7 +431,7 @@ mod tests {
     segments.pop();
     let stream = fixture_stream(segments).await;
     let tmp = NamedTempFile::new().unwrap();
-    let mut reader = open(stream, &tmp).await.unwrap();
+    let mut reader = open(stream, &tmp, PREFETCH_BYTES).await.unwrap();
     let result = tokio::task::spawn_blocking(move || {
       let mut out = Vec::new();
       reader.read_to_end(&mut out)
@@ -509,7 +450,7 @@ mod tests {
     let stream = SegmentStream::new(http, template, KEY, &init);
     let tmp = NamedTempFile::new().unwrap();
     let started = std::time::Instant::now();
-    let mut reader = open(stream, &tmp).await.unwrap();
+    let mut reader = open(stream, &tmp, PREFETCH_BYTES).await.unwrap();
     let bytes = tokio::task::spawn_blocking(move || {
       let mut out = Vec::new();
       reader.read_to_end(&mut out).map(|_| out)
@@ -532,7 +473,7 @@ mod tests {
     let stream = fixture_stream(segments).await;
     let failure = stream.failure();
     let tmp = NamedTempFile::new().unwrap();
-    let mut reader = open(stream, &tmp).await.unwrap();
+    let mut reader = open(stream, &tmp, PREFETCH_BYTES).await.unwrap();
     let result = tokio::task::spawn_blocking(move || {
       let mut out = Vec::new();
       reader.read_to_end(&mut out)
@@ -545,7 +486,7 @@ mod tests {
   }
 
   async fn read_all_and_wait(stream: SegmentStream, tmp: &NamedTempFile) -> io::Result<Vec<u8>> {
-    let mut reader = open(stream, tmp).await.unwrap();
+    let mut reader = open(stream, tmp, PREFETCH_BYTES).await.unwrap();
     let (result, reader) = tokio::task::spawn_blocking(move || {
       let mut out = Vec::new();
       let result = reader.read_to_end(&mut out).map(|_| out);
@@ -589,7 +530,7 @@ mod tests {
     let stream = SegmentStream::new(http, template, KEY, &init);
     let complete = stream.completion();
     let tmp = NamedTempFile::new().unwrap();
-    drop(open(stream, &tmp).await.unwrap());
+    drop(open(stream, &tmp, PREFETCH_BYTES).await.unwrap());
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!complete.load(Ordering::Acquire));
     assert_ne!(std::fs::read(tmp.path()).unwrap(), expected);

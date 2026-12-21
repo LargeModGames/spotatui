@@ -53,7 +53,7 @@ pub struct QobuzPlaybackState {
   /// starts.
   pub tempfile: Option<tempfile::NamedTempFile>,
   /// Set when `tempfile` holds the whole track; a dropped reader leaves it partial.
-  pub complete: stream::progressive::Completion,
+  pub complete: crate::infra::audio::progressive::Completion,
   /// The delivered format of the current track; `None` until playback starts.
   pub quality: Option<StreamQuality>,
   /// Backup of the pre-shuffle order while shuffle is on.
@@ -1461,9 +1461,10 @@ mod tests {
       total,
       init.quality().label()
     );
-    let reader = stream::progressive::open(segments, &tmp)
-      .await
-      .expect("open stream");
+    let reader =
+      crate::infra::audio::progressive::open(segments, &tmp, stream::progressive::PREFETCH_BYTES)
+        .await
+        .expect("open stream");
     let mime = if init.quality().flac {
       "audio/flac"
     } else {
