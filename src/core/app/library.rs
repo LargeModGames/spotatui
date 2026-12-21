@@ -987,6 +987,48 @@ impl App {
     self.push_navigation_stack(RouteId::AlbumTracks, ActiveBlock::AlbumTracks);
   }
 
+  /// Put a changed album on top of the loaded saved albums, or take it out.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  pub(crate) fn show_saved_album(&mut self, row: SavedAlbumInfo, saved: bool) {
+    let Some(id) = row.album.id.clone() else {
+      return;
+    };
+    let pages = &mut self.library_mut().saved_albums.pages;
+    for page in pages.iter_mut() {
+      page.items.retain(|row| row.album.id.as_ref() != Some(&id));
+    }
+    if saved {
+      if let Some(page) = pages.first_mut() {
+        page.items.insert(0, row);
+      }
+      self.saved_album_ids_set_mut().insert(id);
+    } else {
+      self.saved_album_ids_set_mut().remove(&id);
+    }
+    self.sort_saved_albums();
+  }
+
+  /// Put a changed artist on top of the loaded followed artists, or take it out.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  pub(crate) fn show_followed_artist(&mut self, artist: ArtistInfo, followed: bool) {
+    let Some(id) = artist.id.clone() else {
+      return;
+    };
+    let pages = &mut self.library_mut().saved_artists.pages;
+    for page in pages.iter_mut() {
+      page.items.retain(|row| row.id.as_ref() != Some(&id));
+    }
+    if followed {
+      if let Some(page) = pages.first_mut() {
+        page.items.insert(0, artist);
+      }
+      self.followed_artist_ids_set_mut().insert(id);
+    } else {
+      self.followed_artist_ids_set_mut().remove(&id);
+    }
+    self.set_saved_artists_to_table_continuous();
+  }
+
   /// Save or unsave the item playing right now, through the ownership order.
   pub fn toggle_save_current_item(&mut self) {
     let refused = self.strings().status.app.current_source_cannot_like;

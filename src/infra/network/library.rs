@@ -3698,7 +3698,7 @@ where
   resolved.into_iter().map(|(_, item)| item).collect()
 }
 
-fn build_flat_playlist_items(playlists: &[PlaylistInfo]) -> Vec<PlaylistFolderItem> {
+pub(crate) fn build_flat_playlist_items(playlists: &[PlaylistInfo]) -> Vec<PlaylistFolderItem> {
   playlists
     .iter()
     .enumerate()
@@ -3709,7 +3709,7 @@ fn build_flat_playlist_items(playlists: &[PlaylistInfo]) -> Vec<PlaylistFolderIt
     .collect()
 }
 
-fn reconcile_playlist_selection(
+pub(crate) fn reconcile_playlist_selection(
   app: &mut App,
   preferred_playlist_id: Option<&str>,
   preferred_folder_id: usize,
