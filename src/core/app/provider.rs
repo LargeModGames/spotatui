@@ -149,11 +149,7 @@ impl App {
     if self.get_current_route().active_block == dialog {
       self.clear_dialog_state();
     }
-    let mut first = true;
-    self
-      .navigation_stack
-      .retain(|route| std::mem::take(&mut first) || route.active_block != dialog);
-    self.display_revisions.bump(DisplayDomain::Route);
+    self.drop_routes(RouteId::Dialog, dialog);
   }
 
   #[cfg(feature = "youtube-music")]
