@@ -136,6 +136,12 @@ async fn run(request: &Request, event: IoEvent) -> Result<()> {
     }
     IoEvent::GetRecommendationsForTrackId(uri, _) => radio::open(request, Some(&uri), None).await,
 
+    IoEvent::AddItemToQueue(uri) => {
+      let track = super::track_info(request.client(), &uri).await?;
+      request.app.lock().await.add_track_to_native_queue(track);
+      Ok(())
+    }
+
     IoEvent::ToggleSaveTrack(uri) => edits::toggle_like(request, &uri).await,
     IoEvent::CurrentUserSavedAlbumAdd(uri) => edits::save_album(request, &uri, true).await,
     IoEvent::CurrentUserSavedAlbumDelete(uri) => edits::save_album(request, &uri, false).await,

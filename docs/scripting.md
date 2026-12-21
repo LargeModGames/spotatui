@@ -252,7 +252,9 @@ native streaming fast paths (librespot) when the native player is active.
 - `spotatui.transfer_playback(device_id)` - transfer playback to a device (does not overwrite
   your saved device preference).
 - `spotatui.play_uri(uri)` - play a `spotify:track:`/`spotify:episode:` uri directly, or start
-  a `spotify:album:`/`playlist:`/`artist:`/`show:` uri as a context. Anything else raises.
+  a `spotify:album:`/`playlist:`/`artist:`/`show:` uri as a context. The YouTube Music uris
+  `ytmusic:track:`, `ytmusic:album:`, `ytmusic:playlist:` and `ytmusic:artist:` work the same way.
+  Anything else raises.
 - `spotatui.play_context(uri, offset?)` - play a container uri, optionally from a 0-based
   track offset.
 - `spotatui.add_to_queue(uri)` - add a track/episode to the queue.
@@ -269,6 +271,12 @@ native streaming fast paths (librespot) when the native player is active.
 Arguments are lightly validated (non-empty, well-formed uri kinds, in-range numbers); invalid
 arguments raise a Lua error at call time. The network call itself still happens later, so a
 valid-looking id that Spotify rejects surfaces as a normal API error message, not a Lua error.
+
+In a build with YouTube Music, every playlist, track, album and artist argument also takes a
+`ytmusic:` uri. Such an id is always the full uri, in snapshots too, and it alone decides which
+account the change goes to. `create_playlist` with no tracks uses the account of the source on
+screen. While `active_source` is `"youtubemusic"`, the reads (`get_playlists`, `get_saved_tracks`,
+`get_search_results` and so on) return the library and the search results of YouTube Music.
 
 ### Timers
 
@@ -340,6 +348,9 @@ spotatui.storage_set("play_count", plays)
   },
 }
 ```
+
+`active_source` is the source on screen, not the one that plays: `"spotify"`, `"local"`,
+`"subsonic"`, `"radio"`, `"youtube"`, `"youtubemusic"`, `"qobuz"` or `"applemusic"`.
 
 Theme values use the same string forms as `config.yml` (named color or `"r, g, b"`), so they
 can round-trip through `spotatui.set_theme`. Secrets and service credentials (sync token,

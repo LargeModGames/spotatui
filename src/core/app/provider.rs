@@ -19,7 +19,6 @@ pub(crate) fn account_playlist_uri(id: &str) -> String {
 }
 
 /// The account provider of an id in an app type.
-#[cfg_attr(not(feature = "dj-core"), allow(dead_code))]
 pub(crate) fn provider_of(id: &str) -> Source {
   if id.starts_with("ytmusic:") {
     Source::YouTubeMusic

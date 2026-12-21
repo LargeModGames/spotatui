@@ -562,6 +562,7 @@ impl IoEvent {
       | Self::CurrentUserSavedAlbumDelete(id)
       | Self::ToggleSaveTrack(id)
       | Self::GetRecommendationsForTrackId(id, _)
+      | Self::AddItemToQueue(id)
       | Self::GetBrowsePage(id, _) => theirs(id),
       Self::CurrentUserSavedTracksContains(ids)
       | Self::CurrentUserSavedAlbumsContains(ids)

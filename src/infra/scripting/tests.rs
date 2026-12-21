@@ -1492,6 +1492,28 @@ mod action_tests {
   }
 
   #[test]
+  fn youtube_music_uris_play_like_those_of_spotify() {
+    assert!(matches!(
+      run_action(r#"spotatui.play_uri("ytmusic:track:abc")"#),
+      Action::PlayUris { uris, offset: None } if uris == ["ytmusic:track:abc"]
+    ));
+    for uri in [
+      "ytmusic:album:MPREb_a",
+      "ytmusic:playlist:PLa",
+      "ytmusic:artist:UCa",
+    ] {
+      assert!(matches!(
+        run_action(&format!(r#"spotatui.play_context("{uri}", 2)"#)),
+        Action::PlayContext { uri: context, offset: Some(2) } if context == uri
+      ));
+    }
+    let mut engine = ScriptEngine::new().unwrap();
+    assert!(engine
+      .load_source("test", r#"spotatui.play_uri("ytmusic:page:FEmusic_home")"#)
+      .is_err());
+  }
+
+  #[test]
   fn play_context_carries_offset() {
     match run_action(r#"spotatui.play_context("spotify:playlist:p1", 5)"#) {
       Action::PlayContext {
@@ -1642,6 +1664,31 @@ mod action_tests {
       Ok(IoEvent::AddItemToQueue(uri)) => assert_eq!(uri, "spotify:track:t1"),
       _ => panic!("expected AddItemToQueue on channel (IoEvent is not Debug)"),
     }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_queued_youtube_music_track_goes_to_the_queue_of_spotatui_with_its_title() {
+    use crate::infra::ytmusic::{dispatch, test_answers, testing::Mock};
+    let song = ("video-00001", "One", "Ann", false);
+    let mock = Mock::guest(move |_, _| Ok(test_answers::queue(&[song]))).await;
+    while mock.events.try_recv().is_ok() {}
+    let uri = "ytmusic:track:video-00001";
+    let queued = Action::AddToQueue(uri.to_string());
+    let _ = mock.app.lock().await.apply(queued);
+    let Ok(IoEvent::YtMusic(event)) = mock.events.try_recv() else {
+      panic!("expected a request for YouTube Music");
+    };
+
+    dispatch::answer_now(&mock.app, *event).await;
+
+    let app = mock.app.lock().await;
+    let queue: Vec<_> = app
+      .native_queue
+      .iter()
+      .map(|track| (track.uri.as_deref(), track.name.as_str()))
+      .collect();
+    assert_eq!(queue, [(Some(uri), "One")]);
   }
 
   #[test]
