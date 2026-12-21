@@ -7,9 +7,11 @@ import { Cover } from '@/components/Cover';
 import { Glass } from '@/components/Glass';
 import { Glyph } from '@/components/Glyph';
 import { useLiveLine } from '@/components/LiveLine';
-import { useSend } from '@/core-context';
-import { useElapsed, usePlayback } from '@/playback';
-import { colors, fonts, TOUCH } from '@/theme';
+import { Icon } from '@/components/Icon';
+import { Line, T } from '@/terminal/kit';
+import { useTerminal } from '@/terminal/term';
+import { useElapsed, usePlayback, useTransport } from '@/playback';
+import { colors, fonts, iconButton } from '@/theme';
 
 /** iOS 26 and later float the tab bar over the screen and give the bar above it a slot of its own. */
 export const FLOATING_TABS = Platform.OS === 'ios' && parseInt(String(Platform.Version), 10) >= 26;
@@ -46,38 +48,25 @@ export function MiniPlayerAccessory() {
 }
 
 function Row({ compact }: { compact?: boolean }) {
-  const send = useSend();
   const { item, shown } = usePlayback();
+  const { playing, toggle, next } = useTransport();
   if (!shown) return null;
   return (
     <>
-      <Pressable
-        style={styles.track}
-        disabled={!item}
-        onPress={() => router.push('/now-playing')}
-        accessibilityRole={item ? 'button' : 'text'}
-        accessibilityLabel={item ? `Now playing: ${item.title}` : `Reconnecting, last played ${shown.title}`}>
-        <Cover uri={shown.image_url} size={compact ? 30 : 42} radius={compact ? 7 : 10} />
-        <View style={styles.words}>
-          <Text style={styles.title} numberOfLines={1}>
-            {shown.title}
-          </Text>
-          <SecondLine artists={shown.artists.join(', ')} />
-        </View>
-      </Pressable>
+      <MiniTrack compact={compact} />
       {!item ? (
-        <ActivityIndicator style={styles.button} color={colors.muted} accessibilityLabel="Reconnecting" />
+        <ActivityIndicator style={iconButton} color={colors.muted} accessibilityLabel="Reconnecting" />
       ) : (
         <Pressable
-          style={styles.button}
-          onPress={() => send('TogglePlayback')}
+          style={iconButton}
+          onPress={toggle}
           accessibilityRole="button"
-          accessibilityLabel={item.is_playing ? 'Pause' : 'Play'}>
-          <Glyph name={item.is_playing ? 'pause' : 'play'} size={30} />
+          accessibilityLabel={playing ? 'Pause' : 'Play'}>
+          <Glyph name={playing ? 'pause' : 'play'} size={30} />
         </Pressable>
       )}
       {item && !compact && (
-        <Pressable style={styles.button} onPress={() => send('NextTrack')} accessibilityRole="button" accessibilityLabel="Next">
+        <Pressable style={iconButton} onPress={next} accessibilityRole="button" accessibilityLabel="Next">
           <Glyph name="next" size={28} />
         </Pressable>
       )}
@@ -85,12 +74,52 @@ function Row({ compact }: { compact?: boolean }) {
   );
 }
 
-/** The line that is sung now when the song has synced lyrics, the artists when it has none. */
+/** The preview during reconnection is readable but cannot open the player. */
+export function MiniTrack({ compact, showArtists }: { compact?: boolean; showArtists?: boolean }) {
+  const term = useTerminal();
+  const { item, shown, playback } = usePlayback();
+  if (!shown) return null;
+  const artists = shown.artists.join(', ');
+  const subtitle = showArtists ? <T>{artists}</T> : <SecondLine artists={artists} />;
+  return (
+    <Pressable
+      style={!term && styles.track}
+      disabled={!item}
+      onPress={() => router.navigate('/now-playing')}
+      accessibilityRole={item ? 'button' : 'text'}
+      accessibilityLabel={item ? `Now playing: ${item.title}` : `Reconnecting, last played ${shown.title}`}>
+      {term ? (
+        <>
+          <Line gap={0}>
+            {!!playback?.liked && (
+              <View style={{ width: 2 * term.cw }}><Icon name="heart" size={term.size * 0.8} color={term.T.sel} /></View>
+            )}
+            <T grow bold color={term.T.sel}>{shown.title}</T>
+          </Line>
+          {subtitle}
+        </>
+      ) : (
+        <>
+          <Cover uri={shown.image_url} size={compact ? 30 : 42} radius={compact ? 7 : 10} />
+          <View style={styles.words}>
+            <Text style={styles.title} numberOfLines={1}>{shown.title}</Text>
+            {subtitle}
+          </View>
+        </>
+      )}
+    </Pressable>
+  );
+}
+
+/** Only this line re-renders as the words change. */
 function SecondLine({ artists }: { artists: string }) {
+  const term = useTerminal();
   const live = useLiveLine();
+  const text = live?.line ?? artists;
+  if (term) return <T color={live ? term.T.lyric : term.T.text}>{text}</T>;
   return (
     <Text style={[styles.line, !!live && styles.live]} numberOfLines={1}>
-      {live ? live.line : artists}
+      {text}
     </Text>
   );
 }
@@ -124,7 +153,6 @@ const styles = StyleSheet.create({
   title: { fontFamily: fonts.semibold, fontSize: 14, color: colors.text },
   line: { fontFamily: fonts.medium, fontSize: 12.5, color: colors.muted },
   live: { color: colors.text },
-  button: { width: TOUCH, height: TOUCH, alignItems: 'center', justifyContent: 'center' },
   rail: { position: 'absolute', left: 14, right: 14, bottom: 0, height: 2, backgroundColor: colors.rail },
   fill: { height: '100%', backgroundColor: colors.accent },
 });

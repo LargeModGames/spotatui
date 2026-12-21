@@ -903,6 +903,34 @@ impl App {
     ]
   }
 
+  /// The same rows back both the settings channel and direct SetSetting writes.
+  pub(crate) fn direct_setting_items(&self, phone: bool) -> Vec<SettingItem> {
+    let mut items = self.behavior_setting_items();
+    if phone {
+      let strings = &self.strings().settings;
+      items.push(SettingItem {
+        id: "behavior.mobile_look".to_string(),
+        name: strings.behavior_mobile_look_name.to_string(),
+        description: strings.behavior_mobile_look_description.to_string(),
+        value: SettingValue::Cycle(
+          self.user_config.behavior.mobile_look.clone(),
+          crate::core::user_config::MOBILE_LOOKS,
+        ),
+      });
+      items.push(self.preset_setting(strings.mobile_theme_preset_description));
+    }
+    items
+  }
+
+  fn preset_setting(&self, description: &str) -> SettingItem {
+    SettingItem {
+      id: "theme.preset".to_string(),
+      name: self.strings().settings.theme_preset_name.to_string(),
+      description: description.to_string(),
+      value: SettingValue::Preset(self.user_config.current_preset.name().to_string()),
+    }
+  }
+
   /// Build rows from the current config without resetting the Settings screen.
   pub(super) fn settings_items_for_category(&self) -> Vec<SettingItem> {
     let strings = &self.strings().settings;
@@ -1257,12 +1285,7 @@ impl App {
         // would be written back into custom_theme on save.
         let user_theme = self.user_theme();
         vec![
-          SettingItem {
-            id: "theme.preset".to_string(),
-            name: strings.theme_preset_name.to_string(),
-            description: strings.theme_preset_description.to_string(),
-            value: SettingValue::Preset(self.user_config.current_preset.name().to_string()),
-          },
+          self.preset_setting(strings.theme_preset_description),
           SettingItem {
             id: "theme.active".to_string(),
             name: strings.theme_active_name.to_string(),

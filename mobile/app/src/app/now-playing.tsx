@@ -1,73 +1,38 @@
 import { router } from 'expo-router';
-import { useEffect } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { upNext } from '@gui/libraryModel';
+import type { TrackInfo } from '@gui/bindings/TrackInfo';
 
-import { Backdrop } from '@/components/Backdrop';
+import { GlassScreen } from '@/components/Backdrop';
 import { SeekBar, Transport } from '@/components/Controls';
 import { Cover } from '@/components/Cover';
 import { Glass } from '@/components/Glass';
 import { Icon } from '@/components/Icon';
 import { useLiveLine } from '@/components/LiveLine';
-import { useChannel, useSend } from '@/core-context';
-import { openMenu } from '@/menu';
-import { isSpotify, usePlayback } from '@/playback';
-import { colors, fonts, TOUCH, type } from '@/theme';
+import { Line, Rule, T } from '@/terminal/kit';
+import { TermPlayer } from '@/terminal/Player';
+import { useTerminal } from '@/terminal/term';
+import { colors, fonts, iconButton, TOUCH, type } from '@/theme';
+import { useNowPlaying } from '@/useNowPlaying';
 
 /** The share of the screen height that the sharp cover takes. */
 const HERO = 0.57;
 
-/** Closes the player and opens a page, as Spotify does. */
-function leaveTo(href: Parameters<typeof router.push>[0]) {
-  router.back();
-  router.push(href);
-}
-
 /** The player: the cover is the screen, and one glass panel holds the song and its controls. */
 export default function NowPlayingScreen() {
-  const send = useSend();
-  const { playback, item } = usePlayback();
-  const queue = useChannel('queue');
-  // The playback item has no ids; the queue's current song has them, in the native slot or in Spotify's queue.
-  const now = isSpotify(item?.uri)
-    ? ([queue?.now, queue?.spotify.currently_playing?.track].find((track) => track?.uri === item?.uri) ?? null)
-    : null;
-  const artists = (now?.artist_refs ?? []).flatMap(({ id, name }) => (id ? [{ id, name }] : []));
-  const openAlbum = now?.album_id
-    ? () => leaveTo({ pathname: '/album/[id]', params: { id: now.album_id!, name: now.album, image: now.image_url ?? '' } })
-    : undefined;
-  const openArtist =
-    artists.length === 0
-      ? undefined
-      : artists.length === 1
-        ? () => leaveTo({ pathname: '/artist/[id]', params: artists[0] })
-        : () =>
-            openMenu({
-              title: 'Artists',
-              groups: [
-                artists.map((artist) => ({
-                  id: artist.id,
-                  label: artist.name,
-                  icon: 'artist' as const,
-                  onPress: () => leaveTo({ pathname: '/artist/[id]', params: artist }),
-                })),
-              ],
-            });
+  const term = useTerminal();
+  const model = useNowPlaying();
+  const { like, playback, item, openAlbum, openArtist, next } = model;
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
-  const uri = item?.uri ?? null;
-  // The queue is not pushed on its own: ask on open and on every track change.
-  useEffect(() => {
-    send('RefreshQueue');
-  }, [uri, send]);
+  const line = <NowLine next={next} />;
+  if (term) return <TermPlayer model={model}>{line}</TermPlayer>;
   return (
-    <View style={styles.screen}>
-      <Backdrop uri={item?.image_url} hero={Math.round(height * HERO)} />
+    <GlassScreen uri={item?.image_url ?? null} hero={Math.round(height * HERO)}>
       <View style={styles.shade} pointerEvents="none" />
       <View style={[styles.top, { paddingTop: insets.top + 2 }]}>
-        <Pressable style={styles.icon} onPress={() => router.back()} accessibilityLabel="Close now playing">
+        <Pressable style={iconButton} onPress={() => router.back()} accessibilityLabel="Close now playing">
           <Icon name="down" size={26} />
         </Pressable>
         {!!item?.context_name && (
@@ -75,7 +40,7 @@ export default function NowPlayingScreen() {
             From {item.context_name}
           </Text>
         )}
-        <View style={styles.icon} />
+        <View style={iconButton} />
       </View>
       <Glass style={[styles.deck, { bottom: Math.max(insets.bottom, 12) + 10 }]}>
         {item ? (
@@ -89,17 +54,17 @@ export default function NowPlayingScreen() {
                   {item.artists.join(', ')}
                 </Text>
               </View>
-              {isSpotify(item.uri) && (
+              {like && (
                 <Pressable
-                  style={styles.icon}
-                  onPress={() => send('ToggleSaveCurrentItem')}
-                  accessibilityLabel={playback?.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
-                  accessibilityState={{ selected: !!playback?.liked }}>
-                  <Icon name="heart" size={26} color={playback?.liked ? colors.accent : colors.muted} />
+                  style={iconButton}
+                  onPress={like.onPress}
+                  accessibilityLabel={like.label}
+                  accessibilityState={{ selected: like.liked }}>
+                  <Icon name="heart" size={26} color={like.liked ? colors.accent : colors.muted} />
                 </Pressable>
               )}
             </View>
-            <NowLine />
+            {line}
             <SeekBar />
             <Transport />
             <View style={styles.tools}>
@@ -109,10 +74,10 @@ export default function NowPlayingScreen() {
                   {playback?.device ?? 'No device'}
                 </Text>
               </Pressable>
-              <Pressable style={styles.icon} onPress={() => router.push('/lyrics')} accessibilityLabel="Lyrics">
+              <Pressable style={iconButton} onPress={() => router.push('/lyrics')} accessibilityLabel="Lyrics">
                 <Icon name="lyrics" color={colors.text} />
               </Pressable>
-              <Pressable style={styles.icon} onPress={() => router.push('/queue')} accessibilityLabel="Queue">
+              <Pressable style={iconButton} onPress={() => router.push('/queue')} accessibilityLabel="Queue">
                 <Icon name="queue" color={colors.text} />
               </Pressable>
             </View>
@@ -121,47 +86,57 @@ export default function NowPlayingScreen() {
           <Text style={[type.body, styles.nothing]}>Nothing is playing</Text>
         )}
       </Glass>
-    </View>
+    </GlassScreen>
   );
 }
 
 /** The line that is sung now with the next one under it; without synced lyrics, the next track. */
-function NowLine() {
+function NowLine({ next }: { next?: TrackInfo }) {
+  const term = useTerminal();
   const live = useLiveLine();
-  const queue = useChannel('queue');
-  const { item } = usePlayback();
-  if (live) {
-    return (
-      <Pressable style={styles.line} onPress={() => router.push('/lyrics')} accessibilityRole="button" accessibilityLabel="Open lyrics">
-        <Text style={styles.lineNow} numberOfLines={2}>
-          {live.line}
-        </Text>
-        {!!live.next && (
-          <Text style={styles.lineNext} numberOfLines={1}>
-            {live.next}
-          </Text>
-        )}
-      </Pressable>
-    );
-  }
-  const next = upNext(queue, isSpotify(item?.uri))[0];
-  if (!next) return <View style={styles.gap} />;
+  if (!live && !next && !term) return <View style={styles.gap} />;
+  const label = live ? 'Open lyrics' : next ? `Up next: ${next.name}` : 'Queue';
   return (
-    <Pressable style={styles.next} onPress={() => router.push('/queue')} accessibilityRole="button" accessibilityLabel={`Up next: ${next.name}`}>
-      <Cover uri={next.image_url} size={40} radius={8} />
-      <View style={styles.words}>
-        <Text style={type.label}>UP NEXT</Text>
-        <Text style={styles.nextTitle} numberOfLines={1}>
-          {next.name}
-          <Text style={styles.nextArtist}> · {next.artists.join(', ')}</Text>
-        </Text>
-      </View>
+    <Pressable
+      style={!term && (live ? styles.line : styles.next)}
+      onPress={() => router.push(live ? '/lyrics' : '/queue')}
+      accessibilityRole="button"
+      accessibilityLabel={label}>
+      {term ? (
+        <>
+          <Rule label={live ? 'Lyrics' : 'Up next'} />
+          <View style={{ height: term.row * 2 }}>
+            {live ? <T lines={2} bold color={term.T.lyric}>{live.line}</T> : (
+              <>
+                <T>{next?.name ?? ''}</T>
+                <T color={term.T.dim}>{next?.artists.join(', ') ?? ''}</T>
+              </>
+            )}
+          </View>
+          <Line><T grow color={term.T.dim}>{live?.next ?? ''}</T></Line>
+        </>
+      ) : live ? (
+        <>
+          <Text style={styles.lineNow} numberOfLines={2}>{live.line}</Text>
+          {!!live.next && <Text style={styles.lineNext} numberOfLines={1}>{live.next}</Text>}
+        </>
+      ) : next && (
+        <>
+          <Cover uri={next.image_url} size={40} radius={8} />
+          <View style={styles.words}>
+            <Text style={type.label}>UP NEXT</Text>
+            <Text style={styles.nextTitle} numberOfLines={1}>
+              {next.name}
+              <Text style={styles.nextArtist}> · {next.artists.join(', ')}</Text>
+            </Text>
+          </View>
+        </>
+      )}
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
   shade: {
     position: 'absolute',
     top: 0,
@@ -172,7 +147,6 @@ const styles = StyleSheet.create({
   },
   top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8 },
   from: { flex: 1, textAlign: 'center', fontFamily: fonts.semibold, fontSize: 13.5, color: 'rgba(255,255,255,0.9)' },
-  icon: { width: TOUCH, height: TOUCH, alignItems: 'center', justifyContent: 'center' },
   deck: { position: 'absolute', left: 10, right: 10, paddingTop: 18, paddingHorizontal: 20, paddingBottom: 8, borderRadius: 38, gap: 8 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginRight: -10 },
   words: { flex: 1, minWidth: 0, gap: 3 },

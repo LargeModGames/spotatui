@@ -32,6 +32,7 @@ export const fonts = Platform.OS === 'ios' ? {
   extrabold: 'Geist-ExtraBold',
   mono: 'JetBrainsMono-Regular',
   monoMedium: 'JetBrainsMono-Medium',
+  monoBold: 'JetBrainsMono-Bold',
 } : {
   regular: 'Geist_400Regular',
   medium: 'Geist_500Medium',
@@ -40,6 +41,7 @@ export const fonts = Platform.OS === 'ios' ? {
   extrabold: 'Geist_800ExtraBold',
   mono: 'JetBrainsMono_400Regular',
   monoMedium: 'JetBrainsMono_500Medium',
+  monoBold: 'JetBrainsMono_700Bold',
 };
 
 export const type = StyleSheet.create({
@@ -53,6 +55,7 @@ export const type = StyleSheet.create({
 
 /** The smallest touch target. */
 export const TOUCH = 44;
+export const iconButton = { width: TOUCH, height: TOUCH, alignItems: 'center', justifyContent: 'center' } as const;
 
 /**
  * One tile of a two-column grid with 20 dp edges and an 8 dp gap. A percent width

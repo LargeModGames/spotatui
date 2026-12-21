@@ -1,8 +1,9 @@
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import type { ReactNode } from 'react';
-import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, ScrollView, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { colors } from '@/theme';
+import { colors, TOUCH } from '@/theme';
 
 const LIQUID = isLiquidGlassAvailable();
 
@@ -19,6 +20,30 @@ export function Glass({ style, solid, children }: { style?: StyleProp<ViewStyle>
     );
   }
   return <View style={[styles.panel, solid && styles.solid, style]}>{children}</View>;
+}
+
+/** On iOS the whole sheet must scroll together. Android keeps the header above a scrolling list. */
+export function GlassSheet({ header, children, style, inset = 0 }: {
+  header: ReactNode;
+  children: ReactNode;
+  style: StyleProp<ViewStyle>;
+  inset?: number;
+}) {
+  const { height } = useWindowDimensions();
+  const { top } = useSafeAreaInsets();
+  const rows = { marginHorizontal: -inset };
+  // Leave one touch target above a full Android sheet to dismiss it.
+  return Platform.OS === 'ios' ? (
+    <ScrollView contentContainerStyle={style}>
+      {header}
+      <View style={rows}>{children}</View>
+    </ScrollView>
+  ) : (
+    <View style={[style, { maxHeight: height - top - TOUCH }]}>
+      {header}
+      <ScrollView style={rows}>{children}</ScrollView>
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({

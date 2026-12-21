@@ -103,6 +103,9 @@ pub struct SettingsStrings {
   pub behavior_sidebar_position_description: &'static str,
   pub behavior_playbar_position_name: &'static str,
   pub behavior_playbar_position_description: &'static str,
+  pub behavior_mobile_look_name: &'static str,
+  pub behavior_mobile_look_description: &'static str,
+  pub mobile_theme_preset_description: &'static str,
   pub behavior_small_terminal_width_name: &'static str,
   pub behavior_small_terminal_width_description: &'static str,
   pub behavior_small_terminal_height_name: &'static str,
@@ -367,6 +370,8 @@ pub struct SettingsStrings {
   pub option_hidden: &'static str,
   pub option_bottom: &'static str,
   pub option_top: &'static str,
+  pub option_look_glass: &'static str,
+  pub option_look_terminal: &'static str,
   pub option_spectrum: &'static str,
   pub option_waveform: &'static str,
   pub option_custom: &'static str,
@@ -584,6 +589,10 @@ impl SettingsStrings {
       "behavior.playbar_position" => (
         self.behavior_playbar_position_name,
         self.behavior_playbar_position_description,
+      ),
+      "behavior.mobile_look" => (
+        self.behavior_mobile_look_name,
+        self.behavior_mobile_look_description,
       ),
       "behavior.small_terminal_width" => (
         self.behavior_small_terminal_width_name,
@@ -913,6 +922,8 @@ impl SettingsStrings {
       ("behavior.sidebar_position", "hidden") => self.option_hidden,
       ("behavior.playbar_position", "bottom") => self.option_bottom,
       ("behavior.playbar_position", "top") => self.option_top,
+      ("behavior.mobile_look", "glass") => self.option_look_glass,
+      ("behavior.mobile_look", "terminal") => self.option_look_terminal,
       ("behavior.player_bar_visualizer", "Off") => self.off,
       ("behavior.player_bar_visualizer", "Spectrum") => self.option_spectrum,
       ("behavior.player_bar_visualizer", "Waveform") => self.option_waveform,
@@ -1171,6 +1182,10 @@ mod tests {
       "Default (Cyan)"
     );
     assert_eq!(ZH_HANS.option_label("theme.preset", "Nord"), "Nord");
+    let look = "behavior.mobile_look";
+    assert_eq!(EN.option_label(look, "glass"), "Glass Deck");
+    assert_eq!(ZH_HANS.option_label(look, "terminal"), "终端");
+    assert_eq!(ZH_HANT.option_label(look, "terminal"), "終端機");
   }
 
   #[test]
