@@ -287,9 +287,11 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
       Some(true)
     }
     IoEvent::PreviousTrack | IoEvent::ForcePreviousTrack => {
-      if let Some(player) = app.lock().await.streaming_player.clone() {
+      let mut guard = app.lock().await;
+      if let Some(player) = guard.streaming_player.clone() {
         player.seek(0);
       }
+      guard.record_native_seek(0);
       Some(true)
     }
     _ => None,
@@ -682,6 +684,7 @@ pub async fn replay_published_spotify_slot(app: &Arc<Mutex<App>>) -> bool {
   };
   player.activate();
   if let Err(e) = player.load_uri_at(&uri, false, position) {
+    app.lock().await.requeue_restored_song();
     set_status(
       app,
       crate::infra::app_strings(app)

@@ -121,18 +121,31 @@ impl App {
     position
   }
 
-  /// Clear a slot that did not load. A restored song goes back to the queue with its saved position.
+  /// Clear a slot that did not load. A restored song goes back to the queue.
   #[cfg(feature = "streaming")]
   pub(crate) fn drop_failed_spotify_slot(&mut self) {
     self.native_is_playing = Some(false);
-    let slot = self.queue_now.take();
-    let resume = self.loading_queue_resume.take();
-    if let (Some(QueueNowPlaying::Spotify { track }), Some(resume)) = (slot, resume) {
-      // The saved record holds the suspended context.
-      self.queue_suspended = None;
-      self.native_queue_mut().insert(0, track);
-      self.pending_queue_resume = Some(resume);
+    if !self.requeue_restored_song() {
+      self.queue_now = None;
     }
+  }
+
+  /// Return a restored song that did not load to the queue with its saved position. Any other slot stays.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn requeue_restored_song(&mut self) -> bool {
+    let Some(QueueNowPlaying::Spotify { track }) = &self.queue_now else {
+      return false;
+    };
+    let track = track.clone();
+    let Some(resume) = self.loading_queue_resume.take() else {
+      return false;
+    };
+    self.queue_now = None;
+    // The saved record holds the suspended context.
+    self.queue_suspended = None;
+    self.native_queue_mut().insert(0, track);
+    self.pending_queue_resume = Some(resume);
+    true
   }
 
   /// Send startup's own playback requests. Only a user's request discards the saved position.
@@ -682,6 +695,8 @@ mod tests {
 
     let song = app.pop_native_queue().unwrap();
     app.start_spotify_queue_slot(song, 0, true);
+    assert!(!app.requeue_restored_song());
+    assert!(app.queue_now_is_spotify());
     app.drop_failed_spotify_slot();
     assert!(!app.queue_owns_playback());
     assert_eq!(names(&app), ["Next"]);
@@ -710,6 +725,8 @@ mod tests {
     assert_eq!(saved(&app), Some((700, true)));
     app.set_spotify_slot_intent(true);
     assert_eq!(saved(&app), Some((700, false)));
+    app.record_native_seek(300);
+    assert_eq!(saved(&app), Some((300, false)));
   }
 
   #[cfg(feature = "streaming")]

@@ -840,6 +840,9 @@ impl App {
   /// A local seek: librespot plays from `position_ms` now, and its reports for a moment are older.
   pub(crate) fn record_native_seek(&mut self, position_ms: u32) {
     self.last_native_seek = Some(Instant::now());
+    if let Some(resume) = &mut self.loading_queue_resume {
+      resume.position_ms = position_ms;
+    }
     self.set_native_recovery_position(position_ms);
     self.jump_native_position(position_ms);
   }
