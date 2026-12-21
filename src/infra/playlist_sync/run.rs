@@ -49,7 +49,8 @@ struct Opposed {
 #[derive(Default)]
 struct Written {
   added: Vec<SyncTrack>,
-  removed: BTreeSet<String>,
+  /// The removed keys, with the copies that stay on the playlist.
+  removed: BTreeMap<String, usize>,
 }
 
 impl RunState<'_> {
@@ -57,9 +58,15 @@ impl RunState<'_> {
   async fn read<C: SyncClient>(&self, client: &C, uri: &str) -> Result<PlaylistRead> {
     let mut read = client.read_playlist(uri).await?;
     if let Some(written) = self.written.lock().await.get(uri) {
-      read
-        .tracks
-        .retain(|track| !written.removed.contains(&track.key));
+      let mut left = written.removed.clone();
+      read.tracks.retain(|track| match left.get_mut(&track.key) {
+        Some(0) => false,
+        Some(copies) => {
+          *copies -= 1;
+          true
+        }
+        None => true,
+      });
       let listed = read.keys();
       let missing = written
         .added
@@ -440,8 +447,21 @@ impl<C: SyncClient> MirrorWork<'_, C> {
     let mut written = self.written.lock().await;
     let written = written.entry(uri.clone()).or_default();
     written.added.retain(|row| !keys.contains(&row.key));
-    written.removed.extend(keys.iter().cloned());
+    let left = keys.iter().map(|key| (key.clone(), self.copies_left(key)));
+    written.removed.extend(left);
     Ok(())
+  }
+
+  /// The copies of a track that stay on the mirror after its removal.
+  fn copies_left(&self, key: &str) -> usize {
+    match self.endpoint.source {
+      Source::Spotify => 0,
+      _ => self.copies(key).saturating_sub(1),
+    }
+  }
+
+  fn copies(&self, key: &str) -> usize {
+    self.on_mirror.iter().filter(|held| *held == key).count()
   }
 
   fn finished(&self, removed: usize, outcome: LinkOutcome) -> MirrorRun {
@@ -1355,6 +1375,48 @@ mod tests {
     .await;
     assert!(clients.by_uri[QOBUZ].added_keys().is_empty());
     assert_eq!(links[0].mirrors[0].matches["m1"], "x9");
+  }
+
+  /// A first link that removes one of two copies of "x2", and a second link that
+  /// copies the same playlist to a third one.
+  async fn removed_from_the_third_playlist(middle: Source) -> Vec<Vec<String>> {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _rx) = test_app();
+    let (first, second, third) = ("a:playlist:1", "b:playlist:1", "c:playlist:1");
+    let mut links = vec![
+      link_at(
+        "aaa",
+        "Road Trip",
+        first,
+        vec![mirror_at(second, &[("m1", "x1"), ("m2", "x2")])],
+      ),
+      link_at(
+        "bbb",
+        "Road Trip",
+        second,
+        vec![mirror_at(third, &[("x1", "q1"), ("x2", "q2")])],
+      ),
+    ];
+    links[0].mirrors[0].endpoint.source = middle;
+    let path = seeded_store(&dir, links);
+    let row = |key: &str| track(key, key);
+    let clients = fake_clients(vec![
+      (first, fake(vec![row("m1")])),
+      (second, fake(vec![row("x2"), row("x1"), row("x2")])),
+      (third, fake(vec![row("q1"), row("q2")])),
+    ]);
+    run_all(&clients, &app, &path, None, false, true).await;
+    assert_eq!(clients.by_uri[second].removed_keys(), vec![vec!["x2"]]);
+    clients.by_uri[third].removed_keys()
+  }
+
+  #[tokio::test]
+  async fn a_copy_that_stays_after_a_removal_still_counts_for_the_next_link() {
+    let after_one_copy = removed_from_the_third_playlist(Source::Qobuz).await;
+    assert!(after_one_copy.is_empty());
+    // Spotify removes every copy.
+    let after_all_copies = removed_from_the_third_playlist(Source::Spotify).await;
+    assert_eq!(after_all_copies, vec![vec!["q2"]]);
   }
 
   #[tokio::test]
