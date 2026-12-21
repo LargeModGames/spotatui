@@ -520,8 +520,37 @@ pub async fn artists(request: &Request, after: Option<String>) -> Result<()> {
 }
 
 /// The listening history. `open` shows its screen.
-pub async fn history(_request: &Request, _open: bool) -> Result<()> {
-  anyhow::bail!("not supported yet")
+pub async fn history(request: &Request, open: bool) -> Result<()> {
+  let Some(mut app) = request.library().await else {
+    return Ok(());
+  };
+  // The home page asks for the history of a guest too.
+  if !open && !app.youtube_music_account().signed_in {
+    return Ok(());
+  }
+  let read = app.begin_recently_played_read();
+  let epoch = app.liked_state_epoch;
+  drop(app);
+  let answer = request.client().history().await;
+  let Some(mut app) = request.library().await else {
+    return Ok(());
+  };
+  if answer.is_err() && app.recently_played_read_is_stale(read) {
+    return Ok(());
+  }
+  let tracks: Vec<Track> = answer?.into_iter().flat_map(|group| group.tracks).collect();
+  note_likes(&mut app, &tracks, epoch);
+  let items = map::tracks(&tracks);
+  let album = items.first().and_then(|track| track.album_id.clone());
+  let count = items.len() as u32;
+  let history = CursorPaged {
+    items,
+    limit: count,
+    total: Some(count),
+    ..Default::default()
+  };
+  app.store_recently_played(read, history, None, album, open);
+  Ok(())
 }
 
 #[cfg(test)]
@@ -535,7 +564,7 @@ mod tests {
   use super::super::service::Service;
   use super::super::testing::{Answer, Mock};
   use super::*;
-  use crate::core::app::TrackTableContext;
+  use crate::core::app::{RouteId, TrackTableContext};
   use crate::core::sort::{SortField, SortOrder as Order, SortState};
   use crate::infra::network::IoEvent;
 
@@ -632,6 +661,12 @@ mod tests {
 
   fn later_cards(items: Vec<Value>, next: Option<&str>) -> Answer {
     Ok(json!({ "continuationContents": { "gridContinuation": grid(items, next) } }))
+  }
+
+  fn empty_notice() -> Answer {
+    section_page(json!({ "itemSectionRenderer": { "contents": [
+      { "messageRenderer": { "text": { "runs": [{ "text": "Nothing here" }] } } }
+    ] } }))
   }
 
   /// The page token of a call, or the id of a first page.
@@ -751,6 +786,24 @@ mod tests {
     let app = mock.app.lock().await;
     let partial = app.strings().status.infra.playlist_refresh_partial;
     assert_eq!(app.status_message(), Some(partial));
+  }
+
+  #[tokio::test]
+  async fn an_empty_library_is_not_a_failure() {
+    let mock = Mock::signed_in(|_, _| empty_notice()).await;
+    let request = mock.request();
+    playlists(&request).await.unwrap();
+    albums(&request, None).await.unwrap();
+    artists(&request, None).await.unwrap();
+    history(&request, true).await.unwrap();
+
+    let app = mock.app.lock().await;
+    assert!(app.all_playlists().is_empty());
+    assert_eq!(app.library().saved_albums.pages.len(), 1);
+    assert!(!app.current_saved_artists_has_more());
+    assert_eq!(app.recently_played.as_ref().unwrap().items.len(), 0);
+    assert_eq!(app.get_current_route().id, RouteId::RecentlyPlayed);
+    assert_eq!(app.status_message(), None);
   }
 
   #[tokio::test]
@@ -1149,6 +1202,16 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_guest_makes_no_call_for_likes_and_for_the_home_history() {
+    let mock = Mock::guest(|_, _| Err(400)).await;
+    let uris = ["ytmusic:track:x".to_string()];
+    check_likes(&mock.request(), &uris).await.unwrap();
+    history(&mock.request(), false).await.unwrap();
+    assert!(mock.requests().is_empty());
+    assert!(history(&mock.request(), true).await.is_err());
+  }
+
+  #[tokio::test]
   async fn the_saved_albums_page_by_offset() {
     let mock = Mock::signed_in(|_, body| match target(body) {
       "FEmusic_liked_albums" => first_cards(cards("ALBUM", &["MPREb_a", "MPREb_b"]), Some("two")),
@@ -1213,5 +1276,39 @@ mod tests {
     while mock.events.try_recv().is_ok() {}
     mock.app.lock().await.get_current_user_saved_artists_next();
     assert!(mock.events.try_recv().is_ok());
+  }
+
+  #[tokio::test]
+  async fn the_history_is_one_list_with_the_newest_play_first() {
+    let shelf = |title: &str, rows: Value| {
+      json!({ "musicShelfRenderer": {
+        "title": { "runs": [{ "text": title }] },
+        "contents": rows
+      } })
+    };
+    let mock = Mock::signed_in(move |_, _| {
+      let mut page = section_page(shelf("Today", json!([song("a", "s1"), song("b", "s2")])))?;
+      let sections = page
+        .pointer_mut(
+          "/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents",
+        )
+        .unwrap();
+      let older = shelf("Yesterday", json!([song("a", "s3")]));
+      sections.as_array_mut().unwrap().push(older);
+      Ok(page)
+    })
+    .await;
+    history(&mock.request(), false).await.unwrap();
+    let app = mock.app.lock().await;
+    let items = &app.recently_played.as_ref().unwrap().items;
+    let ids: Vec<_> = items
+      .iter()
+      .filter_map(|track| track.id.as_deref())
+      .collect();
+    assert_eq!(
+      ids,
+      ["ytmusic:track:a", "ytmusic:track:b", "ytmusic:track:a"]
+    );
+    assert_ne!(app.get_current_route().id, RouteId::RecentlyPlayed);
   }
 }
