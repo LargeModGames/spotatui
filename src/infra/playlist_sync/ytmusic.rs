@@ -175,7 +175,7 @@ impl YouTubeMusicClient {
     if !list.owned {
       return Err(Error::Rejected);
     }
-    let rows = rows_of(&list.tracks, keys)?;
+    let rows = last_rows(&list.tracks, keys)?;
     for chunk in rows.chunks(WRITE_CHUNK) {
       let edits: Vec<PlaylistEdit> = chunk
         .iter()
@@ -345,19 +345,19 @@ fn playlist_read(entries: &[Track]) -> PlaylistRead {
   read
 }
 
-/// The identity of every entry that holds one of `keys`.
-fn rows_of(entries: &[Track], keys: &[String]) -> Result<Vec<(SetVideoId, VideoId)>, Error> {
+/// The last entry of each key. An earlier copy is from the user.
+fn last_rows(entries: &[Track], keys: &[String]) -> Result<Vec<(SetVideoId, VideoId)>, Error> {
   let mut rows = Vec::with_capacity(keys.len());
-  for entry in entries {
-    let Some(video) = &entry.video_id else {
-      continue;
-    };
-    if !keys.iter().any(|key| key == video.as_str()) {
-      continue;
+  for key in keys {
+    let held = entries.iter().rev().find_map(|entry| {
+      let video = entry.video_id.as_ref()?;
+      (video.as_str() == key).then_some((entry.set_video_id.as_ref(), video))
+    });
+    match held {
+      Some((Some(row), video)) => rows.push((row.clone(), video.clone())),
+      Some((None, _)) => return Err(Error::Shape("playlist entry without an identity")),
+      None => {}
     }
-    let row = entry.set_video_id.as_ref();
-    let row = row.ok_or(Error::Shape("playlist entry without an identity"))?;
-    rows.push((row.clone(), video.clone()));
   }
   Ok(rows)
 }
@@ -404,6 +404,8 @@ mod tests {
     broken: bool,
     /// Has no second page for any list.
     no_next_page: bool,
+    /// The reads until a playlist opens.
+    hidden_reads: usize,
     ended: bool,
     ends_at_search: bool,
     entries: usize,
@@ -530,6 +532,10 @@ mod tests {
           ] } } } }
         ] } } }),
         );
+      }
+      if self.hidden_reads > 0 {
+        self.hidden_reads -= 1;
+        return Ok(json!({}));
       }
       let id = id.trim_start_matches("VL");
       let Some(owned) = self.list(id).map(|list| list.owned) else {
@@ -693,12 +699,13 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_run_adds_the_new_song_and_removes_only_the_entry_that_it_paired() {
+  async fn a_run_adds_the_new_song_and_removes_the_last_entry_of_the_old_one() {
     let dir = tempfile::tempdir().unwrap();
-    let account =
-      Account::default()
-        .with(ROAD, "Road", &["a", "b"])
-        .with(GYM, "Gym", &["mine", "a", "old"]);
+    let account = Account::default().with(ROAD, "Road", &["a", "b"]).with(
+      GYM,
+      "Gym",
+      &["mine", "old", "a", "old"],
+    );
     let (mock, shared) = server(account).await;
     let path = linked(&dir, &["a", "old"]);
 
@@ -706,7 +713,10 @@ mod tests {
 
     assert_eq!(report.links[0].outcome, LinkOutcome::Ran);
     assert_eq!((report.added(), report.removed()), (1, 1));
-    assert_eq!(shared.lock().unwrap().videos(GYM), ["mine", "a", "b"]);
+    assert_eq!(
+      shared.lock().unwrap().videos(GYM),
+      ["mine", "old", "a", "b"]
+    );
   }
 
   #[tokio::test]
@@ -832,6 +842,30 @@ mod tests {
     let songs = ["a", "b", "bad", "c"].map(target);
     assert_eq!(client.add(GYM, &songs).await.unwrap(), ["bad"]);
     assert_eq!(shared.lock().unwrap().videos(GYM), ["b", "a", "c"]);
+  }
+
+  #[tokio::test]
+  async fn a_playlist_that_takes_no_song_at_all_is_a_failure() {
+    let mut account = Account::default().with(GYM, "Gym", &["a"]);
+    account.banned = vec!["b", "c", "d", "e", "f"];
+    let (mock, _) = server(account).await;
+    let client = YouTubeMusicClient::open(&mock.app).await.unwrap();
+
+    let songs = ["b", "c", "d", "e", "f"].map(target);
+    assert!(client.add(GYM, &songs).await.is_err());
+  }
+
+  #[tokio::test]
+  async fn a_new_playlist_is_ready_for_the_first_read() {
+    let account = Account {
+      hidden_reads: 1,
+      ..Account::default()
+    };
+    let (mock, _) = server(account).await;
+    let client = YouTubeMusicClient::open(&mock.app).await.unwrap();
+
+    let uri = client.create_playlist("Gym").await.unwrap();
+    assert_eq!(client.read_playlist(&uri).await.unwrap().keys().len(), 0);
   }
 
   #[tokio::test]
