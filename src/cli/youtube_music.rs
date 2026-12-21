@@ -26,6 +26,7 @@ use crate::infra::mcp::player::RunningPlayer;
 const SIGN_IN_NOTICE: &str = "A separate browser window opens with the Google sign-in. \
 YouTube Music has no official interface for apps, and Google can restrict an account that uses one. \
 Close the window or press Ctrl+C to stop.";
+const NOT_YOUTUBE_MUSIC: &str = "the playing track is not from YouTube Music";
 /// Time for the running spotatui to change its track.
 const TRACK_CHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -394,7 +395,8 @@ impl CliApp {
     };
     if to_queue {
       let reply = queue(player, std::slice::from_ref(first)).await?;
-      return Ok(self.player_status(player, format).await.unwrap_or(reply));
+      let status = self.player_status(player, format, None).await;
+      return Ok(status.unwrap_or(reply));
     }
     player.call("play_now", json!({ "uri": first })).await?;
     if !wait_for_track(player, |uri| uri == Some(first)).await? {
@@ -403,7 +405,7 @@ impl CliApp {
     for batch in rest.chunks(QUEUE_BATCH) {
       queue(player, batch).await?;
     }
-    self.player_status(player, format).await
+    self.player_status(player, format, None).await
   }
 
   // spotatui playback ... for a user with no Spotify login
@@ -423,37 +425,42 @@ impl CliApp {
         "--{flag} works only with a Spotify login. For YouTube Music, use the running spotatui"
       );
     }
-    let player = RunningPlayer::find()?;
+    self.control(&RunningPlayer::find()?, matches).await
+  }
+
+  async fn control(&mut self, player: &RunningPlayer, matches: &ArgMatches) -> Result<String> {
     if matches.get_flag("share-track") || matches.get_flag("share-album") {
-      let playing = now_playing(&player).await?;
+      let playing = now_playing(player).await?;
       return self
         .share_url(playing.uri(), matches.get_flag("share-album"))
         .await;
     }
+    let mut rated = None;
     for flag in Flag::from_matches(matches) {
       if let Flag::Like(liked) = flag {
-        let playing = now_playing(&player).await?;
+        let playing = now_playing(player).await?;
         let uri = playing.uri().ok_or_else(|| anyhow!("no track playing"))?;
+        map::video_id(uri).ok_or_else(|| anyhow!(NOT_YOUTUBE_MUSIC))?;
         let arguments = json!({ "uris": [uri], "liked": liked });
         player.call("like_tracks", arguments).await?;
+        rated = Some((uri.to_string(), liked));
       }
     }
     if matches.get_count("next") > 0 {
       let (_, amount) = JumpDirection::from_matches(matches);
-      let before = now_playing(&player).await?.uri().map(str::to_string);
+      let before = now_playing(player).await?.uri().map(str::to_string);
       for _ in 0..amount {
         player.call("skip_track", json!({})).await?;
       }
-      wait_for_track(&player, |uri| uri != before.as_deref()).await?;
+      wait_for_track(player, |uri| uri != before.as_deref()).await?;
     }
     let format = matches.get_one::<String>("format").unwrap();
-    self.player_status(&player, format).await
+    self.player_status(player, format, rated).await
   }
 
   async fn share_url(&self, uri: Option<&str>, album: bool) -> Result<String> {
     let uri = uri.ok_or_else(|| anyhow!("nothing is playing, so there is nothing to share"))?;
-    let video =
-      map::video_id(uri).ok_or_else(|| anyhow!("the playing track is not from YouTube Music"))?;
+    let video = map::video_id(uri).ok_or_else(|| anyhow!(NOT_YOUTUBE_MUSIC))?;
     if !album {
       let link = Link::Track {
         video,
@@ -467,11 +474,19 @@ impl CliApp {
       .ok_or_else(|| anyhow!("the playing track has no album on YouTube Music"))
   }
 
-  async fn player_status(&self, player: &RunningPlayer, format: &str) -> Result<String> {
+  /// `rated` is a song with the like that this command gave it.
+  async fn player_status(
+    &self,
+    player: &RunningPlayer,
+    format: &str,
+    rated: Option<(String, bool)>,
+  ) -> Result<String> {
     let playing = now_playing(player).await?;
     let uri = playing.uri().ok_or_else(|| anyhow!("no track playing"))?;
-    let mut liked = false;
-    if let Some(id) = map::video_id(uri).filter(|_| format.contains("%f")) {
+    let known = rated.filter(|(rated, _)| rated == uri);
+    let mut liked = known.as_ref().is_some_and(|(_, liked)| *liked);
+    let asks = known.is_none() && format.contains("%f");
+    if let Some(id) = map::video_id(uri).filter(|_| asks) {
       let tracks = self.youtube_music_client().await?.tracks(&[id]).await?;
       liked = tracks
         .first()
@@ -669,6 +684,49 @@ mod tests {
       let result = run(&mock, crate::cli::playback_subcommand(), args).await;
       let error = result.unwrap_err().to_string();
       assert!(error.starts_with(name), "{error}");
+    }
+  }
+
+  async fn control(mock: &Mock, player: &RunningPlayer, args: &[&str]) -> Result<String> {
+    let args = std::iter::once("playback").chain(args.iter().copied());
+    let matches = crate::cli::playback_subcommand()
+      .try_get_matches_from(args)
+      .unwrap();
+    let mut cli = CliApp::new(Network::new(None, &mock.app), UserConfig::new());
+    cli.control(player, &matches).await
+  }
+
+  /// A running spotatui that plays `uri` and answers a like with `reply`.
+  async fn player_of(uri: &'static str, reply: fn() -> ToolOutcome) -> RunningPlayer {
+    RunningPlayer::fake(move |call| match call {
+      DjToolCall::LikeTracks { .. } => reply(),
+      _ => ToolOutcome::with_data("now", json!({ "title": "One", "uri": uri })),
+    })
+    .await
+  }
+
+  #[tokio::test]
+  async fn a_like_that_fails_in_the_running_spotatui_fails_the_command() {
+    let mock = Mock::guest(|_, _| Err(400)).await;
+    let refused = || ToolOutcome::error("the service answered 429");
+    let player = player_of("ytmusic:track:video-00001", refused).await;
+    let error = control(&mock, &player, &["--like"]).await.unwrap_err();
+    assert_eq!(error.to_string(), "the service answered 429");
+
+    let player = player_of("file:///a.mp3", refused).await;
+    let error = control(&mock, &player, &["--like"]).await.unwrap_err();
+    assert_eq!(error.to_string(), NOT_YOUTUBE_MUSIC);
+  }
+
+  #[tokio::test]
+  async fn the_printed_like_is_the_one_that_the_command_gave() {
+    // The server still answers with the old ratings.
+    let mock = Mock::signed_in(|_, _| Ok(test_answers::queue(&[ONE, TWO]))).await;
+    let icon = &UserConfig::new().behavior.liked_icon;
+    for (flag, liked) in [("--like", true), ("--dislike", false)] {
+      let player = player_of("ytmusic:track:video-00001", || ToolOutcome::ok("done")).await;
+      let output = control(&mock, &player, &[flag, "-f", "%f"]).await.unwrap();
+      assert_eq!(output.contains(icon.as_str()), liked, "{flag}: {output}");
     }
   }
 
