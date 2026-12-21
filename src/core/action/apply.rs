@@ -268,8 +268,8 @@ impl App {
       Action::CycleStatsPeriod { forward } => self.cycle_stats_period(forward),
       Action::RecommendFromTrack(track) => self.load_recommendations_for_track(track),
       Action::RecommendFromArtist { id, name } => self.load_recommendations_for_artist(id, name),
-      Action::RecommendFromTrackId { id, name } => {
-        self.load_recommendations_for_track_id(id, name);
+      Action::RecommendFromTrackId { id, name, play } => {
+        self.load_recommendations_for_track_id(id, name, play);
       }
       Action::StartParty => self.start_party(),
       Action::JoinParty { code, name } => self.join_party(code, name),

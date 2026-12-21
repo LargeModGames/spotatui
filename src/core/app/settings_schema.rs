@@ -116,12 +116,15 @@ pub(crate) fn setting_requirement(id: &str) -> Requirement {
     | "behavior.soloist_path"
     | "behavior.soloist_api_key"
     | "behavior.soloist_audio_quality"
-    | "keys.jump_to_album"
-    | "keys.jump_to_artist_album"
     | "keys.jump_to_context"
-    | "keys.listening_party"
+    | "keys.listening_party" => Requirement::SpotifySession,
+    "keys.jump_to_album"
+    | "keys.jump_to_artist_album"
     | "keys.copy_song_url"
-    | "keys.copy_album_url" => Requirement::SpotifySession,
+    | "keys.copy_album_url" => Requirement::AnyOf(&[
+      Requirement::SpotifySession,
+      Requirement::Source(Source::YouTubeMusic),
+    ]),
     // The like key favorites the station under Radio.
     "keys.like_track" => Requirement::AnyOf(&[
       Requirement::Capability(Capability::Like),

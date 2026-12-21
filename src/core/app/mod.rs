@@ -350,8 +350,9 @@ pub struct App {
   radio_seed_id: Option<String>,
   /// Moves on every write that opens other rows in the track table, and on a radio request.
   track_table_epoch: u64,
-  /// The epoch of the last radio request; its rows land only while no other list opened.
-  radio_epoch: Option<u64>,
+  radio_request: Option<RadioRequest>,
+  /// The album, artist, track or radio seed whose page the user asked for last.
+  page_request: Option<String>,
   /// The epoch of the decoded-source list load in flight, cleared when the pump finishes it.
   source_track_table_load_epoch: Option<u64>,
   pub recommendations_context: Option<RecommendationsContext>,
@@ -823,7 +824,16 @@ impl App {
     self.try_dispatch(action);
   }
 
+  /// No other page was asked for after the page of `item`.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  pub(crate) fn page_is_wanted(&self, item: &str) -> bool {
+    self.page_request.as_deref().is_none_or(|last| last == item)
+  }
+
   fn try_dispatch(&mut self, action: IoEvent) -> bool {
+    if let Some(item) = action.opened_item() {
+      self.page_request = Some(item.to_string());
+    }
     let action = self.address_to_provider(action);
     // `is_loading` will be set to false again after the async action has finished in network.rs
     self.is_loading = true;

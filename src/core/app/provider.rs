@@ -18,6 +18,17 @@ pub(crate) fn account_playlist_uri(id: &str) -> String {
   format!("spotify:playlist:{id}")
 }
 
+/// The URI of a YouTube Music URI or link; `None` for any other text.
+#[cfg(feature = "youtube-music")]
+pub(crate) fn youtube_music_uri(text: &str) -> Option<String> {
+  crate::infra::ytmusic::map::uri_of(text)
+}
+
+#[cfg(not(feature = "youtube-music"))]
+pub(crate) fn youtube_music_uri(_text: &str) -> Option<String> {
+  None
+}
+
 /// One channel of the YouTube Music sign-in.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]

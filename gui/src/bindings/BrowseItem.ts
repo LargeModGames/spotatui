@@ -5,7 +5,7 @@
  */
 export type BrowseItem = { 
 /**
- * `spotify:playlist:<id>`, `spotify:album:<id>` or `spotify:page:<id>`.
+ * `spotify:playlist:<id>`, `spotify:album:<id>` or `spotify:page:<id>`, or the same with `ytmusic:`.
  */
 uri: string, name: string, 
 /**

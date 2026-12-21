@@ -67,8 +67,9 @@ export function goForward(history: History): History {
   return { back: [...history.back, history.now], now, forward };
 }
 
-/** The fetch a view asks for when it opens; null for a page that loads by itself. */
-export function openAction(view: View): Action | null {
+/** The fetch a view asks for when it opens; null for a page that loads by itself.
+ * Only a fresh radio starts to play. */
+export function openAction(view: View, fresh = true): Action | null {
   switch (view.page) {
     case "liked":
       return { OpenLibrary: "LikedSongs" };
@@ -83,7 +84,9 @@ export function openAction(view: View): Action | null {
     case "show":
       return { Open: { Show: view.id } };
     case "radio":
-      return { RecommendFromTrackId: { id: view.id, name: view.name } };
+      return {
+        RecommendFromTrackId: { id: view.id, name: view.name, play: fresh },
+      };
     case "recent":
       return { Navigate: "RecentlyPlayed" };
     case "stats":
@@ -137,5 +140,5 @@ export function fetchFor(
       (view.page === "radio" && loaded.radioId === view.id);
     if (held) return null;
   }
-  return openAction(view);
+  return openAction(view, fresh);
 }

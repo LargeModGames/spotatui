@@ -412,7 +412,11 @@ fn handle_recommended_tracks(app: &mut App) {
           .and_then(|paged| paged.items.get(index))
           .and_then(|track| Some((track.id.clone()?, track.name.clone())));
         if let Some((id, name)) = identity {
-          app.apply(Action::RecommendFromTrackId { id, name });
+          app.apply(Action::RecommendFromTrackId {
+            id,
+            name,
+            play: true,
+          });
         }
       };
     }

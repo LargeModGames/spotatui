@@ -123,7 +123,7 @@ async fn run(request: &Request, event: IoEvent) -> Result<()> {
     }
     IoEvent::GetAlbum(uri) => catalog::open_album(request, &uri).await,
     IoEvent::GetAlbumForTrack(uri) => catalog::open_album_of_track(request, &uri).await,
-    IoEvent::GetArtist(uri, name, _) => catalog::open_artist(request, &uri, &name).await,
+    IoEvent::GetArtist(uri, ..) => catalog::open_artist(request, &uri).await,
     IoEvent::GetMadeForYou => catalog::home(request).await,
     IoEvent::GetBrowseCategories => catalog::categories(request).await,
     IoEvent::GetBrowsePage(uri, generation) => catalog::page(request, &uri, generation).await,

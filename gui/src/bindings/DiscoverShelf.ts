@@ -2,6 +2,6 @@
 import type { DiscoverPlaylist } from "./DiscoverPlaylist";
 
 /**
- * One shelf of Spotify's Made For You page, such as "Your Daily Mixes".
+ * One shelf of the home page of an account provider, such as "Your Daily Mixes".
  */
 export type DiscoverShelf = { title: string, playlists: Array<DiscoverPlaylist>, };

@@ -46,6 +46,7 @@ pub struct Service {
   /// Held by a running change and by a switch of the account, so that all calls
   /// of a change go to the account that it is for.
   turn: Mutex<()>,
+  pub(super) catalog: super::catalog::Catalog,
   pub(super) sign_in: super::account::SignInSlot,
 }
 
@@ -61,6 +62,7 @@ impl Service {
       changed: SyncMutex::default(),
       changes,
       turn: Mutex::default(),
+      catalog: Default::default(),
       sign_in: Default::default(),
     });
     super::dispatch::spawn_change_worker(queue);
@@ -118,6 +120,7 @@ impl Service {
     self.lists().clear();
     self.rated().clear();
     self.changed().clear();
+    self.catalog.forget_pages();
   }
 
   fn lists(&self) -> MutexGuard<'_, HashMap<String, ListState>> {

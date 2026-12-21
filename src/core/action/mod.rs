@@ -329,10 +329,13 @@ pub enum Action {
     id: String,
     name: String,
   },
-  /// Like [`Action::RecommendFromTrack`] but prepends no context row.
+  /// Like [`Action::RecommendFromTrack`] but prepends no context row. A
+  /// frontend that shows the page again sends `play: false`; only a YouTube
+  /// Music radio starts to play at all.
   RecommendFromTrackId {
     id: String,
     name: String,
+    play: bool,
   },
   /// Always starts in host-only control; [`Action::TogglePartyControlMode`]
   /// is the only mode change.
