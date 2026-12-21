@@ -215,9 +215,8 @@ The in-app DJ never calls the last ten. A write takes at most 20 tracks per call
 In a build with YouTube Music, the tools also work on that account. A `ytmusic:` URI
 always goes to YouTube Music. `search_tracks` asks Spotify first while you are logged
 in to it, then YouTube Music when it is the source on screen or the only account.
-`list_playlists` shows the playlists of both accounts and tells when the YouTube
-Music ones could not be read, and one write never mixes
-tracks of the two.
+`list_playlists` shows the playlists of both accounts, and tells when it could not
+read the YouTube Music ones. One write never mixes tracks of the two.
 
 Then confirm it end-to-end by calling `get_now_playing`. A successful call proves
 the whole chain. Report the result to the user and stop — setup is done.
