@@ -1,3 +1,8 @@
+[workspace]
+members = ["crates/ytmusic"]
+# Both have a lock file and a feature set of their own.
+exclude = ["desktop", "mobile"]
+
 [package]
 name = "spotatui"
 description = "Terminal music player for Spotify, local files, Subsonic, radio, YouTube, Qobuz"
