@@ -14,7 +14,7 @@ are capped at `WRITE_BATCH`, and `remove_from_playlist` is the one
   `dispatch` would pin the global spinner for the whole call). `DjToolCall` /
   `DjIndexLibrary` usually run on the ordered Spotify lane beside the pump, so
   `queue_tracks(exclude_owned)` finds the index a crawl ahead of it built. When
-  the pump has no Spotify session, a YouTube `search_tracks` runs on the service
+  the pump has no Spotify session, a `search_tracks` runs on the service
   lane with the caller's original deadline, including time before it launches
   yt-dlp. `DjToolCall` bypasses the
   auth gate so an unauthenticated MCP caller gets a diagnosable error instead of
@@ -22,11 +22,19 @@ are capped at `WRITE_BATCH`, and `remove_from_playlist` is the one
 - **Calls without catalogue work**:
   `DjToolCall::needs_network` reads the URIs, so a `play_now` or `queue_tracks`
   of other sources' URIs is answered in the executor on a `Network` with no
-  client, with no session needed. `exclude_owned` only checks Spotify tracks.
+  client, with no session needed. `exclude_owned` only checks the tracks of
+  Spotify and of a signed-in YouTube Music.
   Without a session, `needs_spotify_session` still lets through what YouTube
-  can answer in a `youtube` build: `search_tracks` (YouTube results with
+  Music or yt-dlp can answer: `search_tracks` (yt-dlp results with
   Spotify library ownership marked unknown) and named `queue_tracks` items.
   A call whose caller already timed out (`responder.is_closed()`) runs nothing.
+- **Two account providers**: `provider_of(id)` picks one, and a `ytmusic:` item
+  never takes the Spotify lane. A name goes to Spotify, then to YouTube Music
+  while `App::tools_search_youtube_music` allows it, then to yt-dlp. One write
+  never mixes the tracks of two providers. Each provider has its own playlist
+  index (`DjState::index_mut`); the YouTube Music crawl is
+  `YtMusic(DjIndexLibrary)` and runs in its own task, because its client allows
+  about one call per second and a tool call can time out before the crawl ends.
 - **Turn guards**: `DjTurn::is_current` requires `thinking` and a matching
   generation and turn sequence. Refills also require auto-queue on and neither
   external Spotify Connect nor Apple Music owning playback. Only the matching
