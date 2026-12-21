@@ -233,15 +233,13 @@ pub(super) async fn start_tokio(
     };
 
     // The account and catalog requests of YouTube Music need neither the
-    // Spotify login nor an order against transport events.
+    // Spotify login nor an order against transport events. Their router gets
+    // them in the order of the user and answers them on its own tasks.
     #[cfg(feature = "youtube-music")]
     let io_event = match io_event {
       IoEvent::YtMusic(event) => {
-        let app = std::sync::Arc::clone(&network.app);
-        tokio::spawn(async move {
-          crate::infra::ytmusic::dispatch::route(&app, *event).await;
-          events_handled().notify_one();
-        });
+        crate::infra::ytmusic::dispatch::route(&network.app, *event).await;
+        events_handled().notify_one();
         continue;
       }
       event => event,
@@ -529,6 +527,31 @@ mod tests {
     })
     .await
     .expect("the sidebar and Connect must load independently");
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test(flavor = "multi_thread")]
+  async fn the_changes_of_youtube_music_go_out_in_the_order_of_the_user() {
+    let mock = crate::infra::ytmusic::testing::Mock::signed_in(|_, _| {
+      Ok(serde_json::json!({ "status": "STATUS_SUCCEEDED" }))
+    })
+    .await;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let songs: Vec<String> = (0..10).map(|number| format!("song{number}")).collect();
+    for song in &songs {
+      let playlist = "ytmusic:playlist:PLown".to_string();
+      let add = IoEvent::AddTrackToPlaylist(playlist, format!("ytmusic:track:{song}"));
+      tx.send(IoEvent::YtMusic(Box::new(add))).unwrap();
+    }
+    drop(tx);
+    let mut network = Network::new(None, &mock.app);
+    start_tokio(rx, &mut network, RadioRestore::new()).await;
+    while mock.requests().len() < songs.len() {
+      tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let sent = mock.requests().into_iter();
+    let sent = sent.map(|(_, body)| body["actions"][0]["addedVideoId"].clone());
+    assert_eq!(sent.collect::<Vec<_>>(), songs);
   }
 
   #[cfg(all(

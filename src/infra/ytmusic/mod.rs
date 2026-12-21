@@ -13,7 +13,7 @@ pub mod report;
 mod service;
 pub mod stream;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
 use anyhow::{Context, Result};
 use ytmusic::YtMusic;
