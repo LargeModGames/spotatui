@@ -628,26 +628,25 @@ async fn sync_mirror<C: SyncClient>(
     writes.to_remove.clear();
   }
   let mut removed = 0;
-  let mut outcome = LinkOutcome::Ran;
   if !writes.stale.is_empty() {
+    // An unfinished run records nothing, so a new lost entry protects the mirror again.
     match source.confirm(state).await {
-      Ok(true) => {
-        if !writes.to_remove.is_empty() {
-          if let Err(e) = work.remove(&writes.to_remove).await {
-            return work.stopped(&e, &mut state.stop);
-          }
-        }
-        removed = writes.to_remove.len();
-        mirror.drop_stale(&writes.stale);
-      }
-      Ok(false) => outcome = LinkOutcome::Skipped(SyncReason::MasterChanged),
+      Ok(true) => {}
+      Ok(false) => return work.finished(0, LinkOutcome::Skipped(SyncReason::MasterChanged)),
       Err(e) => {
         let outcome = classify(source.endpoint.source, &e, &mut state.stop);
         return work.finished(0, outcome);
       }
     }
+    if !writes.to_remove.is_empty() {
+      if let Err(e) = work.remove(&writes.to_remove).await {
+        return work.stopped(&e, &mut state.stop);
+      }
+    }
+    removed = writes.to_remove.len();
+    mirror.drop_stale(&writes.stale);
   }
-  let run = work.finished(removed, outcome);
+  let run = work.finished(removed, LinkOutcome::Ran);
   mirror.finish_run(work.unmatched, state.now.clone());
   run
 }
@@ -1155,6 +1154,35 @@ mod tests {
     assert_eq!(saved.unmatched[0].master_key, "row2");
 
     assert_eq!(run(Vec::new()).await, vec![vec!["x1"]]);
+  }
+
+  #[tokio::test]
+  async fn a_lost_master_entry_stays_new_until_a_run_drops_its_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _rx) = test_app();
+    let pairs = mirror_at(QOBUZ, &[("m1", "x1"), ("m2", "x2")]);
+    let path = seeded_store(
+      &dir,
+      vec![link_at("aaa", "Road Trip", SPOTIFY, vec![pairs])],
+    );
+    let short = || vec![track("m1", "Alpha")];
+    let edited = || vec![track("m1", "Alpha"), track("m3", "Gamma")];
+    for first_reads in [vec![Ok(short()), Ok(edited())], Vec::new()] {
+      let clients = fake_clients(vec![
+        (
+          SPOTIFY,
+          FakeClient {
+            first_reads: std::sync::Mutex::new(first_reads.into()),
+            lost: vec![track("row2", "Song deleted")],
+            ..fake(short())
+          },
+        ),
+        (QOBUZ, fake(vec![track("x1", "Alpha"), track("x2", "Beta")])),
+      ]);
+      run_all(&clients, &app, &path, None, false, true).await;
+      assert!(clients.by_uri[QOBUZ].removed_keys().is_empty());
+    }
+    assert_eq!(saved_mirror(&path, 0, 0).matches.len(), 1);
   }
 
   #[tokio::test]
