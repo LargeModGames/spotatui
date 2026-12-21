@@ -10,9 +10,12 @@
   Qobuz and YouTube Music play a track while it downloads (`progressive.rs`).
 - A second stream can wait in the sink behind the playing one
   (`LocalPlayer::queue_next`), so the two play with no gap. Its `QueuedTrack`
-  says when it plays, and a drop of a waiting one takes it back.
+  says when it plays, and a drop of a waiting one takes it back. A stream of
+  another format is refused: rodio plays its first block in the old format.
 - A track change cancels the streams in the sink before it clears them: the
   clear waits for the audio thread, and a stalled stream holds that thread.
+  The next track gets a new rodio `Player`, because a seek or a clear that the
+  old track did not answer stays in its `Player`.
 - Set the `advancing` flag synchronously before dispatching a track change: the
   sink is empty for the whole decode/download, and the tick would otherwise
   re-fire auto-advance and skip several tracks.
