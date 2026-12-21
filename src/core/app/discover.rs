@@ -1,6 +1,6 @@
 use super::*;
 
-/// One shelf of Spotify's Made For You page, such as "Your Daily Mixes".
+/// One shelf of the home page of an account provider, such as "Your Daily Mixes".
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct DiscoverShelf {
@@ -8,7 +8,7 @@ pub struct DiscoverShelf {
   pub playlists: Vec<DiscoverPlaylist>,
 }
 
-/// A playlist Spotify made for the user; most are not in the library.
+/// A playlist the provider made for the user; most are not in the library.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct DiscoverPlaylist {
@@ -111,16 +111,21 @@ impl App {
   pub(crate) fn end_discover_fetch(&mut self, shelves: Option<Vec<DiscoverShelf>>) {
     self.discover_loading = false;
     if let Some(shelves) = shelves {
-      let count = shelves
-        .iter()
-        .map(|shelf| shelf.playlists.len())
-        .sum::<usize>();
-      self.view.discover_selected_index = self
-        .view
-        .discover_selected_index
-        .min(count.saturating_sub(1));
-      self.discover_shelves = Some(shelves);
+      self.show_discover_shelves(shelves);
     }
+  }
+
+  /// Show the shelves that landed so far; the fetch goes on.
+  pub(crate) fn show_discover_shelves(&mut self, shelves: Vec<DiscoverShelf>) {
+    let count = shelves
+      .iter()
+      .map(|shelf| shelf.playlists.len())
+      .sum::<usize>();
+    self.view.discover_selected_index = self
+      .view
+      .discover_selected_index
+      .min(count.saturating_sub(1));
+    self.discover_shelves = Some(shelves);
   }
 
   pub fn discover_loading(&self) -> bool {

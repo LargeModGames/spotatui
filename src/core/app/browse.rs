@@ -1,10 +1,10 @@
 use super::*;
 
-/// One tile of Spotify's "Browse all" page: a genre, a mood or another page of shelves.
+/// One tile of the "Browse all" page: a genre, a mood or another page of shelves.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct BrowseCategory {
-  /// `spotify:page:<id>`.
+  /// `spotify:page:<id>` or `ytmusic:page:<id>`.
   pub uri: String,
   pub title: String,
   /// The tile color as `#rrggbb`.
@@ -16,7 +16,7 @@ pub struct BrowseCategory {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct BrowseItem {
-  /// `spotify:playlist:<id>`, `spotify:album:<id>` or `spotify:page:<id>`.
+  /// `spotify:playlist:<id>`, `spotify:album:<id>` or `spotify:page:<id>`, or the same with `ytmusic:`.
   pub uri: String,
   pub name: String,
   /// A playlist's description or an album's artists.
@@ -36,7 +36,7 @@ pub struct BrowseShelf {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct BrowsePage {
-  /// `spotify:page:<id>`.
+  /// `spotify:page:<id>` or `ytmusic:page:<id>`.
   pub uri: String,
   pub title: String,
   /// The page color as `#rrggbb`.
@@ -75,6 +75,15 @@ impl App {
     if categories.is_some() {
       self.browse_categories = categories;
     }
+  }
+
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  pub(crate) fn browse_category(&self, uri: &str) -> Option<&BrowseCategory> {
+    self
+      .browse_categories
+      .iter()
+      .flatten()
+      .find(|category| category.uri == uri)
   }
 
   /// Fetch one page; a second call for the uri that already loads does nothing.
