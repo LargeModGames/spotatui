@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Pressable, StyleSheet } from 'react-native';
+import { Platform, Pressable, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { FullWindowOverlay } from 'react-native-screens';
 
 import { Glass } from '@/components/Glass';
 import { LinkText } from '@/components/LinkText';
@@ -15,7 +16,11 @@ export function StatusLine() {
   const signedOut = useCoreSelect(({ channels }) => channels.liked?.payload.available === false);
   const text = status?.api_error || status?.message;
   if (!text || !(youtube || (signedOut && text.includes('https://')))) return null;
-  return <Toast key={text} text={text} />;
+  const toast = <Toast key={text} text={text} />;
+  // On iOS the player, the queue and the menus are presented over the root view, and only a window overlay is above them.
+  return Platform.OS === 'ios' ? (
+    <FullWindowOverlay unstable_accessibilityContainerViewIsModal={false}>{toast}</FullWindowOverlay>
+  ) : toast;
 }
 
 /** It covers the top bar, so a tap hides it. */
