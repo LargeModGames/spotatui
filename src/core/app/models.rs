@@ -211,7 +211,10 @@ impl App {
       Some(TrackTableContext::MyPlaylists | TrackTableContext::PlaylistSearch)
         if self.pending_playlist_open.is_none() =>
       {
-        self.playlist_track_table_id.as_ref().map(|id| id.uri())
+        self
+          .playlist_track_table_id
+          .as_deref()
+          .map(account_playlist_uri)
       }
       Some(
         TrackTableContext::LocalPlaylist

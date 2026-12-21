@@ -111,8 +111,11 @@ impl App {
 
   /// Bump Browse when anything its view reads changed.
   pub(super) fn note_browse_changes(&mut self) {
+    if !self.library_is_shown() {
+      return;
+    }
     let view = &self.browse_view;
-    if view.available == self.spotify_connected
+    if view.available == self.catalog_available()
       && view.categories_loading == self.browse_categories_loading
       && view.categories == self.browse_categories
       && view.page_loading == self.browse_page_loading
@@ -122,7 +125,7 @@ impl App {
       return;
     }
     self.browse_view = BrowseView {
-      available: self.spotify_connected,
+      available: self.catalog_available(),
       categories_loading: self.browse_categories_loading,
       categories: self.browse_categories.clone(),
       page_loading: self.browse_page_loading.clone(),

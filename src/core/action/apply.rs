@@ -223,7 +223,7 @@ impl App {
         super::OpenTarget::Artist { id, name } => self.get_artist(id, name),
         super::OpenTarget::Playlist { id, from_search } => {
           // Same silent no-op on an unparseable id as today's opening paths.
-          if let Some(playlist_id) = crate::infra::network::ids::playlist_id(&id) {
+          if let Some(playlist_id) = crate::core::app::account_playlist_id(&id) {
             let context = if from_search {
               crate::core::app::TrackTableContext::PlaylistSearch
             } else {
@@ -247,7 +247,9 @@ impl App {
       Action::OpenLibrary(target) => self.open_library_section(target),
       Action::FetchBrowseCategories => self.fetch_browse_categories(),
       Action::OpenBrowsePage { uri } => {
-        let id = uri.strip_prefix("spotify:page:");
+        let id = uri
+          .strip_prefix("spotify:page:")
+          .or_else(|| uri.strip_prefix("ytmusic:page:"));
         if id.is_some_and(|id| !id.is_empty() && !id.contains('/')) {
           self.open_browse_page(uri);
         }

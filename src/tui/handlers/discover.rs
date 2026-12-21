@@ -57,7 +57,6 @@ mod tests {
   use crate::core::test_helpers::discover_shelves;
   use crate::core::user_config::UserConfig;
   use crate::infra::network::IoEvent;
-  use rspotify::prelude::Id;
   use std::sync::mpsc::{channel, Receiver};
   use std::time::SystemTime;
 
@@ -131,9 +130,7 @@ mod tests {
 
     assert_eq!(app.get_current_route().id, RouteId::TrackTable);
     assert_eq!(
-      app
-        .current_playlist_track_table_id()
-        .map(|id| id.id().to_string()),
+      app.current_playlist_track_table_id(),
       Some("37i9dQZF1E000000000002".to_string())
     );
   }

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use tokio::sync::Mutex;
 
-use crate::core::app::App;
+use crate::core::app::{App, LockLibrary};
 use crate::core::auth::SpotifyLogin;
 use crate::core::playlist_sync::{Endpoint, SyncReason, SyncReport, SyncTrack};
 use crate::core::source::Source;
@@ -438,7 +438,7 @@ pub async fn link_guarded(ctx: SyncContext, master: Endpoint, mirror: Source) {
           app.set_status_message(message, 6);
         }
       } else if let Some(event) = refresh_playlists_event(mirror) {
-        ctx.app.lock().await.dispatch(event);
+        ctx.app.lock_library(Source::Spotify).await.dispatch(event);
       }
       run_guarded(ctx, Some(id), false, true).await;
     }

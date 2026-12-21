@@ -657,9 +657,11 @@ async fn handle_streaming_recovery<B: RecoveryBackend>(
           replay_queue_slot,
         );
         // A playlist refresh while parked had no session for the folders.
-        if reacquired && app.playlist_folder_nodes().is_none() {
-          app.dispatch(IoEvent::GetPlaylists);
-        }
+        app.with_library(crate::core::source::Source::Spotify, |app| {
+          if reacquired && app.playlist_folder_nodes().is_none() {
+            app.dispatch(IoEvent::GetPlaylists);
+          }
+        });
       }
       RebuildOutcome::Reused => {
         info!("native streaming recovery reused a player published during retries");

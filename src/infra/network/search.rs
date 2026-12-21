@@ -1,5 +1,7 @@
 use super::{IoEvent, Network};
+use crate::core::app::LockLibrary;
 use crate::core::plugin_api::{AlbumInfo, ArtistInfo, PlaylistInfo, ShowInfo, TrackInfo};
+use crate::core::source::Source;
 use crate::infra::network::mapping::map_page;
 use anyhow::anyhow;
 use rspotify::model::{
@@ -63,7 +65,13 @@ impl SearchNetwork for Network {
     country: Option<Country>,
     source_rev: u64,
   ) {
-    if self.app.lock().await.source_revision() != source_rev {
+    if self
+      .app
+      .lock_library(Source::Spotify)
+      .await
+      .source_revision()
+      != source_rev
+    {
       return;
     }
     // Don't pass market to search - when market is specified, Spotify doesn't return
@@ -133,7 +141,7 @@ impl SearchNetwork for Network {
     // Silently ignore playlist errors - this is a known Spotify API issue
     let playlist_result = playlist_search.ok().map(|res| res.playlists);
 
-    let mut app = self.app.lock().await;
+    let mut app = self.app.lock_library(Source::Spotify).await;
     if app.source_revision() != source_rev {
       return;
     }
@@ -236,7 +244,7 @@ impl SearchNetwork for Network {
       }
     };
 
-    let mut app = self.app.lock().await;
+    let mut app = self.app.lock_library(Source::Spotify).await;
     app.create_playlist_search_results = tracks;
     app.view.create_playlist_selected_result = 0;
   }
@@ -244,7 +252,7 @@ impl SearchNetwork for Network {
 
 impl Network {
   async fn handle_search_error_if_current(&mut self, source_rev: u64, err: anyhow::Error) {
-    let mut app = self.app.lock().await;
+    let mut app = self.app.lock_library(Source::Spotify).await;
     if app.source_revision() == source_rev {
       self.handle_error_with_app(&mut app, err);
     }

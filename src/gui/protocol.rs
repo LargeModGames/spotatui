@@ -3472,7 +3472,7 @@ mod tests {
     use crate::core::app::TrackTableContext;
     use rspotify::model::idtypes::PlaylistId;
     let (mut app, _rx) = app();
-    app.playlist_track_table_id = Some(PlaylistId::from_id("p1").unwrap().into_static());
+    app.playlist_track_table_id = Some("p1".to_string());
     app.track_table.context = Some(TrackTableContext::MyPlaylists);
     app.track_table.tracks = liked_page(0, 2, 2, false).items;
     app.playlist_track_positions = Some(vec![4, 9]);

@@ -11,6 +11,12 @@ pub struct ScrollableResultPages<T> {
   pub stale: bool,
 }
 
+impl<T> Default for ScrollableResultPages<T> {
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
 impl<T> ScrollableResultPages<T> {
   pub fn new() -> ScrollableResultPages<T> {
     ScrollableResultPages {

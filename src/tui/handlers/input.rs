@@ -3,7 +3,6 @@ extern crate unicode_width;
 use crate::core::action::{Action, OpenTarget};
 use crate::core::app::{ActiveBlock, App, InputContext, RouteId};
 use crate::tui::event::Key;
-use rspotify::prelude::Id;
 use std::convert::TryInto;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -156,10 +155,7 @@ fn process_playlist_track_search(app: &mut App, input: String) {
     }
 
     // Otherwise, dispatch background task
-    app.apply(Action::SearchPlaylistTracks {
-      playlist_id: playlist_id.id().to_string(),
-      query,
-    });
+    app.apply(Action::SearchPlaylistTracks { playlist_id, query });
   }
 }
 
@@ -250,8 +246,6 @@ mod tests {
   use crate::core::test_helpers::full_track;
   use crate::core::user_config::UserConfig;
   use crate::infra::network::IoEvent;
-  use rspotify::model::idtypes::PlaylistId;
-  use rspotify::prelude::Id;
 
   fn str_to_vec_char(s: &str) -> Vec<char> {
     String::from(s).chars().collect()
@@ -380,9 +374,7 @@ mod tests {
       crate::core::user_config::UserConfig::new(),
       Some(std::time::SystemTime::now()),
     );
-    let playlist_id = PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static();
+    let playlist_id = "37i9dQZF1DX4WYpdgoIcn6".to_string();
 
     app.track_table.context = Some(crate::core::app::TrackTableContext::MyPlaylists);
     app.playlist_track_table_id = Some(playlist_id.clone());
@@ -395,7 +387,7 @@ mod tests {
 
     match rx.recv().unwrap() {
       IoEvent::SearchPlaylistTracks(id, query) => {
-        assert_eq!(id, playlist_id.id());
+        assert_eq!(id, playlist_id);
         assert_eq!(query, "queen rock");
       }
       _ => panic!("unexpected event"),
@@ -423,9 +415,7 @@ mod tests {
       crate::core::user_config::UserConfig::new(),
       Some(std::time::SystemTime::now()),
     );
-    let playlist_id = PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static();
+    let playlist_id = "37i9dQZF1DX4WYpdgoIcn6".to_string();
 
     app.track_table.context = Some(crate::core::app::TrackTableContext::MyPlaylists);
     app.playlist_track_table_id = Some(playlist_id);

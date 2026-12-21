@@ -7,7 +7,7 @@ use crate::core::pane::{Pane, PaneNode};
 use crate::core::plugin_api::{
   ArtistInfo, EpisodeInfo, PlayableInfo, PlaylistInfo, SavedAlbumInfo, ShowInfo, TrackInfo,
 };
-use crate::core::requirement::{availability, Availability, Capability, Requirement};
+use crate::core::requirement::{availability, Availability, Capability, Requirement, Sessions};
 use crate::core::sort::{
   pinned_first, present_pins, sort_playlist_slots, PlaylistLastListens, SidebarPlaylistOrder,
   SortContext, SortField, SortState,
@@ -30,9 +30,7 @@ use crate::infra::queue::QueueNowPlaying;
 use anyhow::anyhow;
 use rspotify::{
   model::enums::Country,
-  model::{
-    context::CurrentPlaybackContext, device::DevicePayload, idtypes::PlaylistId, PlayableItem,
-  },
+  model::{context::CurrentPlaybackContext, device::DevicePayload, PlayableItem},
   prelude::*, // Adds Id trait for .id() method
 };
 use std::cell::Cell;
@@ -129,6 +127,7 @@ mod playlist_pages;
 mod playlist_sync;
 mod playlists;
 mod plugins;
+mod provider;
 mod queue;
 mod queue_suspend;
 mod recap;
@@ -174,6 +173,7 @@ pub use playback_routing::*;
 pub use playlist_folders::*;
 pub use playlists::*;
 pub use plugins::*;
+pub(crate) use provider::*;
 pub use queue::*;
 pub use route::*;
 pub use scrollable_pages::*;
@@ -319,6 +319,10 @@ pub struct App {
   saved_album_ids_set: HashSet<String>,
   saved_show_ids_set: HashSet<String>,
   library: Library,
+  /// The account provider whose library the live fields hold.
+  library_source: Source,
+  parked_library: ParkedLibrary,
+  youtube_music_account: YouTubeMusicAccount,
   pub playlist_offset: u32,
   // Each item carries its absolute playlist position (`page.offset + raw slot
   // index`) alongside the playable. The position is computed in the mapping
@@ -326,7 +330,7 @@ pub struct App {
   // play-from-here offsets stay correct (see `playlist_items_page`).
   pub playlist_tracks: Option<Paged<(u32, PlayableInfo)>>,
   pub playlist_track_pages: ScrollableResultPages<Paged<(u32, PlayableInfo)>>,
-  pub playlist_track_table_id: Option<PlaylistId<'static>>,
+  pub playlist_track_table_id: Option<String>,
   pub active_playlist_track_filter: Option<String>,
   pub pending_playlist_track_search: Option<String>,
   playlists: Option<Paged<PlaylistInfo>>,
@@ -815,6 +819,7 @@ impl App {
   }
 
   fn try_dispatch(&mut self, action: IoEvent) -> bool {
+    let action = self.address_to_provider(action);
     // `is_loading` will be set to false again after the async action has finished in network.rs
     self.is_loading = true;
     #[cfg(feature = "internet-radio")]
@@ -842,6 +847,7 @@ impl App {
   /// The Apple Music worker also uses it for the handoff it sends back to the
   /// pump, which is not a user-visible load.
   pub fn dispatch_without_spinner(&self, action: IoEvent) {
+    let action = self.address_to_provider(action);
     if let Some(io_tx) = &self.io_tx {
       if let Err(e) = io_tx.send(action) {
         log::warn!("dispatch_without_spinner failed (shutting down?): {e}");

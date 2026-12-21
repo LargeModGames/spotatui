@@ -281,6 +281,7 @@ impl App {
     }
     self.active_source = source;
     self.runtime_state.active_source = source;
+    self.show_library_of_source();
     // The Spotify scope reaches disk when the login succeeds (see
     // `persist_active_source`), so a cancelled login never forces a browser at
     // the next boot.
@@ -292,7 +293,7 @@ impl App {
 
   /// Whether the active browse scope and the session can serve a row or key.
   pub(crate) fn availability(&self, requirement: Requirement) -> Availability {
-    availability(requirement, self.active_source, self.spotify_connected)
+    availability(requirement, self.active_source, self.sessions())
   }
 
   /// Write the current browse scope to `state.yml`.
@@ -317,7 +318,11 @@ impl App {
         self.browse_apple_music(crate::infra::apple_music::Browse::Playlists);
         return;
       }
-      Source::YouTubeMusic => IoEvent::YtMusic(Box::new(IoEvent::GetPlaylists)),
+      Source::YouTubeMusic if !self.youtube_music_account().signed_in => return,
+      Source::YouTubeMusic => {
+        self.dispatch(IoEvent::GetUser);
+        IoEvent::GetPlaylists
+      }
       Source::Spotify => return,
     };
     self.dispatch(event);
@@ -531,12 +536,7 @@ impl App {
       .current_playback_context
       .as_ref()
       .and_then(|playback| playback.context.as_ref())
-      .map(|context| {
-        (
-          context._type.clone(),
-          crate::infra::network::ids::playlist_id(&context.uri),
-        )
-      });
+      .map(|context| (context._type.clone(), account_playlist_id(&context.uri)));
     let Some((context_type, playlist)) = context else {
       self.set_status_message(self.strings().status.app.nothing_playing, 4);
       return;

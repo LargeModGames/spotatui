@@ -592,7 +592,6 @@ mod tests {
   use crate::core::geometry::Viewport;
   use crate::core::plugin_api::PluginPopup;
   use crate::core::sort::SortContext;
-  use rspotify::model::idtypes::PlaylistId;
   use std::{sync::mpsc::channel, time::SystemTime};
 
   fn app() -> App {
@@ -703,11 +702,7 @@ mod tests {
   fn back_key_clears_playlist_filter_before_navigation_pop() {
     let mut app = app();
     app.track_table.context = Some(TrackTableContext::MyPlaylists);
-    app.playlist_track_table_id = Some(
-      PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-        .unwrap()
-        .into_static(),
-    );
+    app.playlist_track_table_id = Some("37i9dQZF1DX4WYpdgoIcn6".to_string());
     app.active_playlist_track_filter = Some("query".to_string());
     app.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
 
@@ -743,9 +738,7 @@ mod tests {
     use crate::core::plugin_api::{PlayableInfo, TrackInfo};
 
     let mut app = app();
-    let playlist_id = PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static();
+    let playlist_id = "37i9dQZF1DX4WYpdgoIcn6".to_string();
     app.playlist_track_table_id = Some(playlist_id);
     // A playlist search left over from before the user switched to Liked Songs,
     // with cached playlist rows that clearing the filter would otherwise

@@ -13,6 +13,10 @@ pub enum Capability {
   PlaylistWrite,
   Like,
   PlaylistSync,
+  /// The saved music of the account: liked songs, albums, artists, history.
+  Library,
+  /// Home shelves, and pages for artists and albums.
+  Catalog,
 }
 
 impl Capability {
@@ -22,8 +26,21 @@ impl Capability {
       Capability::PlaylistWrite => source.supports_playlist_write(),
       Capability::Like => source.supports_like(),
       Capability::PlaylistSync => source.supports_playlist_sync(),
+      Capability::Library | Capability::Catalog => source.supports_library(),
     }
   }
+
+  /// Whether YouTube Music needs a sign-in for it; Spotify always needs one.
+  fn needs_account(self) -> bool {
+    !matches!(self, Capability::Search | Capability::Catalog)
+  }
+}
+
+/// The account providers with a live sign-in.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Sessions {
+  pub spotify: bool,
+  pub youtube_music: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,6 +62,7 @@ pub enum Requirement {
 pub enum Availability {
   Available,
   NeedsSpotify,
+  NeedsYouTubeMusic,
   /// The active source cannot do it.
   NotForSource(Source),
   /// Only this source does it.
@@ -61,6 +79,7 @@ impl Availability {
     match self {
       Availability::Available => None,
       Availability::NeedsSpotify => Some(strings.help.needs_spotify.to_string()),
+      Availability::NeedsYouTubeMusic => Some(strings.help.needs_youtube_music.to_string()),
       Availability::NotForSource(source) => Some(
         strings
           .help
@@ -75,11 +94,7 @@ impl Availability {
   }
 }
 
-pub fn availability(
-  requirement: Requirement,
-  source: Source,
-  spotify_connected: bool,
-) -> Availability {
+pub fn availability(requirement: Requirement, source: Source, sessions: Sessions) -> Availability {
   let session = |met: bool| {
     if met {
       Availability::Available
@@ -89,12 +104,17 @@ pub fn availability(
   };
   match requirement {
     Requirement::None => Availability::Available,
-    Requirement::SpotifySession => session(spotify_connected),
+    Requirement::SpotifySession => session(sessions.spotify),
     Requirement::Capability(capability) => {
       if !capability.supported_by(source) {
         Availability::NotForSource(source)
       } else if source == Source::Spotify {
-        session(spotify_connected)
+        session(sessions.spotify)
+      } else if source == Source::YouTubeMusic
+        && capability.needs_account()
+        && !sessions.youtube_music
+      {
+        Availability::NeedsYouTubeMusic
       } else {
         Availability::Available
       }
@@ -103,7 +123,7 @@ pub fn availability(
       if source != required {
         Availability::OnlyForSource(required)
       } else if required == Source::Spotify {
-        session(spotify_connected)
+        session(sessions.spotify)
       } else {
         Availability::Available
       }
@@ -117,12 +137,12 @@ pub fn availability(
     }
     Requirement::AnyOf(options) => options
       .iter()
-      .map(|option| availability(*option, source, spotify_connected))
+      .map(|option| availability(*option, source, sessions))
       .find(|met| met.is_available())
       .or_else(|| {
         options
           .first()
-          .map(|first| availability(*first, source, spotify_connected))
+          .map(|first| availability(*first, source, sessions))
       })
       .unwrap_or(Availability::Available),
   }
@@ -131,6 +151,42 @@ pub fn availability(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  fn availability(requirement: Requirement, source: Source, spotify: bool) -> Availability {
+    super::availability(
+      requirement,
+      source,
+      Sessions {
+        spotify,
+        youtube_music: true,
+      },
+    )
+  }
+
+  #[test]
+  fn youtube_music_shows_its_catalog_and_asks_for_a_sign_in_for_the_library() {
+    let of = |capability, youtube_music| {
+      super::availability(
+        Requirement::Capability(capability),
+        Source::YouTubeMusic,
+        Sessions {
+          spotify: false,
+          youtube_music,
+        },
+      )
+    };
+    for capability in [Capability::Search, Capability::Catalog] {
+      assert_eq!(of(capability, false), Availability::Available);
+    }
+    for capability in [
+      Capability::Library,
+      Capability::Like,
+      Capability::PlaylistWrite,
+    ] {
+      assert_eq!(of(capability, false), Availability::NeedsYouTubeMusic);
+      assert_eq!(of(capability, true), Availability::Available);
+    }
+  }
 
   #[test]
   fn local_library_state_needs_the_browse_source_without_a_session() {

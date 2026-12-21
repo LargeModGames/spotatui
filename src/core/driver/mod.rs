@@ -940,9 +940,11 @@ impl Driver {
     if app.spotify_connected {
       // Hand the sidebar to the Spotify worker before the pump waits for
       // Connect registration and the playing track's metadata.
-      app.dispatch(IoEvent::GetPlaylists);
-      app.dispatch(IoEvent::GetUser);
-      app.fetch_mobile_home();
+      app.with_library(crate::core::source::Source::Spotify, |app| {
+        app.dispatch(IoEvent::GetPlaylists);
+        app.dispatch(IoEvent::GetUser);
+        app.fetch_mobile_home();
+      });
       app.dispatch(IoEvent::GetCurrentPlayback);
     }
     // startup_route seeds the nav stack directly (App::new), bypassing the

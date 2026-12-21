@@ -1,9 +1,10 @@
 use super::{ids, IoEvent, Network};
 use crate::core::app::{
-  ActiveBlock, AnalysisFetch, App, Artist, ArtistBlock, EpisodeTableContext, RouteId,
+  ActiveBlock, AnalysisFetch, App, Artist, ArtistBlock, EpisodeTableContext, LockLibrary, RouteId,
   SelectedFullShow, SelectedShow,
 };
 use crate::core::plugin_api::{AlbumInfo, ArtistInfo, EpisodeInfo, ShowInfo, TrackInfo};
+use crate::core::source::Source;
 use crate::infra::network::mapping::{self, map_page};
 use crate::infra::network::requests::{
   is_forbidden_error, is_not_found_error, spotify_api_request_json_for, spotify_get_typed_for,
@@ -320,7 +321,7 @@ impl MetadataNetwork for Network {
       related_artists.iter().map(ArtistInfo::from).collect();
     let domain_top_tracks: Vec<TrackInfo> = top_tracks.iter().map(TrackInfo::from).collect();
 
-    let mut app = self.app.lock().await;
+    let mut app = self.app.lock_library(Source::Spotify).await;
 
     // Check if the top tracks are liked.
     let track_check = ids::track_check_ids(top_tracks.iter().map(|t| t.id.as_ref()));
@@ -424,7 +425,7 @@ impl MetadataNetwork for Network {
               track.release_date = album_info.release_date.clone();
             }
           }
-          let mut app = self.app.lock().await;
+          let mut app = self.app.lock_library(Source::Spotify).await;
           if !track_check.is_empty() {
             app.dispatch(IoEvent::CurrentUserSavedTracksContains(track_check));
           }
@@ -475,7 +476,7 @@ impl MetadataNetwork for Network {
           .album_cache
           .put(album_id.id().to_string(), album.clone());
         let album_info = crate::core::plugin_api::AlbumInfo::from(&album);
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         // Check if these tracks are liked.
         let track_check = ids::track_check_ids(album.tracks.items.iter().map(|t| t.id.as_ref()));
         if !track_check.is_empty() {
@@ -503,7 +504,7 @@ impl MetadataNetwork for Network {
     match fetch_show_episode_page(self, &show_id, Some(0)).await {
       Ok(episodes) => {
         let domain_page = map_page(&episodes, |e| EpisodeInfo::from(e));
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app.dispatch(IoEvent::CurrentUserSavedShowsContains(vec![show_id
           .id()
           .to_string()]));
@@ -532,7 +533,7 @@ impl MetadataNetwork for Network {
           show: ShowInfo::from(&show),
         };
 
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
 
         app.selected_show_full = Some(selected_show);
 
@@ -555,7 +556,7 @@ impl MetadataNetwork for Network {
       Ok(episodes) => {
         let first = offset.unwrap_or(0) == 0;
         let domain_page = map_page(&episodes, |e| EpisodeInfo::from(e));
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         // Another show may have opened while this page was in flight.
         if app.selected_show_id() == Some(show_id.id()) {
           app.store_show_episodes_page(domain_page, first);
@@ -569,7 +570,7 @@ impl MetadataNetwork for Network {
 
   async fn get_followed_artists(&mut self, after: Option<ArtistId<'static>>) {
     let generation = {
-      let app = self.app.lock().await;
+      let app = self.app.lock_library(Source::Spotify).await;
       app.saved_artists_prefetch_generation()
     };
 
@@ -584,7 +585,7 @@ impl MetadataNetwork for Network {
       .await
     {
       Ok(res) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         // If user reloaded while in flight, discard
         if app.saved_artists_prefetch_generation() != generation {
           return;
@@ -607,7 +608,7 @@ impl MetadataNetwork for Network {
         app.set_saved_artists_to_table_continuous();
       }
       Err(e) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         if app.saved_artists_prefetch_generation() == generation {
           app.clear_saved_artists_in_flight();
         }
@@ -622,7 +623,7 @@ impl MetadataNetwork for Network {
       self.handle_error(e).await;
       return;
     }
-    let mut app = self.app.lock().await;
+    let mut app = self.app.lock_library(Source::Spotify).await;
     let followed = app.followed_artist_ids_set_mut();
     for id in &artist_ids {
       followed.remove(id.id());
@@ -636,7 +637,7 @@ impl MetadataNetwork for Network {
       self.handle_error(e).await;
       return;
     }
-    let mut app = self.app.lock().await;
+    let mut app = self.app.lock_library(Source::Spotify).await;
     let followed = app.followed_artist_ids_set_mut();
     for id in &artist_ids {
       followed.insert(id.id().to_string());
@@ -648,7 +649,7 @@ impl MetadataNetwork for Network {
     let uris: Vec<String> = artist_ids.iter().map(|id| id.uri()).collect();
     match self.library_contains_uris(&uris).await {
       Ok(is_following) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         let followed = app.followed_artist_ids_set_mut();
         for (id, is_following) in artist_ids.iter().zip(is_following) {
           if is_following {
@@ -682,7 +683,11 @@ impl MetadataNetwork for Network {
 /// Fetches the audio analysis of `track_id` off the pump. Never the error screen:
 /// the pitch view shows its own empty state.
 pub(super) async fn fetch_audio_analysis(app: Arc<Mutex<App>>, track_id: String) {
-  if !app.lock().await.audio_analysis_pending(&track_id) {
+  if !app
+    .lock_library(Source::Spotify)
+    .await
+    .audio_analysis_pending(&track_id)
+  {
     return;
   }
   let path = format!("audio-analysis/{track_id}");
@@ -697,7 +702,10 @@ pub(super) async fn fetch_audio_analysis(app: Arc<Mutex<App>>, track_id: String)
     Err(e) if is_not_found_error(&e) => AnalysisFetch::Missing,
     Err(_) => AnalysisFetch::Failed,
   };
-  app.lock().await.set_audio_analysis(&track_id, fetch);
+  app
+    .lock_library(Source::Spotify)
+    .await
+    .set_audio_analysis(&track_id, fetch);
 }
 
 #[cfg(test)]
@@ -745,7 +753,7 @@ pub(crate) mod tests {
     with_filtered_pages(network.handle_network_event(IoEvent::GetShowEpisodes(Box::new(show))))
       .await;
 
-    let app = app.lock().await;
+    let app = app.lock_library(Source::Spotify).await;
     let page = app.library().show_episodes.get_results(None).unwrap();
     assert_eq!(app.get_current_route().id, RouteId::PodcastEpisodes);
     assert_eq!(page.offset, 2 * PAGE_SIZE);
@@ -765,7 +773,7 @@ pub(crate) mod tests {
     let (app, mut network, rx) = app_with_network();
     let show_id = SHOW_WITH_FIRST_EPISODE_ID;
     {
-      let mut app = app.lock().await;
+      let mut app = app.lock_library(Source::Spotify).await;
       app.selected_show_full = Some(SelectedFullShow {
         show: ShowInfo {
           id: Some(show_id.to_string()),
@@ -780,7 +788,7 @@ pub(crate) mod tests {
         .handle_network_event(IoEvent::GetCurrentShowEpisodes(show_id.to_string(), None))
         .await;
       let next = {
-        let mut app = app.lock().await;
+        let mut app = app.lock_library(Source::Spotify).await;
         let page = app.library().show_episodes.get_results(None).unwrap();
         assert_eq!(page.items[0].name, FIRST_EPISODE_NAME);
         assert!(page.has_next());
@@ -792,7 +800,7 @@ pub(crate) mod tests {
       );
       network.handle_network_event(next).await;
 
-      let mut app = app.lock().await;
+      let mut app = app.lock_library(Source::Spotify).await;
       let page = app.library().show_episodes.get_results(None).unwrap();
       assert_eq!(
         page.offset,
@@ -915,9 +923,7 @@ pub(crate) mod tests {
       let mut network = Network::new(Some(spotify), &app);
 
       let artist_id = ArtistId::from_id("artist").unwrap();
-      let before = app
-        .lock()
-        .await
+      let before = app.lock_library(Source::Spotify).await
         .display_revisions()
         .get(crate::core::app::DisplayDomain::Artist);
 
@@ -927,7 +933,7 @@ pub(crate) mod tests {
 
       server.await.unwrap();
 
-      let app_guard = app.lock().await;
+      let app_guard = app.lock_library(Source::Spotify).await;
 
       let artist = app_guard
         .artist
@@ -1071,7 +1077,7 @@ pub(crate) mod tests {
 
       server.await.unwrap();
 
-      let app_guard = app.lock().await;
+      let app_guard = app.lock_library(Source::Spotify).await;
       assert_eq!(app_guard.get_current_route().id, RouteId::Artist);
       let artist = app_guard
         .artist
@@ -1109,7 +1115,10 @@ pub(crate) mod tests {
       UserConfig::new(),
       Some(std::time::SystemTime::now()),
     )));
-    app.lock().await.want_audio_analysis(Some("track1"));
+    app
+      .lock_library(Source::Spotify)
+      .await
+      .want_audio_analysis(Some("track1"));
     let (_spotify, _fake) = fake_spotify_login(base_url);
 
     fetch_audio_analysis(Arc::clone(&app), "track1".to_string()).await;

@@ -6,8 +6,8 @@ use super::requests::{
 };
 use super::{IoEvent, Network};
 use crate::core::app::{
-  ActiveBlock, App, PlaylistFolder, PlaylistFolderItem, PlaylistFolderNode, PlaylistFolderNodeType,
-  RouteId,
+  ActiveBlock, App, LockLibrary, PlaylistFolder, PlaylistFolderItem, PlaylistFolderNode,
+  PlaylistFolderNodeType, RouteId,
 };
 use crate::core::pagination::Paged;
 use crate::core::plugin_api::{PlayableInfo, PlaylistInfo, ShowInfo, TrackInfo};
@@ -314,7 +314,7 @@ async fn classify_playlist_after_forbidden(
   fallbacks: &ExternalPlaylistFallbackCache,
 ) -> PlaylistAccess {
   let known_access = {
-    let app_guard = app.lock().await;
+    let app_guard = app.lock_library(Source::Spotify).await;
     let access = playlist_access(&app_guard, playlist_id.id());
     log_playlist_access(&app_guard, playlist_id.id(), access);
     access
@@ -355,7 +355,7 @@ async fn classify_playlist_after_forbidden(
   };
 
   let access = {
-    let app_guard = app.lock().await;
+    let app_guard = app.lock_library(Source::Spotify).await;
     playlist_access_from_owner(
       app_guard.user().as_ref().map(|user| user.id.as_str()),
       metadata.owner.as_ref().map(|owner| owner.id.as_str()),
@@ -407,7 +407,7 @@ async fn fetch_playlist_tracks_page(
     Err(error) => {
       let forbidden = is_forbidden_error(&error);
       let hidden_spotify_owned = !forbidden && {
-        let app_guard = app.lock().await;
+        let app_guard = app.lock_library(Source::Spotify).await;
         is_hidden_spotify_owned_playlist(
           is_not_found_error(&error),
           known_playlist_info(&app_guard, playlist_id.id())
@@ -476,7 +476,7 @@ impl Network {
       let page = match self.read_playlist_page(playlist_id, offset, limit).await {
         Ok(page) => page.into_domain(),
         Err(PlaylistPageError::UnsupportedExternal) => {
-          let strings = self.app.lock().await.strings();
+          let strings = self.app.lock_library(Source::Spotify).await.strings();
           return Err(anyhow!(
             "{}",
             strings.status.infra.playlist_external_unavailable
@@ -519,11 +519,24 @@ impl Network {
     let result = fetch().await;
     let forbidden =
       matches!(&result, Err(PlaylistPageError::Request(error)) if is_forbidden_error(error));
-    if !forbidden || self.app.lock().await.user().is_some() {
+    if !forbidden
+      || self
+        .app
+        .lock_library(Source::Spotify)
+        .await
+        .user()
+        .is_some()
+    {
       return result;
     }
     self.ensure_user_loaded().await;
-    if self.app.lock().await.user().is_none() {
+    if self
+      .app
+      .lock_library(Source::Spotify)
+      .await
+      .user()
+      .is_none()
+    {
       return result;
     }
     fetch().await
@@ -534,7 +547,7 @@ impl Network {
 #[cfg(feature = "streaming")]
 async fn streaming_session(app: &Arc<Mutex<App>>) -> anyhow::Result<librespot_core::Session> {
   let player = {
-    let app_guard = app.lock().await;
+    let app_guard = app.lock_library(Source::Spotify).await;
     app_guard.streaming_player.clone()
   };
   if let Some(player) = player {
@@ -784,7 +797,7 @@ pub async fn prefetch_saved_tracks_page_task(
 ) {
   loop {
     let liked_state_epoch = {
-      let mut app = app.lock().await;
+      let mut app = app.lock_library(Source::Spotify).await;
       if app.saved_tracks_prefetch_generation != generation
         || app
           .library()
@@ -800,7 +813,7 @@ pub async fn prefetch_saved_tracks_page_task(
 
     let query = vec![("limit", limit.to_string()), ("offset", offset.to_string())];
     let response = spotify_get_typed_for::<Page<SavedTrack>>("me/tracks", &query).await;
-    let mut app_guard = app.lock().await;
+    let mut app_guard = app.lock_library(Source::Spotify).await;
     if app_guard.saved_tracks_prefetch_generation != generation {
       return;
     }
@@ -844,9 +857,9 @@ pub async fn prefetch_playlist_tracks_page_task(
 ) {
   loop {
     let should_fetch = {
-      let mut app = app.lock().await;
+      let mut app = app.lock_library(Source::Spotify).await;
       app.playlist_tracks_prefetch_generation == generation
-        && app.is_playlist_track_table_active_for(&playlist_id)
+        && app.is_playlist_track_table_active_for(playlist_id.id())
         && app
           .playlist_track_pages
           .page_index_for_offset(offset)
@@ -862,7 +875,7 @@ pub async fn prefetch_playlist_tracks_page_task(
     {
       Ok(page) => page.into_domain(),
       Err(PlaylistPageError::UnsupportedExternal) => {
-        let mut app_guard = app.lock().await;
+        let mut app_guard = app.lock_library(Source::Spotify).await;
         app_guard.playlist_tracks_prefetch_in_flight.remove(&offset);
         {
           let strings = app_guard.strings();
@@ -875,7 +888,7 @@ pub async fn prefetch_playlist_tracks_page_task(
         // left the playlist, or the shared request path may be inside a
         // `Retry-After` window whose synthetic 429 must not open the
         // full-screen error route.
-        let mut app_guard = app.lock().await;
+        let mut app_guard = app.lock_library(Source::Spotify).await;
         app_guard.playlist_tracks_prefetch_in_flight.remove(&offset);
         return;
       }
@@ -885,10 +898,10 @@ pub async fn prefetch_playlist_tracks_page_task(
     // hold zero domain items while `next` still promises more raw slots, so
     // the empty page is upserted and the next offset is still derived.
     let next_offset = playlist_page_next_offset(&page, offset);
-    let mut app_guard = app.lock().await;
+    let mut app_guard = app.lock_library(Source::Spotify).await;
     app_guard.playlist_tracks_prefetch_in_flight.remove(&offset);
     if app_guard.playlist_tracks_prefetch_generation != generation
-      || !app_guard.is_playlist_track_table_active_for(&playlist_id)
+      || !app_guard.is_playlist_track_table_active_for(playlist_id.id())
     {
       return;
     }
@@ -983,7 +996,7 @@ impl Network {
   pub(crate) async fn resolve_liked_state_now(&mut self, ids: &[String]) -> anyhow::Result<()> {
     let uris: Vec<String> = ids.iter().map(|id| format!("spotify:track:{id}")).collect();
     let is_saved_vec = self.library_contains_uris(&uris).await?;
-    let mut app = self.app.lock().await;
+    let mut app = self.app.lock_library(Source::Spotify).await;
     for (i, id) in ids.iter().enumerate() {
       match is_saved_vec.get(i) {
         Some(true) => {
@@ -1086,7 +1099,7 @@ async fn liked_lookup_worker_task(app: Arc<Mutex<App>>) {
   let mut consecutive_failures = 0u32;
   loop {
     let (batch, epoch) = {
-      let mut guard = app.lock().await;
+      let mut guard = app.lock_library(Source::Spotify).await;
       if guard.liked_lookup_pending.is_empty() {
         guard.liked_lookup_worker_running = false;
         return;
@@ -1108,7 +1121,7 @@ async fn liked_lookup_worker_task(app: Arc<Mutex<App>>) {
       .collect();
     let result =
       spotify_get_typed_for::<Vec<bool>>("me/library/contains", &[("uris", uris.join(","))]).await;
-    let mut guard = app.lock().await;
+    let mut guard = app.lock_library(Source::Spotify).await;
     match result {
       Ok(is_saved_vec) => {
         consecutive_failures = 0;
@@ -1181,9 +1194,9 @@ async fn search_playlist_tracks_task(search: PlaylistTrackSearch, terms: Vec<Str
 
   for page_number in 0.. {
     if !app
-      .lock()
+      .lock_library(Source::Spotify)
       .await
-      .playlist_track_search_is_current(&playlist_id, &query)
+      .playlist_track_search_is_current(playlist_id.id(), &query)
     {
       return;
     }
@@ -1203,8 +1216,8 @@ async fn search_playlist_tracks_task(search: PlaylistTrackSearch, terms: Vec<Str
     {
       Ok(page) => page.into_domain(),
       Err(error) => {
-        let mut app = app.lock().await;
-        if !app.fail_playlist_track_search(&playlist_id, &query) {
+        let mut app = app.lock_library(Source::Spotify).await;
+        if !app.fail_playlist_track_search(playlist_id.id(), &query) {
           return;
         }
         match error {
@@ -1246,8 +1259,8 @@ async fn search_playlist_tracks_task(search: PlaylistTrackSearch, terms: Vec<Str
   }
 
   let match_count = matches.len();
-  let mut app = app.lock().await;
-  if app.apply_playlist_track_search_results(&playlist_id, query.clone(), matches) {
+  let mut app = app.lock_library(Source::Spotify).await;
+  if app.apply_playlist_track_search_results(playlist_id.id(), query.clone(), matches) {
     let scope = if capped {
       app
         .strings()
@@ -1280,8 +1293,8 @@ async fn fetch_all_playlist_tracks_and_sort_task(
 
   loop {
     {
-      let mut app = app.lock().await;
-      if !app.is_playlist_track_table_active_for(&playlist_id) {
+      let mut app = app.lock_library(Source::Spotify).await;
+      if !app.is_playlist_track_table_active_for(playlist_id.id()) {
         app
           .playlist_sort_fetch_in_flight
           .remove(&playlist_id_string);
@@ -1293,7 +1306,7 @@ async fn fetch_all_playlist_tracks_and_sort_task(
     {
       Ok(page) => page.into_domain(),
       Err(PlaylistPageError::UnsupportedExternal) => {
-        let mut app = app.lock().await;
+        let mut app = app.lock_library(Source::Spotify).await;
         app
           .playlist_sort_fetch_in_flight
           .remove(&playlist_id_string);
@@ -1302,7 +1315,7 @@ async fn fetch_all_playlist_tracks_and_sort_task(
         return;
       }
       Err(PlaylistPageError::Request(error)) => {
-        let mut app = app.lock().await;
+        let mut app = app.lock_library(Source::Spotify).await;
         app
           .playlist_sort_fetch_in_flight
           .remove(&playlist_id_string);
@@ -1328,12 +1341,12 @@ async fn fetch_all_playlist_tracks_and_sort_task(
   }
 
   // Apply sort if any
-  let mut app = app.lock().await;
+  let mut app = app.lock_library(Source::Spotify).await;
   app
     .playlist_sort_fetch_in_flight
     .remove(&playlist_id_string);
   Sorter::new(app.playlist_sort).sort_tracks(&mut all_tracks);
-  let _ = app.apply_sorted_playlist_tracks_if_current(&playlist_id, all_tracks);
+  let _ = app.apply_sorted_playlist_tracks_if_current(playlist_id.id(), all_tracks);
 }
 
 /// Background half of `get_current_user_playlists`: fetch the remaining pages
@@ -1360,7 +1373,7 @@ async fn finish_playlists_fetch(
     let mut offset = limit;
     loop {
       {
-        let app = app.lock().await;
+        let app = app.lock_library(Source::Spotify).await;
         if app.playlist_refresh_generation != generation {
           return;
         }
@@ -1399,7 +1412,7 @@ async fn finish_playlists_fetch(
 
   if let Some(error) = pagination_error {
     log::warn!("playlist refresh incomplete: {error}");
-    let mut app = app.lock().await;
+    let mut app = app.lock_library(Source::Spotify).await;
     if app.playlist_refresh_generation != generation {
       return;
     }
@@ -1459,7 +1472,7 @@ async fn finish_playlists_fetch(
     Option<String>,
   ) = (None, false, None);
 
-  let mut app = app.lock().await;
+  let mut app = app.lock_library(Source::Spotify).await;
   publish_playlists_refresh(
     &mut app,
     all_playlists,
@@ -1563,7 +1576,7 @@ impl LibraryNetwork for Network {
     {
       Ok(page) => page,
       Err(e) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app.pending_playlist_track_search = None;
         drop(app);
         self.handle_error(anyhow!(e)).await;
@@ -1581,7 +1594,7 @@ impl LibraryNetwork for Network {
     let mapped_first = map_page(&first_page, PlaylistInfo::from_simplified);
 
     let (generation, original_selection, page_one_selection, previous_complete) = {
-      let mut app = self.app.lock().await;
+      let mut app = self.app.lock_library(Source::Spotify).await;
       // The user can keep browsing while the first page is in flight.
       let original_selection = (
         app.get_selected_playlist_id(),
@@ -1664,7 +1677,7 @@ impl LibraryNetwork for Network {
     }
 
     let generation = {
-      let app = self.app.lock().await;
+      let app = self.app.lock_library(Source::Spotify).await;
       app.playlist_tracks_prefetch_generation
     };
 
@@ -1678,7 +1691,7 @@ impl LibraryNetwork for Network {
     .await
     {
       Ok(playlist_tracks) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app
           .playlist_tracks_prefetch_in_flight
           .remove(&playlist_offset);
@@ -1686,7 +1699,7 @@ impl LibraryNetwork for Network {
           app.pending_playlist_open = None;
         }
         if app.playlist_tracks_prefetch_generation != generation
-          || !app.is_playlist_track_table_active_for(&playlist_id)
+          || !app.is_playlist_track_table_active_for(playlist_id.id())
         {
           return;
         }
@@ -1707,7 +1720,7 @@ impl LibraryNetwork for Network {
         }
       }
       Err(PlaylistPageError::UnsupportedExternal) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app
           .playlist_tracks_prefetch_in_flight
           .remove(&playlist_offset);
@@ -1718,7 +1731,7 @@ impl LibraryNetwork for Network {
         app.set_error_status_message(strings.status.infra.playlist_external_unavailable, 8);
       }
       Err(PlaylistPageError::Request(error)) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app
           .playlist_tracks_prefetch_in_flight
           .remove(&playlist_offset);
@@ -1734,7 +1747,7 @@ impl LibraryNetwork for Network {
   async fn search_playlist_tracks(&mut self, playlist_id: PlaylistId<'static>, query: String) {
     let terms = playlist_track_search_terms(&query);
     if terms.is_empty() {
-      let mut app = self.app.lock().await;
+      let mut app = self.app.lock_library(Source::Spotify).await;
       app.clear_playlist_track_filter();
       return;
     }
@@ -1753,7 +1766,7 @@ impl LibraryNetwork for Network {
   async fn get_current_user_saved_tracks(&mut self, offset: Option<u32>) {
     let requested_offset = offset.unwrap_or(0);
     let generation = {
-      let app = self.app.lock().await;
+      let app = self.app.lock_library(Source::Spotify).await;
       app.saved_tracks_prefetch_generation
     };
 
@@ -1763,7 +1776,7 @@ impl LibraryNetwork for Network {
     }
 
     let response = spotify_get_typed_for::<Page<SavedTrack>>("me/tracks", &query).await;
-    let mut app = self.app.lock().await;
+    let mut app = self.app.lock_library(Source::Spotify).await;
     if app.saved_tracks_prefetch_generation != generation {
       return;
     }
@@ -1804,7 +1817,7 @@ impl LibraryNetwork for Network {
       Ok(saved_albums) => {
         let first = offset.unwrap_or(0) == 0;
         let domain_page = map_page(&saved_albums, super::mapping::saved_album_info);
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app.store_saved_albums_page(domain_page, first);
         app
           .plugin_data_generations
@@ -1824,7 +1837,7 @@ impl LibraryNetwork for Network {
 
     match self.library_contains_uris(&uris).await {
       Ok(is_saved_vec) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         for (i, id) in album_ids.iter().enumerate() {
           if let Some(is_saved) = is_saved_vec.get(i) {
             if *is_saved {
@@ -1845,7 +1858,7 @@ impl LibraryNetwork for Network {
     let uris = vec![format!("spotify:album:{}", album_id.id())];
     match self.library_remove_uris(&uris).await {
       Ok(_) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app.saved_album_ids_set_mut().remove(album_id.id());
         app.dispatch(IoEvent::GetCurrentUserSavedAlbums(None));
       }
@@ -1857,7 +1870,7 @@ impl LibraryNetwork for Network {
     let uris = vec![format!("spotify:album:{}", album_id.id())];
     match self.library_save_uris(&uris).await {
       Ok(_) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app
           .saved_album_ids_set_mut()
           .insert(album_id.id().to_string());
@@ -1874,7 +1887,7 @@ impl LibraryNetwork for Network {
       .collect();
     match self.library_contains_uris(&uris).await {
       Ok(is_saved_vec) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         for (i, id) in show_ids.iter().enumerate() {
           if let Some(is_saved) = is_saved_vec.get(i) {
             if *is_saved {
@@ -1895,7 +1908,7 @@ impl LibraryNetwork for Network {
     let uris = vec![format!("spotify:show:{}", show_id.id())];
     match self.library_remove_uris(&uris).await {
       Ok(_) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app.saved_show_ids_set_mut().remove(show_id.id());
       }
       Err(e) => self.handle_error(anyhow!(e)).await,
@@ -1906,7 +1919,7 @@ impl LibraryNetwork for Network {
     let uris = vec![format!("spotify:show:{}", show_id.id())];
     match self.library_save_uris(&uris).await {
       Ok(_) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app
           .saved_show_ids_set_mut()
           .insert(show_id.id().to_string());
@@ -1927,7 +1940,7 @@ impl LibraryNetwork for Network {
       Ok(saved_shows) => {
         let first = offset.unwrap_or(0) == 0;
         let domain_page = map_page(&saved_shows, |s| ShowInfo::from(&s.show));
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app.store_saved_shows_page(domain_page, first);
         app
           .plugin_data_generations
@@ -1960,7 +1973,7 @@ impl LibraryNetwork for Network {
   ) {
     match self.library_remove_uris(&[playlist_id.uri()]).await {
       Ok(_) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app.forget_playlist_pin(&playlist_id.uri());
         app.dispatch(IoEvent::GetPlaylists);
       }
@@ -1979,7 +1992,7 @@ impl LibraryNetwork for Network {
     {
       Ok(_) => {
         let status_message = {
-          let mut app = self.app.lock().await;
+          let mut app = self.app.lock_library(Source::Spotify).await;
           let playlist_name = app
             .all_playlists()
             .iter()
@@ -1991,9 +2004,9 @@ impl LibraryNetwork for Network {
           // `is_complete` reads false here, making the next search or sort walk
           // Spotify again. This runs on any screen: an add from search results
           // or an agent leaves the cached pages behind too.
-          app.mark_playlist_track_pages_stale(&playlist_id);
+          app.mark_playlist_track_pages_stale(playlist_id.id());
 
-          if app.is_current_route_playlist_track_table_for(&playlist_id) {
+          if app.is_current_route_playlist_track_table_for(playlist_id.id()) {
             let playlist_offset = app.playlist_offset;
             // Refresh the page the user is looking at. It doesn't make the
             // rest of the cache current, which is why the mark above stays.
@@ -2036,12 +2049,12 @@ impl LibraryNetwork for Network {
     {
       Ok(_) => {
         {
-          let mut app = self.app.lock().await;
+          let mut app = self.app.lock_library(Source::Spotify).await;
           // The cached pages still hold the removed track. Mark them stale so
           // a search or sort walks Spotify again, and reload the open table:
           // every later row moved up one position.
-          app.mark_playlist_track_pages_stale(&playlist_id);
-          app.reload_playlist_tracks(playlist_id);
+          app.mark_playlist_track_pages_stale(playlist_id.id());
+          app.reload_playlist_tracks(playlist_id.id().to_string());
         }
         self
           .show_status_message(
@@ -2071,7 +2084,7 @@ impl LibraryNetwork for Network {
     };
 
     let is_liked = {
-      let app = self.app.lock().await;
+      let app = self.app.lock_library(Source::Spotify).await;
       app.liked_song_ids_set().contains(id_str)
     };
 
@@ -2079,14 +2092,14 @@ impl LibraryNetwork for Network {
       if let Err(e) = self.library_remove_uris(&[uri]).await {
         self.handle_error(anyhow!(e)).await;
       } else {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app.liked_song_ids_set_mut().remove(id_str);
         app.liked_state_epoch = app.liked_state_epoch.wrapping_add(1);
       }
     } else if let Err(e) = self.library_save_uris(&[uri]).await {
       self.handle_error(anyhow!(e)).await;
     } else {
-      let mut app = self.app.lock().await;
+      let mut app = self.app.lock_library(Source::Spotify).await;
       app.liked_song_ids_set_mut().insert(id_str.to_string());
       app.liked_state_epoch = app.liked_state_epoch.wrapping_add(1);
     }
@@ -2097,7 +2110,7 @@ impl LibraryNetwork for Network {
     // UI garnish and must never head-of-line-block playback events on the
     // serial pump (see `liked_lookup_worker_task`).
     let spawn = {
-      let mut app = self.app.lock().await;
+      let mut app = self.app.lock_library(Source::Spotify).await;
       for id in &ids {
         app.liked_lookup_pending.insert(id.id().to_string());
       }
@@ -2123,7 +2136,7 @@ impl LibraryNetwork for Network {
     // head-of-line-blocking playback controls and polling on the serial pump.
     // `apply_sorted_playlist_tracks_if_current` already guards a stale result.
     {
-      let mut app = self.app.lock().await;
+      let mut app = self.app.lock_library(Source::Spotify).await;
       if !app
         .playlist_sort_fetch_in_flight
         .insert(playlist_id.id().to_string())
@@ -2199,7 +2212,7 @@ impl LibraryNetwork for Network {
 
     // Refresh playlists
     {
-      let mut app = self.app.lock().await;
+      let mut app = self.app.lock_library(Source::Spotify).await;
       app.dispatch(IoEvent::GetPlaylists);
     }
 
@@ -2625,7 +2638,10 @@ mod tests {
     use crate::core::app::TrackTableContext;
     use crate::infra::network::metadata::tests::fake_spotify_login;
     let mut app = App::default();
-    app.reset_playlist_tracks_view(search_playlist_id(), TrackTableContext::MyPlaylists);
+    app.reset_playlist_tracks_view(
+      search_playlist_id().id().to_string(),
+      TrackTableContext::MyPlaylists,
+    );
     app.pending_playlist_track_search = Some(query.to_string());
     let app = Arc::new(Mutex::new(app));
     let (spotify, _fake) = fake_spotify_login(base_url);
@@ -2634,9 +2650,7 @@ mod tests {
   }
 
   fn search_playlist_id() -> PlaylistId<'static> {
-    PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static()
+    PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6").unwrap()
   }
 
   #[tokio::test]
@@ -2876,7 +2890,10 @@ mod tests {
     // A playlist opened before the page landed keeps the table; the cache still fills.
     let mut app = App::default();
     app.reset_saved_tracks_view();
-    app.reset_playlist_tracks_view(search_playlist_id(), TrackTableContext::MyPlaylists);
+    app.reset_playlist_tracks_view(
+      search_playlist_id().id().to_string(),
+      TrackTableContext::MyPlaylists,
+    );
     let app = land_first_saved_tracks_page(app).await;
     let app = app.lock().await;
     assert_eq!(
@@ -2897,7 +2914,10 @@ mod tests {
       TrackInfo::from(&st.track)
     });
     app.saved_tracks_mut().upsert_page_by_offset(first);
-    app.reset_playlist_tracks_view(search_playlist_id(), TrackTableContext::MyPlaylists);
+    app.reset_playlist_tracks_view(
+      search_playlist_id().id().to_string(),
+      TrackTableContext::MyPlaylists,
+    );
     let generation = app.saved_tracks_prefetch_generation;
     let app = Arc::new(Mutex::new(app));
     let (base_url, server) = serve_saved_tracks_page(saved_tracks_page(20, 20, false)).await;

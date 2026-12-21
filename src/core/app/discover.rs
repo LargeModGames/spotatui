@@ -142,16 +142,19 @@ impl App {
 
   /// Bump Discover when anything its view reads changed.
   pub(super) fn note_discover_changes(&mut self) {
+    if !self.library_is_shown() {
+      return;
+    }
     let view = &self.discover_view;
     if view.loading == self.discover_loading
-      && view.available == self.spotify_connected
+      && view.available == self.catalog_available()
       && view.shelves == self.discover_shelves
     {
       return;
     }
     self.discover_view = DiscoverView {
       loading: self.discover_loading,
-      available: self.spotify_connected,
+      available: self.catalog_available(),
       shelves: self.discover_shelves.clone(),
     };
     self.display_revisions.bump(DisplayDomain::Discover);

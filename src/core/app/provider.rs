@@ -1,0 +1,428 @@
+use super::*;
+use std::ops::{Deref, DerefMut};
+
+/// The form of a playlist id in the events: the bare Spotify id, or the full
+/// URI of another account provider. `None` for a text that is neither.
+pub(crate) fn account_playlist_id(id_or_uri: &str) -> Option<String> {
+  if id_or_uri.starts_with("ytmusic:playlist:") {
+    return Some(id_or_uri.to_string());
+  }
+  crate::infra::network::ids::playlist_id(id_or_uri).map(|id| id.id().to_string())
+}
+
+/// The context URI of an [`account_playlist_id`].
+pub(crate) fn account_playlist_uri(id: &str) -> String {
+  if id.contains(':') {
+    return id.to_string();
+  }
+  format!("spotify:playlist:{id}")
+}
+
+/// One channel of the YouTube Music sign-in.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
+pub struct YouTubeMusicChannel {
+  /// `None` for the login itself.
+  pub id: Option<String>,
+  pub name: String,
+  pub handle: Option<String>,
+  pub image_url: Option<String>,
+  pub selected: bool,
+}
+
+/// The YouTube Music sign-in for every frontend. It holds no credential.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
+pub struct YouTubeMusicAccount {
+  pub signed_in: bool,
+  /// The sign-in window is open.
+  pub signing_in: bool,
+  pub channels: Vec<YouTubeMusicChannel>,
+}
+
+/// The library of the account provider that is not on screen. The live fields
+/// with the same names hold the library of [`App::library_source`].
+#[derive(Default)]
+pub(super) struct ParkedLibrary {
+  library: Library,
+  artists: Vec<crate::core::plugin_api::ArtistInfo>,
+  user: Option<UserInfo>,
+  playlists: Option<Paged<PlaylistInfo>>,
+  all_playlists: Vec<PlaylistInfo>,
+  playlist_folder_nodes: Option<Vec<PlaylistFolderNode>>,
+  playlist_folder_items: Vec<PlaylistFolderItem>,
+  current_playlist_folder_id: usize,
+  playlist_refresh_generation: u64,
+  selected_playlist_index: Option<usize>,
+  active_playlist_index: Option<usize>,
+  recently_played: Option<crate::core::pagination::CursorPaged<crate::core::plugin_api::TrackInfo>>,
+  recently_played_reads: u64,
+  recently_played_landed: u64,
+  saved_tracks_prefetch_generation: u64,
+  saved_tracks_prefetch_in_flight: HashSet<u32>,
+  saved_artists_prefetch_generation: usize,
+  saved_artists_prefetch_in_flight: Option<String>,
+  pending_artist_selection: Option<usize>,
+  discover_shelves: Option<Vec<DiscoverShelf>>,
+  discover_loading: bool,
+  browse_categories: Option<Vec<BrowseCategory>>,
+  browse_categories_loading: bool,
+  browse_page: Option<BrowsePage>,
+  browse_page_loading: Option<String>,
+  browse_page_failed: Option<String>,
+  browse_page_generation: u64,
+  last_played_context: Option<String>,
+  last_played_album: Option<String>,
+}
+
+/// The account provider whose library a browse source shows.
+pub(super) fn library_of(source: Source) -> Source {
+  match source {
+    Source::YouTubeMusic => Source::YouTubeMusic,
+    _ => Source::Spotify,
+  }
+}
+
+impl App {
+  /// The live fields hold the library that the browse source shows, not one
+  /// that a background task borrowed.
+  pub(crate) fn library_is_shown(&self) -> bool {
+    self.library_source == library_of(self.active_source)
+  }
+
+  pub(crate) fn youtube_music_account(&self) -> &YouTubeMusicAccount {
+    &self.youtube_music_account
+  }
+
+  #[allow(dead_code)]
+  pub(crate) fn set_youtube_music_account(&mut self, account: YouTubeMusicAccount) {
+    if self.youtube_music_account != account {
+      self.youtube_music_account = account;
+      self.display_revisions.bump(DisplayDomain::Source);
+      self.display_revisions.bump(DisplayDomain::Library);
+      self.display_revisions.bump(DisplayDomain::Settings);
+    }
+  }
+
+  pub(crate) fn sessions(&self) -> Sessions {
+    Sessions {
+      spotify: self.spotify_connected,
+      youtube_music: self.youtube_music_account.signed_in,
+    }
+  }
+
+  /// Whether the shown provider has a home page. YouTube Music has one with no sign-in.
+  pub(super) fn catalog_available(&self) -> bool {
+    self.library_source == Source::YouTubeMusic || self.spotify_connected
+  }
+
+  /// Run `work` with the library of `source` in the live fields.
+  pub(crate) fn with_library<T>(&mut self, source: Source, work: impl FnOnce(&mut Self) -> T) -> T {
+    let previous = self.library_source;
+    self.swap_library(source);
+    let result = work(self);
+    self.swap_library(previous);
+    result
+  }
+
+  /// Follow the browse source with the library. The screens that show the old
+  /// library leave the navigation stack.
+  pub(super) fn show_library_of_source(&mut self) {
+    let source = library_of(self.active_source);
+    if source == self.library_source {
+      return;
+    }
+    self.saved_tracks_prefetch_generation = self.saved_tracks_prefetch_generation.wrapping_add(1);
+    self.saved_tracks_prefetch_in_flight.clear();
+    let shows_saved_tracks = self.track_table.context == Some(TrackTableContext::SavedTracks);
+    self.swap_library(source);
+    self.leave_library_screens(shows_saved_tracks);
+    self.view.playlist_picker_folder_id = 0;
+    for domain in [
+      DisplayDomain::Library,
+      DisplayDomain::LikedSongs,
+      DisplayDomain::RecentlyPlayed,
+    ] {
+      self.display_revisions.bump(domain);
+    }
+  }
+
+  fn leave_library_screens(&mut self, shows_saved_tracks: bool) {
+    let mut first = true;
+    self.navigation_stack.retain(|route| {
+      std::mem::take(&mut first)
+        || !match route.id {
+          RouteId::AlbumList
+          | RouteId::Artists
+          | RouteId::Discover
+          | RouteId::Podcasts
+          | RouteId::RecentlyPlayed => true,
+          RouteId::TrackTable => shows_saved_tracks,
+          _ => false,
+        }
+    });
+    if shows_saved_tracks {
+      self.active_saved_track_filter = None;
+      self.set_track_table(Vec::new(), TrackTableContext::MyPlaylists);
+      self.track_table.context = None;
+    }
+    self.display_revisions.bump(DisplayDomain::Route);
+  }
+
+  /// Empty the library of the YouTube Music account, after a sign-out or a switch.
+  #[allow(dead_code)]
+  pub(crate) fn clear_youtube_music_library(&mut self) {
+    self.with_library(Source::YouTubeMusic, |app| {
+      // The answers of the old account carry the old numbers.
+      let mut empty = ParkedLibrary {
+        playlist_refresh_generation: app.playlist_refresh_generation.wrapping_add(1),
+        saved_tracks_prefetch_generation: app.saved_tracks_prefetch_generation.wrapping_add(1),
+        saved_artists_prefetch_generation: app.saved_artists_prefetch_generation.wrapping_add(1),
+        recently_played_reads: app.recently_played_reads.wrapping_add(1),
+        recently_played_landed: app.recently_played_reads.wrapping_add(1),
+        browse_page_generation: app.browse_page_generation.wrapping_add(1),
+        selected_playlist_index: Some(0),
+        ..Default::default()
+      };
+      app.exchange_library(&mut empty);
+    });
+    let is_other = |id: &String| !id.starts_with("ytmusic:");
+    self.liked_song_ids_set.retain(is_other);
+    self.liked_lookup_pending.retain(is_other);
+    self.followed_artist_ids_set.retain(is_other);
+    self.saved_album_ids_set.retain(is_other);
+    self.liked_state_epoch = self.liked_state_epoch.wrapping_add(1);
+    if self.library_source == Source::YouTubeMusic {
+      let shows_saved_tracks = self.track_table.context == Some(TrackTableContext::SavedTracks);
+      self.leave_library_screens(shows_saved_tracks);
+    }
+    for domain in [
+      DisplayDomain::Library,
+      DisplayDomain::LikedSongs,
+      DisplayDomain::RecentlyPlayed,
+      DisplayDomain::Artist,
+      DisplayDomain::Album,
+    ] {
+      self.display_revisions.bump(domain);
+    }
+  }
+
+  fn swap_library(&mut self, source: Source) {
+    if source == self.library_source {
+      return;
+    }
+    self.library_source = source;
+    let mut parked = std::mem::take(&mut self.parked_library);
+    self.exchange_library(&mut parked);
+    self.parked_library = parked;
+  }
+
+  fn exchange_library(&mut self, parked: &mut ParkedLibrary) {
+    macro_rules! swap {
+      ($($field:ident),* $(,)?) => {
+        $(std::mem::swap(&mut self.$field, &mut parked.$field);)*
+      };
+    }
+    swap!(
+      library,
+      artists,
+      user,
+      playlists,
+      all_playlists,
+      playlist_folder_items,
+      current_playlist_folder_id,
+      playlist_refresh_generation,
+      recently_played,
+      recently_played_reads,
+      recently_played_landed,
+      saved_tracks_prefetch_generation,
+      saved_tracks_prefetch_in_flight,
+      saved_artists_prefetch_generation,
+      saved_artists_prefetch_in_flight,
+      pending_artist_selection,
+      discover_shelves,
+      discover_loading,
+      browse_categories,
+      browse_categories_loading,
+      browse_page,
+      browse_page_loading,
+      browse_page_failed,
+      browse_page_generation,
+      last_played_context,
+      last_played_album,
+    );
+    std::mem::swap(
+      &mut self._playlist_folder_nodes,
+      &mut parked.playlist_folder_nodes,
+    );
+    let view = &mut self.view;
+    std::mem::swap(
+      &mut view.selected_playlist_index,
+      &mut parked.selected_playlist_index,
+    );
+    std::mem::swap(
+      &mut view.active_playlist_index,
+      &mut parked.active_playlist_index,
+    );
+  }
+
+  /// Address an account or catalog request to the provider that answers it.
+  pub(super) fn address_to_provider(&self, event: IoEvent) -> IoEvent {
+    if event.is_for_youtube_music(self.library_source) {
+      IoEvent::YtMusic(Box::new(event))
+    } else {
+      event
+    }
+  }
+}
+
+/// The locked `App` with the library of one provider in its live fields.
+pub(crate) struct LibraryGuard<'a> {
+  app: tokio::sync::MutexGuard<'a, App>,
+  previous: Source,
+}
+
+pub(crate) trait LockLibrary {
+  /// Lock to work on the library of `source`, whatever the browse source shows.
+  async fn lock_library(&self, source: Source) -> LibraryGuard<'_>;
+}
+
+impl LockLibrary for tokio::sync::Mutex<App> {
+  async fn lock_library(&self, source: Source) -> LibraryGuard<'_> {
+    let mut app = self.lock().await;
+    let previous = app.library_source;
+    app.swap_library(source);
+    LibraryGuard { app, previous }
+  }
+}
+
+impl Deref for LibraryGuard<'_> {
+  type Target = App;
+
+  fn deref(&self) -> &App {
+    &self.app
+  }
+}
+
+impl DerefMut for LibraryGuard<'_> {
+  fn deref_mut(&mut self) -> &mut App {
+    &mut self.app
+  }
+}
+
+impl Drop for LibraryGuard<'_> {
+  fn drop(&mut self) {
+    self.app.swap_library(self.previous);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::test_support::session_free_app;
+  use super::*;
+  use crate::core::test_helpers::{playlist_info, set_test_user};
+  use std::sync::mpsc::Receiver;
+
+  fn app() -> (App, Receiver<IoEvent>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, rx) = session_free_app();
+    app.state_path = Some(dir.path().join("state.yml"));
+    app.spotify_connected = true;
+    (app, rx, dir)
+  }
+
+  fn names(app: &App) -> Vec<&str> {
+    app.all_playlists.iter().map(|p| p.name.as_str()).collect()
+  }
+
+  #[tokio::test]
+  async fn a_late_answer_of_the_hidden_provider_lands_in_its_own_library() {
+    let (mut app, _rx, _dir) = app();
+    set_test_user(&mut app, "spotify-user");
+    app.set_active_source(Source::YouTubeMusic);
+    app.all_playlists = vec![playlist_info("ytmusic:playlist:PL1", "Tube", "me", false)];
+    let app = tokio::sync::Mutex::new(app);
+
+    {
+      let mut spotify = app.lock_library(Source::Spotify).await;
+      assert!(!spotify.library_is_shown());
+      spotify.all_playlists = vec![playlist_info("37", "Spot", "me", false)];
+    }
+
+    let mut app = app.into_inner();
+    assert_eq!(names(&app), ["Tube"]);
+    assert!(app.user().is_none());
+    app.set_active_source(Source::Spotify);
+    assert_eq!(names(&app), ["Spot"]);
+    assert_eq!(
+      app.user().as_ref().map(|user| user.id.as_str()),
+      Some("spotify-user")
+    );
+    app.set_active_source(Source::YouTubeMusic);
+    assert_eq!(names(&app), ["Tube"]);
+  }
+
+  #[test]
+  fn another_source_keeps_the_spotify_library() {
+    let (mut app, _rx, _dir) = app();
+    app.all_playlists = vec![playlist_info("37", "Spot", "me", false)];
+    app.set_active_source(Source::Radio);
+    assert_eq!(app.library_source, Source::Spotify);
+    assert_eq!(names(&app), ["Spot"]);
+  }
+
+  #[test]
+  fn a_request_goes_to_the_provider_of_its_id_or_of_the_shown_library() {
+    let (mut app, rx, _dir) = app();
+    let theirs = |event| matches!(event, Ok(IoEvent::YtMusic(_)));
+
+    app.dispatch(IoEvent::GetPlaylists);
+    assert!(!theirs(rx.try_recv()));
+    app.dispatch(IoEvent::ToggleSaveTrack("ytmusic:track:abc".to_string()));
+    assert!(theirs(rx.try_recv()));
+
+    app.set_active_source(Source::YouTubeMusic);
+    while rx.try_recv().is_ok() {}
+    app.dispatch(IoEvent::GetPlaylists);
+    assert!(theirs(rx.try_recv()));
+    app.dispatch(IoEvent::GetAlbum("6akEvsycLGftJxYudPjmqK".to_string()));
+    assert!(!theirs(rx.try_recv()));
+    app.dispatch(IoEvent::PausePlayback);
+    assert!(!theirs(rx.try_recv()));
+  }
+
+  #[test]
+  fn a_switch_removes_the_screens_of_the_old_library() {
+    let (mut app, _rx, _dir) = app();
+    app.push_navigation_stack(RouteId::AlbumList, ActiveBlock::AlbumList);
+    app.push_navigation_stack(RouteId::Settings, ActiveBlock::Settings);
+    app.push_navigation_stack(RouteId::Artists, ActiveBlock::Artists);
+    app.set_active_source(Source::YouTubeMusic);
+    assert_eq!(app.get_current_route().id, RouteId::Settings);
+    app.pop_navigation_stack();
+    assert_eq!(app.get_current_route().id, RouteId::Home);
+  }
+
+  #[test]
+  fn a_sign_out_empties_only_the_youtube_music_library() {
+    let (mut app, _rx, _dir) = app();
+    app.all_playlists = vec![playlist_info("37", "Spot", "me", false)];
+    app.liked_song_ids_set = ["spotify-id", "ytmusic:track:abc"]
+      .map(str::to_string)
+      .into_iter()
+      .collect();
+    let epoch = app.liked_state_epoch;
+    app.with_library(Source::YouTubeMusic, |app| {
+      app.all_playlists = vec![playlist_info("ytmusic:playlist:PL1", "Tube", "me", false)];
+    });
+
+    app.clear_youtube_music_library();
+
+    assert_eq!(names(&app), ["Spot"]);
+    assert!(app.liked_song_ids_set.contains("spotify-id"));
+    assert_eq!(app.liked_song_ids_set.len(), 1);
+    assert_ne!(app.liked_state_epoch, epoch);
+    app.set_active_source(Source::YouTubeMusic);
+    assert!(names(&app).is_empty());
+  }
+}

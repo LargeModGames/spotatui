@@ -539,6 +539,56 @@ impl IoEvent {
     )
   }
 
+  /// Whether YouTube Music answers this account or catalog request: by its id,
+  /// and without an id by the `library` that the app holds.
+  pub(crate) fn is_for_youtube_music(&self, library: Source) -> bool {
+    let theirs = |id: &str| id.starts_with("ytmusic:");
+    let first_is_theirs = |ids: &[String]| ids.first().is_some_and(|id| theirs(id));
+    match self {
+      Self::GetPlaylistItems(id, _)
+      | Self::SearchPlaylistTracks(id, _)
+      | Self::FetchAllPlaylistTracksAndSort(id)
+      | Self::UserFollowPlaylist(_, id, _)
+      | Self::UserUnfollowPlaylist(_, id)
+      | Self::AddTrackToPlaylist(id, _)
+      | Self::RemoveTrackFromPlaylistAtPosition(id, ..)
+      | Self::GetArtist(id, ..)
+      | Self::GetAlbum(id)
+      | Self::GetAlbumForTrack(id)
+      | Self::CurrentUserSavedAlbumAdd(id)
+      | Self::CurrentUserSavedAlbumDelete(id)
+      | Self::ToggleSaveTrack(id)
+      | Self::GetRecommendationsForTrackId(id, _)
+      | Self::GetBrowsePage(id, _) => theirs(id),
+      Self::CurrentUserSavedTracksContains(ids)
+      | Self::CurrentUserSavedAlbumsContains(ids)
+      | Self::UserArtistFollowCheck(ids)
+      | Self::UserFollowArtists(ids)
+      | Self::UserUnfollowArtists(ids) => first_is_theirs(ids),
+      Self::GetRecommendationsForSeed(artists, tracks, ..) => artists
+        .iter()
+        .chain(tracks)
+        .flatten()
+        .next()
+        .is_some_and(|id| theirs(id)),
+      Self::CreateNewPlaylist(_, tracks) if !tracks.is_empty() => first_is_theirs(tracks),
+      Self::CreateNewPlaylist(..)
+      | Self::GetPlaylists
+      | Self::GetUser
+      | Self::GetSearchResults(..)
+      | Self::SearchTracksForPlaylist(_)
+      | Self::GetCurrentSavedTracks(_)
+      | Self::GetCurrentUserSavedAlbums(_)
+      | Self::GetFollowedArtists(_)
+      | Self::GetRecentlyPlayed
+      | Self::GetRecentlyPlayedSilent
+      | Self::GetHomeRecentlyPlayed
+      | Self::GetMadeForYou
+      | Self::GetBrowseCategories => library == Source::YouTubeMusic,
+      _ => false,
+    }
+  }
+
   /// A Spotify-lane read with no order against the others: it runs in its own task.
   pub(crate) fn runs_unordered_on_spotify_lane(&self) -> bool {
     matches!(self, Self::GetMadeForYou | Self::GetHomeRecentlyPlayed)

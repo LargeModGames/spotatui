@@ -5,21 +5,27 @@ pub(crate) fn library_row_requirements() -> &'static [(LibraryTarget, Requiremen
   &[
     (
       LibraryTarget::Discover,
-      Requirement::Source(Source::Spotify),
+      Requirement::Capability(Capability::Catalog),
     ),
     (
       LibraryTarget::RecentlyPlayed,
-      Requirement::Source(Source::Spotify),
+      Requirement::Capability(Capability::Library),
     ),
     (LibraryTarget::Friends, Requirement::None),
     (LibraryTarget::Stats, Requirement::None),
     (LibraryTarget::PlaylistSync, Requirement::None),
     (
       LibraryTarget::LikedSongs,
-      Requirement::Source(Source::Spotify),
+      Requirement::Capability(Capability::Library),
     ),
-    (LibraryTarget::Albums, Requirement::Source(Source::Spotify)),
-    (LibraryTarget::Artists, Requirement::Source(Source::Spotify)),
+    (
+      LibraryTarget::Albums,
+      Requirement::Capability(Capability::Library),
+    ),
+    (
+      LibraryTarget::Artists,
+      Requirement::Capability(Capability::Library),
+    ),
     (
       LibraryTarget::Podcasts,
       Requirement::Source(Source::Spotify),
@@ -151,7 +157,7 @@ impl App {
   }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Library {
   pub saved_tracks: ScrollableResultPages<Paged<TrackInfo>>,
   pub saved_albums: ScrollableResultPages<Paged<SavedAlbumInfo>>,
@@ -306,9 +312,7 @@ impl App {
             return;
           }
 
-          self.dispatch(IoEvent::FetchAllPlaylistTracksAndSort(
-            playlist_id.id().to_string(),
-          ));
+          self.dispatch(IoEvent::FetchAllPlaylistTracksAndSort(playlist_id));
         }
       }
       SortContext::SavedAlbums => self.sort_saved_albums(),
@@ -509,7 +513,7 @@ impl App {
 
   /// Refresh the table from the Liked Songs cache only while the table still shows Liked Songs.
   pub(crate) fn refresh_saved_tracks_table(&mut self) {
-    if self.track_table.context == Some(TrackTableContext::SavedTracks) {
+    if self.library_is_shown() && self.track_table.context == Some(TrackTableContext::SavedTracks) {
       self.set_saved_tracks_to_table_continuous();
     } else {
       self.library.saved_tracks.index = self.saved_tracks_prefix().1;
@@ -1277,9 +1281,7 @@ mod tests {
       "spotatui-test-user",
       false,
     );
-    let search_playlist_id = PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static();
+    let search_playlist_id = "37i9dQZF1DX4WYpdgoIcn6".to_string();
     app.all_playlists = vec![sidebar_playlist];
     app.view.active_playlist_index = Some(0);
     app.track_table.context = Some(TrackTableContext::PlaylistSearch);
@@ -1289,7 +1291,7 @@ mod tests {
 
     match rx.recv().unwrap() {
       IoEvent::FetchAllPlaylistTracksAndSort(playlist_id) => {
-        assert_eq!(playlist_id, search_playlist_id.id());
+        assert_eq!(playlist_id, search_playlist_id);
       }
       _ => panic!("expected playlist sort fetch"),
     }

@@ -1,6 +1,7 @@
 use super::{ids, IoEvent, Network};
-use crate::core::app::{ActiveBlock, RouteId, TrackTableContext};
+use crate::core::app::{ActiveBlock, LockLibrary, RouteId, TrackTableContext};
 use crate::core::plugin_api::TrackInfo;
+use crate::core::source::Source;
 use anyhow::anyhow;
 use rspotify::model::{
   enums::Country,
@@ -111,7 +112,7 @@ impl RecommendationNetwork for Network {
           }
         };
 
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         // Another list opened in the table while this radio was in flight.
         if !app.radio_result_is_current() {
           return;

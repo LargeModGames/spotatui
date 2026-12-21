@@ -1270,11 +1270,7 @@ fn playlist_items_page(has_next: bool) -> Paged<(u32, crate::core::plugin_api::P
 #[test]
 fn load_more_playlist_tracks_dispatches_the_next_page_fetch() {
   let (mut app, rx) = app_with_channel();
-  app.playlist_track_table_id = Some(
-    rspotify::model::idtypes::PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static(),
-  );
+  app.playlist_track_table_id = Some("37i9dQZF1DX4WYpdgoIcn6".to_string());
   let page = playlist_items_page(true);
   app.track_table.context = Some(crate::core::app::TrackTableContext::MyPlaylists);
   app.playlist_tracks = Some(page.clone());
@@ -1294,11 +1290,7 @@ fn load_more_playlist_tracks_dispatches_the_next_page_fetch() {
 #[test]
 fn load_more_playlist_tracks_is_a_noop_under_an_active_filter() {
   let (mut app, rx) = app_with_channel();
-  app.playlist_track_table_id = Some(
-    rspotify::model::idtypes::PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static(),
-  );
+  app.playlist_track_table_id = Some("37i9dQZF1DX4WYpdgoIcn6".to_string());
   let page = playlist_items_page(true);
   app.track_table.context = Some(crate::core::app::TrackTableContext::MyPlaylists);
   app.playlist_tracks = Some(page.clone());
@@ -1402,11 +1394,7 @@ fn load_more_saved_tracks_does_not_refetch_an_in_flight_page() {
 #[test]
 fn load_more_playlist_tracks_does_not_refetch_an_in_flight_page() {
   let (mut app, rx) = app_with_channel();
-  app.playlist_track_table_id = Some(
-    rspotify::model::idtypes::PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static(),
-  );
+  app.playlist_track_table_id = Some("37i9dQZF1DX4WYpdgoIcn6".to_string());
   app.track_table.context = Some(crate::core::app::TrackTableContext::MyPlaylists);
   let page = playlist_items_page(true);
   app.playlist_tracks = Some(page.clone());
@@ -2030,11 +2018,7 @@ fn open_add_track_dialog_for_a_track_without_an_id_reports_it() {
 fn open_remove_track_dialog_stages_the_spotify_removal_with_position() {
   let (mut app, rx) = app_with_channel();
   app.track_table.context = Some(crate::core::app::TrackTableContext::MyPlaylists);
-  app.playlist_track_table_id = Some(
-    rspotify::model::idtypes::PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static(),
-  );
+  app.playlist_track_table_id = Some("37i9dQZF1DX4WYpdgoIcn6".to_string());
   *app.all_playlists_mut() = vec![playlist_info(
     "37i9dQZF1DX4WYpdgoIcn6",
     "My List",
@@ -2065,11 +2049,7 @@ fn open_remove_track_dialog_stages_the_spotify_removal_with_position() {
 fn open_remove_track_dialog_without_a_position_reports_an_error() {
   let (mut app, rx) = app_with_channel();
   app.track_table.context = Some(crate::core::app::TrackTableContext::MyPlaylists);
-  app.playlist_track_table_id = Some(
-    rspotify::model::idtypes::PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static(),
-  );
+  app.playlist_track_table_id = Some("37i9dQZF1DX4WYpdgoIcn6".to_string());
   *app.all_playlists_mut() = vec![playlist_info(
     "37i9dQZF1DX4WYpdgoIcn6",
     "My List",

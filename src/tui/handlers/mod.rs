@@ -511,6 +511,8 @@ pub(super) fn open_global_search(app: &mut App) -> bool {
       app.set_status_message(app.strings().status.app.search_needs_spotify, 4);
       false
     }
+    // YouTube Music searches with no sign-in.
+    Availability::NeedsYouTubeMusic => false,
     Availability::NotForSource(_) | Availability::OnlyForSource(_) => {
       app.set_status_message(
         app
@@ -843,7 +845,6 @@ mod tests {
     context::{Actions, CurrentPlaybackContext},
     device::DevicePayload,
     enums::{DeviceType, RepeatState},
-    idtypes::PlaylistId,
     CurrentlyPlayingType, Device, PlayableItem,
   };
   use rspotify::prelude::Id;
@@ -1303,9 +1304,7 @@ mod tests {
   #[test]
   fn ctrl_f_in_playlist_track_table_opens_playlist_search_input() {
     let mut app = App::default();
-    let playlist_id = PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static();
+    let playlist_id = "37i9dQZF1DX4WYpdgoIcn6".to_string();
     app.track_table.context = Some(TrackTableContext::MyPlaylists);
     app.playlist_track_table_id = Some(playlist_id);
     app.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
@@ -1346,9 +1345,7 @@ mod tests {
   #[test]
   fn search_key_in_playlist_track_table_opens_global_search_input() {
     let mut app = App::default_connected();
-    let playlist_id = PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static();
+    let playlist_id = "37i9dQZF1DX4WYpdgoIcn6".to_string();
     app.track_table.context = Some(TrackTableContext::MyPlaylists);
     app.playlist_track_table_id = Some(playlist_id);
     app.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);

@@ -85,24 +85,19 @@ impl App {
   /// the screen opens on the first press, and a repeat press while the same
   /// open is still in flight only re-ensures navigation instead of dispatching
   /// a duplicate fetch.
-  pub fn open_playlist_tracks(
-    &mut self,
-    playlist_id: PlaylistId<'static>,
-    context: TrackTableContext,
-  ) {
-    let id_str = playlist_id.id().to_string();
-    if self.pending_playlist_open.as_deref() == Some(id_str.as_str()) {
+  pub fn open_playlist_tracks(&mut self, playlist_id: String, context: TrackTableContext) {
+    if self.pending_playlist_open.as_ref() == Some(&playlist_id) {
       // Same open already in flight: just make sure the screen is shown.
       if self.get_current_route().id != RouteId::TrackTable {
         self.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
       }
       return;
     }
-    self.pending_playlist_open = Some(id_str.clone());
-    self.reset_playlist_tracks_view(playlist_id, context);
+    self.pending_playlist_open = Some(playlist_id.clone());
+    self.reset_playlist_tracks_view(playlist_id.clone(), context);
     self.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
     self.set_status_message(self.strings().status.app.loading_playlist, 3);
-    self.dispatch(IoEvent::GetPlaylistItems(id_str, self.playlist_offset));
+    self.dispatch(IoEvent::GetPlaylistItems(playlist_id, self.playlist_offset));
   }
 
   /// Open a decoded source's playlist or folder in the shared track table,
@@ -316,11 +311,7 @@ impl App {
     }
   }
 
-  pub fn reset_playlist_tracks_view(
-    &mut self,
-    playlist_id: PlaylistId<'static>,
-    context: TrackTableContext,
-  ) {
+  pub fn reset_playlist_tracks_view(&mut self, playlist_id: String, context: TrackTableContext) {
     self.active_saved_track_filter = None;
     self.view.input_context = InputContext::GlobalSearch;
     self.track_table_epoch = self.track_table_epoch.wrapping_add(1);
@@ -349,7 +340,7 @@ impl App {
   /// pages. No-op when `playlist_id` is not the active playlist track table;
   /// `reset_playlist_tracks_view` clears the mark via `clear()` when a
   /// playlist opens.
-  pub fn mark_playlist_track_pages_stale(&mut self, playlist_id: &PlaylistId<'_>) {
+  pub fn mark_playlist_track_pages_stale(&mut self, playlist_id: &str) {
     if self.is_playlist_track_table_active_for(playlist_id) {
       self.playlist_track_pages.mark_stale();
     }
@@ -357,7 +348,7 @@ impl App {
 
   /// Refetch the open playlist from its first page: a remove moved the
   /// position of every later row. A filtered table keeps the stale mark only.
-  pub(crate) fn reload_playlist_tracks(&mut self, playlist_id: PlaylistId<'static>) {
+  pub(crate) fn reload_playlist_tracks(&mut self, playlist_id: String) {
     let context = match self.track_table.context {
       Some(TrackTableContext::MyPlaylists) => TrackTableContext::MyPlaylists,
       Some(TrackTableContext::PlaylistSearch) => TrackTableContext::PlaylistSearch,
@@ -369,12 +360,11 @@ impl App {
       return;
     }
     let cursor = self.view.track_table_index;
-    let id = playlist_id.id().to_string();
-    self.reset_playlist_tracks_view(playlist_id, context);
+    self.reset_playlist_tracks_view(playlist_id.clone(), context);
     // A frontend shows the list as loading, not as empty, until the first page lands.
-    self.pending_playlist_open = Some(id.clone());
+    self.pending_playlist_open = Some(playlist_id.clone());
     self.pending_track_table_selection = Some(PendingTrackSelection::Index(cursor));
-    self.dispatch(IoEvent::GetPlaylistItems(id, 0));
+    self.dispatch(IoEvent::GetPlaylistItems(playlist_id, 0));
   }
 
   pub fn is_playlist_track_filter_active(&self) -> bool {
@@ -414,12 +404,12 @@ impl App {
     };
     self.reset_playlist_tracks_view(playlist_id.clone(), context);
     self.set_status_message(self.strings().status.app.loading_playlist, 3);
-    self.dispatch(IoEvent::GetPlaylistItems(playlist_id.id().to_string(), 0));
+    self.dispatch(IoEvent::GetPlaylistItems(playlist_id, 0));
   }
 
   pub fn apply_playlist_track_search_results(
     &mut self,
-    playlist_id: &PlaylistId<'_>,
+    playlist_id: &str,
     query: String,
     mut matches: Vec<(TrackInfo, usize)>,
   ) -> bool {
@@ -449,21 +439,13 @@ impl App {
 
   /// Whether the search for `query` still owns this table: a newer submit, a
   /// clear or another playlist supersedes it.
-  pub(crate) fn playlist_track_search_is_current(
-    &self,
-    playlist_id: &PlaylistId<'_>,
-    query: &str,
-  ) -> bool {
+  pub(crate) fn playlist_track_search_is_current(&self, playlist_id: &str, query: &str) -> bool {
     self.is_playlist_track_table_active_for(playlist_id)
       && self.pending_playlist_track_search.as_deref() == Some(query)
   }
 
   /// Ends a failed search; false when a newer one owns the table.
-  pub(crate) fn fail_playlist_track_search(
-    &mut self,
-    playlist_id: &PlaylistId<'_>,
-    query: &str,
-  ) -> bool {
+  pub(crate) fn fail_playlist_track_search(&mut self, playlist_id: &str, query: &str) -> bool {
     let current = self.playlist_track_search_is_current(playlist_id, query);
     if current {
       self.pending_playlist_track_search = None;
@@ -478,7 +460,7 @@ impl App {
     )
   }
 
-  pub fn current_playlist_track_table_id(&self) -> Option<PlaylistId<'static>> {
+  pub fn current_playlist_track_table_id(&self) -> Option<String> {
     self
       .is_playlist_track_table_context()
       .then_some(self.playlist_track_table_id.clone())
@@ -500,14 +482,13 @@ impl App {
       })
   }
 
-  pub fn is_playlist_track_table_active_for(&self, playlist_id: &PlaylistId<'_>) -> bool {
+  pub fn is_playlist_track_table_active_for(&self, playlist_id: &str) -> bool {
     self
       .current_playlist_track_table_id()
-      .as_ref()
-      .is_some_and(|current_playlist_id| current_playlist_id.id() == playlist_id.id())
+      .is_some_and(|current| current == playlist_id)
   }
 
-  pub fn is_current_route_playlist_track_table_for(&self, playlist_id: &PlaylistId<'_>) -> bool {
+  pub fn is_current_route_playlist_track_table_for(&self, playlist_id: &str) -> bool {
     self.get_current_route().id == RouteId::TrackTable
       && self.is_playlist_track_table_active_for(playlist_id)
   }
@@ -575,17 +556,14 @@ impl App {
         .contains(&next_offset)
       {
         self.playlist_tracks_prefetch_in_flight.insert(next_offset);
-        self.dispatch(IoEvent::GetPlaylistItems(
-          playlist_id.id().to_string(),
-          next_offset,
-        ));
+        self.dispatch(IoEvent::GetPlaylistItems(playlist_id, next_offset));
       }
     }
   }
 
   pub fn apply_sorted_playlist_tracks_if_current(
     &mut self,
-    playlist_id: &PlaylistId<'_>,
+    playlist_id: &str,
     tracks: Vec<TrackInfo>,
   ) -> bool {
     if !self.is_playlist_track_table_active_for(playlist_id) {
@@ -701,8 +679,8 @@ mod tests {
     }
   }
 
-  fn playlist_id(id: &str) -> PlaylistId<'static> {
-    PlaylistId::from_id(id).unwrap().into_static()
+  fn playlist_id(id: &str) -> String {
+    id.to_string()
   }
 
   fn track_info(id: &str, name: &str) -> TrackInfo {
@@ -766,9 +744,7 @@ mod tests {
   fn reset_playlist_tracks_view_clears_cached_pages_and_bumps_generation() {
     let (tx, _rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    let playlist_id = PlaylistId::from_id("37i9dQZF1DXcBWIGoYBM5M")
-      .unwrap()
-      .into_static();
+    let playlist_id = "37i9dQZF1DXcBWIGoYBM5M".to_string();
     app.playlist_tracks_prefetch_generation = 4;
     app.playlist_track_table_id = Some(playlist_id.clone());
     app
@@ -818,7 +794,7 @@ mod tests {
 
     match rx.recv().unwrap() {
       IoEvent::GetPlaylistItems(id, offset) => {
-        assert_eq!(id, playlist_id.id());
+        assert_eq!(id, playlist_id);
         assert_eq!(offset, 20);
       }
       _ => panic!("unexpected event"),
@@ -1216,7 +1192,7 @@ mod tests {
     assert!(app.playlist_track_pages.pages.is_empty());
     match rx.recv().unwrap() {
       IoEvent::GetPlaylistItems(id, offset) => {
-        assert_eq!(id, playlist_id.id());
+        assert_eq!(id, playlist_id);
         assert_eq!(offset, 0);
       }
       _ => panic!("expected a fresh first-page fetch"),

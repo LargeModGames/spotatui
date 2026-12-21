@@ -490,7 +490,6 @@ impl App {
   /// The active playlist's (base62 id, name) pair for the removal flow.
   fn current_playlist_removal_target(&self) -> Option<(String, String)> {
     let playlist_id = self.current_playlist_track_table_id()?;
-    let playlist_id = playlist_id.id().to_string();
     let playlist_name = self
       .all_playlists
       .iter()
@@ -565,7 +564,7 @@ impl App {
 
   pub(crate) fn try_search_playlist_tracks_from_cached_pages(
     &mut self,
-    playlist_id: &PlaylistId<'_>,
+    playlist_id: &str,
     query: &str,
   ) -> bool {
     if !self.is_playlist_track_table_active_for(playlist_id)
@@ -593,10 +592,7 @@ impl App {
     self.apply_playlist_track_search_results(playlist_id, query.to_string(), matches)
   }
 
-  pub(crate) fn try_sort_playlist_tracks_from_cached_pages(
-    &mut self,
-    playlist_id: &PlaylistId<'_>,
-  ) -> bool {
+  pub(crate) fn try_sort_playlist_tracks_from_cached_pages(&mut self, playlist_id: &str) -> bool {
     if !self.is_playlist_track_table_active_for(playlist_id)
       || !self.playlist_track_pages.is_complete()
     {
@@ -819,7 +815,7 @@ mod tests {
   #[test]
   fn try_search_and_sort_return_false_when_pages_are_incomplete() {
     let mut app = App::default();
-    let playlist_id = PlaylistId::from_id("wifwifwifwifwfwif").unwrap();
+    let playlist_id = "wifwifwifwifwfwif".to_string();
 
     // App is neither active for this playlist nor has pages
     assert!(!app.try_search_playlist_tracks_from_cached_pages(&playlist_id, "rickroll"));
@@ -829,11 +825,11 @@ mod tests {
   #[test]
   fn try_search_and_sort_succeed_when_pages_are_complete() {
     let mut app = App::default();
-    let playlist_id = PlaylistId::from_id("OwO").unwrap();
+    let playlist_id = "OwO".to_string();
 
     // Set the context and the active playlist id
     app.track_table.context = Some(TrackTableContext::MyPlaylists);
-    app.playlist_track_table_id = Some(playlist_id.clone().into_static());
+    app.playlist_track_table_id = Some(playlist_id.clone());
 
     // Insert a complete page with 2 tracks (terminal page: next is None)
     let track1 = TrackInfo {
