@@ -311,7 +311,14 @@ impl LocalPlayer {
     }
   }
 
-  #[cfg(all(test, any(feature = "internet-radio", feature = "youtube-video")))]
+  #[cfg(all(
+    test,
+    any(
+      feature = "internet-radio",
+      feature = "youtube-video",
+      feature = "youtube-music"
+    )
+  ))]
   pub(crate) fn without_audio_device() -> Self {
     let (mixer, _) = rodio::mixer::mixer(
       std::num::NonZeroU16::new(1).unwrap(),

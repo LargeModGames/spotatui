@@ -279,6 +279,47 @@ pub fn youtube_music_channel(
   }
 }
 
+#[cfg(feature = "tui")]
+pub fn youtube_music_track(id: &str, name: &str) -> crate::core::plugin_api::TrackInfo {
+  use crate::core::plugin_api::{ArtistRef, TrackInfo};
+  let uri = format!("ytmusic:track:{id}");
+  TrackInfo {
+    id: Some(uri.clone()),
+    uri: Some(uri),
+    name: name.to_string(),
+    artists: vec!["Band".to_string()],
+    artist_refs: vec![ArtistRef {
+      id: Some("ytmusic:artist:UCband".to_string()),
+      name: "Band".to_string(),
+    }],
+    album: "Record".to_string(),
+    album_id: Some("ytmusic:album:MPREb_record".to_string()),
+    duration_ms: 200_000,
+    is_playable: true,
+    generated_name: None,
+    is_local: false,
+    track_number: 0,
+    explicit: false,
+    image_url: None,
+    release_date: None,
+  }
+}
+
+/// Play `track` from the queue, with no audio device.
+#[cfg(all(feature = "tui", feature = "youtube-music"))]
+pub fn play_on_youtube_music(app: &mut App, track: crate::core::plugin_api::TrackInfo) {
+  use crate::infra::queue::{DecodedQueuePlayback, QueueNowPlaying};
+  app.queue_now = Some(QueueNowPlaying::Decoded(DecodedQueuePlayback {
+    player: std::sync::Arc::new(crate::infra::audio::LocalPlayer::without_audio_device()),
+    track,
+    advancing: false,
+    fetch_id: 0,
+    tempfile: None,
+    abort_handle: None,
+    quality: None,
+  }));
+}
+
 /// The events that the app sent to YouTube Music since the last call.
 #[cfg(feature = "tui")]
 pub fn youtube_music_events(

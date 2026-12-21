@@ -57,8 +57,19 @@ fn handle_down_press_on_selected_block(app: &mut App) {
   }
 }
 
+/// YouTube Music has no podcast results, so its pane is not drawn.
+fn has_podcasts(app: &App) -> bool {
+  app.active_source != Source::YouTubeMusic
+}
+
 fn handle_down_press_on_hovered_block(app: &mut App) {
   match app.view.search_hovered_block {
+    SearchResultBlock::AlbumSearch if !has_podcasts(app) => {
+      app.view.search_hovered_block = SearchResultBlock::SongSearch;
+    }
+    SearchResultBlock::PlaylistSearch if !has_podcasts(app) => {
+      app.view.search_hovered_block = SearchResultBlock::ArtistSearch;
+    }
     SearchResultBlock::AlbumSearch => {
       app.view.search_hovered_block = SearchResultBlock::ShowSearch;
     }
@@ -134,6 +145,12 @@ fn handle_up_press_on_hovered_block(app: &mut App) {
   match app.view.search_hovered_block {
     SearchResultBlock::AlbumSearch => {
       app.view.search_hovered_block = SearchResultBlock::SongSearch;
+    }
+    SearchResultBlock::SongSearch if !has_podcasts(app) => {
+      app.view.search_hovered_block = SearchResultBlock::AlbumSearch;
+    }
+    SearchResultBlock::ArtistSearch if !has_podcasts(app) => {
+      app.view.search_hovered_block = SearchResultBlock::PlaylistSearch;
     }
     SearchResultBlock::SongSearch => {
       app.view.search_hovered_block = SearchResultBlock::ShowSearch;
@@ -590,7 +607,9 @@ pub fn handler(key: Key, app: &mut App) {
     return;
   }
   // The video list exists only on a YouTube search.
-  if app.view.search_hovered_block == SearchResultBlock::VideoSearch {
+  if app.view.search_hovered_block == SearchResultBlock::VideoSearch
+    || (app.view.search_hovered_block == SearchResultBlock::ShowSearch && !has_podcasts(app))
+  {
     app.view.search_hovered_block = SearchResultBlock::SongSearch;
     app.view.search_selected_block = SearchResultBlock::Empty;
   }
@@ -1103,6 +1122,75 @@ mod youtube_tests {
     });
     app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
     (app, rx, dir)
+  }
+
+  #[test]
+  fn the_keys_of_the_search_results_reach_youtube_music_and_skip_the_podcast_pane() {
+    use crate::core::plugin_api::{AlbumInfo, ArtistInfo};
+    use crate::core::test_helpers::{
+      app_on_youtube_music, youtube_music_events, youtube_music_track,
+    };
+    let (mut app, rx) = app_on_youtube_music(true);
+    app.set_search_results(crate::core::app::SearchResult {
+      tracks: Some(Paged {
+        items: vec![youtube_music_track("song1", "Song One")],
+        total: 1,
+        ..Default::default()
+      }),
+      albums: Some(Paged {
+        items: vec![AlbumInfo {
+          id: Some("ytmusic:album:MPREb_1".to_string()),
+          ..Default::default()
+        }],
+        total: 1,
+        ..Default::default()
+      }),
+      artists: Some(Paged {
+        items: vec![ArtistInfo {
+          id: Some("ytmusic:artist:UC1".to_string()),
+          ..Default::default()
+        }],
+        total: 1,
+        ..Default::default()
+      }),
+      ..Default::default()
+    });
+    app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
+
+    // The pane is left from a Spotify search.
+    app.view.search_hovered_block = SearchResultBlock::ShowSearch;
+    for (key, block) in [
+      (Key::Down, SearchResultBlock::AlbumSearch),
+      (Key::Down, SearchResultBlock::SongSearch),
+      (Key::Up, SearchResultBlock::AlbumSearch),
+      (Key::Right, SearchResultBlock::PlaylistSearch),
+      (Key::Down, SearchResultBlock::ArtistSearch),
+      (Key::Up, SearchResultBlock::PlaylistSearch),
+    ] {
+      handler(key, &mut app);
+      assert_eq!(app.view.search_hovered_block, block, "{key:?}");
+    }
+
+    for (block, keys) in [
+      (SearchResultBlock::SongSearch, "sr"),
+      (SearchResultBlock::AlbumSearch, "\nwD"),
+      (SearchResultBlock::ArtistSearch, "\nwDr"),
+    ] {
+      app.view.search_hovered_block = block;
+      app.view.search_selected_block = SearchResultBlock::Empty;
+      handler(Key::Enter, &mut app);
+      assert!(youtube_music_events(&rx).is_empty());
+      for key in keys.chars() {
+        let key = if key == '\n' {
+          Key::Enter
+        } else {
+          Key::Char(key)
+        };
+        handler(key, &mut app);
+        let block = &app.view.search_selected_block;
+        assert_eq!(youtube_music_events(&rx).len(), 1, "{block:?} {key:?}");
+      }
+    }
   }
 
   fn uris(ids: &[&str]) -> Vec<String> {
