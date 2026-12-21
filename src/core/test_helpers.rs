@@ -242,6 +242,70 @@ pub fn app_with_sidebar(position: &str) -> App {
   app
 }
 
+/// Browse YouTube Music with no Spotify session.
+#[cfg(feature = "tui")]
+pub fn app_on_youtube_music(
+  signed_in: bool,
+) -> (
+  App,
+  std::sync::mpsc::Receiver<crate::infra::network::IoEvent>,
+) {
+  use crate::core::source::Source;
+  let (tx, rx) = std::sync::mpsc::channel();
+  let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None)
+    .under_source(Source::YouTubeMusic);
+  app.set_youtube_music_account(crate::core::app::YouTubeMusicAccount {
+    signed_in,
+    ..Default::default()
+  });
+  if signed_in {
+    set_test_user(&mut app, "ytmusic:me");
+  }
+  (app, rx)
+}
+
+#[cfg(feature = "tui")]
+pub fn youtube_music_channel(
+  id: Option<&str>,
+  name: &str,
+  selected: bool,
+) -> crate::core::app::YouTubeMusicChannel {
+  crate::core::app::YouTubeMusicChannel {
+    id: id.map(str::to_string),
+    name: name.to_string(),
+    handle: Some(format!("@{name}")),
+    image_url: None,
+    selected,
+  }
+}
+
+/// The events that the app sent to YouTube Music since the last call.
+#[cfg(feature = "tui")]
+pub fn youtube_music_events(
+  rx: &std::sync::mpsc::Receiver<crate::infra::network::IoEvent>,
+) -> Vec<crate::infra::network::IoEvent> {
+  rx.try_iter()
+    .filter_map(|event| match event {
+      crate::infra::network::IoEvent::YtMusic(event) => Some(*event),
+      _ => None,
+    })
+    .collect()
+}
+
+/// The sign-in requests among [`youtube_music_events`].
+#[cfg(feature = "tui")]
+pub fn youtube_music_requests(
+  rx: &std::sync::mpsc::Receiver<crate::infra::network::IoEvent>,
+) -> Vec<crate::core::app::YouTubeMusicRequest> {
+  youtube_music_events(rx)
+    .into_iter()
+    .filter_map(|event| match event {
+      crate::infra::network::IoEvent::YtMusicAccount(request) => Some(request),
+      _ => None,
+    })
+    .collect()
+}
+
 #[cfg(feature = "tui")]
 pub fn app_with_playbar(position: &str) -> App {
   let mut app = App::default();

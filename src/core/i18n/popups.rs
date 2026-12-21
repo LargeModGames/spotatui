@@ -78,7 +78,6 @@ pub struct PopupStrings {
   pub exit_controls: &'static str,
   pub exit_title: &'static str,
   pub sort_playlists: &'static str,
-  pub sort_spotify: &'static str,
   pub sort_recently_played: &'static str,
   pub sort_tracks: &'static str,
   pub sort_albums: &'static str,
@@ -147,6 +146,16 @@ pub struct PopupStrings {
   pub soloist_offer_set_up: &'static str,
   pub soloist_offer_not_now: &'static str,
   pub soloist_offer_controls: &'static str,
+  pub ytmusic_sign_in_title: &'static str,
+  pub ytmusic_sign_in_window: &'static str,
+  pub ytmusic_sign_in_risk: &'static str,
+  pub ytmusic_sign_in_optional: &'static str,
+  pub ytmusic_sign_in: &'static str,
+  pub ytmusic_sign_in_cancel_hint: &'static str,
+  pub ytmusic_account_title: &'static str,
+  pub ytmusic_signed_in_as_template: &'static str,
+  pub ytmusic_sign_out: &'static str,
+  pub ytmusic_account_controls_template: &'static str,
 }
 
 pub const EN: PopupStrings = PopupStrings {
@@ -225,7 +234,6 @@ pub const EN: PopupStrings = PopupStrings {
   exit_controls: "[ENTER = Yes, ESC = No]",
   exit_title: " Confirm Exit ",
   sort_playlists: "Sort Playlists",
-  sort_spotify: "Spotify",
   sort_recently_played: "Recently played",
   sort_tracks: "Sort Tracks",
   sort_albums: "Sort Albums",
@@ -294,6 +302,16 @@ pub const EN: PopupStrings = PopupStrings {
   soloist_offer_set_up: "Set up Soloist",
   soloist_offer_not_now: "Not now",
   soloist_offer_controls: "Enter: open Settings   Esc: not now",
+  ytmusic_sign_in_title: "Sign in to YouTube Music",
+  ytmusic_sign_in_window: "A separate browser window opens with the Google sign-in. spotatui takes over the session of that window.",
+  ytmusic_sign_in_risk: "YouTube Music has no official interface for apps. Google can restrict an account that an app uses.",
+  ytmusic_sign_in_optional: "Search and playback work with no sign-in.",
+  ytmusic_sign_in: "Sign in",
+  ytmusic_sign_in_cancel_hint: "Esc cancels the sign-in",
+  ytmusic_account_title: "YouTube Music Account",
+  ytmusic_signed_in_as_template: "Signed in as {name}",
+  ytmusic_sign_out: "Sign out",
+  ytmusic_account_controls_template: "Enter choose | q cancel | {down}/{up} or arrows move",
 };
 
 // Keep ..EN so new English fields compile before their translations are added.
@@ -375,7 +393,6 @@ pub const ZH_HANS: PopupStrings = PopupStrings {
   exit_controls: "[ENTER = 确认，ESC = 取消]",
   exit_title: " 确认退出 ",
   sort_playlists: "播放列表排序",
-  sort_spotify: "Spotify",
   sort_recently_played: "最近播放",
   sort_tracks: "曲目排序",
   sort_albums: "专辑排序",
@@ -433,6 +450,16 @@ pub const ZH_HANS: PopupStrings = PopupStrings {
   added_tracks_title_template: "已添加（{count}）— d=移除，Enter=创建",
   soloist_offer_body: "Spotify 拒绝向 librespot 提供这些曲目的音频密钥，部分账号会遇到这种情况。Spotify 自家的播放器 Soloist 可以播放，但需要 Premium。请在设置中：",
   soloist_offer_controls: "Enter：打开设置   Esc：暂不",
+  ytmusic_sign_in_title: "登录 YouTube Music",
+  ytmusic_sign_in_window: "将打开一个单独的浏览器窗口进行 Google 登录，spotatui 会接管该窗口的登录会话。",
+  ytmusic_sign_in_risk: "YouTube Music 没有面向应用的官方接口，Google 可能会限制被应用使用的账号。",
+  ytmusic_sign_in_optional: "搜索和播放无需登录。",
+  ytmusic_sign_in: "登录",
+  ytmusic_sign_in_cancel_hint: "按 Esc 取消登录",
+  ytmusic_account_title: "YouTube Music 账号",
+  ytmusic_signed_in_as_template: "已登录为 {name}",
+  ytmusic_sign_out: "退出登录",
+  ytmusic_account_controls_template: "Enter 选择 | q 取消 | {down}/{up} 或方向键移动",
   soloist_offer_not_now: "暂不",
   soloist_offer_set_up: "配置 Soloist",
   soloist_offer_step_download: "1. Soloist 路径：从 Spotify 下载。",
@@ -526,7 +553,6 @@ pub const ZH_HANT: PopupStrings = PopupStrings {
   exit_controls: "[ENTER = 確認，ESC = 取消]",
   exit_title: " 確認結束 ",
   sort_playlists: "播放清單排序",
-  sort_spotify: "Spotify",
   sort_recently_played: "最近播放",
   sort_tracks: "曲目排序",
   sort_albums: "專輯排序",
@@ -584,6 +610,16 @@ pub const ZH_HANT: PopupStrings = PopupStrings {
   added_tracks_title_template: "已加入（{count}）— d=移除，Enter=建立",
   soloist_offer_body: "Spotify 拒絕向 librespot 提供這些曲目的音訊金鑰，部分帳號會遇到這種情況。Spotify 自家的播放器 Soloist 可以播放，但需要 Premium。請在設定中：",
   soloist_offer_controls: "Enter：開啟設定   Esc：暫不",
+  ytmusic_sign_in_title: "登入 YouTube Music",
+  ytmusic_sign_in_window: "將開啟一個獨立的瀏覽器視窗進行 Google 登入，spotatui 會接管該視窗的登入工作階段。",
+  ytmusic_sign_in_risk: "YouTube Music 沒有提供應用程式使用的官方介面，Google 可能會限制被應用程式使用的帳號。",
+  ytmusic_sign_in_optional: "搜尋和播放不需要登入。",
+  ytmusic_sign_in: "登入",
+  ytmusic_sign_in_cancel_hint: "按 Esc 取消登入",
+  ytmusic_account_title: "YouTube Music 帳號",
+  ytmusic_signed_in_as_template: "已登入為 {name}",
+  ytmusic_sign_out: "登出",
+  ytmusic_account_controls_template: "Enter 選擇 | q 取消 | {down}/{up} 或方向鍵移動",
   soloist_offer_not_now: "暫不",
   soloist_offer_set_up: "設定 Soloist",
   soloist_offer_step_download: "1. Soloist 路徑：從 Spotify 下載。",
@@ -694,6 +730,17 @@ impl PopupStrings {
 
   pub fn no_matching_playlists(&self, query: &str) -> String {
     super::format_template(self.no_matching_playlists_template, &[("query", query)])
+  }
+
+  pub fn ytmusic_signed_in_as(&self, name: &str) -> String {
+    super::format_template(self.ytmusic_signed_in_as_template, &[("name", name)])
+  }
+
+  pub fn ytmusic_account_controls(&self, down: &str, up: &str) -> String {
+    super::format_template(
+      self.ytmusic_account_controls_template,
+      &[("down", down), ("up", up)],
+    )
   }
 
   pub fn mirror_onto(&self, name: &str) -> String {

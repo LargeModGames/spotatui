@@ -41,6 +41,10 @@ pub enum DialogContext {
   PlaylistSyncPicker,
   /// Confirm removing the highlighted playlist-sync link (`D` on the sync screen).
   RemovePlaylistSyncLinkConfirm,
+  /// The question before the YouTube Music sign-in, then the wait for the browser.
+  YouTubeMusicSignIn,
+  /// Pick a channel of the YouTube Music sign-in, or sign out.
+  YouTubeMusicAccount,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

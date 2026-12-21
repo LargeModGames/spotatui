@@ -147,6 +147,8 @@ pub struct ViewState {
   pub playlist_sync_selected_link: usize,
   /// Cursor in the mirror picker dialog.
   pub playlist_sync_picker_index: usize,
+  /// Cursor in the YouTube Music account dialog.
+  pub youtube_music_account_index: usize,
 
   // Sort menu state
   /// Whether the sort menu popup is visible

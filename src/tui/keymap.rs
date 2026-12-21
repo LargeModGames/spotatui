@@ -8,7 +8,7 @@
 )]
 
 use crate::core::action::{Action, CopyTarget, LibraryTarget, NavTarget};
-use crate::core::app::App;
+use crate::core::app::{App, YouTubeMusicRequest};
 use crate::core::input::Key;
 use crate::core::requirement::{Capability, Requirement};
 use crate::core::sort::SortContext;
@@ -886,7 +886,13 @@ pub fn default_binding(action: &Action) -> Exposure<TuiSurface> {
       Unbound("the terminal has no Browse page")
     }
     Action::SelectSource(_) => literal(ENTER, "Source and device picker"),
-    Action::YouTubeMusic(_) => Unbound("the source picker opens the sign-in"),
+    Action::YouTubeMusic(YouTubeMusicRequest::SignIn) => literal(ENTER, "YouTube Music sign-in"),
+    Action::YouTubeMusic(YouTubeMusicRequest::CancelSignIn) => {
+      literal(ESC, "YouTube Music sign-in")
+    }
+    Action::YouTubeMusic(YouTubeMusicRequest::UseChannel { .. } | YouTubeMusicRequest::SignOut) => {
+      literal(ENTER, "YouTube Music account")
+    }
     Action::OpenAddTrackDialog => literal("w", "Track table"),
     Action::OpenAddTrackDialogFor { .. } => literal(
       "w",
@@ -1474,7 +1480,6 @@ mod tests {
     "SetVolume",
     "ShowPopup",
     "ShowScreen",
-    "YouTubeMusic",
   ];
 
   /// Bound only with `ai-dj`: their producers are on disk but compiled out here.
@@ -1733,7 +1738,7 @@ mod tests {
       Action::FetchBrowseCategories,
       Action::OpenBrowsePage { uri: text() },
       Action::SelectSource(Source::Spotify),
-      Action::YouTubeMusic(crate::core::app::YouTubeMusicRequest::SignIn),
+      Action::YouTubeMusic(YouTubeMusicRequest::SignIn),
       Action::OpenAddTrackDialog,
       Action::OpenAddTrackDialogFor {
         track_id: None,

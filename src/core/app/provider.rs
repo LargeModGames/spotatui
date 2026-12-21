@@ -42,7 +42,7 @@ pub struct YouTubeMusicChannel {
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct YouTubeMusicAccount {
   pub signed_in: bool,
-  /// The sign-in window is open.
+  /// A sign-in runs: its browser window opens or is open.
   pub signing_in: bool,
   pub channels: Vec<YouTubeMusicChannel>,
 }
@@ -116,14 +116,44 @@ impl App {
     &self.youtube_music_account
   }
 
-  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
   pub(crate) fn set_youtube_music_account(&mut self, account: YouTubeMusicAccount) {
     if self.youtube_music_account != account {
+      if self.youtube_music_account.signing_in && !account.signing_in {
+        self.close_youtube_music_sign_in();
+      }
       self.youtube_music_account = account;
       self.display_revisions.bump(DisplayDomain::Source);
       self.display_revisions.bump(DisplayDomain::Library);
       self.display_revisions.bump(DisplayDomain::Settings);
     }
+  }
+
+  /// Send one account request. The wait shows at once, because the browser
+  /// needs seconds to open.
+  pub(crate) fn request_youtube_music(&mut self, request: YouTubeMusicRequest) {
+    let signing_in = match request {
+      YouTubeMusicRequest::SignIn => true,
+      YouTubeMusicRequest::CancelSignIn | YouTubeMusicRequest::SignOut => false,
+      YouTubeMusicRequest::UseChannel { .. } => self.youtube_music_account.signing_in,
+    };
+    self.set_youtube_music_account(YouTubeMusicAccount {
+      signing_in,
+      ..self.youtube_music_account.clone()
+    });
+    self.dispatch_without_spinner(IoEvent::YtMusicAccount(request));
+  }
+
+  /// The end of a sign-in takes its dialog away, also from under an error page.
+  fn close_youtube_music_sign_in(&mut self) {
+    let dialog = ActiveBlock::Dialog(DialogContext::YouTubeMusicSignIn);
+    if self.get_current_route().active_block == dialog {
+      self.clear_dialog_state();
+    }
+    let mut first = true;
+    self
+      .navigation_stack
+      .retain(|route| std::mem::take(&mut first) || route.active_block != dialog);
+    self.display_revisions.bump(DisplayDomain::Route);
   }
 
   #[cfg(feature = "youtube-music")]

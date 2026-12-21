@@ -998,7 +998,32 @@ pub fn draw_dialog(f: &mut Frame<'_>, app: &App) {
     DialogContext::PlaylistSyncPicker => {
       draw_playlist_sync_picker_dialog(f, app);
     }
+    DialogContext::YouTubeMusicSignIn => draw_youtube_music_sign_in_dialog(f, app),
+    DialogContext::YouTubeMusicAccount => draw_youtube_music_account_dialog(f, app),
   }
+}
+
+fn draw_youtube_music_sign_in_dialog(f: &mut Frame<'_>, app: &App) {
+  let popups = &app.strings().popups;
+  if app.youtube_music_account().signing_in {
+    let text = vec![
+      Line::default(),
+      Line::from(app.strings().sidebar.youtube_music_waiting),
+    ];
+    let hint = [popups.ytmusic_sign_in_cancel_hint];
+    draw_choice_dialog(f, app, popups.ytmusic_sign_in_title, text, (60, 8), &hint);
+    return;
+  }
+  let text = vec![
+    Line::from(popups.ytmusic_sign_in_window),
+    Line::default(),
+    Line::from(popups.ytmusic_sign_in_risk),
+    Line::default(),
+    Line::from(popups.ytmusic_sign_in_optional),
+  ];
+  let buttons = [popups.ytmusic_sign_in, popups.soloist_offer_not_now];
+  let size = (66, 14);
+  draw_choice_dialog(f, app, popups.ytmusic_sign_in_title, text, size, &buttons);
 }
 
 /// A modal box centred horizontally and a third of the way down `bounds`, clamped
@@ -1022,7 +1047,21 @@ fn draw_confirmation_dialog(
   text: Vec<Line<'_>>,
   requested_width: u16,
 ) {
-  let rect = centered_modal_rect(f.area(), requested_width, 10);
+  let popups = &app.strings().popups;
+  let buttons = [popups.ok, popups.cancel];
+  draw_choice_dialog(f, app, title, text, (requested_width, 10), &buttons);
+}
+
+/// Text above a row of buttons. The first one is the choice of `app.view.confirm`.
+fn draw_choice_dialog(
+  f: &mut Frame<'_>,
+  app: &App,
+  title: &str,
+  text: Vec<Line<'_>>,
+  (width, height): (u16, u16),
+  buttons: &[&str],
+) {
+  let rect = centered_modal_rect(f.area(), width, height);
   f.render_widget(Clear, rect);
 
   let block = Block::default()
@@ -1052,26 +1091,22 @@ fn draw_confirmation_dialog(
   let hchunks = Layout::default()
     .direction(Direction::Horizontal)
     .horizontal_margin(3)
-    .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)])
+    .constraints(vec![
+      Constraint::Ratio(1, buttons.len() as u32);
+      buttons.len()
+    ])
     .split(vchunks[1]);
 
-  let ok = Paragraph::new(Span::raw(app.strings().popups.ok))
-    .style(Style::default().fg(if app.view.confirm {
-      app.user_config.theme.hovered.into()
-    } else {
-      app.user_config.theme.inactive.into()
-    }))
-    .alignment(Alignment::Center);
-  f.render_widget(ok, hchunks[0]);
-
-  let cancel = Paragraph::new(Span::raw(app.strings().popups.cancel))
-    .style(Style::default().fg(if app.view.confirm {
-      app.user_config.theme.inactive.into()
-    } else {
-      app.user_config.theme.hovered.into()
-    }))
-    .alignment(Alignment::Center);
-  f.render_widget(cancel, hchunks[1]);
+  for (index, label) in buttons.iter().enumerate() {
+    let button = Paragraph::new(Span::raw(*label))
+      .style(Style::default().fg(if app.view.confirm == (index == 0) {
+        app.user_config.theme.hovered.into()
+      } else {
+        app.user_config.theme.inactive.into()
+      }))
+      .alignment(Alignment::Center);
+    f.render_widget(button, hchunks[index]);
+  }
 }
 
 fn draw_add_track_to_playlist_picker_dialog(f: &mut Frame<'_>, app: &App) {
@@ -1228,12 +1263,79 @@ fn draw_add_track_to_playlist_picker_dialog(f: &mut Frame<'_>, app: &App) {
 }
 
 fn draw_playlist_sync_picker_dialog(f: &mut Frame<'_>, app: &App) {
+  let popups = &app.strings().popups;
+  let master = app
+    .pending_playlist_sync_master()
+    .map(|endpoint| endpoint.name.as_str())
+    .unwrap_or(popups.selected_playlist);
+  let picker = PickerDialog {
+    title: popups.mirror_playlist,
+    header: popups.mirror_onto(master),
+    rows: app
+      .playlist_sync_picker_sources()
+      .iter()
+      .map(|source| app.strings().sidebar.source_label(*source).to_string())
+      .collect(),
+    selected: app.view.playlist_sync_picker_index,
+    empty: popups.no_mirror_source,
+    footer: popups.mirror_picker_controls(
+      &app.user_config.keys.move_down.to_string(),
+      &app.user_config.keys.move_up.to_string(),
+    ),
+  };
+  draw_picker_dialog(f, app, picker);
+}
+
+fn draw_youtube_music_account_dialog(f: &mut Frame<'_>, app: &App) {
+  let popups = &app.strings().popups;
+  let active_icon = app.user_config.behavior.active_source_icon.as_str();
+  let mut rows: Vec<String> = app
+    .youtube_music_account()
+    .channels
+    .iter()
+    .map(|channel| {
+      let marker = if channel.selected { active_icon } else { " " };
+      let handle = channel.handle.as_deref().unwrap_or_default();
+      format!("{marker} {}  {handle}", channel.name)
+    })
+    .collect();
+  rows.push(format!("  {}", popups.ytmusic_sign_out));
+  let name = app
+    .user()
+    .as_ref()
+    .and_then(|user| user.display_name.as_deref());
+  let picker = PickerDialog {
+    title: popups.ytmusic_account_title,
+    header: name.map_or_else(String::new, |name| popups.ytmusic_signed_in_as(name)),
+    rows,
+    selected: app.view.youtube_music_account_index,
+    empty: "",
+    footer: popups.ytmusic_account_controls(
+      &app.user_config.keys.move_down.to_string(),
+      &app.user_config.keys.move_up.to_string(),
+    ),
+  };
+  draw_picker_dialog(f, app, picker);
+}
+
+/// A small dialog with one list and the keys below it.
+struct PickerDialog<'a> {
+  title: &'a str,
+  header: String,
+  rows: Vec<String>,
+  selected: usize,
+  /// The text in place of an empty list.
+  empty: &'a str,
+  footer: String,
+}
+
+fn draw_picker_dialog(f: &mut Frame<'_>, app: &App, picker: PickerDialog<'_>) {
   let rect = centered_modal_rect(f.area(), 50, 12);
   f.render_widget(Clear, rect);
 
   let block = Block::default()
     .title(Span::styled(
-      app.strings().popups.mirror_playlist,
+      picker.title,
       Style::default()
         .fg(app.user_config.theme.header.into())
         .add_modifier(app.user_config.behavior.emphasis(Modifier::BOLD)),
@@ -1253,30 +1355,19 @@ fn draw_playlist_sync_picker_dialog(f: &mut Frame<'_>, app: &App) {
     ])
     .split(rect);
 
-  let master = app
-    .pending_playlist_sync_master()
-    .map(|endpoint| endpoint.name.as_str())
-    .unwrap_or(app.strings().popups.selected_playlist);
-
-  let header = Paragraph::new(Line::from(Span::raw(
-    app.strings().popups.mirror_onto(master),
-  )))
-  .wrap(Wrap { trim: true })
-  .style(app.user_config.theme.base_style());
+  let header = Paragraph::new(Line::from(Span::raw(picker.header)))
+    .wrap(Wrap { trim: true })
+    .style(app.user_config.theme.base_style());
   f.render_widget(header, vchunks[0]);
 
-  let sources = app.playlist_sync_picker_sources();
-  if sources.is_empty() {
-    let empty_text = Paragraph::new(app.strings().popups.no_mirror_source)
+  if picker.rows.is_empty() {
+    let empty_text = Paragraph::new(picker.empty)
       .style(Style::default().fg(app.user_config.theme.inactive.into()))
       .alignment(Alignment::Center);
     f.render_widget(empty_text, vchunks[1]);
   } else {
-    let items: Vec<ListItem> = sources
-      .iter()
-      .map(|source| ListItem::new(Span::raw(app.strings().sidebar.source_label(*source))))
-      .collect();
-    let selected = app.view.playlist_sync_picker_index.min(sources.len() - 1);
+    let selected = picker.selected.min(picker.rows.len() - 1);
+    let items: Vec<ListItem> = picker.rows.into_iter().map(ListItem::new).collect();
     let mut list_state = ListState::default();
     list_state.select(Some(selected));
 
@@ -1288,12 +1379,9 @@ fn draw_playlist_sync_picker_dialog(f: &mut Frame<'_>, app: &App) {
     f.render_stateful_widget(list, vchunks[1], &mut list_state);
   }
 
-  let footer = Paragraph::new(app.strings().popups.mirror_picker_controls(
-    &app.user_config.keys.move_down.to_string(),
-    &app.user_config.keys.move_up.to_string(),
-  ))
-  .style(Style::default().fg(app.user_config.theme.inactive.into()))
-  .alignment(Alignment::Center);
+  let footer = Paragraph::new(picker.footer)
+    .style(Style::default().fg(app.user_config.theme.inactive.into()))
+    .alignment(Alignment::Center);
   f.render_widget(footer, vchunks[2]);
 }
 
@@ -1714,7 +1802,7 @@ pub fn draw_sort_menu(f: &mut Frame<'_>, app: &App) {
         if context == crate::core::sort::SortContext::SidebarPlaylists
           && *field == crate::core::sort::SortField::Default
         {
-          app.strings().popups.sort_spotify
+          app.strings().sidebar.source_label(app.active_source)
         } else {
           app.strings().popups.sort_field(*field)
         },
@@ -2180,6 +2268,94 @@ mod playlist_sync_picker_tests {
     assert!(
       !content.contains("Qobuz"),
       "the master's own source must not be offered: {content}"
+    );
+  }
+}
+
+#[cfg(test)]
+mod youtube_music_dialog_tests {
+  use super::*;
+  use crate::core::app::{RouteId, YouTubeMusicAccount};
+  use crate::core::i18n::Language;
+  use crate::core::test_helpers::{app_on_youtube_music, youtube_music_channel};
+  use ratatui::{backend::TestBackend, Terminal};
+
+  /// The dialog on a small terminal, with no space between the words.
+  fn shown(app: &App) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|f| draw_dialog(f, app)).unwrap();
+    let cells = terminal.backend().buffer().content().iter();
+    compact(&cells.map(|cell| cell.symbol()).collect::<String>())
+  }
+
+  fn compact(text: &str) -> String {
+    text
+      .chars()
+      .filter(|c| !c.is_whitespace() && !('\u{2500}'..='\u{257f}').contains(c))
+      .collect()
+  }
+
+  fn open(app: &mut App, dialog: DialogContext) {
+    app.push_navigation_stack(RouteId::Dialog, ActiveBlock::Dialog(dialog));
+  }
+
+  #[test]
+  fn the_sign_in_dialog_shows_the_whole_text_and_both_buttons_in_every_language() {
+    for language in [Language::En, Language::ZhHans, Language::ZhHant] {
+      let (mut app, _rx) = app_on_youtube_music(false);
+      app.user_config.behavior.language = language;
+      app.refresh_language();
+      open(&mut app, DialogContext::YouTubeMusicSignIn);
+      let popups = &app.strings().popups;
+      let content = shown(&app);
+      for text in [
+        popups.ytmusic_sign_in_title,
+        popups.ytmusic_sign_in_window,
+        popups.ytmusic_sign_in_risk,
+        popups.ytmusic_sign_in_optional,
+        popups.soloist_offer_not_now,
+      ] {
+        assert!(content.contains(&compact(text)), "{text}: {content}");
+      }
+      assert!(!content.contains(&compact(app.strings().sidebar.youtube_music_waiting)));
+    }
+  }
+
+  #[test]
+  fn the_sign_in_dialog_names_the_wait_and_its_way_out() {
+    let (mut app, _rx) = app_on_youtube_music(false);
+    app.set_youtube_music_account(YouTubeMusicAccount {
+      signing_in: true,
+      ..Default::default()
+    });
+    open(&mut app, DialogContext::YouTubeMusicSignIn);
+    let content = shown(&app);
+    assert!(
+      content.contains("Waitingforthesign-ininthebrowser"),
+      "{content}"
+    );
+    assert!(content.contains("Esccancelsthesign-in"), "{content}");
+    assert!(!content.contains("Notnow"), "{content}");
+  }
+
+  #[test]
+  fn the_account_dialog_marks_the_selected_channel_above_the_sign_out_row() {
+    let (mut app, _rx) = app_on_youtube_music(true);
+    app.set_youtube_music_account(YouTubeMusicAccount {
+      signed_in: true,
+      signing_in: false,
+      channels: vec![
+        youtube_music_channel(None, "Ann", false),
+        youtube_music_channel(Some("1"), "Band", true),
+      ],
+    });
+    open(&mut app, DialogContext::YouTubeMusicAccount);
+    let content = shown(&app);
+    let icon = app.user_config.behavior.active_source_icon.as_str();
+    assert!(content.contains("SignedinasTestUser"), "{content}");
+    assert!(
+      content.contains(&format!("Ann@Ann{icon}Band@BandSignout")),
+      "{content}"
     );
   }
 }

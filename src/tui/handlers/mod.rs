@@ -723,6 +723,13 @@ pub(crate) fn dismiss_dialog(app: &mut App, dialog_context: crate::core::app::Di
   }
   app.pop_navigation_stack();
   app.clear_dialog_state();
+  if dialog_context == crate::core::app::DialogContext::YouTubeMusicSignIn
+    && app.youtube_music_account().signing_in
+  {
+    app.apply(Action::YouTubeMusic(
+      crate::core::app::YouTubeMusicRequest::CancelSignIn,
+    ));
+  }
 }
 
 pub(crate) fn handle_escape(app: &mut App) {

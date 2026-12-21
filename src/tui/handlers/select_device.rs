@@ -1,6 +1,6 @@
 use super::common_key_events;
 use crate::core::action::Action;
-use crate::core::app::{App, SourceFocus};
+use crate::core::app::{ActiveBlock, App, DialogContext, RouteId, SourceFocus};
 use crate::core::source::Source;
 use crate::tui::event::Key;
 
@@ -87,9 +87,10 @@ pub fn handler(key: Key, app: &mut App) {
 /// This is browse-scope only: it never starts or stops playback.
 fn select_source(app: &mut App) {
   let source = Source::picker_sources()[app.view.source_list_index];
+  let was_active = app.active_source == source;
   // Picking Apple Music again reloads it: Music's library can change under us.
   // Picking Spotify again without a session retries the login.
-  if app.active_source != source
+  if !was_active
     || source == Source::AppleMusic
     || (source == Source::Spotify && !app.spotify_connected)
   {
@@ -110,6 +111,25 @@ fn select_source(app: &mut App) {
     4,
   );
   app.pop_navigation_stack();
+  if cfg!(feature = "youtube-music") && source == Source::YouTubeMusic {
+    offer_youtube_music_account(app, was_active);
+  }
+}
+
+/// Offer the sign-in, or the channels when the user picks the signed-in source again.
+fn offer_youtube_music_account(app: &mut App, was_active: bool) {
+  let account = app.youtube_music_account();
+  let dialog = if !account.signed_in {
+    app.view.confirm = true;
+    DialogContext::YouTubeMusicSignIn
+  } else if was_active {
+    let selected = account.channels.iter().position(|c| c.selected);
+    app.view.youtube_music_account_index = selected.unwrap_or(0);
+    DialogContext::YouTubeMusicAccount
+  } else {
+    return;
+  };
+  app.push_navigation_stack(RouteId::Dialog, ActiveBlock::Dialog(dialog));
 }
 
 /// Existing behaviour: transfer Spotify playback to the highlighted device.
@@ -143,4 +163,72 @@ fn transfer_to_selected_device(app: &mut App) {
     persist: true,
   });
   app.pop_navigation_stack();
+}
+
+#[cfg(all(test, feature = "youtube-music"))]
+mod tests {
+  use super::*;
+  use crate::core::app::YouTubeMusicAccount;
+  use crate::core::test_helpers::{
+    app_on_youtube_music, youtube_music_channel, youtube_music_requests,
+  };
+
+  /// The app on Spotify, with its own state file.
+  fn on_spotify(app: &mut App) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    app.state_path.replace(dir.path().join("state.yml"));
+    app.set_active_source(Source::Spotify);
+    dir
+  }
+
+  /// Enter on the YouTube Music row of the source picker.
+  fn pick(app: &mut App) {
+    app.push_navigation_stack(RouteId::SelectedDevice, ActiveBlock::SelectDevice);
+    app.view.source_device_focus = SourceFocus::Source;
+    app.view.source_list_index = Source::picker_sources()
+      .iter()
+      .position(|source| *source == Source::YouTubeMusic)
+      .unwrap();
+    handler(Key::Enter, app);
+  }
+
+  fn dialog(app: &App) -> Option<DialogContext> {
+    match app.get_current_route().active_block {
+      ActiveBlock::Dialog(context) => Some(context),
+      _ => None,
+    }
+  }
+
+  #[test]
+  fn picking_youtube_music_with_no_sign_in_asks_before_the_browser_opens() {
+    let (mut app, rx) = app_on_youtube_music(false);
+    let _dir = on_spotify(&mut app);
+    pick(&mut app);
+
+    assert_eq!(app.active_source, Source::YouTubeMusic);
+    assert_eq!(dialog(&app), Some(DialogContext::YouTubeMusicSignIn));
+    assert!(app.view.confirm);
+    assert!(youtube_music_requests(&rx).is_empty());
+  }
+
+  #[test]
+  fn picking_the_signed_in_youtube_music_shows_the_account_only_the_second_time() {
+    let (mut app, _rx) = app_on_youtube_music(true);
+    app.set_youtube_music_account(YouTubeMusicAccount {
+      signed_in: true,
+      signing_in: false,
+      channels: vec![
+        youtube_music_channel(None, "Ann", false),
+        youtube_music_channel(Some("1001"), "Ann Band", true),
+      ],
+    });
+    let _dir = on_spotify(&mut app);
+
+    pick(&mut app);
+    assert_eq!(dialog(&app), None);
+
+    pick(&mut app);
+    assert_eq!(dialog(&app), Some(DialogContext::YouTubeMusicAccount));
+    assert_eq!(app.view.youtube_music_account_index, 1);
+  }
 }
