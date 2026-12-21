@@ -10,11 +10,13 @@ import { GlassScreen } from '@/components/Backdrop';
 import { BackButton } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
 import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
+import { YouTubeMusicCard } from '@/components/YouTubeMusicCard';
 import { useChannel, useSend } from '@/core-context';
 import { Choice, Block, Field, Key, Line, Popup, T } from '@/terminal/kit';
 import { Page } from '@/terminal/Playbar';
 import { useTerminal } from '@/terminal/term';
 import { colors, fonts, TOUCH, type } from '@/theme';
+import { sourceName } from '@/youtubeMusic';
 
 const LOOK_HINTS: Record<string, string> = {
   glass: 'The cover is the screen',
@@ -37,8 +39,9 @@ export default function SettingsScreen() {
       </View>
     );
   });
+  const sources = <Sources />;
   if (term) {
-    return <Page title="Settings" tabs={false}>{rows ? groups : <T color={term.T.dim}>Loading…</T>}</Page>;
+    return <Page title="Settings" tabs={false}>{sources}{rows ? groups : <T color={term.T.dim}>Loading…</T>}</Page>;
   }
   return (
     <GlassScreen>
@@ -48,10 +51,47 @@ export default function SettingsScreen() {
         <View style={styles.spacer} />
       </SafeAreaView>
       <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: MINI_PLAYER_SPACE + insets.bottom }}>
+        {sources}
         {rows ? groups : <Text style={type.small}>Loading…</Text>}
       </ScrollView>
       <MiniPlayer edge />
     </GlassScreen>
+  );
+}
+
+/** The library that Home, Search and Library show, and the YouTube Music account. */
+function Sources() {
+  const term = useTerminal();
+  const send = useSend();
+  const source = useChannel('source');
+  if (!source || source.compiled.length < 2) return null;
+  const options = source.compiled.map((each) => {
+    const on = each === source.active;
+    const pick = () => !on && send({ SelectSource: each });
+    const name = sourceName(each);
+    return term ? (
+      <Choice key={each} label={name} on={on} onPress={pick} />
+    ) : (
+      <Option key={each} label={name} on={on} onPress={pick} inset={0} />
+    );
+  });
+  const card = source.compiled.includes('YouTubeMusic') && <YouTubeMusicCard />;
+  if (term) return <><Block title="Music source">{options}</Block>{card}</>;
+  return (
+    <View style={styles.sources}>
+      <Text style={[type.heading, { marginTop: 24 }]}>Music source</Text>
+      <View>{options}</View>
+      {card}
+    </View>
+  );
+}
+
+function Option({ label, on, onPress, inset = 16 }: { label: string; on: boolean; onPress: () => void; inset?: number }) {
+  return (
+    <Pressable style={[styles.option, { paddingHorizontal: inset }]} onPress={onPress} accessibilityRole="radio" accessibilityState={{ checked: on }}>
+      <Text style={[styles.name, on && { color: colors.accent }]}>{label}</Text>
+      {on && <Icon name="saved" size={20} color={colors.accent} />}
+    </Pressable>
   );
 }
 
@@ -132,10 +172,7 @@ function ChoiceSheet({ row, choice, onClose }: {
     return term ? (
       <Choice key={option} label={label} meta={row.id === 'behavior.mobile_look' ? LOOK_HINTS[option] : undefined} on={checked} onPress={pick} />
     ) : (
-      <Pressable key={option} style={styles.option} onPress={pick} accessibilityRole="radio" accessibilityState={{ checked }}>
-        <Text style={[styles.name, checked && { color: colors.accent }]}>{label}</Text>
-        {checked && <Icon name="saved" size={20} color={colors.accent} />}
-      </Pressable>
+      <Option key={option} label={label} on={checked} onPress={pick} />
     );
   });
   return (
@@ -212,9 +249,9 @@ const styles = StyleSheet.create({
     maxHeight: '70%',
   },
   sheetTitle: { padding: 16 },
+  sources: { gap: 8 },
   option: {
     minHeight: TOUCH,
-    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
