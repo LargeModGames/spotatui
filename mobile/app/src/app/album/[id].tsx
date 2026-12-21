@@ -15,7 +15,7 @@ import { useTerminal } from '@/terminal/term';
 import { colors, fonts, iconButton, type } from '@/theme';
 import { useTrackMenu } from '@/trackMenu';
 
-/** An album by its Spotify id. */
+/** An album by the id of the core. */
 export default function AlbumScreen() {
   const term = useTerminal();
   const { id, name, image } = useLocalSearchParams<CollectionParams>();

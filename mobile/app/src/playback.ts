@@ -158,7 +158,6 @@ export function clock(ms: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-/** Whether a URI is Spotify's, so the like button applies to it. */
 export function isSpotify(uri: string | null | undefined): boolean {
   return !!uri?.startsWith('spotify:');
 }

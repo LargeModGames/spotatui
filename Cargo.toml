@@ -89,7 +89,8 @@ bytes = { version = "1", optional = true }
 # only compiled under the opt-in `internet-radio` feature.
 stream-download = { version = "0.25", optional = true, default-features = false, features = ["reqwest-rustls"] }
 # YouTube Music (`youtube-music`). It uses the TLS backend of the `reqwest` line above.
-ytmusic = { version = "0.1", path = "../ytmusic", optional = true, default-features = false, features = ["browser-login"] }
+# The sign-in through an installed browser is for desktops: see the target entries below.
+ytmusic = { version = "0.1", path = "../ytmusic", optional = true, default-features = false }
 icy-metadata = { version = "0.6", optional = true, default-features = false }
 encoding_rs = { version = "0.8", optional = true }
 
@@ -144,6 +145,8 @@ librespot-core = { version = "=0.8.12", package = "spotatui-librespot-core", opt
 # The phones have no backend; there the media session keeps playback alive.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 keepawake = "0.6"
+# A phone signs in to YouTube Music in a web view of its own app.
+ytmusic = { version = "0.1", path = "../ytmusic", optional = true, default-features = false, features = ["browser-login"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 librespot-playback = { version = "=0.8.12", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
@@ -151,6 +154,8 @@ librespot-playback = { version = "=0.8.12", package = "spotatui-librespot-playba
 [target.'cfg(target_os = "android")'.dependencies]
 librespot-core = { version = "=0.8.12", package = "spotatui-librespot-core", optional = true, default-features = false, features = ["rustls-tls-webpki-roots"] }
 librespot-playback = { version = "=0.8.12", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
+# The TLS roots that librespot takes too.
+ytmusic = { version = "0.1", path = "../ytmusic", optional = true, default-features = false, features = ["rustls-tls-webpki-roots"] }
 # The phone model, for the default Connect name.
 libc = "0.2"
 

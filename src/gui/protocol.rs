@@ -465,6 +465,10 @@ pub(crate) struct NowPlaying {
   context_name: Option<String>,
   /// The delivered Qobuz stream quality, such as `FLAC 24/96`; `null` for every other source.
   quality: Option<String>,
+  /// The entry of a YouTube Music song, with the ids of its album and its artists.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  song: Option<TrackInfo>,
 }
 
 #[derive(Serialize)]
@@ -1930,6 +1934,7 @@ fn playback(app: &App) -> PlaybackPayload {
       },
       context_name: context_name.clone(),
       quality: quality.clone(),
+      song: app.playing_youtube_music_track().cloned(),
     }),
     volume: *volume,
     device: device.clone(),
@@ -2815,6 +2820,25 @@ mod tests {
       next: has_next.then(|| "next".to_string()),
       previous: None,
     }
+  }
+
+  #[cfg(all(feature = "youtube-music", feature = "streaming"))]
+  #[tokio::test]
+  async fn a_youtube_music_song_carries_its_pages_and_its_list_until_a_queued_song_plays() {
+    let test = crate::infra::progressive_playback::testing::session_app(&["Song"]).await;
+    let mut app = test.mock.app.lock().await;
+    let session = app.progressive_playback.as_mut().unwrap();
+    session.tracks[0].album_id = Some("ytmusic:album:MPREb_1".to_string());
+    session.context = Some("ytmusic:playlist:PL1".to_string());
+    app.note_display_changes();
+    let item = &pushed(&resync(&app, None), "playback")["payload"]["item"];
+    assert_eq!(item["song"]["album_id"], "ytmusic:album:MPREb_1");
+    assert_eq!(item["context_uri"], "ytmusic:playlist:PL1");
+
+    app.queue_now = Some(crate::infra::queue::QueueNowPlaying::Spotify {
+      track: crate::core::test_helpers::queued_track("spotify:track:q", "Queued"),
+    });
+    assert_eq!(app.playing_youtube_music_track(), None);
   }
 
   #[test]

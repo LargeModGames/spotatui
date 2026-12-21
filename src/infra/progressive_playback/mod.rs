@@ -23,7 +23,7 @@ mod ahead;
 mod list;
 mod provider;
 #[cfg(all(test, feature = "youtube-music"))]
-mod testing;
+pub(crate) mod testing;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

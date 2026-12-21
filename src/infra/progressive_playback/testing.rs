@@ -1,4 +1,4 @@
-//! A session on a player with no device, for the tests of this folder.
+//! A session on a player with no device, for tests.
 
 use std::sync::{Arc, Mutex as SyncMutex};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use crate::infra::audio::LocalPlayer;
 use crate::infra::queue::snapshot_tracks;
 use crate::infra::ytmusic::testing::{Answer, Mock, SILENT};
 
-pub(super) struct SessionTest {
+pub(crate) struct SessionTest {
   pub mock: Mock,
   mixer: SyncMutex<Option<Box<dyn Iterator<Item = f32> + Send>>>,
 }
@@ -54,7 +54,7 @@ pub(super) fn only_good_plays(endpoint: &str, body: &Value) -> Answer {
   }
 }
 
-pub(super) async fn session_app(tracks: &[&str]) -> SessionTest {
+pub(crate) async fn session_app(tracks: &[&str]) -> SessionTest {
   session_app_with(tracks, |_, _| Err(SILENT)).await
 }
 

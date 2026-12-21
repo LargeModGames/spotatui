@@ -4,6 +4,7 @@ import { useCallback, useState, type ReactNode } from 'react';
 import { Animated, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { uriOfId } from '@gui/format';
 import { playRequest } from '@gui/libraryModel';
 import { albumKind, yearOf } from '@gui/pagesModel';
 
@@ -25,7 +26,7 @@ const POPULAR = 5;
 const POPULAR_MORE = 10;
 const RELEASES = 4;
 
-/** An artist by its Spotify id, laid out as in Spotify's app; `name` and `image` show while it loads. */
+/** An artist by the id of the core, laid out as in Spotify's app; `name` and `image` show while it loads. */
 export default function ArtistScreen() {
   const term = useTerminal();
   const { id, name, image } = useLocalSearchParams<CollectionParams>();
@@ -42,7 +43,7 @@ export default function ArtistScreen() {
       if (!page) send({ Open: { Artist: { id, name: name ?? '' } } });
     }, [page, id, name, send]),
   );
-  const uri = `spotify:artist:${id}`;
+  const uri = uriOfId('artist', id);
   const playsHere = item?.context_uri === uri;
   const top = page?.top_tracks ?? [];
   const albums = page?.albums ?? [];

@@ -325,6 +325,7 @@ impl App {
       Source::YouTubeMusic if !self.youtube_music_account().signed_in => return,
       Source::YouTubeMusic => {
         self.dispatch(IoEvent::GetUser);
+        self.fetch_mobile_home();
         IoEvent::GetPlaylists
       }
       Source::Spotify => return,

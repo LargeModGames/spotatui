@@ -7,7 +7,7 @@ import { songCount } from '@gui/libraryModel';
 import { lengthLine } from '@gui/pagesModel';
 import { filterTracks, isDefaultSort, parseSort, removeAction, shownPlayRequest, SORT_OPTIONS, sortTracks, sortValue, type Sort } from '@gui/sortModel';
 
-import type { CollectionParams } from '@/collections';
+import { isYouTubeMusic, type CollectionParams } from '@/collections';
 import { Collection } from '@/components/Collection';
 import { SearchField } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
@@ -50,7 +50,7 @@ export default function PlaylistScreen() {
   const image = info?.image_url ?? (params.image || null) ?? tracks.find((track) => track.image_url)?.image_url ?? null;
   const mine = !!uri && !!library?.editable.includes(uri) && !info?.collaborative;
   const playsHere = liked ? !!item?.context_uri?.includes(':collection') : !!uri && item?.context_uri === uri;
-  const list = uri ? { source: 'Spotify' as const, uri } : null;
+  const list = uri ? { source: isYouTubeMusic(uri) ? ('YouTubeMusic' as const) : ('Spotify' as const), uri } : null;
   const rows = useMemo(() => filterTracks(sortTracks(tracks, sort), query), [tracks, sort, query]);
   const sorted = !isDefaultSort(sort);
   const reordered = sorted || query.trim() !== '';

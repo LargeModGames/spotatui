@@ -2,7 +2,10 @@ import type { DiscoverPayload } from '@gui/bindings/DiscoverPayload';
 import type { DiscoverPlaylist } from '@gui/bindings/DiscoverPlaylist';
 import type { PlaylistInfo } from '@gui/bindings/PlaylistInfo';
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
+import { uriOfId } from '@gui/format';
 import { songCount } from '@gui/libraryModel';
+
+import { isYouTubeMusic } from '@/collections';
 
 /** One row of cards, as Spotify's Home shows it. */
 export const SHELF_MAX = 8;
@@ -45,16 +48,21 @@ export function featureOf(
   const own = playlists.find((playlist) => playlist.uri === lastContext);
   if (own) return { uri: own.uri, name: own.name, image: own.image_url, byline: `Playlist · ${own.owner}`, track: null };
   const made = forYou.find((playlist) => playlist.uri === lastContext);
-  if (made) return { uri: made.uri, name: made.name, image: made.image_url, byline: 'Playlist · Spotify', track: null };
-  const track = albums.find((album) => `spotify:album:${album.album_id}` === newestAlbum) ?? albums[0];
+  if (made) return { uri: made.uri, name: made.name, image: made.image_url, byline: `Playlist · ${makerOf(made.uri)}`, track: null };
+  const track = albums.find((album) => album.album_id && uriOfId('album', album.album_id) === newestAlbum) ?? albums[0];
   if (!track?.album_id) return null;
   return {
-    uri: `spotify:album:${track.album_id}`,
+    uri: uriOfId('album', track.album_id),
     name: track.album,
     image: track.image_url,
     byline: `Album · ${track.artists.join(', ')}`,
     track,
   };
+}
+
+/** The service that made a playlist with no other owner. */
+export function makerOf(uri: string): string {
+  return isYouTubeMusic(uri) ? 'YouTube Music' : 'Spotify';
 }
 
 /** Every Made For You playlist once, in page order: a playlist can sit on two shelves. */
