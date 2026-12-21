@@ -28,10 +28,14 @@ use crate::infra::network::IoEvent;
 #[cfg(feature = "youtube-music")]
 use crate::infra::ytmusic::{self as youtube_music, map};
 #[cfg(feature = "youtube-music")]
+use ::ytmusic::model::LikeStatus;
+#[cfg(feature = "youtube-music")]
 use anyhow::Context;
 use rspotify::model::track::FullTrack;
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 use serde_json::{json, Value};
+#[cfg(feature = "youtube-music")]
+use std::collections::HashMap;
 use std::collections::HashSet;
 #[cfg(all(test, any(feature = "mcp-server", feature = "ai-dj")))]
 use tokio::sync::oneshot;
@@ -370,6 +374,17 @@ impl Network {
       DjToolCall::GetArtist { artist } => self.dj_artist(&artist).await,
       DjToolCall::ListDevices => self.dj_devices().await,
       DjToolCall::TransferPlayback { device } => self.dj_transfer(&device).await,
+      #[cfg(feature = "youtube-music")]
+      DjToolCall::LikeTracks { uris, liked } if provider_of(&uris[0]) == Source::YouTubeMusic => {
+        let refused = not_connected(&*self.app.lock().await, Source::YouTubeMusic);
+        match refused {
+          Some(refused) => refused,
+          None => self
+            .dj_like_youtube_music(uris, liked)
+            .await
+            .unwrap_or_else(|e| ToolOutcome::error(format!("Could not change the likes: {e:#}"))),
+        }
+      }
       DjToolCall::LikeTracks { uris, liked } => self.dj_like(uris, liked).await,
       // Everything else is answered without the network, before the event is
       // ever dispatched (`tools::execute_app_only`).
@@ -562,30 +577,11 @@ impl Network {
 
   /// Toggles only the tracks whose liked state differs, after reading it.
   async fn dj_like(&self, uris: Vec<String>, liked: bool) -> ToolOutcome {
-    let provider = provider_of(&uris[0]);
-    let refused = match provider {
-      Source::YouTubeMusic => not_connected(&*self.app.lock().await, provider),
-      _ => None,
-    };
-    if let Some(refused) = refused {
-      return refused;
-    }
-    let states = match provider {
-      #[cfg(feature = "youtube-music")]
-      Source::YouTubeMusic => self.youtube_music_likes(&uris).await.map(|likes| {
-        uris
-          .iter()
-          .filter_map(|uri| likes.get(uri).copied())
-          .collect()
-      }),
-      _ => self.library_contains_uris(&uris).await,
-    };
-    let states: Vec<bool> = match states {
+    let states = match self.library_contains_uris(&uris).await {
       Ok(states) if states.len() == uris.len() => states,
       Ok(states) => {
         return ToolOutcome::error(format!(
-          "Could not read Liked Songs: {} answered for {} of {} track(s)",
-          provider.label(),
+          "Could not read Liked Songs: Spotify answered for {} of {} track(s)",
           states.len(),
           uris.len()
         ))
@@ -596,7 +592,7 @@ impl Network {
     let mut changed = 0;
     for (uri, is_liked) in uris.iter().zip(states) {
       let id = uri.trim_start_matches("spotify:track:").to_string();
-      // The toggle reads this set, so it must match the account before the toggle.
+      // The toggle reads this set, so it must match Spotify before the toggle.
       if is_liked {
         app.liked_song_ids_set_mut().insert(id);
       } else {
@@ -607,14 +603,36 @@ impl Network {
         changed += 1;
       }
     }
-    let unchanged = uris.len() - changed;
-    ToolOutcome::ok_localized(|strings| {
-      if liked {
-        strings.status.tools.liking(changed, unchanged)
-      } else {
-        strings.status.tools.unliking(changed, unchanged)
+    like_outcome(liked, changed, uris.len() - changed)
+  }
+
+  /// Rates the songs that differ, and answers when the server has all ratings.
+  /// It runs between the other changes of the account, so no older like waits.
+  #[cfg(feature = "youtube-music")]
+  async fn dj_like_youtube_music(
+    &self,
+    mut uris: Vec<String>,
+    liked: bool,
+  ) -> anyhow::Result<ToolOutcome> {
+    let mut seen = HashSet::new();
+    uris.retain(|uri| seen.insert(uri.clone()));
+    let service = self.youtube_music().await?;
+    let request = youtube_music::Request::new(&self.app, &service);
+    let likes = self.youtube_music_likes(&request, &uris).await?;
+    if let Some(uri) = uris.iter().find(|uri| !likes.contains_key(*uri)) {
+      anyhow::bail!("YouTube Music has no track {uri}");
+    }
+    let mut changed = 0;
+    for uri in &uris {
+      if likes[uri].is_settled(liked) {
+        continue;
       }
-    })
+      youtube_music::set_like(&request, uri, liked)
+        .await
+        .with_context(|| format!("{changed} track(s) changed, then {uri} failed"))?;
+      changed += 1;
+    }
+    Ok(like_outcome(liked, changed, uris.len() - changed))
   }
 
   async fn dj_search(&self, query: &str, limit: usize, turn: Option<DjTurn>) -> ToolOutcome {
@@ -1088,6 +1106,17 @@ impl Network {
 }
 
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+fn like_outcome(liked: bool, changed: usize, unchanged: usize) -> ToolOutcome {
+  ToolOutcome::ok_localized(|strings| {
+    if liked {
+      strings.status.tools.liking(changed, unchanged)
+    } else {
+      strings.status.tools.unliking(changed, unchanged)
+    }
+  })
+}
+
+#[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 fn album_outcome(name: &str, artists: &str, year: &str, tracks: Vec<Value>) -> ToolOutcome {
   let text = format!(
     "{name} by {artists} ({year}), {} tracks:\n{}",
@@ -1183,6 +1212,26 @@ enum PlaylistOwnership {
   Unchecked,
 }
 
+/// The like of one song, as the server and the app know it. The app does not
+/// take over a server rating while other likes change, and the server can show
+/// an old rating for some seconds.
+#[cfg(feature = "youtube-music")]
+struct SongLike {
+  server: Option<bool>,
+  app: bool,
+}
+
+#[cfg(feature = "youtube-music")]
+impl SongLike {
+  fn is_liked(&self) -> bool {
+    self.app || self.server == Some(true)
+  }
+
+  fn is_settled(&self, liked: bool) -> bool {
+    self.app == liked && self.server == Some(liked)
+  }
+}
+
 /// The YouTube Music lookups of the tools.
 #[cfg(feature = "youtube-music")]
 impl Network {
@@ -1203,28 +1252,26 @@ impl Network {
     Ok(songs.take(limit).collect())
   }
 
-  /// Whether each of these tracks is liked. The app takes over the ratings.
+  /// The likes of these tracks. The app takes over the ratings.
   async fn youtube_music_likes(
     &self,
+    request: &youtube_music::Request,
     uris: &[String],
-  ) -> anyhow::Result<std::collections::HashMap<String, bool>> {
-    let service = self.youtube_music().await?;
-    let epoch = self.app.lock().await.liked_state_epoch;
+  ) -> anyhow::Result<HashMap<String, SongLike>> {
+    let epoch = request.liked_epoch().await;
     let ids: Vec<_> = uris.iter().filter_map(|uri| map::video_id(uri)).collect();
-    let tracks = service.client().tracks(&ids).await?;
-    let mut app = self.app.lock().await;
+    let tracks = request.client().tracks(&ids).await?;
+    let mut app = request.library().await.context("the account changed")?;
     youtube_music::note_likes(&mut app, &tracks, epoch);
-    Ok(
-      tracks
-        .iter()
-        .filter_map(|track| track.video_id.as_ref())
-        .map(map::track_uri)
-        .map(|uri| {
-          let liked = app.liked_song_ids_set().contains(&uri);
-          (uri, liked)
-        })
-        .collect(),
-    )
+    let like = |track: &::ytmusic::model::Track| {
+      let uri = map::track_uri(track.video_id.as_ref()?);
+      let like = SongLike {
+        server: track.like.map(|like| like == LikeStatus::Liked),
+        app: app.liked_song_ids_set().contains(&uri),
+      };
+      Some((uri, like))
+    };
+    Ok(tracks.iter().filter_map(like).collect())
   }
 
   async fn youtube_music_tracks(&self, uris: &[&String], report: &mut ResolveReport) {
@@ -1561,11 +1608,18 @@ impl Network {
     }
     #[cfg(feature = "youtube-music")]
     if !theirs.is_empty() {
-      match self.youtube_music_likes(&theirs).await {
+      let likes = match self.youtube_music().await {
+        Ok(service) => {
+          let request = youtube_music::Request::new(&self.app, &service);
+          self.youtube_music_likes(&request, &theirs).await
+        }
+        Err(e) => Err(e),
+      };
+      match likes {
         Ok(likes) => owned.extend(
           likes
             .into_iter()
-            .filter(|(_, liked)| *liked)
+            .filter(|(_, like)| like.is_liked())
             .map(|(id, _)| id),
         ),
         Err(e) => log::debug!("DJ: YouTube Music like check failed, keeping the batch: {e}"),

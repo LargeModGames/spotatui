@@ -1,11 +1,35 @@
 //! The changes of the library. They run one after the other.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use ytmusic::model::LikeStatus;
 
+use super::map;
 use super::service::Request;
 
-pub async fn toggle_like(_request: &Request, _uri: &str) -> Result<()> {
-  anyhow::bail!("not supported yet")
+pub async fn toggle_like(request: &Request, uri: &str) -> Result<()> {
+  let liked = request.app.lock().await.liked_song_ids_set().contains(uri);
+  set_like(request, uri, !liked).await
+}
+
+/// Rate a song as liked or not, whatever its rating is now.
+pub async fn set_like(request: &Request, uri: &str, like: bool) -> Result<()> {
+  let id = map::video_id(uri).context("not a YouTube Music song")?;
+  let status = if like {
+    LikeStatus::Liked
+  } else {
+    LikeStatus::Indifferent
+  };
+  request.client().rate_song(&id, status).await?;
+  let Some(mut app) = request.library().await else {
+    return Ok(());
+  };
+  if like {
+    app.liked_song_ids_set_mut().insert(uri.to_string());
+  } else {
+    app.liked_song_ids_set_mut().remove(uri);
+  }
+  app.liked_state_epoch = app.liked_state_epoch.wrapping_add(1);
+  Ok(())
 }
 
 pub async fn save_album(_request: &Request, _uri: &str, _save: bool) -> Result<()> {

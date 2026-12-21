@@ -21,6 +21,8 @@ use ytmusic::YtMusic;
 
 use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
+#[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+pub use edits::set_like;
 pub use map::video_id;
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 pub use service::{note_likes, Request};

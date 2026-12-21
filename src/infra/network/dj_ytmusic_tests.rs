@@ -2,8 +2,11 @@
 
 use super::tests::spotify_reply;
 use super::*;
+use crate::infra::dj::exec::{AppExecutor, ToolExecutor};
 use crate::infra::ytmusic::test_answers::{self, Song};
 use crate::infra::ytmusic::testing::{Answer, Mock};
+use std::sync::{mpsc, Arc, Mutex as SyncMutex};
+use std::time::Duration;
 
 const ONE: Song = ("video-00001", "One", "Ann", true);
 const TWO: Song = ("video-00002", "Two", "Ann", false);
@@ -39,6 +42,79 @@ fn service(endpoint: &str, body: &Value) -> Answer {
 
 async fn call(mock: &Mock, call: DjToolCall) -> ToolOutcome {
   Network::answer_dj_tool_call_without_spotify(&mock.app, call, None).await
+}
+
+/// The tools of a running spotatui, with its pump for YouTube Music.
+async fn running_tools(mock: &mut Mock) -> AppExecutor {
+  let events = std::mem::replace(&mut mock.events, mpsc::channel().1);
+  let app = Arc::clone(&mock.app);
+  tokio::spawn(async move {
+    loop {
+      match events.try_recv() {
+        Ok(IoEvent::YtMusic(event)) => youtube_music::dispatch::route(&app, *event).await,
+        Ok(_) => {}
+        Err(mpsc::TryRecvError::Empty) => tokio::time::sleep(Duration::from_millis(1)).await,
+        Err(mpsc::TryRecvError::Disconnected) => return,
+      }
+    }
+  });
+  let sender = mock.app.lock().await.io_tx_clone().unwrap();
+  AppExecutor::silent(Arc::clone(&mock.app), sender)
+}
+
+/// A signed-in account that keeps the ratings, with `ONE` liked. Gives the liked ids.
+async fn rated_account() -> (Mock, Arc<SyncMutex<HashSet<String>>>) {
+  rated_account_that(|_| ()).await
+}
+
+async fn rated_account_that(
+  before: impl Fn(&str) + Send + Sync + 'static,
+) -> (Mock, Arc<SyncMutex<HashSet<String>>>) {
+  let liked = Arc::new(SyncMutex::new(HashSet::from([ONE.0.to_string()])));
+  let ratings = Arc::clone(&liked);
+  let mock = Mock::signed_in(move |endpoint, body| {
+    before(endpoint);
+    let mut ratings = ratings.lock().unwrap();
+    let rated = body["target"]["videoId"].as_str().unwrap_or_default();
+    match endpoint {
+      "like/like" => drop(ratings.insert(rated.to_string())),
+      "like/removelike" => drop(ratings.remove(rated)),
+      _ => {
+        let asked = body["videoIds"].as_array().unwrap();
+        let songs = [ONE, TWO, THREE];
+        let known: Vec<Song> = songs
+          .into_iter()
+          .filter(|song| asked.contains(&json!(song.0)))
+          .map(|(id, title, artist, _)| (id, title, artist, ratings.contains(id)))
+          .collect();
+        return Ok(test_answers::queue(&known));
+      }
+    }
+    Ok(json!({}))
+  })
+  .await;
+  (mock, liked)
+}
+
+fn like(uris: &[&str], liked: bool) -> DjToolCall {
+  DjToolCall::LikeTracks {
+    uris: uris.iter().map(|uri| uri.to_string()).collect(),
+    liked,
+  }
+}
+
+/// Waits until the changes that were asked for until now are over.
+async fn after_changes(mock: &Mock) {
+  let last = "ytmusic:track:last";
+  let toggle = IoEvent::ToggleSaveTrack(last.to_string());
+  mock.app.lock().await.dispatch(toggle);
+  let done = async {
+    while !mock.app.lock().await.liked_song_ids_set().contains(last) {
+      tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+  };
+  let done = tokio::time::timeout(Duration::from_secs(20), done).await;
+  done.expect("the changes end");
 }
 
 fn search() -> DjToolCall {
@@ -155,6 +231,43 @@ async fn exclude_owned_skips_liked_songs_and_those_of_the_own_playlists() {
   );
 }
 
+/// The account of [`rated_account`], with a like of another song that lands
+/// while the server answers for the ratings.
+async fn rated_account_with_a_like_during_each_call() -> (Mock, Arc<SyncMutex<HashSet<String>>>) {
+  let app = Arc::new(std::sync::OnceLock::<
+    Arc<tokio::sync::Mutex<crate::core::app::App>>,
+  >::new());
+  let shared = Arc::clone(&app);
+  let (mock, liked) = rated_account_that(move |endpoint| {
+    if endpoint == "music/get_queue" {
+      let mut app = shared.get().unwrap().try_lock().unwrap();
+      app.liked_state_epoch += 1;
+    }
+  })
+  .await;
+  let _ = app.set(Arc::clone(&mock.app));
+  (mock, liked)
+}
+
+#[tokio::test]
+async fn a_liked_song_counts_as_owned_while_another_like_lands() {
+  let (mock, _) = rated_account_with_a_like_during_each_call().await;
+  mock.app.lock().await.dj.youtube_music_library = Some(DjLibrary::default());
+  let items = uris(&[ONE_URI, TWO_URI]);
+  let data = call(&mock, queue(items, true)).await.structured.unwrap();
+  assert_eq!(data["in_library"], json!(["One \u{2014} Ann"]));
+  assert_eq!(queued_uris(&mock).await, [TWO_URI]);
+}
+
+#[tokio::test]
+async fn an_unlike_reaches_a_song_that_the_app_did_not_know_as_liked() {
+  let (mut mock, liked) = rated_account_with_a_like_during_each_call().await;
+  let tools = running_tools(&mut mock).await;
+  let outcome = tools.call(like(&[ONE_URI], false)).await;
+  assert_eq!(outcome.text, "Unliking 1 track(s); 0 already not liked");
+  assert!(liked.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn exclude_owned_queues_nothing_when_the_playlists_cannot_be_read() {
   let mock = Mock::signed_in(|endpoint, body| match endpoint {
@@ -224,25 +337,80 @@ async fn play_now_starts_a_song_that_exists_and_leaves_playback_alone_for_anothe
 
 #[tokio::test]
 async fn liking_changes_only_the_songs_that_are_not_liked_yet() {
-  let mock = Mock::signed_in(service).await;
-  while mock.events.try_recv().is_ok() {}
-  let like = |liked| DjToolCall::LikeTracks {
-    uris: vec![ONE_URI.to_string(), TWO_URI.to_string()],
-    liked,
-  };
-  let outcome = call(&mock, like(true)).await;
-  assert!(!outcome.is_error, "{}", outcome.text);
-  let changed: Vec<IoEvent> = mock.events.try_iter().collect();
-  assert_eq!(changed.len(), 1);
-  assert!(matches!(
-    &changed[0],
-    IoEvent::YtMusic(event) if matches!(&**event, IoEvent::ToggleSaveTrack(uri) if uri == TWO_URI)
-  ));
+  let (mut mock, liked) = rated_account().await;
+  let tools = running_tools(&mut mock).await;
+  let outcome = tools.call(like(&[ONE_URI, TWO_URI], true)).await;
+  assert_eq!(outcome.text, "Liking 1 track(s); 1 already liked");
+  assert!(
+    liked.lock().unwrap().contains(TWO.0),
+    "the answer waits for the change"
+  );
+  assert_eq!(mock.requests().len(), 2);
 
-  let guest = Mock::guest(service).await;
-  while guest.events.try_recv().is_ok() {}
-  assert!(call(&guest, like(true)).await.is_error);
-  assert!(guest.requests().is_empty() && guest.events.try_recv().is_err());
+  let mut guest = Mock::guest(service).await;
+  let tools = running_tools(&mut guest).await;
+  assert!(tools.call(like(&[ONE_URI], true)).await.is_error);
+  assert!(guest.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_rating_that_the_server_refuses_fails_the_call() {
+  let mut mock = Mock::signed_in(|endpoint, body| match endpoint {
+    "like/like" => Err(400),
+    _ => service(endpoint, body),
+  })
+  .await;
+  let tools = running_tools(&mut mock).await;
+  let outcome = tools.call(like(&[TWO_URI], true)).await;
+  assert!(outcome.is_error, "{}", outcome.text);
+  assert!(!mock.app.lock().await.liked_song_ids_set().contains(TWO_URI));
+}
+
+#[tokio::test]
+async fn a_second_like_call_that_waits_does_not_take_the_first_one_back() {
+  let (mut mock, liked) = rated_account().await;
+  let tools = running_tools(&mut mock).await;
+  tokio::join!(
+    tools.call(like(&[ONE_URI, TWO_URI], true)),
+    tools.call(like(&[TWO_URI], true))
+  );
+  after_changes(&mock).await;
+  assert!(liked
+    .lock()
+    .unwrap()
+    .is_superset(&HashSet::from([ONE.0, TWO.0].map(str::to_string))));
+}
+
+#[tokio::test]
+async fn a_song_that_is_named_twice_ends_up_liked() {
+  let (mut mock, liked) = rated_account().await;
+  let tools = running_tools(&mut mock).await;
+  tools.call(like(&[TWO_URI, TWO_URI], true)).await;
+  after_changes(&mock).await;
+  assert!(liked.lock().unwrap().contains(TWO.0));
+}
+
+#[tokio::test]
+async fn an_unlike_right_after_a_like_wins() {
+  let (mut mock, liked) = rated_account().await;
+  let tools = running_tools(&mut mock).await;
+  tokio::join!(
+    tools.call(like(&[TWO_URI], true)),
+    tools.call(like(&[TWO_URI], false))
+  );
+  after_changes(&mock).await;
+  assert!(!liked.lock().unwrap().contains(TWO.0));
+}
+
+#[tokio::test]
+async fn a_like_call_knows_the_like_of_the_user_that_still_waits() {
+  let (mut mock, liked) = rated_account().await;
+  let tools = running_tools(&mut mock).await;
+  let toggle = IoEvent::ToggleSaveTrack(TWO_URI.to_string());
+  mock.app.lock().await.dispatch(toggle);
+  tools.call(like(&[TWO_URI], true)).await;
+  after_changes(&mock).await;
+  assert!(liked.lock().unwrap().contains(TWO.0));
 }
 
 #[tokio::test]

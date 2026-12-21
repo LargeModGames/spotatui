@@ -924,6 +924,13 @@ impl DjToolCall {
     }
   }
 
+  /// Whether this call waits for its turn between the changes of the YouTube
+  /// Music account. The other writes send one change for each item.
+  pub fn changes_youtube_music(&self) -> bool {
+    cfg!(feature = "youtube-music")
+      && matches!(self, Self::LikeTracks { uris, .. } if provider_of(&uris[0]) == Source::YouTubeMusic)
+  }
+
   /// Whether this call is refused without a Spotify session: a search and
   /// named queue items can still be answered through YouTube Music or YouTube.
   pub fn needs_spotify_session(&self) -> bool {

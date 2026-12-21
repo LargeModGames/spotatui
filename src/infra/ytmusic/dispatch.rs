@@ -52,6 +52,10 @@ pub(super) fn spawn_change_worker(
 }
 
 fn is_change(event: &IoEvent) -> bool {
+  #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+  if matches!(event, IoEvent::DjToolCall(_)) {
+    return true;
+  }
   matches!(
     event,
     IoEvent::ToggleSaveTrack(_)
@@ -98,6 +102,13 @@ async fn run(request: &Request, event: IoEvent) -> Result<()> {
       crate::infra::network::Network::new(None, &request.app)
         .dj_index_library(crate::core::source::Source::YouTubeMusic)
         .await;
+      Ok(())
+    }
+
+    #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+    IoEvent::DjToolCall(call) => {
+      let mut network = crate::infra::network::Network::new(None, &request.app);
+      network.run_dj_tool_call(*call).await;
       Ok(())
     }
 
