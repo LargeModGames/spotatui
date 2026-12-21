@@ -414,7 +414,7 @@ impl App {
       }
       PlayingItem::NotSpotify => match self.playing_youtube_music_song() {
         Some((uri, name)) => self.begin_add_track_to_playlist_flow(Some(uri), name),
-        None => self.set_status_message(self.strings().status.app.playlist_needs_spotify, 4),
+        None => self.set_status_message(self.strings().status.app.track_cannot_add, 4),
       },
       PlayingItem::Nothing => {
         self.set_status_message(self.strings().status.app.no_current_track.to_string(), 4);
@@ -752,19 +752,37 @@ mod tests {
   }
 
   #[cfg(feature = "queue-download")]
-  #[test]
-  fn a_playing_youtube_music_song_can_be_liked_and_added() {
+  fn play_decoded(app: &mut App, uri: &str) {
     use crate::infra::queue::{DecodedQueuePlayback, QueueNowPlaying};
-    let (mut app, rx) = app_with_two_libraries();
     app.queue_now = Some(QueueNowPlaying::Decoded(DecodedQueuePlayback {
       player: Arc::new(crate::infra::audio::LocalPlayer::without_audio_device()),
-      track: crate::core::app::test_support::queue_track(Some(TUBE_SONG), "Song"),
+      track: crate::core::app::test_support::queue_track(Some(uri), "Song"),
       advancing: false,
       fetch_id: 0,
       tempfile: None,
       abort_handle: None,
       quality: None,
     }));
+  }
+
+  #[cfg(feature = "queue-download")]
+  #[test]
+  fn a_playing_song_of_a_source_with_no_account_cannot_be_added() {
+    let (mut app, _rx) = app_with_two_libraries();
+    play_decoded(&mut app, "subsonic:track:1");
+    app.begin_add_playing_track_to_playlist_flow();
+    assert_eq!(
+      app.status_message(),
+      Some("Track cannot be added to playlist")
+    );
+    assert!(app.pending_playlist_track_add.is_none());
+  }
+
+  #[cfg(feature = "queue-download")]
+  #[test]
+  fn a_playing_youtube_music_song_can_be_liked_and_added() {
+    let (mut app, rx) = app_with_two_libraries();
+    play_decoded(&mut app, TUBE_SONG);
 
     app.toggle_save_current_item();
     assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(event))
