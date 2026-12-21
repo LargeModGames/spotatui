@@ -12,8 +12,8 @@ use super::{PlaylistRead, SyncClient, SyncClients};
 use crate::core::app::App;
 use crate::core::playlist_sync::store;
 use crate::core::playlist_sync::{
-  pick_candidate, plan, Endpoint, Link, LinkOutcome, LinkReport, Mirror, MirrorRun, SyncReason,
-  SyncReport, SyncTrack, UnmatchReason, Unmatched,
+  pick_candidate, plan, Endpoint, Link, LinkOutcome, LinkReport, Mirror, MirrorRun, SyncPlan,
+  SyncReason, SyncReport, SyncTrack, UnmatchReason, Unmatched,
 };
 use crate::core::source::Source;
 use crate::infra::network::requests;
@@ -378,6 +378,10 @@ struct MirrorWork<'a, C> {
   /// The mirror tracks this run paired, by key.
   resolved: BTreeMap<String, SyncTrack>,
   unmatched: Vec<Unmatched>,
+  /// Whether this run removes nothing from the mirror.
+  keeps_all: bool,
+  /// See [`Mirror::removing`].
+  removing: BTreeMap<String, usize>,
   added: usize,
   /// See [`RunState::written`].
   written: &'a Mutex<BTreeMap<String, Written>>,
@@ -390,6 +394,17 @@ impl<C: SyncClient> MirrorWork<'_, C> {
       .insert(master_key.to_string(), found.key.clone());
     self.pairs.insert(master_key.to_string(), found.key.clone());
     self.resolved.insert(found.key.clone(), found);
+  }
+
+  /// What these pairs still ask for, without a removal that is not safe.
+  fn writes(&self, pairs: &BTreeMap<String, String>) -> SyncPlan {
+    let mut writes = plan(self.master, &self.on_mirror, pairs);
+    writes.to_remove.retain(|key| {
+      // An earlier removal that lost its answer can have taken its copy already.
+      let is_taken = |left: &usize| self.copies(key) <= *left;
+      !self.keeps_all && !self.removing.get(key).is_some_and(is_taken)
+    });
+    writes
   }
 
   /// Send every planned add and record the pairs that landed, also when a later
@@ -539,7 +554,6 @@ async fn sync_mirror<C: SyncClient>(
     let is_known = |known: &Unmatched| known.master_key == entry.key;
     !mirror.unmatched.iter().any(is_known)
   });
-  let keeps_all = lost_a_track || opposed.decided.is_some();
   let mut work = MirrorWork {
     client,
     endpoint,
@@ -555,6 +569,8 @@ async fn sync_mirror<C: SyncClient>(
       .chain(&source.read.lost)
       .map(|track| Unmatched::new(track, UnmatchReason::NotSyncable))
       .collect(),
+    keeps_all: lost_a_track || opposed.decided.is_some(),
+    removing: mirror.removing.clone(),
     added: 0,
     written: &state.written,
   };
@@ -631,22 +647,15 @@ async fn sync_mirror<C: SyncClient>(
   }
 
   if state.dry_run {
-    let mut writes = plan(&master, &work.on_mirror, &work.pairs);
-    if keeps_all {
-      writes.to_remove.clear();
-    }
+    let writes = work.writes(&work.pairs);
     work.added = add_rows(&master, &writes.to_add, &work.resolved).len();
     return work.finished(writes.to_remove.len(), LinkOutcome::Ran);
   }
 
-  let mirror = &mut link.mirrors[index];
-  if let Err(e) = work.flush(mirror).await {
+  if let Err(e) = work.flush(&mut link.mirrors[index]).await {
     return work.stopped(&e, &mut state.stop);
   }
-  let mut writes = plan(&master, &work.on_mirror, &mirror.matches);
-  if keeps_all {
-    writes.to_remove.clear();
-  }
+  let writes = work.writes(&link.mirrors[index].matches);
   let mut removed = 0;
   if !writes.stale.is_empty() {
     // An unfinished run records nothing, so a new lost entry protects the mirror again.
@@ -659,14 +668,26 @@ async fn sync_mirror<C: SyncClient>(
       }
     }
     if !writes.to_remove.is_empty() {
+      let removing: Vec<_> = writes
+        .to_remove
+        .iter()
+        .map(|key| (key.clone(), work.copies_left(key)))
+        .filter(|(_, left)| *left > 0)
+        .collect();
+      if !removing.is_empty() {
+        // On the disk before the removal, so that a quit between them is safe too.
+        link.mirrors[index].removing.extend(removing);
+        checkpoint(state, link).await;
+      }
       if let Err(e) = work.remove(&writes.to_remove).await {
         return work.stopped(&e, &mut state.stop);
       }
     }
     removed = writes.to_remove.len();
-    mirror.drop_stale(&writes.stale);
+    link.mirrors[index].drop_stale(&writes.stale);
   }
   let run = work.finished(removed, LinkOutcome::Ran);
+  let mirror = &mut link.mirrors[index];
   mirror.finish_run(work.unmatched, state.now.clone());
   run
 }
@@ -798,6 +819,17 @@ mod tests {
     fail_add_from: Option<usize>,
     /// The keys that an add refuses.
     refuses: Vec<String>,
+    on_remove: OnRemove,
+    quit: tokio::sync::Notify,
+  }
+
+  /// What follows on a removal.
+  #[derive(Clone, Copy, Default)]
+  enum OnRemove {
+    #[default]
+    Answer,
+    LostAnswer,
+    Quit,
   }
 
   impl FakeClient {
@@ -872,7 +904,14 @@ mod tests {
 
     async fn remove(&self, _playlist_uri: &str, keys: &[String]) -> Result<()> {
       self.removed.lock().unwrap().push(keys.to_vec());
-      Ok(())
+      match self.on_remove {
+        OnRemove::Answer => Ok(()),
+        OnRemove::LostAnswer => Err(anyhow!("the answer was lost")),
+        OnRemove::Quit => {
+          self.quit.notify_one();
+          std::future::pending().await
+        }
+      }
     }
   }
 
@@ -1417,6 +1456,43 @@ mod tests {
     // Spotify removes every copy.
     let after_all_copies = removed_from_the_third_playlist(Source::Spotify).await;
     assert_eq!(after_all_copies, vec![vec!["q2"]]);
+  }
+
+  #[tokio::test]
+  async fn a_retry_of_an_unclear_removal_leaves_the_copy_of_the_user() {
+    for unclear in [OnRemove::LostAnswer, OnRemove::Quit] {
+      let dir = tempfile::tempdir().unwrap();
+      let (app, _rx) = test_app();
+      let pairs = mirror_at(QOBUZ, &[("m2", "x2"), ("m3", "x3")]);
+      let path = seeded_store(
+        &dir,
+        vec![link_at("aaa", "Road Trip", SPOTIFY, vec![pairs])],
+      );
+      let run = |keys: &[&str], on_remove: OnRemove| {
+        let qobuz = FakeClient {
+          on_remove,
+          ..fake(keys.iter().map(|key| track(key, key)).collect())
+        };
+        let clients = fake_clients(vec![(SPOTIFY, fake(Vec::new())), (QOBUZ, qobuz)]);
+        let (app, path) = (&app, &path);
+        async move {
+          let qobuz = &clients.by_uri[QOBUZ];
+          tokio::select! {
+            _ = run_all(&clients, app, path, None, false, true) => {}
+            _ = qobuz.quit.notified() => {}
+          }
+          qobuz.removed_keys()
+        }
+      };
+
+      let both = vec![vec!["x2", "x3"]];
+      assert_eq!(run(&["x2", "x2", "x3", "x3"], unclear).await, both);
+      // The first removal took one copy of "x2" only.
+      assert_eq!(run(&["x2", "x3", "x3"], unclear).await, vec![vec!["x3"]]);
+      assert!(run(&["x2", "x3"], OnRemove::Answer).await.is_empty());
+      let saved = saved_mirror(&path, 0, 0);
+      assert!(saved.matches.is_empty() && saved.removing.is_empty());
+    }
   }
 
   #[tokio::test]

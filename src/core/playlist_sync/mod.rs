@@ -55,6 +55,10 @@ pub struct Mirror {
   /// Search results that can be retried but cannot authorize a removal.
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub pending_matches: BTreeMap<String, String>,
+  /// The copies that stay of each track in an unfinished removal, so that a retry
+  /// does not take one more.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub removing: BTreeMap<String, usize>,
   #[serde(default)]
   pub unmatched: Vec<Unmatched>,
   /// RFC 3339 stamp of the last finished run.
@@ -122,6 +126,7 @@ impl Mirror {
       endpoint,
       matches: BTreeMap::new(),
       pending_matches: BTreeMap::new(),
+      removing: BTreeMap::new(),
       unmatched: Vec::new(),
       last_run: None,
     }
@@ -144,6 +149,7 @@ impl Mirror {
   /// Close a run: replace the unmatched list and stamp `at` as the last run.
   pub fn finish_run(&mut self, unmatched: Vec<Unmatched>, at: String) {
     self.unmatched = unmatched;
+    self.removing.clear();
     self.last_run = Some(at);
   }
 }

@@ -4190,6 +4190,7 @@ mod tests {
         endpoint: endpoint(Source::Qobuz, "Road Trip"),
         matches: [("a".to_string(), "b".to_string())].into_iter().collect(),
         pending_matches: [("p".to_string(), "q".to_string())].into_iter().collect(),
+        removing: Default::default(),
         unmatched: vec![Unmatched {
           master_key: "c".to_string(),
           title: "Levels".to_string(),
