@@ -2,7 +2,7 @@ use super::common_key_events;
 use crate::core::action::{Action, OpenTarget};
 use crate::core::app::{ActiveBlock, RouteId, SidebarBlock};
 use crate::core::app::{App, DialogContext, PlaylistFolderItem};
-use crate::core::requirement::{Capability, Requirement};
+use crate::core::requirement::{Capability, Requirement, BROWSE_ACCOUNT_LIBRARY};
 use crate::core::source::Source;
 use crate::tui::event::Key;
 
@@ -198,7 +198,9 @@ pub fn handler(key: Key, app: &mut App) {
     }
     // Config files may bind pinning to an existing sidebar key. Keep navigation
     // and the other sidebar actions above it so those bindings retain priority.
-    k if k == app.user_config.keys.pin_playlist && app.active_source.supports_library() => {
+    k if k == app.user_config.keys.pin_playlist
+      && app.availability(BROWSE_ACCOUNT_LIBRARY).is_available() =>
+    {
       let uri = app
         .view
         .selected_playlist_index

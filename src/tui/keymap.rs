@@ -10,7 +10,9 @@
 use crate::core::action::{Action, CopyTarget, LibraryTarget, NavTarget};
 use crate::core::app::{App, YouTubeMusicRequest};
 use crate::core::input::Key;
-use crate::core::requirement::{Capability, Requirement};
+use crate::core::requirement::{
+  Capability, Requirement, BROWSE_ACCOUNT_LIBRARY, SESSION_OR_YOUTUBE_MUSIC,
+};
 use crate::core::sort::SortContext;
 use crate::core::source::Source;
 use crate::core::user_config::KeyBindings;
@@ -65,13 +67,7 @@ const LIBRARY: Requirement = Requirement::Capability(Capability::Library);
 // The first option names what the hint tells on the other sources.
 const SPOTIFY_OR_YTM: Requirement =
   Requirement::AnyOf(&[SPOTIFY, Requirement::Source(Source::YouTubeMusic)]);
-const SESSION_OR_YTM: Requirement =
-  Requirement::AnyOf(&[SESSION, Requirement::Source(Source::YouTubeMusic)]);
 const SESSION_OR_LIBRARY: Requirement = Requirement::AnyOf(&[SESSION, LIBRARY]);
-const BROWSE_SPOTIFY_OR_YTM: Requirement = Requirement::AnyOf(&[
-  Requirement::BrowseSource(Source::Spotify),
-  Requirement::BrowseSource(Source::YouTubeMusic),
-]);
 const RADIO: Requirement = Requirement::Source(Source::Radio);
 const LIKE: Requirement = Requirement::Capability(Capability::Like);
 const PLAYLIST_WRITE: Requirement = Requirement::Capability(Capability::PlaylistWrite);
@@ -108,19 +104,19 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Binding(|k| k.jump_to_album),
       help.context_general,
     )
-    .needs(SESSION_OR_YTM),
+    .needs(SESSION_OR_YOUTUBE_MUSIC),
     row(
       help.current_artist_albums,
       Binding(|k| k.jump_to_artist_album),
       help.context_general,
     )
-    .needs(SESSION_OR_YTM),
+    .needs(SESSION_OR_YOUTUBE_MUSIC),
     row(
       help.current_context,
       Binding(|k| k.jump_to_context),
       help.context_general,
     )
-    .needs(SESSION_OR_YTM),
+    .needs(SESSION_OR_YOUTUBE_MUSIC),
     row(
       help.volume_up,
       Binding(|k| k.increase_volume),
@@ -166,13 +162,13 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Binding(|k| k.copy_song_url),
       help.context_general,
     )
-    .needs(SESSION_OR_YTM),
+    .needs(SESSION_OR_YOUTUBE_MUSIC),
     row(
       help.copy_album_url,
       Binding(|k| k.copy_album_url),
       help.context_general,
     )
-    .needs(SESSION_OR_YTM),
+    .needs(SESSION_OR_YOUTUBE_MUSIC),
     row(
       help.cycle_repeat,
       Binding(|k| k.repeat),
@@ -595,7 +591,7 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       help.context_stats,
     ),
     row(help.stats_period, Literal("[ / ]"), help.context_stats),
-    row(help.stats_play, Literal("<Enter>"), help.context_stats).needs(SESSION_OR_YTM),
+    row(help.stats_play, Literal("<Enter>"), help.context_stats).needs(SESSION_OR_YOUTUBE_MUSIC),
     row(
       help.playlist_sync_open,
       Literal(help.library_sidebar),
@@ -652,7 +648,7 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Binding(|k| k.pin_playlist),
       help.context_sidebar_playlists,
     )
-    .needs(BROWSE_SPOTIFY_OR_YTM),
+    .needs(BROWSE_ACCOUNT_LIBRARY),
     #[cfg(feature = "milkdrop")]
     row(help.milkdrop_preset, Literal("[ ]"), help.context_general),
     #[cfg(feature = "milkdrop")]
@@ -1327,7 +1323,7 @@ mod tests {
       .iter()
       .find(|entry| entry.description == strings.help.playlist_pin)
       .unwrap();
-    assert_eq!(entry.needs, BROWSE_SPOTIFY_OR_YTM);
+    assert_eq!(entry.needs, BROWSE_ACCOUNT_LIBRARY);
     let HelpKey::Binding(read) = entry.key else {
       panic!("pin key must be rebindable")
     };
