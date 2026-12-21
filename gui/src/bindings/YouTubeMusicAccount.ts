@@ -6,6 +6,6 @@ import type { YouTubeMusicChannel } from "./YouTubeMusicChannel";
  */
 export type YouTubeMusicAccount = { signed_in: boolean, 
 /**
- * The sign-in window is open.
+ * A sign-in runs: its browser window opens or is open.
  */
 signing_in: boolean, channels: Array<YouTubeMusicChannel>, };
