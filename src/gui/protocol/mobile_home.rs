@@ -40,18 +40,23 @@ fn write_json(path: &Path, value: &impl Serialize) {
   }
 }
 
+/// Whether the live library is the one of a connected Spotify account.
+fn shows_spotify(app: &App) -> bool {
+  app.spotify_connected && app.active_source != Source::YouTubeMusic
+}
+
 /// The connected account whose data may be saved.
 fn signed_in_account(app: &App) -> Option<&str> {
   app
     .user()
     .as_ref()
     .map(|user| user.id.as_str())
-    .filter(|id| app.spotify_connected && !id.is_empty())
+    .filter(|id| shows_spotify(app) && !id.is_empty())
 }
 
 /// A connected app whose profile is not loaded yet or belongs to `account`.
 fn same_account(app: &App, account: &str) -> bool {
-  app.spotify_connected && app.user().as_ref().is_none_or(|user| user.id == account)
+  shows_spotify(app) && app.user().as_ref().is_none_or(|user| user.id == account)
 }
 
 /// Display-only metadata, never a playback state, action target or clock.
@@ -306,6 +311,32 @@ mod tests {
     assert!(startup.expire(&app, deadline).is_none());
     std::fs::write(dir.path().join(TRACK_FILE), b"{").unwrap();
     assert!(!shows_preview(&Startup::read(dir.path(), "listener"), &app));
+  }
+
+  #[test]
+  fn the_library_of_youtube_music_is_never_saved_and_gets_no_spotify_rows() {
+    let saved = Home {
+      account: "listener".into(),
+      playlists: vec![playlist_info("id", "Home", "listener", false)],
+      recent: recently_played(&App::default()),
+      shelves: Vec::new(),
+    };
+    let mut app = App::default();
+    app.spotify_connected = true;
+    app.set_active_source(Source::YouTubeMusic);
+    let mut message = channel_message(&app, DisplayDomain::Library, 1, None).unwrap();
+    saved.fill(&app, &mut message);
+    let ServerMessage::Library { payload, .. } = message else {
+      panic!()
+    };
+    assert!(payload.spotify.is_empty());
+
+    *app.user_mut() = Some(user_info("ytmusic:me"));
+    *app.playlists_mut() = Some(Default::default());
+    app.recently_played = Some(Default::default());
+    app.end_discover_fetch(Some(crate::core::test_helpers::discover_shelves()));
+    app.note_display_changes();
+    assert!(Home::capture(&app).is_none());
   }
 
   #[test]
