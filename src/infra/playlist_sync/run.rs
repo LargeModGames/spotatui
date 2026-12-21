@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 
-use super::{SyncClient, SyncClients};
+use super::{PlaylistRead, SyncClient, SyncClients};
 use crate::core::app::App;
 use crate::core::playlist_sync::store;
 use crate::core::playlist_sync::{
@@ -214,6 +214,29 @@ pub(crate) async fn remove_link(app: &Arc<Mutex<App>>, path: &Path, id: &str) ->
   Ok(())
 }
 
+/// The master of one link, as this run read it.
+struct Master<C> {
+  client: C,
+  endpoint: Endpoint,
+  read: PlaylistRead,
+  /// Whether a second read gave the same list.
+  confirmed: OnceCell<bool>,
+}
+
+impl<C: SyncClient> Master<C> {
+  /// Read the list again before a removal: one short answer must not empty a mirror.
+  async fn confirm(&self) -> Result<bool> {
+    let read_again = || async {
+      let again = self
+        .client
+        .read_playlist(&self.endpoint.playlist_uri)
+        .await?;
+      Ok(again.same_entries(&self.read))
+    };
+    self.confirmed.get_or_try_init(read_again).await.copied()
+  }
+}
+
 /// One link: read the master once, then bring every mirror up to date.
 async fn sync_link<C: SyncClients>(
   clients: &C,
@@ -241,6 +264,13 @@ async fn sync_link<C: SyncClients>(
     }
   };
 
+  let master = Master {
+    client,
+    endpoint: link.master.clone(),
+    read,
+    confirmed: OnceCell::new(),
+  };
+
   for index in 0..link.mirrors.len() {
     let mirror_client = match clients.open(&link.mirrors[index].endpoint).await {
       Ok(client) => client,
@@ -249,15 +279,7 @@ async fn sync_link<C: SyncClients>(
         continue;
       }
     };
-    let run = sync_mirror(
-      &mirror_client,
-      state,
-      link,
-      index,
-      &read.tracks,
-      &read.not_syncable,
-    )
-    .await;
+    let run = sync_mirror(&mirror_client, state, link, index, &master).await;
     report.absorb(run);
     if state.stop.is_some() {
       return report;
@@ -340,9 +362,9 @@ async fn sync_mirror<C: SyncClient>(
   state: &mut RunState<'_>,
   link: &mut Link,
   index: usize,
-  master: &[SyncTrack],
-  not_syncable: &[SyncTrack],
+  source: &Master<C>,
 ) -> MirrorRun {
+  let master = source.read.tracks.as_slice();
   let endpoint = link.mirrors[index].endpoint.clone();
   let read = match client.read_playlist(&endpoint.playlist_uri).await {
     Ok(read) => read,
@@ -368,7 +390,9 @@ async fn sync_mirror<C: SyncClient>(
     pairs,
     pending,
     resolved: BTreeMap::new(),
-    unmatched: not_syncable
+    unmatched: source
+      .read
+      .not_syncable
       .iter()
       .map(|track| Unmatched::new(track, UnmatchReason::NotSyncable))
       .collect(),
@@ -457,17 +481,28 @@ async fn sync_mirror<C: SyncClient>(
     return work.stopped(&e, &mut state.stop);
   }
   let writes = plan(master, &work.on_mirror, &mirror.matches);
-  if !writes.to_remove.is_empty() {
-    if let Err(e) = client
-      .remove(&work.endpoint.playlist_uri, &writes.to_remove)
-      .await
-    {
-      return work.stopped(&e, &mut state.stop);
+  let mut removed = 0;
+  let mut outcome = LinkOutcome::Ran;
+  if !writes.stale.is_empty() {
+    match source.confirm().await {
+      Ok(true) => {
+        if !writes.to_remove.is_empty() {
+          let uri = &work.endpoint.playlist_uri;
+          if let Err(e) = client.remove(uri, &writes.to_remove).await {
+            return work.stopped(&e, &mut state.stop);
+          }
+        }
+        removed = writes.to_remove.len();
+        mirror.drop_stale(&writes.stale);
+      }
+      Ok(false) => outcome = LinkOutcome::Skipped(SyncReason::MasterChanged),
+      Err(e) => {
+        let outcome = classify(source.endpoint.source, &e, &mut state.stop);
+        return work.finished(0, outcome);
+      }
     }
   }
-
-  mirror.drop_stale(&writes.stale);
-  let run = work.finished(writes.to_remove.len(), LinkOutcome::Ran);
+  let run = work.finished(removed, outcome);
   mirror.finish_run(work.unmatched, state.now.clone());
   run
 }
@@ -553,9 +588,10 @@ mod tests {
   use crate::core::playlist_sync::Endpoint;
   use crate::core::user_config::UserConfig;
   use crate::infra::network::IoEvent;
-  use crate::infra::playlist_sync::PlaylistRead;
   use anyhow::{anyhow, Result};
+  use std::collections::VecDeque;
   use std::path::PathBuf;
+  use std::sync::atomic::{AtomicUsize, Ordering};
   use tempfile::TempDir;
 
   /// Scripted reads and resolutions, recording every write.
@@ -566,6 +602,9 @@ mod tests {
     /// The mirror candidate per master key; a missing key resolves to nothing.
     hits: BTreeMap<String, SyncTrack>,
     read_error: Option<String>,
+    /// What the first reads answer in the place of `tracks`.
+    first_reads: std::sync::Mutex<VecDeque<Result<Vec<SyncTrack>, String>>>,
+    reads: AtomicUsize,
     /// The error `resolve` answers with, per master key.
     search_errors: BTreeMap<String, String>,
     searched: std::sync::Mutex<Vec<String>>,
@@ -616,11 +655,15 @@ mod tests {
     }
 
     async fn read_playlist(&self, _playlist_uri: &str) -> Result<PlaylistRead> {
+      self.reads.fetch_add(1, Ordering::SeqCst);
       if let Some(text) = &self.read_error {
         return Err(anyhow!("{text}"));
       }
+      let first = self.first_reads.lock().unwrap().pop_front();
       Ok(PlaylistRead {
-        tracks: self.tracks.clone(),
+        tracks: first
+          .unwrap_or_else(|| Ok(self.tracks.clone()))
+          .map_err(anyhow::Error::msg)?,
         not_syncable: self.not_syncable.clone(),
       })
     }
@@ -853,6 +896,71 @@ mod tests {
       ])
     );
     assert_eq!(app.lock().await.playlist_sync_links().len(), 1);
+  }
+
+  /// Two pairs on the mirror, and a master that gives `first_reads` before both tracks.
+  async fn run_with_master_reads(
+    first_reads: Vec<Result<Vec<SyncTrack>, String>>,
+  ) -> (SyncReport, FakeClients, Mirror) {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _rx) = test_app();
+    let (master, mirror) = ("spotify:playlist:1", "qobuz:playlist:1");
+    let pairs = mirror_at(mirror, &[("m1", "x1"), ("m2", "x2")]);
+    let path = seeded_store(&dir, vec![link_at("aaa", "Road Trip", master, vec![pairs])]);
+    let clients = fake_clients(vec![
+      (
+        master,
+        FakeClient {
+          first_reads: std::sync::Mutex::new(first_reads.into()),
+          ..fake(vec![track("m1", "Alpha"), track("m2", "Beta")])
+        },
+      ),
+      (
+        mirror,
+        fake(vec![track("x1", "Alpha"), track("x2", "Beta")]),
+      ),
+    ]);
+    let report = run_all(&clients, &app, &path, None, false, true).await;
+    (report, clients, saved_mirror(&path, 0, 0))
+  }
+
+  #[tokio::test]
+  async fn a_short_first_read_of_the_master_removes_nothing_and_keeps_the_pairs() {
+    let (report, clients, saved) = run_with_master_reads(vec![Ok(Vec::new())]).await;
+    assert!(clients.by_uri["qobuz:playlist:1"].removed_keys().is_empty());
+    assert_eq!(saved.matches.len(), 2);
+    assert_eq!(
+      report.links[0].outcome,
+      LinkOutcome::Skipped(SyncReason::MasterChanged)
+    );
+  }
+
+  #[tokio::test]
+  async fn a_failed_second_read_of_the_master_removes_nothing() {
+    let short = vec![track("m1", "Alpha")];
+    let (report, clients, saved) =
+      run_with_master_reads(vec![Ok(short), Err("HTTP 500".to_string())]).await;
+    assert!(clients.by_uri["qobuz:playlist:1"].removed_keys().is_empty());
+    assert_eq!(saved.matches.len(), 2);
+    assert!(report.failed());
+  }
+
+  #[tokio::test]
+  async fn two_equal_reads_of_the_master_remove_a_track() {
+    let short = || Ok(vec![track("m1", "Alpha")]);
+    let (report, clients, saved) = run_with_master_reads(vec![short(), short()]).await;
+    let mirror = &clients.by_uri["qobuz:playlist:1"];
+    assert_eq!(mirror.removed_keys(), vec![vec!["x2"]]);
+    assert_eq!(saved.matches.len(), 1);
+    assert_eq!(report.removed(), 1);
+  }
+
+  #[tokio::test]
+  async fn a_run_with_nothing_to_remove_reads_each_list_once() {
+    let (_, clients, _) = run_with_master_reads(Vec::new()).await;
+    for client in clients.by_uri.values() {
+      assert_eq!(client.reads.load(Ordering::SeqCst), 1);
+    }
   }
 
   #[tokio::test]

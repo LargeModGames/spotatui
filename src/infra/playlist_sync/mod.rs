@@ -54,6 +54,14 @@ impl PlaylistRead {
   pub(crate) fn keys(&self) -> Vec<String> {
     self.tracks.iter().map(|track| track.key.clone()).collect()
   }
+
+  /// Whether both reads list the same entries in the same order.
+  fn same_entries(&self, other: &Self) -> bool {
+    let keys =
+      |list: &[SyncTrack]| -> Vec<String> { list.iter().map(|track| track.key.clone()).collect() };
+    keys(&self.tracks) == keys(&other.tracks)
+      && keys(&self.not_syncable) == keys(&other.not_syncable)
+  }
 }
 
 impl From<Vec<SyncTrack>> for PlaylistRead {

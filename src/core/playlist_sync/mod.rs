@@ -367,6 +367,8 @@ pub enum SyncReason {
     feature: &'static str,
   },
   UnsupportedSource(Source),
+  /// Two reads of the master differ, so a missing track proves nothing.
+  MasterChanged,
   Unreachable {
     source: Source,
     error: String,
@@ -390,6 +392,7 @@ impl SyncReason {
       Self::UnsupportedSource(source) => {
         status.sync_source_unsupported(strings.sidebar.source_label(*source))
       }
+      Self::MasterChanged => status.sync_master_changed.to_string(),
       Self::Unreachable { source, error } => {
         status.sync_source_unreachable(strings.sidebar.source_label(*source), error)
       }
@@ -571,6 +574,10 @@ mod tests {
       (
         SyncReason::UnsupportedSource(Source::Local),
         "Local Files playlists cannot be synced",
+      ),
+      (
+        SyncReason::MasterChanged,
+        "the playlist changed during the run, so nothing was removed",
       ),
       (
         SyncReason::Unreachable {
