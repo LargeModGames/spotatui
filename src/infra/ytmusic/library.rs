@@ -9,13 +9,15 @@ use ytmusic::PlaylistId;
 
 use super::service::{note_likes, Request};
 use super::{map, needs_sign_in};
-use crate::core::app::{App, LockLibrary};
+use crate::core::app::{App, LockLibrary, PluginDataKind};
 use crate::core::pagination::Paged;
 use crate::core::plugin_api::{PlayableInfo, PlaylistInfo};
 use crate::core::source::Source;
 
 /// `Paged::next` of a page that is not the last one.
 const MORE: &str = "more";
+/// The ids of one rating call.
+const RATINGS_PER_CALL: usize = 50;
 /// The time between two looks at a page that another request reads.
 const PAGE_WAIT: Duration = Duration::from_millis(100);
 
@@ -326,14 +328,121 @@ pub async fn sort_playlist(request: &Request, uri: &str) -> Result<()> {
   sorted.map(|_| ())
 }
 
-/// One page of the liked songs.
-pub async fn liked_songs(_request: &Request, _offset: Option<u32>) -> Result<()> {
-  anyhow::bail!("not supported yet")
+/// One page of the liked songs. The later pages follow.
+pub async fn liked_songs(request: &Request, offset: Option<u32>) -> Result<()> {
+  let Some(app) = request.library().await else {
+    return Ok(());
+  };
+  let generation = app.saved_tracks_prefetch_generation;
+  drop(app);
+  let mut next = load_liked_songs(request, generation, offset.unwrap_or(0)).await?;
+  let Some(mut app) = request.library().await else {
+    return Ok(());
+  };
+  app
+    .plugin_data_generations
+    .bump(PluginDataKind::SavedTracks);
+  app.is_loading = false;
+  drop(app);
+  while let Some(offset) = next {
+    let Some(mut app) = request.library().await else {
+      break;
+    };
+    if !app.begin_saved_tracks_prefetch(offset, generation) {
+      break;
+    }
+    drop(app);
+    next = later_page(load_liked_songs(request, generation, offset).await)?;
+  }
+  Ok(())
 }
 
-/// Which of the tracks are liked.
-pub async fn check_likes(_request: &Request, _uris: &[String]) -> Result<()> {
-  anyhow::bail!("not supported yet")
+/// Shows the liked songs from `offset` on and gives the offset of the next page to read.
+async fn load_liked_songs(request: &Request, generation: u64, offset: u32) -> Result<Option<u32>> {
+  let liked = PlaylistId::liked_songs();
+  loop {
+    let epoch = request.liked_epoch().await;
+    let answer = playlist_rows(request, &liked, offset).await;
+    let Some(mut app) = request.library().await else {
+      return Ok(None);
+    };
+    if app.saved_tracks_prefetch_generation != generation {
+      return Ok(None);
+    }
+    if answer.is_ok() && app.liked_state_epoch != epoch {
+      // The user changed a like during the read, so the page can be from before it.
+      continue;
+    }
+    app.saved_tracks_prefetch_in_flight.remove(&offset);
+    let Some(rows) = answer? else {
+      return Ok(None);
+    };
+    note_likes(&mut app, &rows.items, epoch);
+    let total = app
+      .library()
+      .saved_tracks
+      .pages
+      .first()
+      .map(|page| page.total);
+    let page = rows.paged(total, |_, track| map::row(track));
+    let total = page.total;
+    let index = app.store_saved_tracks_page(page);
+    // The first page tells the length of the list to the frontends.
+    if let Some(first) = app.saved_tracks_mut().pages.first_mut() {
+      first.total = total;
+    }
+    return Ok(app.next_missing_saved_tracks_offset(index));
+  }
+}
+
+/// Which of the tracks are liked. The lists of the account bring their ratings
+/// with them, so this asks only for the rest.
+pub async fn check_likes(request: &Request, uris: &[String]) -> Result<()> {
+  let Some(app) = request.library().await else {
+    return Ok(());
+  };
+  if !app.youtube_music_account().signed_in {
+    return Ok(());
+  }
+  let liked = app.liked_song_ids_set();
+  let unknown: Vec<String> = uris
+    .iter()
+    .filter(|uri| !liked.contains(*uri))
+    .cloned()
+    .collect();
+  drop(app);
+  let mut waiting = request.service.take_unrated(&unknown);
+  while !waiting.is_empty() {
+    let batch = &waiting[..waiting.len().min(RATINGS_PER_CALL)];
+    let ids: Vec<_> = batch.iter().filter_map(|uri| map::video_id(uri)).collect();
+    let epoch = request.liked_epoch().await;
+    let answer = request.client().tracks(&ids).await;
+    let Some(mut app) = request.library().await else {
+      request.service.forget_ratings(&waiting);
+      return Ok(());
+    };
+    match answer {
+      // The user changed a like during the call: ask again.
+      Ok(_) if app.liked_state_epoch != epoch => {}
+      // A row with no rating tells nothing, so it takes no like away.
+      Ok(tracks) => {
+        note_likes(&mut app, &tracks, epoch);
+        waiting.drain(..batch.len());
+      }
+      Err(e) => {
+        request.service.forget_ratings(&waiting);
+        let e = e.into();
+        if needs_sign_in(&e) {
+          return Err(e);
+        }
+        let strings = app.strings();
+        let message = strings.status.infra.liked_check_failed(&e.to_string());
+        app.set_status_message(message, 5);
+        break;
+      }
+    }
+  }
+  Ok(())
 }
 
 /// One page of the saved albums.
@@ -581,6 +690,25 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn empty_liked_songs_are_a_complete_list() {
+    let mock = Mock::signed_in(|_, _| {
+      Ok(
+        json!({ "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [
+        { "tabRenderer": { "selected": true, "content": { "sectionListRenderer": { "contents": [
+          { "itemSectionRenderer": { "contents": [
+            { "messageRenderer": { "text": { "runs": [{ "text": "No songs" }] } } }
+          ] } }
+        ] } } } }
+      ] } } }),
+      )
+    })
+    .await;
+    liked_songs(&mock.request(), None).await.unwrap();
+    let app = mock.app.lock().await;
+    assert!(app.library().saved_tracks.is_complete());
+  }
+
+  #[tokio::test]
   async fn a_playlist_has_one_row_for_each_entry_of_the_server() {
     let mock = Mock::signed_in(|_, body| three_pages(body)).await;
     open_list(&mock).await;
@@ -808,5 +936,151 @@ mod tests {
     assert_eq!(table_ids(&app), ["-", "c", "b", "a", "a"]);
     assert_eq!(targets(&mock).len(), 6);
     assert!(app.playlist_sort_fetch_in_flight.is_empty());
+  }
+
+  fn liked_pages(body: &Value) -> Answer {
+    match target(body) {
+      "VLLM" => first_songs(vec![song("a", "s1"), deleted("s2")], Some("two")),
+      "two" => later_songs(vec![song("b", "s3")], Some("three")),
+      "three" => later_songs(vec![song("c", "s4")], None),
+      _ => Err(400),
+    }
+  }
+
+  #[tokio::test]
+  async fn the_liked_songs_load_to_the_end_and_are_all_liked() {
+    let mock = Mock::signed_in(|_, body| liked_pages(body)).await;
+    mock.app.lock().await.reset_saved_tracks_view();
+
+    liked_songs(&mock.request(), None).await.unwrap();
+
+    let app = mock.app.lock().await;
+    assert_eq!(table_ids(&app), ["a", "-", "b", "c"]);
+    assert!(app.library().saved_tracks.is_complete());
+    assert_eq!(app.library().saved_tracks.pages[0].total, 4);
+    assert!(app.saved_tracks_prefetch_in_flight.is_empty());
+    for id in ["a", "b", "c"] {
+      assert!(app
+        .liked_song_ids_set()
+        .contains(&format!("ytmusic:track:{id}")));
+    }
+  }
+
+  #[tokio::test]
+  async fn the_liked_songs_of_a_new_load_replace_the_ones_of_the_old_load() {
+    let mock = Mock::signed_in(|_, body| liked_pages(body)).await;
+    let request = mock.request();
+    let old = mock.app.lock().await.saved_tracks_prefetch_generation;
+    mock.app.lock().await.reset_saved_tracks_view();
+    assert_eq!(load_liked_songs(&request, old, 0).await.unwrap(), None);
+    assert!(mock
+      .app
+      .lock()
+      .await
+      .library()
+      .saved_tracks
+      .pages
+      .is_empty());
+  }
+
+  #[tokio::test]
+  async fn a_liked_page_from_before_an_unlike_is_read_again() {
+    let slot = Arc::new(OnceLock::<Arc<tokio::sync::Mutex<App>>>::new());
+    let app = Arc::clone(&slot);
+    let unliked = OnceLock::new();
+    let mock = Mock::signed_in(move |_, body| {
+      if target(body) == "VLLM" && unliked.set(()).is_ok() {
+        let mut app = app.get().unwrap().try_lock().unwrap();
+        app.liked_state_epoch += 1;
+        return first_songs(vec![song("gone", "s0"), song("a", "s1")], None);
+      }
+      first_songs(vec![song("a", "s1")], None)
+    })
+    .await;
+    slot.set(Arc::clone(&mock.app)).ok().unwrap();
+
+    liked_songs(&mock.request(), None).await.unwrap();
+
+    let app = mock.app.lock().await;
+    assert_eq!(app.library().saved_tracks.pages[0].items.len(), 1);
+    assert_eq!(app.liked_song_ids_set().len(), 1);
+  }
+
+  fn queue_answer(liked: &[&str], body: &Value) -> Answer {
+    let ids = body["videoIds"].as_array().unwrap();
+    let rows: Vec<Value> = ids
+      .iter()
+      .map(|id| {
+        let status = if liked.contains(&id.as_str().unwrap()) {
+          "INDIFFERENT"
+        } else {
+          "LIKE"
+        };
+        json!({ "content": { "playlistPanelVideoRenderer": {
+          "videoId": id,
+          "title": { "runs": [{ "text": "Song" }] },
+          "menu": { "menuRenderer": { "items": [{ "toggleMenuServiceItemRenderer": {
+            "defaultIcon": { "iconType": if status == "LIKE" { "FAVORITE" } else { "UNFAVORITE" } },
+            "defaultServiceEndpoint": { "likeEndpoint": { "status": status } }
+          } }] } }
+        } } })
+      })
+      .collect();
+    Ok(json!({ "queueDatas": rows }))
+  }
+
+  #[tokio::test]
+  async fn a_like_check_asks_once_and_only_for_the_songs_with_no_rating() {
+    let mock = Mock::signed_in(|endpoint, body| match endpoint {
+      "music/get_queue" => queue_answer(&["b"], body),
+      _ => three_pages(body),
+    })
+    .await;
+    open_list(&mock).await;
+    let known = "ytmusic:track:known".to_string();
+    let mut app = mock.app.lock().await;
+    app.liked_song_ids_set_mut().insert(known.clone());
+    drop(app);
+    playlist_page(&mock.request(), LIST, 0).await.unwrap();
+    let lists = mock.requests().len();
+    let uris = ["a", "x", "y"].map(|id| format!("ytmusic:track:{id}"));
+
+    // The playlist told the rating of "a".
+    check_likes(&mock.request(), &[&uris[..], &[known.clone()]].concat())
+      .await
+      .unwrap();
+    check_likes(&mock.request(), &uris).await.unwrap();
+
+    let calls = mock.requests().split_off(lists);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1["videoIds"], json!(["x", "y"]));
+    let app = mock.app.lock().await;
+    assert_eq!(
+      app.liked_song_ids_set().iter().collect::<Vec<_>>(),
+      [&known]
+    );
+  }
+
+  #[tokio::test]
+  async fn a_like_check_shows_the_liked_songs_and_can_be_repeated_after_a_failure() {
+    let failed = OnceLock::new();
+    let mock = Mock::signed_in(move |_, body| match failed.set(()) {
+      Ok(()) => Err(400),
+      Err(()) => queue_answer(&["x"], body),
+    })
+    .await;
+    let uris = ["x", "y"].map(|id| format!("ytmusic:track:{id}"));
+    check_likes(&mock.request(), &uris).await.unwrap();
+    {
+      let app = mock.app.lock().await;
+      assert!(app.status_message().is_some());
+      assert!(!app.status_message_is_error());
+    }
+    check_likes(&mock.request(), &uris).await.unwrap();
+    let app = mock.app.lock().await;
+    assert_eq!(
+      app.liked_song_ids_set().iter().collect::<Vec<_>>(),
+      [&uris[0]]
+    );
   }
 }
