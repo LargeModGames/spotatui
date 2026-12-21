@@ -149,6 +149,12 @@ impl App {
     self.view.create_playlist_focus = CreatePlaylistFocus::SearchInput;
   }
 
+  /// Offer `tracks` in the create-playlist form, with the cursor on the first one.
+  pub(crate) fn set_create_playlist_results(&mut self, tracks: Vec<TrackInfo>) {
+    self.create_playlist_search_results = tracks;
+    self.view.create_playlist_selected_result = 0;
+  }
+
   pub fn playlist_is_editable(&self, playlist: &PlaylistInfo) -> bool {
     let Some(user) = &self.user else {
       return false;
