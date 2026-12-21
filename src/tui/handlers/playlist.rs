@@ -17,7 +17,7 @@ pub(crate) fn total_display_count(app: &App) -> usize {
     // Local YouTube playlists + the "+ New Playlist" entry.
     Source::YouTube => app.youtube_playlists().len() + 1,
     Source::Qobuz => app.qobuz_playlists().len(),
-    Source::Spotify => app.get_playlist_display_count() + 1,
+    Source::Spotify | Source::YouTubeMusic => app.get_playlist_display_count() + 1,
     Source::AppleMusic => app.apple_music_playlists().len(),
   }
 }
@@ -245,7 +245,7 @@ pub(super) fn activate_selected(app: &mut App) {
     Source::Radio => play_radio_station(app),
     Source::YouTube => open_youtube_playlist(app),
     Source::Qobuz => open_qobuz_folder(app),
-    Source::Spotify => open_spotify_row(app),
+    Source::Spotify | Source::YouTubeMusic => open_spotify_row(app),
     Source::AppleMusic => {
       let uri = app
         .view

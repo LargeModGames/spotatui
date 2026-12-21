@@ -455,6 +455,7 @@
       "source_radio": "Radio",
       "source_radio_badge": "RADIO",
       "source_subsonic_note": "free, needs a Subsonic/Navidrome server",
+      "source_youtube_music_note": "your library and fast streaming, logs in through the browser",
       "source_youtube_note": "free, needs the yt-dlp binary",
       "sources": "Sources",
       "sources_count": "{count} sources",
@@ -709,6 +710,7 @@
       "note_spotify": "needs login",
       "note_subsonic": "free, needs a Subsonic/Navidrome server",
       "note_youtube": "free, needs the yt-dlp binary",
+      "note_youtube_music": "your library and fast streaming, logs in through the browser",
       "ok": "OK",
       "open_browser_manually": "Please manually open the URL above in your browser.",
       "opening_browser": "\nAttempting to open this URL in your browser:",
@@ -1627,6 +1629,7 @@
       "subsonic": "Subsonic",
       "unknown": "Unknown",
       "youtube": "YouTube",
+      "youtube_music": "YouTube Music",
       "youtube_playlists": "YouTube Playlists"
     },
     "status": {
@@ -2649,6 +2652,7 @@
       "source_radio": "电台",
       "source_radio_badge": "电台",
       "source_subsonic_note": "免费，需要 Subsonic/Navidrome 服务器",
+      "source_youtube_music_note": "你的音乐库和快速流式播放，通过浏览器登录",
       "source_youtube_note": "免费，需要 yt-dlp 程序",
       "sources": "音源",
       "sources_count": "{count} 个音源",
@@ -2903,6 +2907,7 @@
       "note_spotify": "需要登录",
       "note_subsonic": "免费，需要 Subsonic/Navidrome 服务器",
       "note_youtube": "免费，需要 yt-dlp 程序",
+      "note_youtube_music": "你的音乐库和快速流式播放，通过浏览器登录",
       "ok": "完成",
       "open_browser_manually": "请在浏览器中手动打开上方网址。",
       "opening_browser": "\n正在尝试用浏览器打开以下网址：",
@@ -3821,6 +3826,7 @@
       "subsonic": "Subsonic",
       "unknown": "未知",
       "youtube": "YouTube",
+      "youtube_music": "YouTube Music",
       "youtube_playlists": "YouTube 播放列表"
     },
     "status": {
@@ -4843,6 +4849,7 @@
       "source_radio": "電台",
       "source_radio_badge": "電台",
       "source_subsonic_note": "免費，需要 Subsonic/Navidrome 伺服器",
+      "source_youtube_music_note": "你的音樂庫和快速串流播放，透過瀏覽器登入",
       "source_youtube_note": "免費，需要 yt-dlp 程式",
       "sources": "來源",
       "sources_count": "{count} 個來源",
@@ -5097,6 +5104,7 @@
       "note_spotify": "需要登入",
       "note_subsonic": "免費，需要 Subsonic/Navidrome 伺服器",
       "note_youtube": "免費，需要 yt-dlp 程式",
+      "note_youtube_music": "你的音樂庫和快速串流播放，透過瀏覽器登入",
       "ok": "完成",
       "open_browser_manually": "請在瀏覽器中手動開啟上方網址。",
       "opening_browser": "\n正在嘗試以瀏覽器開啟以下網址：",
@@ -6015,6 +6023,7 @@
       "subsonic": "Subsonic",
       "unknown": "未知",
       "youtube": "YouTube",
+      "youtube_music": "YouTube Music",
       "youtube_playlists": "YouTube 播放清單"
     },
     "status": {

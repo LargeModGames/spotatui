@@ -32,6 +32,8 @@ const PLAYLIST_KEYS: Record<
   Subsonic: "subsonic",
   Qobuz: "qobuz",
   YouTube: "youtube",
+  // The account of the active provider fills the same lists.
+  YouTubeMusic: "spotify",
   AppleMusic: "apple_music",
 };
 

@@ -115,6 +115,10 @@ impl App {
           crate::core::source::Source::AppleMusic => {
             self.browse_apple_music(crate::infra::apple_music::Browse::Search(query));
           }
+          crate::core::source::Source::YouTubeMusic => {
+            let search = IoEvent::GetSearchResults(query, None, source_rev);
+            self.dispatch(IoEvent::YtMusic(Box::new(search)));
+          }
           // Spotify and Local both land on the Web API search, exactly like
           // the search input's if-chain (which has no Local branch).
           crate::core::source::Source::Spotify | crate::core::source::Source::Local => {

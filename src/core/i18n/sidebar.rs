@@ -36,6 +36,7 @@ pub struct SidebarStrings {
   pub subsonic: &'static str,
   pub internet_radio: &'static str,
   pub youtube: &'static str,
+  pub youtube_music: &'static str,
   pub qobuz: &'static str,
   pub apple_music: &'static str,
 }
@@ -72,6 +73,7 @@ pub const EN: SidebarStrings = SidebarStrings {
   subsonic: "Subsonic",
   internet_radio: "Internet Radio",
   youtube: "YouTube",
+  youtube_music: "YouTube Music",
   qobuz: "Qobuz",
   apple_music: "Apple Music",
 };
@@ -155,6 +157,7 @@ impl SidebarStrings {
       | Source::Subsonic
       | Source::Radio
       | Source::YouTube
+      | Source::YouTubeMusic
       | Source::Qobuz
       | Source::AppleMusic => name,
     }
@@ -168,6 +171,7 @@ impl SidebarStrings {
       Source::Subsonic => self.subsonic,
       Source::Radio => self.internet_radio,
       Source::YouTube => self.youtube,
+      Source::YouTubeMusic => self.youtube_music,
       Source::Qobuz => self.qobuz,
       Source::AppleMusic => self.apple_music,
     }

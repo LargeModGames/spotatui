@@ -9,6 +9,7 @@ describe("sourceOf", () => {
     expect(sourceOf("applemusic:0123456789ABCDEF")).toBe("AppleMusic");
     expect(sourceOf("subsonic:track:abc")).toBe("Subsonic");
     expect(sourceOf("youtube:dQw4w9WgXcQ")).toBe("YouTube");
+    expect(sourceOf("ytmusic:track:dQw4w9WgXcQ")).toBe("YouTubeMusic");
     expect(sourceOf("radio:https://example.com/stream")).toBe("Radio");
   });
 

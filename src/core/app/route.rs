@@ -317,6 +317,7 @@ impl App {
         self.browse_apple_music(crate::infra::apple_music::Browse::Playlists);
         return;
       }
+      Source::YouTubeMusic => IoEvent::YtMusic(Box::new(IoEvent::GetPlaylists)),
       Source::Spotify => return,
     };
     self.dispatch(event);

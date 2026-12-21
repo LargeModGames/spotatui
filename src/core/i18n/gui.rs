@@ -405,6 +405,7 @@ pub struct GuiStrings {
   pub source_needs_login: &'static str,
   pub source_free: &'static str,
   pub source_youtube_note: &'static str,
+  pub source_youtube_music_note: &'static str,
   pub source_subsonic_note: &'static str,
   pub source_qobuz_note: &'static str,
   pub source_apple_note: &'static str,
@@ -576,6 +577,7 @@ impl GuiStrings {
     match source {
       Source::Spotify => self.source_needs_login,
       Source::YouTube => self.source_youtube_note,
+      Source::YouTubeMusic => self.source_youtube_music_note,
       Source::Subsonic => self.source_subsonic_note,
       Source::Qobuz => self.source_qobuz_note,
       Source::AppleMusic => self.source_apple_note,

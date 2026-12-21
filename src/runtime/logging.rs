@@ -147,6 +147,7 @@ feature_list![
   "subsonic",
   "internet-radio",
   "youtube",
+  "youtube-music",
   "youtube-video",
   "qobuz",
   "audio-decode",

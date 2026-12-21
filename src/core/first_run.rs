@@ -161,6 +161,7 @@ async fn apply_selections(
 pub(crate) fn compiled_in_sources() -> Vec<Source> {
   [
     (cfg!(feature = "spotify-session"), Source::Spotify),
+    (cfg!(feature = "youtube-music"), Source::YouTubeMusic),
     (cfg!(feature = "youtube"), Source::YouTube),
     (cfg!(feature = "subsonic"), Source::Subsonic),
     (cfg!(feature = "internet-radio"), Source::Radio),

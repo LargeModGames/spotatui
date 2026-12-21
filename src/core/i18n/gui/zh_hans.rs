@@ -394,6 +394,7 @@ pub const ZH_HANS: GuiStrings = GuiStrings {
   source_needs_login: "需要登录",
   source_free: "免费",
   source_youtube_note: "免费，需要 yt-dlp 程序",
+  source_youtube_music_note: "你的音乐库和快速流式播放，通过浏览器登录",
   source_subsonic_note: "免费，需要 Subsonic/Navidrome 服务器",
   source_qobuz_note: "需要付费订阅，通过浏览器登录",
   source_apple_note: "macOS“音乐”应用，需要自动化权限",

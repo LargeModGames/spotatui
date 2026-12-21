@@ -9,6 +9,7 @@ const SOURCES: Source[] = [
   "Subsonic",
   "Radio",
   "YouTube",
+  "YouTubeMusic",
   "Qobuz",
   "AppleMusic",
 ];

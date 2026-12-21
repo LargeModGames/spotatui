@@ -1408,6 +1408,7 @@ fn listen_source(record: &ListenRecord) -> Option<Source> {
     "subsonic" => Source::Subsonic,
     "radio" => Source::Radio,
     "youtube" => Source::YouTube,
+    "ytmusic" => Source::YouTubeMusic,
     "qobuz" => Source::Qobuz,
     "applemusic" => Source::AppleMusic,
     _ => return None,

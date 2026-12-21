@@ -12,6 +12,7 @@ pub enum QueueItemSource {
   LocalFile,
   Subsonic,
   YouTube,
+  YouTubeMusic,
   Qobuz,
   /// A Music.app track. Recognised so it never falls through to Spotify, but
   /// never queued: the first Apple Music version has no cross-source queue.
@@ -23,7 +24,7 @@ pub enum QueueItemSource {
 pub const APPLE_MUSIC_QUEUE_UNSUPPORTED: &str = "Apple Music tracks can't be queued";
 
 /// Classify a queue item by its URI scheme. Anything that is not a local file,
-/// Subsonic, YouTube, or Qobuz URI is treated as Spotify (the `spotify:track:`
+/// Subsonic, YouTube, YouTube Music, or Qobuz URI is treated as Spotify (the `spotify:track:`
 /// scheme). Radio URIs (`radio:`) are never queued, so they are rejected before
 /// reaching this function.
 pub fn queue_item_source(uri: &str) -> QueueItemSource {
@@ -35,6 +36,8 @@ pub fn queue_item_source(uri: &str) -> QueueItemSource {
     QueueItemSource::Subsonic
   } else if uri.starts_with("youtube:") {
     QueueItemSource::YouTube
+  } else if uri.starts_with("ytmusic:") {
+    QueueItemSource::YouTubeMusic
   } else if uri.starts_with("qobuz:") {
     QueueItemSource::Qobuz
   } else {
@@ -51,8 +54,9 @@ pub fn queue_item_source(uri: &str) -> QueueItemSource {
 /// `spotify:album:`/`spotify:playlist:` would all be classified Spotify and then
 /// queued as if they were tracks.
 ///
-/// So callers taking a URI from an agent gate on this first. `spotify:track:` is
-/// the only Spotify form that names a single track; the other three schemes are
+/// So callers taking a URI from an agent gate on this first. `spotify:track:` and
+/// `ytmusic:track:` are the only forms of these two services that name a single
+/// track; the other schemes are
 /// opaque handles minted by their own sources, which cannot be validated further
 /// here. `radio:` is deliberately absent — a live stream is not a finite track
 /// and `App::add_track_to_native_queue` rejects it.
@@ -63,13 +67,20 @@ pub fn queue_item_source(uri: &str) -> QueueItemSource {
 /// than have an empty handle queued for it.
 #[cfg_attr(not(any(feature = "mcp-server", feature = "ai-dj")), allow(dead_code))]
 pub fn is_playable_track_uri(uri: &str) -> bool {
-  ["spotify:track:", "file:", "subsonic:", "youtube:", "qobuz:"]
-    .iter()
-    .any(|prefix| {
-      uri
-        .strip_prefix(prefix)
-        .is_some_and(|rest| !rest.trim().is_empty())
-    })
+  [
+    "spotify:track:",
+    "file:",
+    "subsonic:",
+    "youtube:",
+    "ytmusic:track:",
+    "qobuz:",
+  ]
+  .iter()
+  .any(|prefix| {
+    uri
+      .strip_prefix(prefix)
+      .is_some_and(|rest| !rest.trim().is_empty())
+  })
 }
 
 /// The Cargo feature that would make `uri`'s source playable, if this build is
@@ -96,6 +107,7 @@ pub fn missing_source_feature(uri: &str) -> Option<&'static str> {
     QueueItemSource::LocalFile => "local-files",
     QueueItemSource::Subsonic => "subsonic",
     QueueItemSource::YouTube => "youtube",
+    QueueItemSource::YouTubeMusic => "youtube-music",
     QueueItemSource::Qobuz => "qobuz",
     QueueItemSource::AppleMusic => "apple-music",
     QueueItemSource::Spotify => unreachable!("returned above"),
@@ -110,6 +122,7 @@ pub fn source_label(source: QueueItemSource) -> &'static str {
     QueueItemSource::LocalFile => "Local",
     QueueItemSource::Subsonic => "Subsonic",
     QueueItemSource::YouTube => "YouTube",
+    QueueItemSource::YouTubeMusic => "YouTube Music",
     QueueItemSource::Qobuz => "Qobuz",
     QueueItemSource::AppleMusic => "Apple Music",
   }
@@ -126,6 +139,7 @@ pub fn source_available(source: QueueItemSource) -> bool {
     QueueItemSource::LocalFile => cfg!(feature = "local-files"),
     QueueItemSource::Subsonic => cfg!(feature = "subsonic"),
     QueueItemSource::YouTube => cfg!(feature = "youtube"),
+    QueueItemSource::YouTubeMusic => cfg!(feature = "youtube-music"),
     QueueItemSource::Qobuz => cfg!(feature = "qobuz"),
     // Whether a start can be routed at all; the queue refuses Apple Music
     // items separately (see `App::add_track_to_native_queue`).
@@ -224,6 +238,10 @@ mod tests {
     );
     assert_eq!(queue_item_source("qobuz:track:42"), QueueItemSource::Qobuz);
     assert_eq!(
+      queue_item_source("ytmusic:track:dQw4w9WgXcQ"),
+      QueueItemSource::YouTubeMusic
+    );
+    assert_eq!(
       queue_item_source("applemusic:0123456789ABCDEF"),
       QueueItemSource::AppleMusic
     );
@@ -277,6 +295,7 @@ mod tests {
     assert_eq!(source_label(QueueItemSource::Subsonic), "Subsonic");
     assert_eq!(source_label(QueueItemSource::YouTube), "YouTube");
     assert_eq!(source_label(QueueItemSource::Qobuz), "Qobuz");
+    assert_eq!(source_label(QueueItemSource::YouTubeMusic), "YouTube Music");
   }
 
   #[test]

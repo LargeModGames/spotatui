@@ -396,6 +396,7 @@ pub const EN: GuiStrings = GuiStrings {
   source_needs_login: "needs login",
   source_free: "free",
   source_youtube_note: "free, needs the yt-dlp binary",
+  source_youtube_music_note: "your library and fast streaming, logs in through the browser",
   source_subsonic_note: "free, needs a Subsonic/Navidrome server",
   source_qobuz_note: "paid subscription, logs in through the browser",
   source_apple_note: "macOS Music app, needs Automation permission",
