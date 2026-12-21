@@ -399,13 +399,23 @@ async fn sync_mirror<C: SyncClient>(
   // Forget pending pairs whose master track left before the mirror acquired it.
   let mut pending = mirror.pending_matches.clone();
   pending.retain(|key, _| master_keys.contains(key.as_str()) && !mirror.matches.contains_key(key));
+  let on_mirror = read.keys();
   let mut pairs = mirror.matches.clone();
+  if !read.lost.is_empty() {
+    // A lost entry can be a paired track. The same id would only be lost again.
+    pairs.retain(|_, key| on_mirror.contains(key));
+  }
   pairs.extend(pending.clone());
+  // Any missing key can be the one that a newly lost entry stands for.
+  let lost_a_track = source.read.lost.iter().any(|entry| {
+    let is_known = |known: &Unmatched| known.master_key == entry.key;
+    !mirror.unmatched.iter().any(is_known)
+  });
   let mut work = MirrorWork {
     client,
     endpoint,
     master,
-    on_mirror: read.keys(),
+    on_mirror,
     pairs,
     pending,
     resolved: BTreeMap::new(),
@@ -413,6 +423,7 @@ async fn sync_mirror<C: SyncClient>(
       .read
       .not_syncable
       .iter()
+      .chain(&source.read.lost)
       .map(|track| Unmatched::new(track, UnmatchReason::NotSyncable))
       .collect(),
     added: 0,
@@ -490,7 +501,10 @@ async fn sync_mirror<C: SyncClient>(
   }
 
   if state.dry_run {
-    let writes = plan(master, &work.on_mirror, &work.pairs);
+    let mut writes = plan(master, &work.on_mirror, &work.pairs);
+    if lost_a_track {
+      writes.to_remove.clear();
+    }
     work.added = add_rows(master, &writes.to_add, &work.resolved).len();
     return work.finished(writes.to_remove.len(), LinkOutcome::Ran);
   }
@@ -499,7 +513,10 @@ async fn sync_mirror<C: SyncClient>(
   if let Err(e) = work.flush(mirror).await {
     return work.stopped(&e, &mut state.stop);
   }
-  let writes = plan(master, &work.on_mirror, &mirror.matches);
+  let mut writes = plan(master, &work.on_mirror, &mirror.matches);
+  if lost_a_track {
+    writes.to_remove.clear();
+  }
   let mut removed = 0;
   let mut outcome = LinkOutcome::Ran;
   if !writes.stale.is_empty() {
@@ -618,6 +635,7 @@ mod tests {
   struct FakeClient {
     tracks: Vec<SyncTrack>,
     not_syncable: Vec<SyncTrack>,
+    lost: Vec<SyncTrack>,
     /// The mirror candidate per master key; a missing key resolves to nothing.
     hits: BTreeMap<String, SyncTrack>,
     read_error: Option<String>,
@@ -686,6 +704,7 @@ mod tests {
           .unwrap_or_else(|| Ok(self.tracks.clone()))
           .map_err(anyhow::Error::msg)?,
         not_syncable: self.not_syncable.clone(),
+        lost: self.lost.clone(),
       })
     }
 
@@ -975,6 +994,70 @@ mod tests {
     assert_eq!(mirror.removed_keys(), vec![vec!["x2"]]);
     assert_eq!(saved.matches.len(), 1);
     assert_eq!(report.removed(), 1);
+  }
+
+  #[tokio::test]
+  async fn a_master_entry_that_loses_its_track_leaves_the_mirror_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _rx) = test_app();
+    let (master, mirror) = ("spotify:playlist:1", "qobuz:playlist:1");
+    let pairs = mirror_at(mirror, &[("m1", "x1"), ("m2", "x2")]);
+    let path = seeded_store(&dir, vec![link_at("aaa", "Road Trip", master, vec![pairs])]);
+    let run = |tracks: Vec<SyncTrack>| {
+      let clients = fake_clients(vec![
+        (
+          master,
+          FakeClient {
+            lost: vec![track("row2", "Song deleted")],
+            ..fake(tracks)
+          },
+        ),
+        (
+          mirror,
+          fake(vec![track("x1", "Alpha"), track("x2", "Beta")]),
+        ),
+      ]);
+      let (app, path) = (&app, &path);
+      async move {
+        run_all(&clients, app, path, None, false, true).await;
+        clients.by_uri[mirror].removed_keys()
+      }
+    };
+
+    assert!(run(vec![track("m1", "Alpha")]).await.is_empty());
+    let saved = saved_mirror(&path, 0, 0);
+    assert_eq!(saved.matches.keys().collect::<Vec<_>>(), ["m1"]);
+    assert_eq!(saved.unmatched[0].master_key, "row2");
+
+    assert_eq!(run(Vec::new()).await, vec![vec!["x1"]]);
+  }
+
+  #[tokio::test]
+  async fn a_mirror_with_a_lost_entry_gets_another_version_of_the_missing_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _rx) = test_app();
+    let (master, mirror) = ("spotify:playlist:1", "qobuz:playlist:1");
+    let pairs = mirror_at(mirror, &[("m1", "x1"), ("m2", "x2")]);
+    let path = seeded_store(&dir, vec![link_at("aaa", "Road Trip", master, vec![pairs])]);
+    let clients = fake_clients(vec![
+      (
+        master,
+        fake(vec![track("m1", "Alpha"), track("m2", "Beta")]),
+      ),
+      (
+        mirror,
+        FakeClient {
+          lost: vec![track("row2", "Song deleted")],
+          hits: hits(vec![("m2", track("x9", "Beta"))]),
+          ..fake(vec![track("x1", "Alpha")])
+        },
+      ),
+    ]);
+
+    run_all(&clients, &app, &path, None, false, true).await;
+
+    assert_eq!(clients.by_uri[mirror].added_keys(), vec![vec!["x9"]]);
+    assert_eq!(saved_mirror(&path, 0, 0).matches["m2"], "x9");
   }
 
   #[tokio::test]

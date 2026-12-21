@@ -47,6 +47,9 @@ impl SyncContext {
 pub(crate) struct PlaylistRead {
   pub tracks: Vec<SyncTrack>,
   pub not_syncable: Vec<SyncTrack>,
+  /// Entries that no longer tell their track, such as a deleted video. The key
+  /// is the entry's own.
+  pub lost: Vec<SyncTrack>,
 }
 
 impl PlaylistRead {
@@ -61,15 +64,16 @@ impl PlaylistRead {
       |list: &[SyncTrack]| -> Vec<String> { list.iter().map(|track| track.key.clone()).collect() };
     keys(&self.tracks) == keys(&other.tracks)
       && keys(&self.not_syncable) == keys(&other.not_syncable)
+      && keys(&self.lost) == keys(&other.lost)
   }
 }
 
 impl From<Vec<SyncTrack>> for PlaylistRead {
-  /// A source with nothing unsyncable; `not_syncable` stays empty.
+  /// A source with nothing unsyncable; the other lists stay empty.
   fn from(tracks: Vec<SyncTrack>) -> Self {
     PlaylistRead {
       tracks,
-      not_syncable: Vec::new(),
+      ..Default::default()
     }
   }
 }
