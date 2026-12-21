@@ -12,7 +12,7 @@ use crate::core::plugin_api::TrackInfo;
 /// Show the radio of `seed` in the track table, and play it from `first` when the user asked for that.
 pub async fn open(request: &Request, seed: Option<&str>, first: Option<TrackInfo>) -> Result<()> {
   let seed = seed.context("no song for the radio")?;
-  let open = Open::start(request).await;
+  let open = Open::start(request, seed).await;
   let epoch = request.liked_epoch().await;
   let result = async {
     let target = target(request.client(), seed).await?;
@@ -39,9 +39,7 @@ pub async fn open(request: &Request, seed: Option<&str>, first: Option<TrackInfo
   app.set_track_table(tracks, TrackTableContext::RecommendedTracks);
   let is_track = map::video_id(seed).is_some();
   app.set_radio_seed_id(is_track.then(|| seed.to_string()));
-  if open.is_last(request, &app) {
-    open.show(&mut app, RouteId::Recommendations, ActiveBlock::TrackTable);
-  }
+  open.show(&mut app, RouteId::Recommendations, ActiveBlock::TrackTable);
   if app.radio_plays() {
     app.start_playback_uris(uris, Some(0));
   }

@@ -543,6 +543,22 @@ impl IoEvent {
     )
   }
 
+  /// The item whose album, artist or radio page this request opens.
+  pub(crate) fn opened_item(&self) -> Option<&str> {
+    match self {
+      Self::GetAlbum(id)
+      | Self::GetAlbumForTrack(id)
+      | Self::GetArtist(id, ..)
+      | Self::GetRecommendationsForTrackId(id, _) => Some(id),
+      Self::GetAlbumTracks(album) => album.id.as_ref().map(|id| id.id()),
+      Self::GetRecommendationsForSeed(artists, tracks, ..) => {
+        let seed = artists.iter().chain(tracks).flatten().next();
+        seed.map(String::as_str)
+      }
+      _ => None,
+    }
+  }
+
   /// Whether YouTube Music answers this account or catalog request: by its id,
   /// and without an id by the `library` that the app holds.
   pub(crate) fn is_for_youtube_music(&self, library: Source) -> bool {
@@ -569,12 +585,7 @@ impl IoEvent {
       | Self::UserArtistFollowCheck(ids)
       | Self::UserFollowArtists(ids)
       | Self::UserUnfollowArtists(ids) => first_is_theirs(ids),
-      Self::GetRecommendationsForSeed(artists, tracks, ..) => artists
-        .iter()
-        .chain(tracks)
-        .flatten()
-        .next()
-        .is_some_and(|id| theirs(id)),
+      Self::GetRecommendationsForSeed(..) => self.opened_item().is_some_and(theirs),
       Self::CreateNewPlaylist(_, tracks) if !tracks.is_empty() => first_is_theirs(tracks),
       Self::CreateNewPlaylist(..)
       | Self::GetPlaylists

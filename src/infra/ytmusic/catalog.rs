@@ -45,7 +45,6 @@ impl Latest {
 pub struct Catalog {
   searches: Latest,
   playlist_searches: Latest,
-  opens: Latest,
   albums: SyncMutex<MetadataTtlCache<AlbumInfo>>,
   artists: SyncMutex<MetadataTtlCache<Artist>>,
 }
@@ -64,40 +63,47 @@ fn lock<T>(cache: &SyncMutex<T>) -> MutexGuard<'_, T> {
     .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// One open of a page. Before it lands, the user can open another one or leave the screen.
-pub(super) struct Open {
-  number: u64,
+/// One open of the page of `item`. Before it lands, the user can open another one or leave the screen.
+pub(super) struct Open<'a> {
+  item: &'a str,
   source: Source,
   route: RouteId,
   depth: usize,
 }
 
-impl Open {
-  pub(super) async fn start(request: &Request) -> Self {
+impl<'a> Open<'a> {
+  pub(super) async fn start(request: &Request, item: &'a str) -> Self {
     let app = request.app.lock().await;
     Self {
-      number: request.service.catalog.opens.start(),
+      item,
       source: app.active_source,
       route: app.get_current_route().id.clone(),
       depth: app.navigation_depth(),
     }
   }
 
-  pub(super) fn is_last(&self, request: &Request, app: &App) -> bool {
-    request.service.catalog.opens.is(self.number) && app.active_source == self.source
+  fn is_wanted(&self, app: &App) -> bool {
+    app.page_is_wanted(self.item) && app.active_source == self.source
   }
 
   /// Show the screen of the page, if the user is still where the open began.
-  pub(super) fn show(&self, app: &mut App, route: RouteId, block: ActiveBlock) {
-    if app.navigation_depth() == self.depth && app.get_current_route().id == self.route {
-      app.push_navigation_stack(route, block);
+  /// False when the page can go nowhere: the user has another one on this screen.
+  pub(super) fn show(&self, app: &mut App, route: RouteId, block: ActiveBlock) -> bool {
+    if !self.is_wanted(app) {
+      return false;
     }
+    let now = &app.get_current_route().id;
+    if app.navigation_depth() == self.depth && *now == self.route {
+      app.push_navigation_stack(route, block);
+      return true;
+    }
+    *now != route
   }
 
   /// Nobody waits for the error of an open that a later one replaced.
-  pub(super) async fn finish(&self, request: &Request, result: Result<()>) -> Result<()> {
+  async fn finish(&self, request: &Request, result: Result<()>) -> Result<()> {
     match result {
-      Err(e) if !self.is_last(request, &*request.app.lock().await) => {
+      Err(e) if !self.is_wanted(&*request.app.lock().await) => {
         log::debug!("[ytmusic] an old page failed: {e:#}");
         Ok(())
       }
@@ -304,7 +310,7 @@ pub async fn search_songs_for_playlist(request: &Request, query: &str) -> Result
 
 /// `uri` can also name the audio playlist of the album.
 pub async fn open_album(request: &Request, uri: &str) -> Result<()> {
-  let open = Open::start(request).await;
+  let open = Open::start(request, uri).await;
   let result = async {
     let id = match map::playlist_id(uri) {
       Some(list) => request.client().album_of_playlist(&list).await?,
@@ -316,14 +322,14 @@ pub async fn open_album(request: &Request, uri: &str) -> Result<()> {
 }
 
 pub async fn open_album_of_track(request: &Request, uri: &str) -> Result<()> {
-  let open = Open::start(request).await;
+  let open = Open::start(request, uri).await;
   let result = async {
     let track = super::track_info(request.client(), uri).await?;
     if let Some(id) = track.album_id.as_deref().and_then(map::album_id) {
       return show_album(request, &open, &id).await;
     }
     let mut app = request.app.lock().await;
-    if open.is_last(request, &app) {
+    if open.is_wanted(&app) {
       let message = app.strings().status.infra.ytmusic_no_album;
       app.set_status_message(message, 4);
     }
@@ -332,7 +338,7 @@ pub async fn open_album_of_track(request: &Request, uri: &str) -> Result<()> {
   open.finish(request, result.await).await
 }
 
-async fn show_album(request: &Request, open: &Open, id: &ytmusic::AlbumId) -> Result<()> {
+async fn show_album(request: &Request, open: &Open<'_>, id: &ytmusic::AlbumId) -> Result<()> {
   let uri = map::album_uri(id);
   let cache = &request.service.catalog.albums;
   let epoch = request.liked_epoch().await;
@@ -359,14 +365,13 @@ async fn show_album(request: &Request, open: &Open, id: &ytmusic::AlbumId) -> Re
     return Ok(());
   };
   lock(cache).put(uri, album.clone());
-  if open.is_last(request, &app) {
+  if open.show(&mut app, RouteId::AlbumTracks, ActiveBlock::AlbumTracks) {
     app.selected_album_full = Some(SelectedFullAlbum {
       album,
       selected_index: 0,
     });
     app.album_table_context = AlbumTableContext::Full;
     app.bump_display(DisplayDomain::Album);
-    open.show(&mut app, RouteId::AlbumTracks, ActiveBlock::AlbumTracks);
   }
   Ok(())
 }
@@ -382,12 +387,12 @@ fn album_info(page: &ytmusic::AlbumPage) -> AlbumInfo {
 }
 
 pub async fn open_artist(request: &Request, uri: &str) -> Result<()> {
-  let open = Open::start(request).await;
+  let open = Open::start(request, uri).await;
   let result = show_artist(request, &open, uri).await;
   open.finish(request, result).await
 }
 
-async fn show_artist(request: &Request, open: &Open, uri: &str) -> Result<()> {
+async fn show_artist(request: &Request, open: &Open<'_>, uri: &str) -> Result<()> {
   let id = map::artist_id(uri).context("not a YouTube Music artist")?;
   let cache = &request.service.catalog.artists;
   let epoch = request.liked_epoch().await;
@@ -422,10 +427,9 @@ async fn show_artist(request: &Request, open: &Open, uri: &str) -> Result<()> {
   let Some(mut app) = request.library().await else {
     return Ok(());
   };
-  if open.is_last(request, &app) {
+  if open.show(&mut app, RouteId::Artist, ActiveBlock::ArtistBlock) {
     app.artist = Some(artist);
     app.bump_display(DisplayDomain::Artist);
-    open.show(&mut app, RouteId::Artist, ActiveBlock::ArtistBlock);
   }
   Ok(())
 }
@@ -826,6 +830,7 @@ mod tests {
   use super::super::testing::{Answer, Mock};
   use super::pages::*;
   use super::*;
+  use crate::core::action::{Action, OpenTarget};
 
   fn uris<'a, T: 'a>(rows: &'a Option<Paged<T>>, uri: impl Fn(&'a T) -> &'a str) -> Vec<&'a str> {
     rows.iter().flat_map(|page| &page.items).map(uri).collect()
@@ -1026,25 +1031,71 @@ mod tests {
       .unwrap();
     let app = mock.app.lock().await;
     assert_eq!(app.get_current_route().id, RouteId::Queue);
-    assert!(app.selected_album_full.is_some());
+  }
+
+  fn ask_for_album(app: &mut App, id: &str) {
+    app.apply(Action::Open(OpenTarget::Album {
+      id: id.to_string(),
+      from_search: false,
+    }));
+  }
+
+  /// The answer to the open of an album of any provider.
+  fn show_other_album(app: &mut App, id: &str) {
+    app.selected_album_full = Some(SelectedFullAlbum {
+      album: AlbumInfo {
+        id: Some(id.to_string()),
+        ..Default::default()
+      },
+      selected_index: 0,
+    });
+    app.push_navigation_stack(RouteId::AlbumTracks, ActiveBlock::AlbumTracks);
+  }
+
+  fn open_album_id(app: &App) -> Option<&str> {
+    let selected = app.selected_album_full.as_ref()?;
+    selected.album.id.as_deref()
   }
 
   #[tokio::test]
   async fn a_page_that_a_later_open_replaced_is_dropped_with_its_error() {
-    let mock = Mock::signed_in(|_, body| match body["browseId"].as_str() {
-      Some("MPREb_a") => album_answer(),
-      _ => Err(400),
-    })
+    for fails in [false, true] {
+      let mock = mock_with_app(
+        move |_, _, _| if fails { Err(400) } else { album_answer() },
+        |app, _, _| {
+          ask_for_album(app, "spotify-album");
+          show_other_album(app, "spotify-album");
+        },
+      )
+      .await;
+      ask_for_album(&mut *mock.app.lock().await, "ytmusic:album:MPREb_a");
+      open_album(&mock.request(), "ytmusic:album:MPREb_a")
+        .await
+        .unwrap();
+      let app = mock.app.lock().await;
+      assert_eq!(open_album_id(&app), Some("spotify-album"));
+    }
+  }
+
+  #[tokio::test]
+  async fn an_album_does_not_replace_the_album_the_user_went_back_to() {
+    let mock = mock_with_app(
+      |_, _, _| album_answer(),
+      |app, _, _| {
+        app.pop_navigation_stack();
+      },
+    )
     .await;
-    let request = mock.request();
-    let old = Open::start(&request).await;
-    let later = Open::start(&request).await;
-    let id = ytmusic::AlbumId::new("MPREb_a").unwrap();
-    show_album(&request, &old, &id).await.unwrap();
-    assert!(mock.app.lock().await.selected_album_full.is_none());
-    let failed = || Err(anyhow::anyhow!("failed"));
-    assert!(old.finish(&request, failed()).await.is_ok());
-    assert!(later.finish(&request, failed()).await.is_err());
+    {
+      let mut app = mock.app.lock().await;
+      show_other_album(&mut app, "first");
+      app.push_navigation_stack(RouteId::Artist, ActiveBlock::ArtistBlock);
+      ask_for_album(&mut app, "ytmusic:album:MPREb_a");
+    }
+    open_album(&mock.request(), "ytmusic:album:MPREb_a")
+      .await
+      .unwrap();
+    assert_eq!(open_album_id(&*mock.app.lock().await), Some("first"));
   }
 
   #[tokio::test]

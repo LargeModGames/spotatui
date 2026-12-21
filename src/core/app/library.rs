@@ -982,6 +982,7 @@ impl App {
       album: album.clone(),
       selected_index: 0,
     });
+    self.page_request = Some(album_id);
     self.album_table_context = AlbumTableContext::Full;
     self.display_revisions.bump(DisplayDomain::Album);
     self.push_navigation_stack(RouteId::AlbumTracks, ActiveBlock::AlbumTracks);
