@@ -23,7 +23,7 @@ irm https://spotatui.com/install.ps1 | iex
 The prebuilt terminal binaries (the installer, GitHub Releases, Homebrew, `spotatui-bin`, winget) include every source (Local Files, Subsonic, Internet Radio, YouTube, Qobuz, and Apple Music on macOS), the MCP server, the AI DJ and the [Soloist](soloist.md) engine. The Nix flake builds the same set. A plain `cargo install` builds the smaller default set: Spotify only, without album art. `cargo binstall` gets the full build only when a release artifact matches your platform; otherwise it falls back to `cargo install` and you get the default set. Add the sources and album art with:
 
 ```bash
-cargo install --locked spotatui --features local-files,subsonic,internet-radio,youtube,qobuz,soloist,cover-art,mcp-server,ai-dj
+cargo install --locked spotatui --features local-files,subsonic,internet-radio,youtube,youtube-music,qobuz,soloist,cover-art,mcp-server,ai-dj
 # macOS: also add apple-music
 ```
 
@@ -231,7 +231,7 @@ cd spotatui
 
 **macOS:**
 ```bash
-cargo install --path . --no-default-features --features telemetry,tui,streaming,discord-rpc,cover-art,self-update,scripting,mcp-server,ai-dj,portaudio-backend,audio-viz-cpal,macos-media,local-files,subsonic,internet-radio,youtube,qobuz,soloist,apple-music
+cargo install --path . --no-default-features --features telemetry,tui,streaming,discord-rpc,cover-art,self-update,scripting,mcp-server,ai-dj,portaudio-backend,audio-viz-cpal,macos-media,local-files,subsonic,internet-radio,youtube,youtube-music,qobuz,soloist,apple-music
 ```
 
 **Linux/Windows:**
@@ -239,7 +239,7 @@ cargo install --path . --no-default-features --features telemetry,tui,streaming,
 # Spotify only (the default features)
 cargo install --path .
 # every source, album art, MCP server, AI DJ and Soloist, like the release build
-cargo install --path . --features local-files,subsonic,internet-radio,youtube,qobuz,soloist,cover-art,mcp-server,ai-dj
+cargo install --path . --features local-files,subsonic,internet-radio,youtube,youtube-music,qobuz,soloist,cover-art,mcp-server,ai-dj
 ```
 
 **Nix:**

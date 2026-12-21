@@ -1,5 +1,5 @@
 {
-  description = "Terminal music player for Spotify, local files, Subsonic, radio, YouTube, Qobuz";
+  description = "Terminal music player for Spotify, local files, Subsonic, radio, YouTube, YouTube Music, Qobuz";
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
@@ -63,6 +63,7 @@
               "subsonic"
               "internet-radio"
               "youtube"
+              "youtube-music"
               "qobuz"
               "soloist"
             ]
@@ -72,7 +73,7 @@
             # The radio tests build an HTTP client, which loads the CA store.
             nativeCheckInputs = [ pkgs.cacert ];
             meta = with pkgs.lib; {
-              description = "Terminal music player for Spotify, local files, Subsonic, radio, YouTube, Qobuz";
+              description = "Terminal music player for Spotify, local files, Subsonic, radio, YouTube, YouTube Music, Qobuz";
               homepage = "https://github.com/LargeModGames/spotatui";
               license = licenses.mit;
               mainProgram = "spotatui";
