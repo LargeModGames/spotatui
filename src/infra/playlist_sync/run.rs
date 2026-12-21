@@ -270,6 +270,68 @@ async fn sync_link<C: SyncClients>(
 /// Resolves per progress line, per batch of adds, and per checkpoint save.
 const BATCH: usize = 10;
 
+/// One mirror while a run brings it up to date.
+struct MirrorWork<'a, C> {
+  client: &'a C,
+  endpoint: Endpoint,
+  master: &'a [SyncTrack],
+  /// The keys on the mirror, with the ones this run added.
+  on_mirror: Vec<String>,
+  /// Master key to mirror key, for every pair known until now.
+  pairs: BTreeMap<String, String>,
+  /// The pairs whose track the mirror does not hold yet.
+  pending: BTreeMap<String, String>,
+  /// The mirror tracks this run paired, by key.
+  resolved: BTreeMap<String, SyncTrack>,
+  unmatched: Vec<Unmatched>,
+  added: usize,
+}
+
+impl<C: SyncClient> MirrorWork<'_, C> {
+  fn pair(&mut self, master_key: &str, found: SyncTrack) {
+    self
+      .pending
+      .insert(master_key.to_string(), found.key.clone());
+    self.pairs.insert(master_key.to_string(), found.key.clone());
+    self.resolved.insert(found.key.clone(), found);
+  }
+
+  /// Send every planned add and record the pairs that landed, also when a later
+  /// batch fails.
+  async fn flush(&mut self, mirror: &mut Mirror) -> Result<()> {
+    let result = self.send_adds().await;
+    record_resolutions(mirror, &mut self.pending, &self.on_mirror);
+    result
+  }
+
+  /// Add what the mirror does not hold yet, in master order.
+  async fn send_adds(&mut self) -> Result<()> {
+    let writes = plan(self.master, &self.on_mirror, &self.pairs);
+    let rows = add_rows(self.master, &writes.to_add, &self.resolved);
+    for chunk in rows.chunks(BATCH) {
+      self.client.add(&self.endpoint.playlist_uri, chunk).await?;
+      self
+        .on_mirror
+        .extend(chunk.iter().map(|row| row.key.clone()));
+      self.added += chunk.len();
+    }
+    Ok(())
+  }
+
+  fn finished(&self, removed: usize, outcome: LinkOutcome) -> MirrorRun {
+    MirrorRun {
+      added: self.added,
+      removed,
+      unmatched: self.unmatched.len(),
+      outcome,
+    }
+  }
+
+  fn stopped(&self, e: &anyhow::Error, stop: &mut Option<String>) -> MirrorRun {
+    self.finished(0, classify(self.endpoint.source, e, stop))
+  }
+}
+
 /// One mirror: plan, resolve in batches, write each batch as it lands, and
 /// close the run on its match cache. `index` names the mirror inside `link`,
 /// so a checkpoint can save the whole link between batches.
@@ -282,8 +344,7 @@ async fn sync_mirror<C: SyncClient>(
   not_syncable: &[SyncTrack],
 ) -> MirrorRun {
   let endpoint = link.mirrors[index].endpoint.clone();
-  let uri = endpoint.playlist_uri.as_str();
-  let read = match client.read_playlist(uri).await {
+  let read = match client.read_playlist(&endpoint.playlist_uri).await {
     Ok(read) => read,
     Err(e) => {
       return MirrorRun {
@@ -292,103 +353,73 @@ async fn sync_mirror<C: SyncClient>(
       }
     }
   };
-  let mut on_mirror = read.keys();
   let mirror = &link.mirrors[index];
   let master_keys: BTreeSet<_> = master.iter().map(|track| track.key.as_str()).collect();
   // Forget pending pairs whose master track left before the mirror acquired it.
   let mut pending = mirror.pending_matches.clone();
   pending.retain(|key, _| master_keys.contains(key.as_str()) && !mirror.matches.contains_key(key));
-  let mut updated = mirror.matches.clone();
-  updated.extend(pending.clone());
-  let mut first = plan(master, &on_mirror, &updated);
-  let mut resolved: BTreeMap<String, SyncTrack> = BTreeMap::new();
+  let mut pairs = mirror.matches.clone();
+  pairs.extend(pending.clone());
+  let mut work = MirrorWork {
+    client,
+    endpoint,
+    master,
+    on_mirror: read.keys(),
+    pairs,
+    pending,
+    resolved: BTreeMap::new(),
+    unmatched: not_syncable
+      .iter()
+      .map(|track| Unmatched::new(track, UnmatchReason::NotSyncable))
+      .collect(),
+    added: 0,
+  };
 
   // Pair what the mirror already holds before any search is paid for.
-  let mut to_resolve = Vec::with_capacity(first.to_resolve.len());
-  for track in std::mem::take(&mut first.to_resolve) {
+  let mut to_resolve = Vec::new();
+  for track in plan(master, &work.on_mirror, &work.pairs).to_resolve {
     match pick_candidate(&track, &read.tracks) {
-      Some(found) => {
-        let found = read.tracks[found].clone();
-        pending.insert(track.key.clone(), found.key.clone());
-        updated.insert(track.key.clone(), found.key.clone());
-        resolved.insert(found.key.clone(), found);
-      }
+      Some(found) => work.pair(&track.key, read.tracks[found].clone()),
       None => to_resolve.push(track),
     }
   }
-  first.to_resolve = to_resolve;
 
-  let mut unmatched: Vec<Unmatched> = not_syncable
-    .iter()
-    .map(|track| Unmatched::new(track, UnmatchReason::NotSyncable))
-    .collect();
   if !state.retry_unmatched {
     // A startup run keeps last time's "no candidate" verdicts; a manual run searches again.
     let held: Vec<Unmatched> = link.mirrors[index]
       .unmatched
       .iter()
       .filter(|entry| entry.reason == UnmatchReason::NoCandidate)
-      .filter(|entry| {
-        first
-          .to_resolve
-          .iter()
-          .any(|track| track.key == entry.master_key)
-      })
+      .filter(|entry| to_resolve.iter().any(|track| track.key == entry.master_key))
       .cloned()
       .collect();
-    first
-      .to_resolve
-      .retain(|track| !held.iter().any(|entry| entry.master_key == track.key));
-    unmatched.extend(held);
+    to_resolve.retain(|track| !held.iter().any(|entry| entry.master_key == track.key));
+    work.unmatched.extend(held);
   }
-  let mut added = 0usize;
 
   // Cached matches the mirror lost come back before any search is paid for.
   if !state.dry_run {
-    let result = flush_adds(
-      client,
-      uri,
-      master,
-      &mut on_mirror,
-      &updated,
-      &resolved,
-      &mut added,
-    )
-    .await;
-    record_resolutions(&mut link.mirrors[index], &mut pending, &on_mirror);
-    if let Err(e) = result {
-      return MirrorRun {
-        added,
-        unmatched: unmatched.len(),
-        outcome: classify(endpoint.source, &e, &mut state.stop),
-        ..Default::default()
-      };
+    if let Err(e) = work.flush(&mut link.mirrors[index]).await {
+      return work.stopped(&e, &mut state.stop);
     }
   }
 
-  let total = first.to_resolve.len();
-  for (done, track) in (1..).zip(first.to_resolve.iter()) {
+  let total = to_resolve.len();
+  for (done, track) in (1..).zip(to_resolve.iter()) {
     match client.resolve(track).await {
-      Ok(Some(found)) => {
-        pending.insert(track.key.clone(), found.key.clone());
-        updated.insert(track.key.clone(), found.key.clone());
-        resolved.insert(found.key.clone(), found);
-      }
-      Ok(None) => unmatched.push(Unmatched::new(track, UnmatchReason::NoCandidate)),
+      Ok(Some(found)) => work.pair(&track.key, found),
+      Ok(None) => work
+        .unmatched
+        .push(Unmatched::new(track, UnmatchReason::NoCandidate)),
       Err(e) => {
         if requests::is_rate_limited_error(&e) {
           // Keep the searches this run paid for, so the next run resumes past them.
           if !state.dry_run {
-            record_resolutions(&mut link.mirrors[index], &mut pending, &on_mirror);
+            record_resolutions(&mut link.mirrors[index], &mut work.pending, &work.on_mirror);
           }
-          return MirrorRun {
-            added,
-            unmatched: unmatched.len(),
-            outcome: classify(endpoint.source, &e, &mut state.stop),
-            ..Default::default()
-          };
+          return work.stopped(&e, &mut state.stop);
         }
-        unmatched.push(Unmatched::new(
+        work.unmatched.push(Unmatched::new(
           track,
           UnmatchReason::SearchFailed(format!("{e:#}")),
         ));
@@ -403,107 +434,42 @@ async fn sync_mirror<C: SyncClient>(
         .strings()
         .status
         .infra
-        .sync_progress(&endpoint.name, done, total);
+        .sync_progress(&work.endpoint.name, done, total);
       app.set_status_message(message, 8);
     }
     if state.dry_run {
       continue;
     }
-    let result = flush_adds(
-      client,
-      uri,
-      master,
-      &mut on_mirror,
-      &updated,
-      &resolved,
-      &mut added,
-    )
-    .await;
-    record_resolutions(&mut link.mirrors[index], &mut pending, &on_mirror);
-    if let Err(e) = result {
-      return MirrorRun {
-        added,
-        unmatched: unmatched.len(),
-        outcome: classify(endpoint.source, &e, &mut state.stop),
-        ..Default::default()
-      };
+    if let Err(e) = work.flush(&mut link.mirrors[index]).await {
+      return work.stopped(&e, &mut state.stop);
     }
     checkpoint(state, link).await;
   }
 
   if state.dry_run {
-    let writes = plan(master, &on_mirror, &updated);
-    let rows = add_rows(master, &writes.to_add, &resolved);
-    return MirrorRun {
-      added: rows.len(),
-      removed: writes.to_remove.len(),
-      unmatched: unmatched.len(),
-      outcome: LinkOutcome::Ran,
-    };
+    let writes = plan(master, &work.on_mirror, &work.pairs);
+    work.added = add_rows(master, &writes.to_add, &work.resolved).len();
+    return work.finished(writes.to_remove.len(), LinkOutcome::Ran);
   }
 
-  let result = flush_adds(
-    client,
-    uri,
-    master,
-    &mut on_mirror,
-    &updated,
-    &resolved,
-    &mut added,
-  )
-  .await;
-  record_resolutions(&mut link.mirrors[index], &mut pending, &on_mirror);
-  if let Err(e) = result {
-    return MirrorRun {
-      added,
-      unmatched: unmatched.len(),
-      outcome: classify(endpoint.source, &e, &mut state.stop),
-      ..Default::default()
-    };
-  }
   let mirror = &mut link.mirrors[index];
-  let writes = plan(master, &on_mirror, &mirror.matches);
+  if let Err(e) = work.flush(mirror).await {
+    return work.stopped(&e, &mut state.stop);
+  }
+  let writes = plan(master, &work.on_mirror, &mirror.matches);
   if !writes.to_remove.is_empty() {
-    if let Err(e) = client.remove(uri, &writes.to_remove).await {
-      return MirrorRun {
-        added,
-        unmatched: unmatched.len(),
-        outcome: classify(endpoint.source, &e, &mut state.stop),
-        ..Default::default()
-      };
+    if let Err(e) = client
+      .remove(&work.endpoint.playlist_uri, &writes.to_remove)
+      .await
+    {
+      return work.stopped(&e, &mut state.stop);
     }
   }
 
   mirror.drop_stale(&writes.stale);
-  let count = unmatched.len();
-  mirror.finish_run(unmatched, state.now.clone());
-
-  MirrorRun {
-    added,
-    removed: writes.to_remove.len(),
-    unmatched: count,
-    outcome: LinkOutcome::Ran,
-  }
-}
-
-/// Send every planned add the mirror does not hold yet, in master order.
-async fn flush_adds<C: SyncClient>(
-  client: &C,
-  uri: &str,
-  master: &[SyncTrack],
-  on_mirror: &mut Vec<String>,
-  matches: &BTreeMap<String, String>,
-  resolved: &BTreeMap<String, SyncTrack>,
-  added: &mut usize,
-) -> Result<()> {
-  let writes = plan(master, on_mirror, matches);
-  let rows = add_rows(master, &writes.to_add, resolved);
-  for chunk in rows.chunks(BATCH) {
-    client.add(uri, chunk).await?;
-    on_mirror.extend(chunk.iter().map(|row| row.key.clone()));
-    *added += chunk.len();
-  }
-  Ok(())
+  let run = work.finished(writes.to_remove.len(), LinkOutcome::Ran);
+  mirror.finish_run(work.unmatched, state.now.clone());
+  run
 }
 
 /// Claim pairs observed on the mirror or sent in a successful add batch.
