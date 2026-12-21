@@ -23,6 +23,8 @@ pub struct SidebarStrings {
   pub empty_subsonic_template: &'static str,
   pub empty_qobuz_template: &'static str,
   pub empty_spotify_template: &'static str,
+  pub empty_youtube_music_template: &'static str,
+  pub youtube_music_waiting: &'static str,
   pub empty_radio: &'static str,
   pub radio_stations: &'static str,
   pub new_playlist: &'static str,
@@ -60,6 +62,8 @@ pub const EN: SidebarStrings = SidebarStrings {
   empty_subsonic_template: "(no playlists — configure server, then press `{key}`)",
   empty_qobuz_template: "(not logged in — press `{key}`, pick Qobuz)",
   empty_spotify_template: "(`{key}`: log in to Spotify)",
+  empty_youtube_music_template: "(`{key}`: sign in to YouTube Music)",
+  youtube_music_waiting: "Waiting for the sign-in in the browser",
   empty_radio: "(no saved stations — search to add)",
   radio_stations: "Radio Stations",
   new_playlist: "+ New Playlist",
@@ -96,6 +100,8 @@ pub const ZH_HANS: SidebarStrings = SidebarStrings {
   empty_subsonic_template: "（无播放列表：配置服务器后按 `{key}`）",
   empty_qobuz_template: "（未登录：按 `{key}` 选择 Qobuz）",
   empty_spotify_template: "（未登录：按 `{key}` 选择 Spotify）",
+  empty_youtube_music_template: "（未登录：按 `{key}` 选择 YouTube Music）",
+  youtube_music_waiting: "正在等待浏览器中的登录",
   empty_radio: "（无收藏的电台：搜索后添加）",
   radio_stations: "电台",
   new_playlist: "+ 新建播放列表",
@@ -126,6 +132,8 @@ pub const ZH_HANT: SidebarStrings = SidebarStrings {
   empty_subsonic_template: "（無播放清單：設定伺服器後按 `{key}`）",
   empty_qobuz_template: "（尚未登入：按 `{key}` 選擇 Qobuz）",
   empty_spotify_template: "（尚未登入：按 `{key}` 選擇 Spotify）",
+  empty_youtube_music_template: "（尚未登入：按 `{key}` 選擇 YouTube Music）",
+  youtube_music_waiting: "正在等待瀏覽器中的登入",
   empty_radio: "（無收藏的電台：搜尋後加入）",
   radio_stations: "電台",
   new_playlist: "+ 新增播放清單",
@@ -195,5 +203,9 @@ impl SidebarStrings {
 
   pub fn empty_spotify(&self, key: &str) -> String {
     format_template(self.empty_spotify_template, &[("key", key)])
+  }
+
+  pub fn empty_youtube_music(&self, key: &str) -> String {
+    format_template(self.empty_youtube_music_template, &[("key", key)])
   }
 }

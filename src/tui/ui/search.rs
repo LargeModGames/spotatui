@@ -9,12 +9,9 @@ use ratatui::{
   Frame,
 };
 
-use rspotify::model::PlayableItem;
-use rspotify::prelude::Id;
-
 use super::util::{
   draw_selectable_list, get_color, get_search_results_highlight_state, join_artist_names,
-  main_highlight_state, pad_to_width, truncate_text,
+  main_highlight_state, pad_to_width, playing_row_id, truncate_text,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -321,12 +318,15 @@ pub fn draw_search_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     return;
   }
 
+  // YouTube Music has no podcast results.
+  let on_youtube_music = app.active_source == crate::core::source::Source::YouTubeMusic;
+  let heights = if on_youtube_music {
+    [50, 50, 0]
+  } else {
+    [35, 35, 25]
+  };
   let [song_artist_area, albums_playlist_area, podcasts_area] =
-    layout_chunk.layout(&Layout::vertical([
-      Constraint::Percentage(35),
-      Constraint::Percentage(35),
-      Constraint::Percentage(25),
-    ]));
+    layout_chunk.layout(&Layout::vertical(heights.map(Constraint::Percentage)));
 
   {
     let [songs_area, artists_area] = song_artist_area.layout(&Layout::horizontal([
@@ -334,17 +334,7 @@ pub fn draw_search_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
       Constraint::Percentage(50),
     ]));
 
-    let currently_playing_id = app
-      .current_playback_context
-      .clone()
-      .and_then(|context| {
-        context.item.and_then(|item| match item {
-          PlayableItem::Track(track) => track.id.map(|id| id.id().to_string()),
-          PlayableItem::Episode(episode) => Some(episode.id.id().to_string()),
-          _ => None,
-        })
-      })
-      .unwrap_or_default();
+    let currently_playing_id = playing_row_id(app).unwrap_or_default();
 
     let songs = match &app.search_results().tracks {
       Some(tracks) => tracks
@@ -458,7 +448,7 @@ pub fn draw_search_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
       None => vec![],
     };
 
-    if playlists.is_empty() {
+    if playlists.is_empty() && !on_youtube_music {
       let warning_text = app.strings().screens.spotify_playlist_warning;
       let warning_paragraph = Paragraph::new(warning_text)
         .wrap(Wrap { trim: true })
@@ -493,7 +483,7 @@ pub fn draw_search_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     }
   }
 
-  {
+  if !on_youtube_music {
     draw_selectable_list(
       f,
       app,
@@ -730,6 +720,47 @@ mod tests {
     let fallback = youtube_app(vec![youtube_row("song1", "Song One", 0)], None);
     let content = rendered(&fallback, Rect::new(0, 0, 100, 8));
     assert!(content.contains("Videos") && !content.contains("No videos found"));
+  }
+
+  #[test]
+  fn youtube_music_results_fill_the_area_with_four_blocks_and_mark_the_playing_song() {
+    use crate::core::test_helpers::{app_on_youtube_music, youtube_music_track};
+    let (mut app, _rx) = app_on_youtube_music(false);
+    let area = Rect::new(0, 0, 90, 30);
+    app.set_search_results(crate::core::app::SearchResult {
+      tracks: Some(Paged {
+        items: vec![
+          youtube_music_track("song1", "Song One"),
+          youtube_music_track("song2", "Song Two"),
+        ],
+        total: 2,
+        ..Default::default()
+      }),
+      ..Default::default()
+    });
+    app
+      .liked_song_ids_set_mut()
+      .insert("ytmusic:track:song1".to_string());
+    let content = rendered(&app, area);
+    for panel in ["Songs", "Artists", "Albums", "Playlists"] {
+      assert!(content.contains(panel), "{panel}: {content}");
+    }
+    assert!(!content.contains("Podcasts"), "{content}");
+    assert!(!content.contains("Spotify"), "{content}");
+    let liked = format!("{}Song One", app.user_config.padded_liked_icon());
+    assert!(content.contains(&liked), "{content}");
+    assert!(lines(&app, area)[29].starts_with('╰'), "{content}");
+
+    #[cfg(feature = "youtube-music")]
+    {
+      crate::core::test_helpers::play_on_youtube_music(
+        &mut app,
+        youtube_music_track("song2", "Song Two"),
+      );
+      let content = rendered(&app, area);
+      assert!(content.contains("▶ Song Two"), "{content}");
+      assert!(!content.contains("▶ Song One"), "{content}");
+    }
   }
 
   #[test]

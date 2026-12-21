@@ -408,19 +408,19 @@ fn playbar_supported_controls(app: &App) -> Vec<PlaybarControl> {
     non_spotify_source_playback_active(app),
     app.active_queueable_decoded_source(),
   );
-  if !app.apple_music_owns_playback() {
+  let extra: &[PlaybarControl] = if app.apple_music_owns_playback() {
+    // Music keeps Prev/Next: `App::next_track` and `previous_track` step through
+    // the list a track was started from. Shuffle and repeat stay Music's own.
+    &[PlaybarControl::Prev, PlaybarControl::Next]
+  } else if super::util::playing_youtube_music_uri(app).is_some() {
+    &[PlaybarControl::Like]
+  } else {
     return controls;
-  }
-  apple_music_controls(controls)
-}
-
-/// Music keeps Prev/Next: `App::next_track` and `previous_track` step through
-/// the list a track was started from. Shuffle and repeat stay Music's own.
-fn apple_music_controls(controls: Vec<PlaybarControl>) -> Vec<PlaybarControl> {
+  };
   PLAYBAR_CONTROLS
     .iter()
     .copied()
-    .filter(|c| controls.contains(c) || matches!(c, PlaybarControl::Prev | PlaybarControl::Next))
+    .filter(|control| controls.contains(control) || extra.contains(control))
     .collect()
 }
 
@@ -472,7 +472,7 @@ fn playbar_supported_controls_for(
   // than the paused librespot (see `App::toggle_playback` / `App::increase_volume`).
   // Prev/Next/Shuffle/Repeat additionally need a finite track queue to act on,
   // which internet radio (an endless stream) and the native queue slot don't
-  // have. Liking needs a Spotify item id, which no decoded source has.
+  // have. Liking needs an account: `playbar_supported_controls` adds it.
   controls.retain(|control| match control {
     PlaybarControl::PlayPause | PlaybarControl::VolumeDown | PlaybarControl::VolumeUp => true,
     PlaybarControl::Prev
@@ -2084,6 +2084,24 @@ mod tests {
     ] {
       assert!(!controls.contains(&absent), "{absent:?} offered");
     }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_queued_track_has_the_like_button_only_on_youtube_music() {
+    use crate::core::test_helpers::{play_on_youtube_music, youtube_music_track};
+    let mut app = App::default();
+    play_on_youtube_music(&mut app, youtube_music_track("song1", "Song One"));
+    let controls = playbar_supported_controls(&app);
+    assert!(controls.contains(&PlaybarControl::Like));
+    assert!(!controls.contains(&PlaybarControl::Shuffle));
+
+    let local = crate::core::plugin_api::TrackInfo {
+      uri: Some("file:///music/song.flac".to_string()),
+      ..youtube_music_track("song1", "Song One")
+    };
+    play_on_youtube_music(&mut app, local);
+    assert!(!playbar_supported_controls(&app).contains(&PlaybarControl::Like));
   }
 
   #[test]

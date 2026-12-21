@@ -44,7 +44,7 @@ pub fn handler(key: Key, app: &mut App) {
           .and_then(|entry| entry.uri.clone())
       });
       match uri {
-        Some(uri) if uri.starts_with("spotify:track:") => {
+        Some(uri) if uri.starts_with("spotify:track:") || uri.starts_with("ytmusic:track:") => {
           app.apply(Action::PlayUris {
             uris: vec![uri],
             offset: Some(0),
@@ -135,13 +135,15 @@ mod tests {
   }
 
   #[test]
-  fn enter_plays_selected_spotify_track() {
-    let (mut app, rx) = app_with_track(Some("spotify:track:abc".to_string()));
-    handler(Key::Enter, &mut app);
-    assert!(matches!(
-      rx.try_recv(),
-      Ok(IoEvent::StartPlayback(None, Some(uris), Some(0))) if uris == vec!["spotify:track:abc".to_string()]
-    ));
+  fn enter_plays_the_selected_track_of_an_account_provider() {
+    for uri in ["spotify:track:abc", "ytmusic:track:abc"] {
+      let (mut app, rx) = app_with_track(Some(uri.to_string()));
+      handler(Key::Enter, &mut app);
+      assert!(matches!(
+        rx.try_recv(),
+        Ok(IoEvent::StartPlayback(None, Some(uris), Some(0))) if uris == vec![uri.to_string()]
+      ));
+    }
   }
 
   #[test]

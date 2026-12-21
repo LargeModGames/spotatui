@@ -967,8 +967,11 @@ pub(crate) fn sanitized_pins(pins: &[String]) -> Vec<String> {
     .iter()
     .filter_map(|uri| {
       let uri = uri.trim();
-      let id = uri.strip_prefix("spotify:playlist:")?;
-      if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+      let id = crate::core::app::account_playlist_uri_id(uri)?;
+      let is_id_byte = |byte: u8| {
+        byte.is_ascii_alphanumeric() || (uri.starts_with("ytmusic:") && matches!(byte, b'-' | b'_'))
+      };
+      if id.is_empty() || !id.bytes().all(is_id_byte) {
         return None;
       }
       if !seen.insert(uri.to_string()) {
@@ -1738,6 +1741,9 @@ mod tests {
       "spotify:playlist:id:tracks",
       "spotify:playlist:id?query",
       "spotify:playlist:播放列表",
+      "ytmusic:playlist:PL_mix-1",
+      "ytmusic:playlist:PL?mix",
+      "ytmusic:album:MPREb_1",
     ]
     .map(str::to_string)
     .to_vec();
@@ -1754,8 +1760,11 @@ mod tests {
     .unwrap();
 
     let loaded = load(&path).unwrap();
-    let mut expected = vec!["spotify:playlist:first".to_string()];
-    expected.extend((0..99).map(|id| format!("spotify:playlist:pin{id}")));
+    let mut expected = vec![
+      "spotify:playlist:first".to_string(),
+      "ytmusic:playlist:PL_mix-1".to_string(),
+    ];
+    expected.extend((0..98).map(|id| format!("spotify:playlist:pin{id}")));
     assert_eq!(loaded.volume_percent, Some(42));
     assert_eq!(loaded.pinned_playlists.as_ref().unwrap().len(), 100);
     assert_eq!(loaded.pinned_playlists, Some(expected));

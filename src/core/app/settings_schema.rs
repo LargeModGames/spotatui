@@ -116,22 +116,19 @@ pub(crate) fn setting_requirement(id: &str) -> Requirement {
     | "behavior.soloist_path"
     | "behavior.soloist_api_key"
     | "behavior.soloist_audio_quality"
-    | "keys.jump_to_context"
     | "keys.listening_party" => Requirement::SpotifySession,
     "keys.jump_to_album"
     | "keys.jump_to_artist_album"
+    | "keys.jump_to_context"
     | "keys.copy_song_url"
-    | "keys.copy_album_url" => Requirement::AnyOf(&[
-      Requirement::SpotifySession,
-      Requirement::Source(Source::YouTubeMusic),
-    ]),
+    | "keys.copy_album_url" => crate::core::requirement::SESSION_OR_YOUTUBE_MUSIC,
     // The like key favorites the station under Radio.
     "keys.like_track" => Requirement::AnyOf(&[
       Requirement::Capability(Capability::Like),
       Requirement::Source(Source::Radio),
     ]),
     "keys.search" => Requirement::Capability(Capability::Search),
-    "keys.pin_playlist" => Requirement::BrowseSource(Source::Spotify),
+    "keys.pin_playlist" => crate::core::requirement::BROWSE_ACCOUNT_LIBRARY,
     _ => Requirement::None,
   }
 }
@@ -1738,14 +1735,13 @@ mod tests {
   }
 
   #[test]
-  fn the_playlist_pin_key_row_stays_visible_and_only_needs_spotify_browse_scope() {
+  fn the_playlist_pin_key_row_stays_visible_and_only_needs_the_browse_scope_of_an_account() {
     let mut app = keybinding_rows_with_f5_help_and_home_search();
     assert_eq!(
       key_row(&app, "keys.pin_playlist"),
       SettingValue::Key("t".into())
     );
     let requirement = setting_requirement("keys.pin_playlist");
-    assert_eq!(requirement, Requirement::BrowseSource(Source::Spotify));
     assert!(!app.spotify_connected);
 
     for source in Source::ALL {
@@ -1753,8 +1749,33 @@ mod tests {
       assert!(offered(&app, "keys.pin_playlist"));
       assert_eq!(
         app.availability(requirement).is_available(),
-        source == Source::Spotify
+        matches!(source, Source::Spotify | Source::YouTubeMusic)
       );
+    }
+  }
+
+  #[test]
+  fn the_jump_and_copy_key_rows_need_a_spotify_session_or_youtube_music() {
+    let mut app = App::default();
+    for id in [
+      "keys.jump_to_album",
+      "keys.jump_to_artist_album",
+      "keys.jump_to_context",
+      "keys.copy_song_url",
+      "keys.copy_album_url",
+    ] {
+      let requirement = setting_requirement(id);
+      for source in [Source::Spotify, Source::Local, Source::YouTubeMusic] {
+        app.active_source = source;
+        for connected in [false, true] {
+          app.spotify_connected = connected;
+          assert_eq!(
+            app.availability(requirement).is_available(),
+            connected || source == Source::YouTubeMusic,
+            "{id} {source:?}"
+          );
+        }
+      }
     }
   }
 

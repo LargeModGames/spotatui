@@ -148,9 +148,8 @@ impl App {
       .iter()
       .filter(|item| self.is_playlist_item_visible_in_current_folder(item))
       .collect();
-    let at_spotify_root =
-      self.active_source == Source::Spotify && self.current_playlist_folder_id == 0;
-    let pinned: Vec<_> = if at_spotify_root {
+    let at_root = self.active_source.supports_library() && self.current_playlist_folder_id == 0;
+    let pinned: Vec<_> = if at_root {
       present_pins(self.pinned_playlist_uris(), |uri| {
         self.playlist_folder_items.iter().any(|item| {
           self
@@ -172,7 +171,7 @@ impl App {
     };
     // Remove pins before sorting, so their former slots cannot shift folders.
     items = pinned_first(Vec::new(), items, |item| {
-      at_spotify_root
+      at_root
         && self
           .get_playlist_for_item(item)
           .is_some_and(|p| self.is_playlist_pinned(&p.uri))
@@ -366,7 +365,7 @@ impl App {
   }
 
   fn clamp_playlist_pin_cursor(&mut self) {
-    if self.active_source == Source::Spotify {
+    if self.active_source.supports_library() {
       if let Some(index) = self.view.selected_playlist_index {
         // Add Playlist is row zero, so the item count is the last valid row.
         self.view.selected_playlist_index = Some(index.min(self.get_playlist_display_count()));
@@ -418,7 +417,7 @@ impl App {
     let Some(uri) = record
       .context_uri
       .as_deref()
-      .filter(|uri| uri.starts_with("spotify:playlist:"))
+      .filter(|uri| account_playlist_uri_id(uri).is_some())
     else {
       return;
     };
@@ -440,7 +439,7 @@ impl App {
   }
 
   fn selected_sidebar_item(&self) -> Option<PlaylistFolderItem> {
-    if self.active_source != Source::Spotify {
+    if !self.active_source.supports_library() {
       return None;
     }
     self
@@ -798,6 +797,27 @@ mod tests {
       Some(app.get_playlist_display_count())
     );
     assert_eq!(app.runtime_state.pinned_playlists, [uri]);
+  }
+
+  #[test]
+  fn a_listen_on_youtube_music_moves_its_playlist_up_and_keeps_the_selection() {
+    let mut app = sidebar_app();
+    app.active_source = Source::YouTubeMusic;
+    app.all_playlists[1].uri = "ytmusic:playlist:PLbeta".to_string();
+    app.runtime_state.playlist_sidebar_order = SidebarPlaylistOrder::RecentlyPlayed;
+    app.view.selected_playlist_index = Some(1);
+    assert_eq!(app.get_selected_playlist_id().as_deref(), Some("p0"));
+
+    app.set_playlist_last_listens(PlaylistLastListens::from([(
+      "ytmusic:playlist:PLbeta".to_string(),
+      chrono::DateTime::from_timestamp(2, 0).unwrap(),
+    )]));
+
+    assert_eq!(
+      sidebar_names(&app),
+      ["beta", "Folder", "Zulu", "Alpha", "ALPHA"]
+    );
+    assert_eq!(app.get_selected_playlist_id().as_deref(), Some("p0"));
   }
 
   #[test]

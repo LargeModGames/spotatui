@@ -132,6 +132,7 @@ impl App {
     self.pending_playlist_sync_master = None;
     self.pending_playlist_sync_remove = None;
     self.view.playlist_sync_picker_index = 0;
+    self.view.youtube_music_account_choice = None;
     self.clear_playlist_track_dialog_state();
   }
 

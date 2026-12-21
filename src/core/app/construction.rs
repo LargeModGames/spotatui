@@ -329,6 +329,7 @@ impl App {
   #[cfg(all(test, feature = "tui"))]
   pub(crate) fn under_source(mut self, source: Source) -> App {
     self.active_source = source;
+    self.show_library_of_source();
     self
   }
 

@@ -29,6 +29,13 @@ pub(crate) fn youtube_music_uri(_text: &str) -> Option<String> {
   None
 }
 
+/// The last part of the URI of an account playlist. `None` for another URI.
+pub(crate) fn account_playlist_uri_id(uri: &str) -> Option<&str> {
+  uri
+    .strip_prefix("spotify:playlist:")
+    .or_else(|| uri.strip_prefix("ytmusic:playlist:"))
+}
+
 /// One channel of the YouTube Music sign-in.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
@@ -46,7 +53,7 @@ pub struct YouTubeMusicChannel {
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct YouTubeMusicAccount {
   pub signed_in: bool,
-  /// The sign-in window is open.
+  /// A sign-in runs: its browser window opens or is open.
   pub signing_in: bool,
   pub channels: Vec<YouTubeMusicChannel>,
 }
@@ -136,13 +143,49 @@ impl App {
     &self.youtube_music_account
   }
 
-  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
   pub(crate) fn set_youtube_music_account(&mut self, account: YouTubeMusicAccount) {
     if self.youtube_music_account != account {
+      if self.youtube_music_account.signing_in && !account.signing_in {
+        self.close_youtube_music_sign_in();
+      }
       self.youtube_music_account = account;
       self.display_revisions.bump(DisplayDomain::Source);
       self.display_revisions.bump(DisplayDomain::Library);
       self.display_revisions.bump(DisplayDomain::Settings);
+    }
+  }
+
+  /// Send one account request. The wait shows at once, because the browser
+  /// needs seconds to open.
+  pub(crate) fn request_youtube_music(&mut self, request: YouTubeMusicRequest) {
+    let signing_in = match request {
+      YouTubeMusicRequest::SignIn => true,
+      YouTubeMusicRequest::CancelSignIn | YouTubeMusicRequest::SignOut => false,
+      YouTubeMusicRequest::UseChannel { .. } => self.youtube_music_account.signing_in,
+    };
+    self.set_youtube_music_account(YouTubeMusicAccount {
+      signing_in,
+      ..self.youtube_music_account.clone()
+    });
+    self.dispatch_without_spinner(IoEvent::YtMusicAccount(request));
+  }
+
+  /// The end of a sign-in takes its dialog away, also from under an error page.
+  fn close_youtube_music_sign_in(&mut self) {
+    let dialog = ActiveBlock::Dialog(DialogContext::YouTubeMusicSignIn);
+    if self.get_current_route().active_block == dialog {
+      self.clear_dialog_state();
+    }
+    self.drop_routes(RouteId::Dialog, dialog);
+  }
+
+  /// The signed-in user of one account provider, also when the other library is live.
+  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+  pub(crate) fn user_of(&self, source: Source) -> Option<&UserInfo> {
+    if source == self.library_source {
+      self.user.as_ref()
+    } else {
+      self.parked_library.user.as_ref()
     }
   }
 

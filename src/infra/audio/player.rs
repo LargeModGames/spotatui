@@ -491,7 +491,14 @@ impl LocalPlayer {
     }
   }
 
-  #[cfg(all(test, any(feature = "internet-radio", feature = "youtube-video")))]
+  #[cfg(all(
+    test,
+    any(
+      feature = "internet-radio",
+      feature = "youtube-video",
+      feature = "youtube-music"
+    )
+  ))]
   pub(crate) fn without_audio_device() -> Self {
     Self::on_mixer().0
   }
