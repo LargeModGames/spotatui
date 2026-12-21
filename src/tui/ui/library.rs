@@ -39,6 +39,21 @@ fn community_pin_label(app: &App) -> String {
   app.strings().sidebar.community_pin.to_string()
 }
 
+/// The row that names the way to the account of the active source, while there is none.
+fn sign_in_hint(app: &App) -> Option<String> {
+  let strings = &app.strings().sidebar;
+  let key = app.user_config.keys.manage_devices.to_string();
+  if app.active_source != Source::YouTubeMusic {
+    return (!app.spotify_connected).then(|| strings.empty_spotify(&key));
+  }
+  let account = app.youtube_music_account();
+  if account.signing_in {
+    Some(strings.youtube_music_waiting.to_string())
+  } else {
+    (!account.signed_in).then(|| strings.empty_youtube_music(&key))
+  }
+}
+
 pub fn draw_playlist_block(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   let strings = &app.strings().sidebar;
   let highlight_state = {
@@ -254,12 +269,10 @@ pub fn draw_playlist_block(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   let mut display_list = vec![strings.add_playlist.to_string()];
   display_list.extend(playlist_items);
   // Past the selectable rows, so the cursor and clicks never reach it.
-  if !app.spotify_connected {
-    display_list.push(strings.empty_spotify(&app.user_config.keys.manage_devices.to_string()));
-  }
+  display_list.extend(sign_in_hint(app));
 
   let order = match app.runtime_state.playlist_sidebar_order {
-    crate::core::sort::SidebarPlaylistOrder::Spotify => app.strings().popups.sort_spotify,
+    crate::core::sort::SidebarPlaylistOrder::Spotify => strings.source_label(app.active_source),
     crate::core::sort::SidebarPlaylistOrder::RecentlyPlayed => {
       app.strings().popups.sort_recently_played
     }
@@ -336,7 +349,7 @@ mod tests {
           field,
         });
         let label = if field == SortField::Default {
-          app.strings().popups.sort_spotify
+          app.strings().sidebar.spotify
         } else {
           app.strings().popups.sort_field(field)
         };
@@ -354,6 +367,49 @@ mod tests {
         );
       }
     }
+  }
+
+  #[test]
+  fn the_youtube_music_sidebar_lists_the_account_and_names_the_way_to_sign_in() {
+    use crate::core::test_helpers::app_on_youtube_music;
+    let area = Rect::new(0, 0, 60, 40);
+    let (mut app, _rx) = app_on_youtube_music(false);
+
+    let content = rendered(&app, area);
+    assert!(
+      content.contains("(`d`: sign in to YouTube Music)"),
+      "{content}"
+    );
+    assert!(content.contains("Playlists · YouTube Music"), "{content}");
+    assert!(!content.contains("Spotify"), "{content}");
+    assert!(!content.contains("Liked Songs"), "{content}");
+
+    app.apply(crate::core::action::Action::YouTubeMusic(
+      crate::core::app::YouTubeMusicRequest::SignIn,
+    ));
+    let content = rendered(&app, area);
+    assert!(
+      content.contains("Waiting for the sign-in in the browser"),
+      "{content}"
+    );
+    assert!(!content.contains("sign in to YouTube Music"), "{content}");
+
+    let (mut app, _rx) = app_on_youtube_music(true);
+    *app.all_playlists_mut() = vec![PlaylistInfo {
+      uri: "ytmusic:playlist:PLmix".to_string(),
+      id: Some("ytmusic:playlist:PLmix".to_string()),
+      ..folder("Road trip")
+    }];
+    *app.playlist_folder_items_mut() = vec![crate::core::app::PlaylistFolderItem::Playlist {
+      index: 0,
+      current_id: 0,
+    }];
+    let content = rendered(&app, area);
+    for row in ["+ Add Playlist", "Road trip", "Liked Songs", "Artists"] {
+      assert!(content.contains(row), "{row}: {content}");
+    }
+    assert!(!content.contains("sign in"), "{content}");
+    assert!(!content.contains("Podcasts"), "{content}");
   }
 
   fn folder(name: &str) -> PlaylistInfo {

@@ -3,10 +3,11 @@ import type { LyricLine } from "./bindings/LyricLine";
 import type { LyricsPayload } from "./bindings/LyricsPayload";
 import type { NowPlaying } from "./bindings/NowPlaying";
 import type { TrackInfo } from "./bindings/TrackInfo";
+import { isAccountSource, sourceOf } from "./format";
 
 /**
- * The playing row: by URI, else by title for a Spotify track on this very
- * album, which Spotify can relink to another URI. A same-titled song on
+ * The playing row: by URI, else by title for an account's track on this very
+ * album, which the provider can serve under another URI. A same-titled song on
  * another album does not match.
  */
 export function playingIndex(
@@ -16,13 +17,13 @@ export function playingIndex(
 ): number {
   if (!item) return -1;
   const byUri = tracks.findIndex((track) => track.uri === item.uri);
-  if (byUri >= 0 || !item.uri?.startsWith("spotify:")) return byUri;
+  if (byUri >= 0 || !isAccountSource(sourceOf(item.uri))) return byUri;
   if (albumName === null || albumName !== item.album) return -1;
   return tracks.findIndex((track) => track.name === item.title);
 }
 
 /**
- * The album is what plays next only when it is the Spotify context, in order,
+ * The album is what plays next only when it is the play context, in order,
  * with nothing from the queue in front of it.
  */
 export function albumContext(
@@ -112,8 +113,9 @@ export function lyricsOfItem(
     : null;
 }
 
-/** The Spotify track id of a playable track URI; the Room fetches its album by it. */
-export function spotifyTrackId(uri: string | null): string | null {
+/** The id the Room fetches the album of a playing track by; null where a source has no album page. */
+export function albumTrackId(uri: string | null): string | null {
+  if (uri?.startsWith("ytmusic:track:")) return uri;
   return /^spotify:track:([A-Za-z0-9]+)$/.exec(uri ?? "")?.[1] ?? null;
 }
 

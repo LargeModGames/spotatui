@@ -1,7 +1,7 @@
 import { EN } from "./i18n";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { SIGNED_OUT } from "../e2e/fixtures";
+import { SIGNED_IN, SIGNED_OUT } from "../e2e/fixtures";
 import type { Action } from "./bindings/Action";
 import type { LikedSongs } from "./bindings/LikedSongs";
 import type { PlaylistSyncPayload } from "./bindings/PlaylistSyncPayload";
@@ -180,6 +180,39 @@ describe("LibraryPanel", () => {
       "Log in to Spotify",
     );
     expect(panel(local, home, null, true)).not.toContain("Log in to Spotify");
+  });
+
+  it("offers the library of a signed-in YouTube Music account like Spotify's", () => {
+    const html = panel({
+      active: "YouTubeMusic",
+      compiled: ["YouTubeMusic"],
+      youtube_music: SIGNED_IN,
+    });
+    expect(html).toContain(">Albums<");
+    expect(html).toContain(">Artists<");
+    expect(html).not.toContain(">Podcasts<");
+    expect(html).toContain('title="Recently played"');
+    expect(html).toContain('aria-label="Sort playlists"');
+    expect(html).toContain('<option value="spotify" selected="">YouTube Music');
+    expect(html).toContain('aria-label="Create playlist"');
+    expect(html).not.toContain(">Sign in<");
+  });
+
+  it("offers the YouTube Music sign-in only while that source is active and signed out", () => {
+    const signedOut: SourcePayload = {
+      active: "YouTubeMusic",
+      compiled: ["Spotify", "YouTubeMusic"],
+      youtube_music: SIGNED_OUT,
+    };
+    const home: View = { page: "home" };
+    const html = panel(signedOut, home, null, true);
+    expect(html).toContain(">Sign in<");
+    expect(html).not.toContain("Log in to Spotify");
+    expect(html).not.toContain(">Albums<");
+    expect(html).not.toContain('aria-label="Create playlist"');
+    expect(
+      panel({ ...signedOut, active: "Spotify" }, home, null, true),
+    ).not.toContain(">Sign in<");
   });
 
   it("the login button asks the server to select Spotify", () => {

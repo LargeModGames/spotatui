@@ -1,16 +1,18 @@
 //! From the types of the `ytmusic` crate to the types of the app. Every id in
 //! an app type is a full `ytmusic:` URI, so no caller can take it for a Spotify id.
 
-use ytmusic::model::{self, AlbumKind, Thumbnail, Track, TrackKind};
-use ytmusic::{AlbumId, ChannelId, PlaylistId, VideoId};
+use ytmusic::model::{self, AlbumKind, BrowseTarget, Item, Thumbnail, Track, TrackKind};
+use ytmusic::{AlbumId, ChannelId, Link, PlaylistId, VideoId, WatchTarget};
 
 use super::account::OWNER;
+use crate::core::app::{BrowseItem, DiscoverPlaylist};
 use crate::core::plugin_api::{AlbumInfo, ArtistInfo, ArtistRef, PlaylistInfo, TrackInfo};
 
 const TRACK: &str = "ytmusic:track:";
 const ALBUM: &str = "ytmusic:album:";
 const ARTIST: &str = "ytmusic:artist:";
 const PLAYLIST: &str = "ytmusic:playlist:";
+const PAGE: &str = "ytmusic:page:";
 /// Wide enough for the cover panel of every frontend.
 const COVER_SIZE: u32 = 544;
 
@@ -44,6 +46,69 @@ pub fn playlist_id(uri: &str) -> Option<PlaylistId> {
 
 pub fn playlist_uri(id: &PlaylistId) -> String {
   format!("{PLAYLIST}{}", id.as_str())
+}
+
+/// The URI of a link that people share, or of a URI that names a real item.
+pub fn uri_of(text: &str) -> Option<String> {
+  let text = text.trim();
+  if text.starts_with(super::SCHEME) {
+    let track = video_id(text).map(|id| track_uri(&id));
+    return track
+      .or_else(|| album_id(text).map(|id| album_uri(&id)))
+      .or_else(|| artist_id(text).map(|id| artist_uri(&id)))
+      .or_else(|| playlist_id(text).map(|id| playlist_uri(&id)));
+  }
+  match Link::parse(text)? {
+    Link::Track { video, .. } => Some(track_uri(&video)),
+    Link::Album(id) => Some(album_uri(&id)),
+    Link::Artist(id) => Some(artist_uri(&id)),
+    Link::Playlist(id) => Some(playlist_uri(&id)),
+    Link::Podcast(_) => None,
+  }
+}
+
+/// A browse page. The text needs no escape in the address of a frontend route.
+pub fn page_uri(target: &BrowseTarget) -> String {
+  let mut uri = format!("{PAGE}{}", escaped(&target.browse_id));
+  if let Some(params) = &target.params {
+    uri.push('~');
+    uri.push_str(&escaped(params));
+  }
+  uri
+}
+
+pub fn page_target(uri: &str) -> Option<BrowseTarget> {
+  let page = uri.strip_prefix(PAGE)?;
+  let (browse_id, params) = match page.split_once('~') {
+    Some((browse_id, params)) => (browse_id, Some(unescaped(params)?)),
+    None => (page, None),
+  };
+  Some(BrowseTarget {
+    browse_id: unescaped(browse_id).filter(|id| !id.is_empty())?,
+    params,
+  })
+}
+
+/// Writes each other character as `.` and two hex digits.
+fn escaped(text: &str) -> String {
+  text
+    .bytes()
+    .map(|byte| match byte {
+      b'_' | b'-' => char::from(byte).to_string(),
+      _ if byte.is_ascii_alphanumeric() => char::from(byte).to_string(),
+      _ => format!(".{byte:02X}"),
+    })
+    .collect()
+}
+
+fn unescaped(text: &str) -> Option<String> {
+  let mut parts = text.split('.');
+  let mut bytes = parts.next()?.as_bytes().to_vec();
+  for part in parts {
+    bytes.push(u8::from_str_radix(part.get(..2)?, 16).ok()?);
+    bytes.extend_from_slice(part.get(2..)?.as_bytes());
+  }
+  String::from_utf8(bytes).ok()
 }
 
 pub fn cover(thumbnails: &[Thumbnail]) -> Option<String> {
@@ -156,9 +221,157 @@ pub fn playlist(playlist: &model::Playlist) -> PlaylistInfo {
   }
 }
 
+fn names(artists: &[model::ArtistRef]) -> Option<String> {
+  let names: Vec<&str> = artists.iter().map(|artist| artist.name.as_str()).collect();
+  (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// A card that opens as a playlist: an album is its audio playlist, and a song
+/// is the radio that starts with it. Artists and podcasts have none.
+pub fn playlist_card(item: &Item) -> Option<DiscoverPlaylist> {
+  let (id, name, description, thumbnails) = match item {
+    Item::Playlist(list) => (
+      list.id.clone(),
+      &list.title,
+      list
+        .description
+        .clone()
+        .or_else(|| list.author.as_ref().map(|author| author.name.clone())),
+      &list.thumbnails,
+    ),
+    Item::Album(album) => (
+      album.playlist_id.clone()?,
+      &album.title,
+      names(&album.artists),
+      &album.thumbnails,
+    ),
+    Item::Track(track) if track.available && track.kind != TrackKind::Episode => (
+      WatchTarget::song_radio(track.video_id.as_ref()?).playlist_id?,
+      &track.title,
+      names(&track.artists),
+      &track.thumbnails,
+    ),
+    Item::Track(_) | Item::Artist(_) | Item::Podcast(_) => return None,
+  };
+  Some(DiscoverPlaylist {
+    uri: playlist_uri(&id),
+    name: name.clone(),
+    description,
+    image_url: cover(thumbnails),
+  })
+}
+
+/// A card of a browse page. An album opens its own page there.
+pub fn browse_item(item: &Item) -> Option<BrowseItem> {
+  if let Item::Album(album) = item {
+    return Some(BrowseItem {
+      uri: album_uri(&album.id),
+      name: album.title.clone(),
+      subtitle: names(&album.artists),
+      image_url: cover(&album.thumbnails),
+    });
+  }
+  let card = playlist_card(item)?;
+  Some(BrowseItem {
+    uri: card.uri,
+    name: card.name,
+    subtitle: card.description,
+    image_url: card.image_url,
+  })
+}
+
+/// `#rrggbb` from `0xAARRGGBB`.
+pub fn color(argb: u32) -> String {
+  format!("#{:06x}", argb & 0x00ff_ffff)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_page_uri_gives_its_target_back_and_needs_no_escape() {
+    for target in [
+      BrowseTarget {
+        browse_id: "FEmusic_charts".to_string(),
+        params: None,
+      },
+      BrowseTarget {
+        browse_id: "FEmusic_moods_and_genres_category".to_string(),
+        params: Some("ggMPOg1uX/1JO.x~%3D%3D".to_string()),
+      },
+    ] {
+      let uri = page_uri(&target);
+      let id = uri.strip_prefix("ytmusic:page:").unwrap();
+      assert!(
+        id.bytes()
+          .all(|b| b.is_ascii_alphanumeric() || b"_-.~".contains(&b)),
+        "{id}"
+      );
+      assert_eq!(page_target(&uri), Some(target));
+    }
+    for broken in ["ytmusic:page:", "ytmusic:page:a.Z", "spotify:page:a"] {
+      assert_eq!(page_target(broken), None, "{broken}");
+    }
+  }
+
+  #[test]
+  fn a_shared_address_gives_the_uri_of_its_item() {
+    for (text, uri) in [
+      (
+        " https://music.youtube.com/watch?v=video-00001&list=RDAMVMvideo-00001 ",
+        "ytmusic:track:video-00001",
+      ),
+      (
+        "https://www.youtube.com/watch?v=video-00001",
+        "ytmusic:track:video-00001",
+      ),
+      ("https://youtu.be/video-00001", "ytmusic:track:video-00001"),
+      (
+        "https://music.youtube.com/playlist?list=PLlist",
+        "ytmusic:playlist:PLlist",
+      ),
+      (
+        "https://music.youtube.com/browse/MPREb_a",
+        "ytmusic:album:MPREb_a",
+      ),
+      (
+        "https://music.youtube.com/channel/UCa",
+        "ytmusic:artist:UCa",
+      ),
+      ("ytmusic:album:MPREb_a", "ytmusic:album:MPREb_a"),
+    ] {
+      assert_eq!(uri_of(text).as_deref(), Some(uri), "{text}");
+    }
+    for text in ["daft punk", "youtube", "ytmusic:album:x", "spotify:track:a"] {
+      assert_eq!(uri_of(text), None, "{text}");
+    }
+  }
+
+  #[test]
+  fn a_song_card_opens_the_radio_that_starts_with_it() {
+    let song = Track {
+      video_id: Some(VideoId::new("video-00001").unwrap()),
+      title: "Song".to_string(),
+      artists: ["One", "Two"]
+        .map(|name| model::ArtistRef {
+          name: name.to_string(),
+          id: None,
+        })
+        .to_vec(),
+      available: true,
+      ..Track::default()
+    };
+    let card = playlist_card(&Item::Track(song.clone())).unwrap();
+    assert_eq!(card.uri, "ytmusic:playlist:RDAMVMvideo-00001");
+    assert_eq!(card.description.as_deref(), Some("One, Two"));
+
+    let episode = Track {
+      kind: TrackKind::Episode,
+      ..song
+    };
+    assert_eq!(playlist_card(&Item::Track(episode)), None);
+  }
 
   #[test]
   fn a_track_keeps_its_ids_as_uris() {

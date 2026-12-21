@@ -101,6 +101,9 @@ describe("sessionModel", () => {
     expect(replayRun(plays, 0)).toEqual({
       PlayUris: { uris: ["file:///1.flac", "file:///2.flac"], offset: 0 },
     });
+    expect(replayRun([play("m", "ytmusic:track:1", 0)], 0)).toEqual({
+      PlayUris: { uris: ["ytmusic:track:1"], offset: 0 },
+    });
     expect(replayRun([play("r", "radio:https://a", 0)], 0)).toBeNull();
     expect(replayRun([play("x", null, 0)], 0)).toBeNull();
   });

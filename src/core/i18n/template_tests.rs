@@ -351,6 +351,18 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
       ["SENTINEL_QUERY_中"]
     );
     check!(
+      "popups.ytmusic_signed_in_as",
+      strings.popups.ytmusic_signed_in_as("SENTINEL_NAME_中"),
+      ["SENTINEL_NAME_中"]
+    );
+    check!(
+      "popups.ytmusic_account_controls",
+      strings
+        .popups
+        .ytmusic_account_controls("SENTINEL_DOWN_中", "SENTINEL_UP_中"),
+      ["SENTINEL_DOWN_中", "SENTINEL_UP_中"]
+    );
+    check!(
       "popups.mirror_onto",
       strings.popups.mirror_onto("SENTINEL_NAME_中"),
       ["SENTINEL_NAME_中"]
@@ -821,6 +833,11 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
     check!(
       "sidebar.empty_spotify",
       strings.sidebar.empty_spotify("SENTINEL_KEY_中"),
+      ["SENTINEL_KEY_中"]
+    );
+    check!(
+      "sidebar.empty_youtube_music",
+      strings.sidebar.empty_youtube_music("SENTINEL_KEY_中"),
       ["SENTINEL_KEY_中"]
     );
     check!(

@@ -41,6 +41,10 @@ pub enum DialogContext {
   PlaylistSyncPicker,
   /// Confirm removing the highlighted playlist-sync link (`D` on the sync screen).
   RemovePlaylistSyncLinkConfirm,
+  /// The question before the YouTube Music sign-in, then the wait for the browser.
+  YouTubeMusicSignIn,
+  /// Pick a channel of the YouTube Music sign-in, or sign out.
+  YouTubeMusicAccount,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -470,16 +474,13 @@ impl App {
         Box::new(crate::core::plugin_api::ShowInfo::from(&episode.show)),
       )),
       PlayingItem::Spotify(_) => return,
-      // A track listed from an album page carries no album id of its own; the
-      // track lookup finds the album from the track instead.
       PlayingItem::QueuedSpotify(track) => {
-        match (&track.album_id, track.id.as_ref().or(track.uri.as_ref())) {
-          (Some(album_id), _) => Ok(IoEvent::GetAlbum(album_id.clone())),
-          (None, Some(track_id)) => Ok(IoEvent::GetAlbumForTrack(track_id.clone())),
-          (None, None) => Err(self.strings().status.app.queued_no_album),
-        }
+        album_request(track).ok_or(self.strings().status.app.queued_no_album)
       }
-      PlayingItem::NotSpotify => Err(self.strings().status.app.jump_album_spotify),
+      PlayingItem::NotSpotify => self
+        .playing_youtube_music_track()
+        .and_then(album_request)
+        .ok_or(self.strings().status.app.jump_album_spotify),
       PlayingItem::Nothing => Err(self.strings().status.app.nothing_playing),
     };
     match event {
@@ -503,12 +504,13 @@ impl App {
         })
         .ok_or(self.strings().status.app.playing_no_artist),
       PlayingItem::Spotify(_) => return,
-      PlayingItem::QueuedSpotify(track) => track
-        .artist_refs
-        .first()
-        .and_then(|artist| artist.id.clone().map(|id| (id, artist.name.clone())))
-        .ok_or(self.strings().status.app.queued_no_artist),
-      PlayingItem::NotSpotify => Err(self.strings().status.app.jump_artist_spotify),
+      PlayingItem::QueuedSpotify(track) => {
+        first_artist(track).ok_or(self.strings().status.app.queued_no_artist)
+      }
+      PlayingItem::NotSpotify => match self.playing_youtube_music_track() {
+        Some(track) => first_artist(track).ok_or(self.strings().status.app.playing_no_artist),
+        None => Err(self.strings().status.app.jump_artist_spotify),
+      },
       PlayingItem::Nothing => Err(self.strings().status.app.nothing_playing),
     };
     match artist {
@@ -529,7 +531,7 @@ impl App {
         return;
       }
       PlayingItem::NotSpotify => {
-        self.set_status_message(self.strings().status.app.jump_context_spotify, 4);
+        self.jump_to_youtube_music_context();
         return;
       }
     }
@@ -554,6 +556,30 @@ impl App {
     }
   }
 
+  fn jump_to_youtube_music_context(&mut self) {
+    let playing =
+      crate::infra::media_metadata::tracking_playback_snapshot(self).filter(|playing| {
+        let uri = playing.item_uri.as_deref();
+        uri.is_some_and(|uri| uri.starts_with("ytmusic:"))
+      });
+    let status = &self.strings().status.app;
+    match playing.map(|playing| playing.context_uri) {
+      Some(Some(uri)) => self.open_youtube_music_context(&uri),
+      Some(None) => self.set_status_message(status.queue_no_context, 4),
+      None => self.set_status_message(status.jump_context_spotify, 4),
+    }
+  }
+
+  fn open_youtube_music_context(&mut self, uri: &str) {
+    if let Some(playlist_id) = account_playlist_id(uri) {
+      self.open_playlist_tracks(playlist_id, TrackTableContext::MyPlaylists);
+    } else if uri.starts_with("ytmusic:album:") {
+      self.dispatch(IoEvent::GetAlbum(uri.to_string()));
+    } else if uri.starts_with("ytmusic:artist:") {
+      self.jump_to_artist_album();
+    }
+  }
+
   /// Generate a listening recap: the selected period on the Stats screen
   /// when that screen is current, 30 days anywhere else.
   pub(crate) fn generate_recap(&mut self) {
@@ -569,6 +595,21 @@ impl App {
   pub(crate) fn generate_stats_recap(&mut self) {
     self.dispatch(IoEvent::GenerateRecap(self.stats_period));
   }
+}
+
+/// The request for the album page of a track. A track listed from an album page
+/// carries no album id of its own; the track lookup finds the album instead.
+fn album_request(track: &TrackInfo) -> Option<IoEvent> {
+  if let Some(album_id) = &track.album_id {
+    return Some(IoEvent::GetAlbum(album_id.clone()));
+  }
+  let track_id = track.id.as_ref().or(track.uri.as_ref())?;
+  Some(IoEvent::GetAlbumForTrack(track_id.clone()))
+}
+
+fn first_artist(track: &TrackInfo) -> Option<(String, String)> {
+  let artist = track.artist_refs.first()?;
+  Some((artist.id.clone()?, artist.name.clone()))
 }
 
 #[cfg(test)]
@@ -684,6 +725,36 @@ mod tests {
     assert!(matches!(rx.try_recv(), Ok(IoEvent::GetAlbumForTrack(id)) if id == "queuedtrack"));
   }
 
+  #[cfg(feature = "audio-decode-queue")]
+  #[test]
+  fn a_playing_youtube_music_song_opens_its_album_and_its_artist() {
+    use crate::infra::queue::{DecodedQueuePlayback, QueueNowPlaying};
+    let (mut app, rx) = session_free_app();
+    let mut track = queue_track(Some("ytmusic:track:song"), "Song");
+    track.album_id = Some("ytmusic:album:album".to_string());
+    track.artist_refs = vec![crate::core::plugin_api::ArtistRef {
+      id: Some("ytmusic:artist:artist".to_string()),
+      name: "Artist".to_string(),
+    }];
+    app.queue_now = Some(QueueNowPlaying::Decoded(DecodedQueuePlayback {
+      player: Arc::new(crate::infra::audio::LocalPlayer::without_audio_device()),
+      track,
+      advancing: false,
+      fetch_id: 0,
+      tempfile: None,
+      abort_handle: None,
+      quality: None,
+    }));
+
+    app.jump_to_album();
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(event))
+      if matches!(&*event, IoEvent::GetAlbum(id) if id == "ytmusic:album:album")));
+
+    app.jump_to_artist_album();
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(event))
+      if matches!(&*event, IoEvent::GetArtist(id, ..) if id == "ytmusic:artist:artist")));
+  }
+
   #[test]
   fn jump_to_context_reports_nothing_playing_without_a_context() {
     let (tx, rx) = channel();
@@ -694,6 +765,36 @@ mod tests {
 
     assert!(rx.try_recv().is_err());
     assert_eq!(app.status_message(), Some(NOTHING_PLAYING_STATUS));
+  }
+
+  #[test]
+  fn a_youtube_music_context_opens_its_playlist_or_its_album() {
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    let mut sent = |uri: &str| {
+      app.open_youtube_music_context(uri);
+      match rx.try_recv() {
+        Ok(IoEvent::YtMusic(event)) => *event,
+        _ => panic!("no request for YouTube Music"),
+      }
+    };
+    let playlist = "ytmusic:playlist:PL1";
+    assert!(matches!(sent(playlist), IoEvent::GetPlaylistItems(id, _) if id == playlist));
+    let album = "ytmusic:album:MPREb_1";
+    assert!(matches!(sent(album), IoEvent::GetAlbum(id) if id == album));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_queued_youtube_music_track_has_no_context_to_open() {
+    use crate::core::test_helpers::{play_on_youtube_music, youtube_music_track};
+    let mut app = App::default();
+    play_on_youtube_music(&mut app, youtube_music_track("song1", "Song One"));
+    app.jump_to_context();
+    assert_eq!(
+      app.status_message(),
+      Some("The queue slot has no play context")
+    );
   }
 
   #[test]

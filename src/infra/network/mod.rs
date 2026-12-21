@@ -201,13 +201,14 @@ pub enum IoEvent {
   IncrementGlobalSongCount,
   FetchGlobalSongCount,
   FetchAnnouncements,
-  /// Title, artists, duration in seconds, and the base62 id of a Spotify track.
+  /// Title, artists, duration in seconds, and the base62 id of a Spotify track
+  /// or the URI of a YouTube Music track.
   GetLyrics(String, Vec<String>, f64, Option<String>),
-  /// Fetch Spotify's Made For You page for Discover.
+  /// Fetch the home page of the account provider for Discover.
   GetMadeForYou,
-  /// Fetch Spotify's "Browse all" tiles.
+  /// Fetch the "Browse all" tiles.
   GetBrowseCategories,
-  /// Fetch one browse page by its `spotify:page:` URI, for the open with this count.
+  /// Fetch one browse page by its `spotify:page:` or `ytmusic:page:` URI, for the open with this count.
   GetBrowsePage(String, u64),
   /// Fetch all playlist tracks and apply sorting
   FetchAllPlaylistTracksAndSort(String),
@@ -545,6 +546,22 @@ impl IoEvent {
     )
   }
 
+  /// The item whose album, artist or radio page this request opens.
+  pub(crate) fn opened_item(&self) -> Option<&str> {
+    match self {
+      Self::GetAlbum(id)
+      | Self::GetAlbumForTrack(id)
+      | Self::GetArtist(id, ..)
+      | Self::GetRecommendationsForTrackId(id, _) => Some(id),
+      Self::GetAlbumTracks(album) => album.id.as_ref().map(|id| id.id()),
+      Self::GetRecommendationsForSeed(artists, tracks, ..) => {
+        let seed = artists.iter().chain(tracks).flatten().next();
+        seed.map(String::as_str)
+      }
+      _ => None,
+    }
+  }
+
   /// Whether YouTube Music answers this account or catalog request: by its id,
   /// and without an id by the `library` that the app holds.
   pub(crate) fn is_for_youtube_music(&self, library: Source) -> bool {
@@ -571,12 +588,7 @@ impl IoEvent {
       | Self::UserArtistFollowCheck(ids)
       | Self::UserFollowArtists(ids)
       | Self::UserUnfollowArtists(ids) => first_is_theirs(ids),
-      Self::GetRecommendationsForSeed(artists, tracks, ..) => artists
-        .iter()
-        .chain(tracks)
-        .flatten()
-        .next()
-        .is_some_and(|id| theirs(id)),
+      Self::GetRecommendationsForSeed(..) => self.opened_item().is_some_and(theirs),
       Self::CreateNewPlaylist(_, tracks) if !tracks.is_empty() => first_is_theirs(tracks),
       Self::CreateNewPlaylist(..)
       | Self::GetPlaylists
@@ -1220,8 +1232,8 @@ impl Network {
       IoEvent::FetchAnnouncements => {
         self.fetch_announcements().await;
       }
-      IoEvent::GetLyrics(track, artists, duration, spotify_id) => {
-        self.get_lyrics(track, artists, duration, spotify_id).await;
+      IoEvent::GetLyrics(track, artists, duration, source_id) => {
+        self.get_lyrics(track, artists, duration, source_id).await;
       }
       #[cfg(feature = "art-decode")]
       IoEvent::FetchCoverArt(request) => {

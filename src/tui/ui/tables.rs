@@ -9,14 +9,13 @@ use ratatui::{
   widgets::{Block, Borders, Row, Table},
   Frame,
 };
-use rspotify::model::PlayableItem;
-use rspotify::prelude::Id;
 
 #[cfg(test)]
 use super::columns::resolve_columns;
 use super::columns::{resolve_columns_localized, ResolvedColumn, TableColumnSet};
 use super::util::{
-  get_color, get_percentage_width, join_artist_names, millis_to_minutes, release_year,
+  get_color, get_percentage_width, join_artist_names, millis_to_minutes, playing_row_id,
+  release_year,
 };
 use crate::tui::theme::{EmphasisExt, ThemeExt};
 
@@ -735,24 +734,8 @@ fn draw_table(
   let selected_style = get_color(highlight_state, app.user_config.theme)
     .add_modifier(Modifier::REVERSED | app.user_config.behavior.emphasis(Modifier::BOLD));
 
-  let track_playing_index = app.current_playback_context.as_ref().and_then(|ctx| {
-    ctx.item.as_ref().and_then(|item| match item {
-      PlayableItem::Track(track) => {
-        let track_id_str = track.id.as_ref().map(|id| id.id().to_string());
-        items.iter().position(|item| {
-          track_id_str
-            .as_ref()
-            .map(|id| id == &item.id)
-            .unwrap_or(false)
-        })
-      }
-      PlayableItem::Episode(episode) => {
-        let episode_id_str = episode.id.id().to_string();
-        items.iter().position(|item| episode_id_str == item.id)
-      }
-      _ => None,
-    })
-  });
+  let track_playing_index =
+    playing_row_id(app).and_then(|playing| items.iter().position(|item| playing == item.id));
 
   let (title, header) = table_layout;
 

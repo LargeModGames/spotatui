@@ -19,7 +19,7 @@ import {
   platter,
   playingIndex,
   sides,
-  spotifyTrackId,
+  albumTrackId,
 } from "./roomModel";
 import { SourceIcon } from "./SourceBadge";
 import { year } from "./searchModel";
@@ -66,7 +66,7 @@ export function Room({
   // The album is fetched by the playing track's id, once per track, while the Room is open and
   // the socket is up (a send without a socket is dropped).
   const fetched = useRef<string | null>(null);
-  const trackId = spotifyTrackId(item?.uri ?? null);
+  const trackId = albumTrackId(item?.uri ?? null);
   useEffect(() => {
     if (!active || !connected || !trackId || onAlbum) return;
     if (fetched.current === trackId) return;

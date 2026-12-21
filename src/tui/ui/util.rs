@@ -1,4 +1,4 @@
-use crate::core::app::{ActiveBlock, App, ArtistBlock, SearchResultBlock};
+use crate::core::app::{ActiveBlock, App, ArtistBlock, SearchResultBlock, YouTubeMusicRequest};
 use crate::core::user_config::Theme;
 use crate::tui::theme::{EmphasisExt, ThemeExt};
 use ratatui::{
@@ -8,7 +8,8 @@ use ratatui::{
   widgets::{Block, BorderType, Borders, List, ListItem, ListState},
   Frame,
 };
-use rspotify::model::artist::SimplifiedArtist;
+use rspotify::model::{artist::SimplifiedArtist, PlayableItem};
+use rspotify::prelude::Id;
 use std::cell::Cell;
 use std::time::Duration;
 
@@ -18,6 +19,36 @@ pub fn main_highlight_state(app: &App, highlight_state: (bool, bool)) -> (bool, 
     (false, false)
   } else {
     highlight_state
+  }
+}
+
+/// The URI of the YouTube Music track that plays now.
+pub fn playing_youtube_music_uri(app: &App) -> Option<String> {
+  crate::infra::media_metadata::tracking_playback_snapshot(app)?
+    .item_uri
+    .filter(|uri| uri.starts_with("ytmusic:track:"))
+}
+
+/// The rows of the YouTube Music account dialog: the channels, then the sign-out.
+pub fn youtube_music_account_rows(app: &App) -> Vec<YouTubeMusicRequest> {
+  let channels = app.youtube_music_account().channels.iter();
+  channels
+    .map(|channel| YouTubeMusicRequest::UseChannel {
+      id: channel.id.clone(),
+    })
+    .chain([YouTubeMusicRequest::SignOut])
+    .collect()
+}
+
+/// The id of the item that plays now, as the rows of an account provider have it.
+pub fn playing_row_id(app: &App) -> Option<String> {
+  if let Some(uri) = playing_youtube_music_uri(app) {
+    return Some(uri);
+  }
+  match app.current_playback_context.as_ref()?.item.as_ref()? {
+    PlayableItem::Track(track) => track.id.as_ref().map(|id| id.id().to_string()),
+    PlayableItem::Episode(episode) => Some(episode.id.id().to_string()),
+    _ => None,
   }
 }
 

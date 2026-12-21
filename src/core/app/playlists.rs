@@ -132,6 +132,7 @@ impl App {
     self.pending_playlist_sync_master = None;
     self.pending_playlist_sync_remove = None;
     self.view.playlist_sync_picker_index = 0;
+    self.view.youtube_music_account_choice = None;
     self.clear_playlist_track_dialog_state();
   }
 
@@ -148,6 +149,12 @@ impl App {
     self.view.create_playlist_search_cursor = 0;
     self.view.create_playlist_selected_result = 0;
     self.view.create_playlist_focus = CreatePlaylistFocus::SearchInput;
+  }
+
+  /// Offer `tracks` in the create-playlist form, with the cursor on the first one.
+  pub(crate) fn set_create_playlist_results(&mut self, tracks: Vec<TrackInfo>) {
+    self.create_playlist_search_results = tracks;
+    self.view.create_playlist_selected_result = 0;
   }
 
   /// The signed-in user of the provider that has the playlist.

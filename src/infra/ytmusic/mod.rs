@@ -7,8 +7,9 @@ mod credentials;
 pub mod dispatch;
 mod edits;
 mod library;
+mod lyrics;
 pub mod map;
-mod radio;
+pub mod radio;
 pub mod report;
 mod service;
 mod songs;
@@ -21,6 +22,7 @@ use ytmusic::YtMusic;
 
 use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
+pub use lyrics::lyrics;
 pub use map::video_id;
 pub use radio::more;
 pub use service::{service, Request, Service};

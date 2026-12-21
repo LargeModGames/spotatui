@@ -70,7 +70,11 @@ pub fn handler(key: Key, app: &mut App) {
       let identity =
         selected_recent_track(app).and_then(|track| Some((track.id.clone()?, track.name.clone())));
       if let Some((id, name)) = identity {
-        app.apply(Action::RecommendFromTrackId { id, name });
+        app.apply(Action::RecommendFromTrackId {
+          id,
+          name,
+          play: true,
+        });
       }
     }
     _ if key == app.user_config.keys.add_item_to_queue => {

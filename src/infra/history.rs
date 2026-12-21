@@ -1003,7 +1003,7 @@ fn latest_playlist_listens(listens: &[ListenRecord]) -> crate::core::sort::Playl
     if let Some(uri) = record
       .context_uri
       .as_deref()
-      .filter(|uri| uri.starts_with("spotify:playlist:"))
+      .filter(|uri| crate::core::app::account_playlist_uri_id(uri).is_some())
     {
       let last = latest.entry(uri.to_string()).or_insert(record.ended_at);
       *last = (*last).max(record.ended_at);
@@ -3177,9 +3177,12 @@ mod tests {
       record(20, Some("spotify:playlist:p2")),
       record(29, Some("spotify:album:p0")),
       record(30, None),
+      record(19, Some("ytmusic:playlist:PL1")),
+      record(18, Some("ytmusic:album:MPREb_1")),
     ];
     let latest = latest_playlist_listens(&listens);
-    assert_eq!(latest.len(), 2);
+    assert_eq!(latest.len(), 3);
+    assert_eq!(latest["ytmusic:playlist:PL1"], listens[5].ended_at);
     assert_eq!(latest["spotify:playlist:p2"], listens[0].ended_at);
     let playlists: Vec<_> = (0..5)
       .map(|i| playlist_info(&format!("p{i}"), &format!("P{i}"), "me", false))

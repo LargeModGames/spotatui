@@ -4,6 +4,11 @@ import type { YouTubeMusicAccount } from "./YouTubeMusicAccount";
 
 export type SourcePayload = { active: Source, 
 /**
+ * The number of the shown YouTube Music library: another one after each sign-in,
+ * sign-out and channel change. Absent while the Spotify library shows.
+ */
+library_epoch?: number, 
+/**
  * The sources compiled into this build, in display order.
  */
 compiled: Array<Source>, youtube_music: YouTubeMusicAccount, };

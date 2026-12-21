@@ -1322,6 +1322,7 @@ impl App {
       album: album.clone(),
       selected_index: 0,
     });
+    self.page_request = Some(album_id);
     self.album_table_context = AlbumTableContext::Full;
     self.display_revisions.bump(DisplayDomain::Album);
     self.push_navigation_stack(RouteId::AlbumTracks, ActiveBlock::AlbumTracks);
@@ -1572,7 +1573,7 @@ mod tests {
   fn a_radio_result_is_dropped_once_liked_songs_opened_after_the_request() {
     let (tx, _rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    app.get_recommendations_for_track_id("0000000000000000000001".to_string());
+    app.get_recommendations_for_track_id("0000000000000000000001".to_string(), true);
     assert!(app.radio_result_is_current());
 
     app.reset_saved_tracks_view();

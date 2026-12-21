@@ -1885,6 +1885,7 @@ fn recommend_from_track_id_seeds_the_song_context_without_a_context_row() {
   app.apply(Action::RecommendFromTrackId {
     id: "4uLU6hMCjMI75M1A2tKUQC".to_string(),
     name: "Song A".to_string(),
+    play: true,
   });
 
   assert_eq!(

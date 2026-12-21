@@ -1,5 +1,6 @@
 use super::util::{
-  draw_selectable_list, get_artist_highlight_state, get_color, join_artist_names, release_year,
+  draw_selectable_list, get_artist_highlight_state, get_color, join_artist_names, playing_row_id,
+  release_year,
 };
 use crate::core::app::{App, ArtistBlock};
 use crate::core::plugin_api::AlbumInfo;
@@ -11,8 +12,6 @@ use ratatui::{
   layout::{Constraint, Layout, Rect},
   Frame,
 };
-use rspotify::model::PlayableItem;
-use rspotify::prelude::Id;
 
 pub fn draw_artist_albums(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   if let Some(artist) = &app.artist {
@@ -50,22 +49,15 @@ pub fn draw_artist_albums(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
 
       f.render_widget(notice, tracks_area);
     } else {
+      let playing = playing_row_id(app);
       let top_tracks = artist
         .top_tracks
         .iter()
         .map(|top_track| {
           let mut name = String::new();
-          if let Some(context) = &app.current_playback_context {
-            let track_id = match &context.item {
-              Some(PlayableItem::Track(track)) => track.id.as_ref().map(|id| id.id().to_string()),
-              Some(PlayableItem::Episode(episode)) => Some(episode.id.id().to_string()),
-              _ => None,
-            };
-
-            if track_id.is_some() && track_id == top_track.id {
-              name.push_str("▶ ");
-            }
-          };
+          if playing.is_some() && playing == top_track.id {
+            name.push_str("▶ ");
+          }
           name.push_str(&top_track.name);
           name
         })

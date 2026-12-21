@@ -58,6 +58,18 @@ pub enum Requirement {
   AnyOf(&'static [Requirement]),
 }
 
+/// A Spotify session, or YouTube Music on screen.
+pub const SESSION_OR_YOUTUBE_MUSIC: Requirement = Requirement::AnyOf(&[
+  Requirement::SpotifySession,
+  Requirement::Source(Source::YouTubeMusic),
+]);
+
+/// The library of an account on screen, with or without a login.
+pub const BROWSE_ACCOUNT_LIBRARY: Requirement = Requirement::AnyOf(&[
+  Requirement::BrowseSource(Source::Spotify),
+  Requirement::BrowseSource(Source::YouTubeMusic),
+]);
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Availability {
   Available,

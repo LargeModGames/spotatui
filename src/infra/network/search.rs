@@ -245,8 +245,7 @@ impl SearchNetwork for Network {
     };
 
     let mut app = self.app.lock_library(Source::Spotify).await;
-    app.create_playlist_search_results = tracks;
-    app.view.create_playlist_selected_result = 0;
+    app.set_create_playlist_results(tracks);
   }
 }
 

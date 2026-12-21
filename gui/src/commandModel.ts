@@ -4,6 +4,7 @@ import type { DeviceInfo } from "./bindings/DeviceInfo";
 import type { SearchPayload } from "./bindings/SearchPayload";
 import type { Source } from "./bindings/Source";
 import type { TrackInfo } from "./bindings/TrackInfo";
+import { sourceOf } from "./format";
 import { playRequest } from "./libraryModel";
 import { year } from "./searchModel";
 
@@ -53,6 +54,11 @@ export function parse(input: string): Parsed {
   return { verb, kind, arg: words.join(" ").trim() };
 }
 
+/** A typed source name matches with or without its spaces, so "youtube music" finds YouTubeMusic. */
+function sourceKey(name: string): string {
+  return name.toLowerCase().replaceAll(" ", "");
+}
+
 /** Tab: a unique verb prefix, or a compiled source after `source `, or a device after `device `. */
 export function complete(
   input: string,
@@ -75,23 +81,59 @@ export function complete(
       : verb === "device"
         ? devices.map((device) => device.name)
         : [];
-  const matches = names.filter((name) => name.toLowerCase().startsWith(rest));
+  const matches = names.filter(
+    (name) =>
+      name.toLowerCase().startsWith(rest) ||
+      (verb === "source" && sourceKey(name).startsWith(sourceKey(rest))),
+  );
   return matches.length === 1 ? `${words[0]} ${matches[0]}` : input;
 }
 
-/** A pasted Spotify URI or open.spotify.com link plays at once instead of costing a search. */
-export function spotifyLink(text: string): Action | null {
-  const trimmed = text.trim();
-  const match =
-    /^spotify:(track|album|artist|playlist):([A-Za-z0-9]+)$/.exec(trimmed) ??
+function spotifyUri(text: string): string | null {
+  const [, kind, id] =
+    /^spotify:(track|album|artist|playlist):([A-Za-z0-9]+)$/.exec(text) ??
     /^https?:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?(track|album|artist|playlist)\/([A-Za-z0-9]+)/.exec(
-      trimmed,
-    );
-  if (!match) return null;
-  const uri = `spotify:${match[1]}:${match[2]}`;
-  return match[1] === "track"
-    ? { PlayUris: { uris: [uri], offset: null } }
-    : { PlayContext: { uri, offset: null } };
+      text,
+    ) ??
+    [];
+  return id ? `spotify:${kind}:${id}` : null;
+}
+
+/** The addresses that `webLink` writes, and a playlist opened from its browse page. */
+const YOUTUBE_MUSIC_LINKS: [RegExp, string][] = [
+  [/^watch\?(?:.*&)?v=([\w-]+)/, "track"],
+  [/^playlist\?(?:.*&)?list=(?:VL)?([\w-]+)/, "playlist"],
+  [/^browse\/VL([\w-]+)/, "playlist"],
+  [/^browse\/(MPREb_[\w-]+)/, "album"],
+  [/^(?:channel|browse)\/(UC[\w-]+)/, "artist"],
+];
+
+function youtubeMusicUri(text: string): string | null {
+  if (/^ytmusic:(track|album|artist|playlist):[\w-]+$/.test(text)) return text;
+  const path = /^https?:\/\/music\.youtube\.com\/(.+)$/.exec(text)?.[1] ?? "";
+  for (const [pattern, kind] of YOUTUBE_MUSIC_LINKS) {
+    const id = pattern.exec(path)?.[1];
+    if (id) return `ytmusic:${kind}:${id}`;
+  }
+  return null;
+}
+
+/** A pasted URI or web link of Spotify or YouTube Music plays at once instead of costing a search. */
+export function pastedLink(
+  text: string,
+  compiled: Source[],
+): { source: Source | null; action: Action } | null {
+  const trimmed = text.trim();
+  const uri =
+    spotifyUri(trimmed) ??
+    (compiled.includes("YouTubeMusic") ? youtubeMusicUri(trimmed) : null);
+  if (!uri) return null;
+  return {
+    source: sourceOf(uri),
+    action: uri.includes(":track:")
+      ? { PlayUris: { uris: [uri], offset: null } }
+      : { PlayContext: { uri, offset: null } },
+  };
 }
 
 /** A result row of the palette. */
@@ -189,8 +231,8 @@ export function actionFor(
 /** The Action a command runs with no row: party, and a source by name. */
 export function directAction(parsed: Parsed, sources: Source[]): Action | null {
   if (parsed.verb === "source") {
-    const want = parsed.arg.toLowerCase();
-    const source = sources.find((name) => name.toLowerCase() === want);
+    const want = sourceKey(parsed.arg);
+    const source = sources.find((name) => sourceKey(name) === want);
     return source ? { SelectSource: source } : null;
   }
   if (parsed.verb !== "party") return null;

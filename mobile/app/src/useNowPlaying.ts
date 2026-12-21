@@ -31,7 +31,7 @@ export function useQueue() {
 export function useNowPlaying() {
   const { send, playback, item, queue, next } = useQueue();
   const known = isSpotify(item?.uri) || isYouTubeMusic(item?.uri);
-  // The playback item has no ids; the song of a YouTube Music list has them, or the native slot, or Spotify's queue.
+  // The playback item has no ids; the entry of a YouTube Music song has them, or the native slot, or Spotify's queue.
   const now = known ? ([item?.song, queue?.now, queue?.spotify.currently_playing?.track].find((track) => track?.uri === item?.uri) ?? null) : null;
   const artists = (now?.artist_refs ?? []).flatMap(({ id, name }) => (id ? [{ id, name }] : []));
   const openAlbum = now?.album_id ? () => leaveTo('album', now.album_id, now.album, now.image_url) : undefined;

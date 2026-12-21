@@ -987,20 +987,6 @@ impl App {
     None
   }
 
-  /// The YouTube Music song that plays from a list. A queued song is in the queue slot.
-  #[cfg(feature = "gui")]
-  pub(crate) fn playing_youtube_music_track(&self) -> Option<&TrackInfo> {
-    #[cfg(feature = "youtube-music")]
-    if self.playback_owner() == PlaybackOwner::Decoded {
-      return self
-        .progressive_playback
-        .as_ref()
-        .filter(|session| session.provider.source() == Source::YouTubeMusic)?
-        .current();
-    }
-    None
-  }
-
   /// The delivered quality of a progressive session, worded like the TUI playbar: `FLAC 24/96`.
   fn progressive_quality_label(&self) -> Option<String> {
     #[cfg(feature = "progressive-playback")]

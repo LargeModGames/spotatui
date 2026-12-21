@@ -15,6 +15,6 @@ context_name: string | null,
  */
 quality: string | null, 
 /**
- * The entry of a YouTube Music song that plays from a list, with the ids of its album and its artists.
+ * The entry of a YouTube Music song, with the ids of its album and its artists.
  */
 song?: TrackInfo, };

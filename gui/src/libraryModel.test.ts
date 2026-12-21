@@ -200,6 +200,20 @@ describe("playlistsFor", () => {
     ]);
     expect(playlistsFor(playlists, "Local")[0].pinned).toBe(false);
   });
+
+  it("marks the pins of the YouTube Music library, which fills the same list", () => {
+    const playlists = {
+      ...empty,
+      spotify: [
+        list("ytmusic:playlist:a", "A"),
+        list("ytmusic:playlist:b", "B"),
+      ],
+      pinned: ["ytmusic:playlist:b"],
+    };
+    expect(
+      playlistsFor(playlists, "YouTubeMusic").map((row) => row.pinned),
+    ).toEqual([false, true]);
+  });
 });
 
 describe("matchesFilter", () => {
@@ -279,6 +293,12 @@ describe("openRow", () => {
     });
   });
 
+  it("opens a YouTube Music playlist the way a Spotify one opens", () => {
+    expect(openRow("YouTubeMusic", row("ytmusic:playlist:p1"))).toEqual({
+      Open: { Playlist: { id: "ytmusic:playlist:p1", from_search: false } },
+    });
+  });
+
   it("plays a station and skips a station with no stream", () => {
     expect(openRow("Radio", row("radio:https://example.org/live"))).toEqual({
       PlayUris: { uris: ["radio:https://example.org/live"], offset: null },
@@ -302,6 +322,22 @@ describe("listPlayRequest", () => {
     expect(
       listPlayRequest("Spotify", "spotify:playlist:p1", [track("X", null)], 0),
     ).toBeNull();
+  });
+
+  it("plays a YouTube Music playlist row inside its playlist context", () => {
+    expect(
+      listPlayRequest(
+        "YouTubeMusic",
+        "ytmusic:playlist:p1",
+        [track("A", "ytmusic:track:a")],
+        0,
+      ),
+    ).toEqual({
+      PlayTrackInContext: {
+        context: "ytmusic:playlist:p1",
+        track: "ytmusic:track:a",
+      },
+    });
   });
 
   it("plays a source list as its URIs from the row", () => {
@@ -358,6 +394,9 @@ describe("createPlaylistAction", () => {
     expect(createPlaylistAction("YouTube", "Mix")).toEqual({
       CreateYouTubePlaylist: "Mix",
     });
+    expect(createPlaylistAction("YouTubeMusic", "Mix")).toEqual({
+      CreatePlaylist: { name: "Mix", track_uris: [] },
+    });
   });
 
   it("refuses a blank name and a source without playlist creation", () => {
@@ -365,6 +404,7 @@ describe("createPlaylistAction", () => {
     expect(createPlaylistAction("Local", "Mix")).toBeNull();
     expect(createsPlaylists("Spotify")).toBe(true);
     expect(createsPlaylists("YouTube")).toBe(true);
+    expect(createsPlaylists("YouTubeMusic")).toBe(true);
     expect(createsPlaylists("Qobuz")).toBe(false);
     expect(createsPlaylists(null)).toBe(false);
   });
@@ -404,6 +444,21 @@ describe("playlistRemoval", () => {
         body: `This will remove ${name} from Your Library.`,
         confirm: "Remove",
       });
+  });
+
+  it("deletes an own YouTube Music playlist and removes any other one", () => {
+    const account: SourcePlaylists = {
+      ...empty,
+      spotify: [
+        list("ytmusic:playlist:mine", "Mine"),
+        list("ytmusic:playlist:theirs", "Theirs"),
+      ],
+      editable: ["ytmusic:playlist:mine"],
+    };
+    const kinds = account.spotify.map(
+      (row) => playlistRemoval("YouTubeMusic", row, account)?.kind,
+    );
+    expect(kinds).toEqual(["owned", "unfollow"]);
   });
 
   it("deletes a YouTube playlist and leaves the other sources alone", () => {

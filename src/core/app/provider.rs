@@ -18,6 +18,24 @@ pub(crate) fn account_playlist_uri(id: &str) -> String {
   format!("spotify:playlist:{id}")
 }
 
+/// The URI of a YouTube Music URI or link; `None` for any other text.
+#[cfg(feature = "youtube-music")]
+pub(crate) fn youtube_music_uri(text: &str) -> Option<String> {
+  crate::infra::ytmusic::map::uri_of(text)
+}
+
+#[cfg(not(feature = "youtube-music"))]
+pub(crate) fn youtube_music_uri(_text: &str) -> Option<String> {
+  None
+}
+
+/// The last part of the URI of an account playlist. `None` for another URI.
+pub(crate) fn account_playlist_uri_id(uri: &str) -> Option<&str> {
+  uri
+    .strip_prefix("spotify:playlist:")
+    .or_else(|| uri.strip_prefix("ytmusic:playlist:"))
+}
+
 /// One channel of the YouTube Music sign-in.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
@@ -35,7 +53,7 @@ pub struct YouTubeMusicChannel {
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct YouTubeMusicAccount {
   pub signed_in: bool,
-  /// The sign-in window is open.
+  /// A sign-in runs: its browser window opens or is open.
   pub signing_in: bool,
   pub channels: Vec<YouTubeMusicChannel>,
 }
@@ -121,18 +139,61 @@ impl App {
     self.library_source == library_of(self.active_source)
   }
 
+  /// The number of the shown YouTube Music library; `None` while Spotify's shows.
+  #[cfg(feature = "gui")]
+  pub(crate) fn shown_youtube_music_library(&self) -> Option<u64> {
+    let shown = library_of(self.active_source) == Source::YouTubeMusic;
+    shown.then_some(self.youtube_music_library_epoch)
+  }
+
   pub(crate) fn youtube_music_account(&self) -> &YouTubeMusicAccount {
     &self.youtube_music_account
   }
 
-  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
   pub(crate) fn set_youtube_music_account(&mut self, account: YouTubeMusicAccount) {
     if self.youtube_music_account != account {
+      if self.youtube_music_account.signing_in && !account.signing_in {
+        self.close_youtube_music_sign_in();
+      }
       self.youtube_music_account = account;
       self.display_revisions.bump(DisplayDomain::Source);
       self.display_revisions.bump(DisplayDomain::Library);
       self.display_revisions.bump(DisplayDomain::LikedSongs);
       self.display_revisions.bump(DisplayDomain::Settings);
+    }
+  }
+
+  /// Send one account request. The wait shows at once, because the browser
+  /// needs seconds to open.
+  pub(crate) fn request_youtube_music(&mut self, request: YouTubeMusicRequest) {
+    let signing_in = match request {
+      YouTubeMusicRequest::SignIn => true,
+      YouTubeMusicRequest::CancelSignIn | YouTubeMusicRequest::SignOut => false,
+      YouTubeMusicRequest::UseChannel { .. } => self.youtube_music_account.signing_in,
+    };
+    self.set_youtube_music_account(YouTubeMusicAccount {
+      signing_in,
+      ..self.youtube_music_account.clone()
+    });
+    self.dispatch_without_spinner(IoEvent::YtMusicAccount(request));
+  }
+
+  /// The end of a sign-in takes its dialog away, also from under an error page.
+  fn close_youtube_music_sign_in(&mut self) {
+    let dialog = ActiveBlock::Dialog(DialogContext::YouTubeMusicSignIn);
+    if self.get_current_route().active_block == dialog {
+      self.clear_dialog_state();
+    }
+    self.drop_routes(RouteId::Dialog, dialog);
+  }
+
+  /// The signed-in user of one account provider, also when the other library is live.
+  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+  pub(crate) fn user_of(&self, source: Source) -> Option<&UserInfo> {
+    if source == self.library_source {
+      self.user.as_ref()
+    } else {
+      self.parked_library.user.as_ref()
     }
   }
 
@@ -245,6 +306,7 @@ impl App {
       };
       app.exchange_library(&mut empty);
     });
+    self.youtube_music_library_epoch = self.youtube_music_library_epoch.wrapping_add(1);
     let is_other = |id: &String| !id.starts_with("ytmusic:");
     self.liked_song_ids_set.retain(is_other);
     self.liked_lookup_pending.retain(is_other);
@@ -256,6 +318,7 @@ impl App {
       self.leave_library_screens(shows_saved_tracks);
     }
     for domain in [
+      DisplayDomain::Source,
       DisplayDomain::Library,
       DisplayDomain::LikedSongs,
       DisplayDomain::RecentlyPlayed,

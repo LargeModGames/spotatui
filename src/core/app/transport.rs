@@ -529,12 +529,53 @@ impl App {
     self.dispatch(IoEvent::TransferPlaybackToDevice(device_id, persist));
   }
 
-  pub fn copy_song_url(&mut self) {
-    info!("copying song url to clipboard");
+  /// The YouTube Music track that plays now.
+  pub(crate) fn playing_youtube_music_track(&self) -> Option<&TrackInfo> {
+    let track = match self.playback_owner() {
+      PlaybackOwner::Queue => self.queue_now_track(),
+      #[cfg(feature = "progressive-playback")]
+      PlaybackOwner::Decoded => self
+        .progressive_playback
+        .as_ref()
+        .and_then(|session| session.tracks.get(session.index)),
+      _ => None,
+    }?;
+    let uri = track.uri.as_deref()?;
+    uri.starts_with("ytmusic:track:").then_some(track)
+  }
+
+  fn copy_link(&mut self, url: String) {
     let Some(clipboard) = &mut self.clipboard else {
-      self.set_status_message(self.strings().status.app.clipboard_unavailable, 3);
       return;
     };
+    match clipboard.set_text(url.clone()) {
+      Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
+      Err(e) => {
+        self.handle_error_with_message(
+          anyhow!("failed to set clipboard content: {}", e),
+          self
+            .strings()
+            .status
+            .app
+            .clipboard_set_failed(&e.to_string()),
+        );
+      }
+    }
+  }
+
+  pub fn copy_song_url(&mut self) {
+    info!("copying song url to clipboard");
+    if self.clipboard.is_none() {
+      self.set_status_message(self.strings().status.app.clipboard_unavailable, 3);
+      return;
+    }
+    if let Some(track) = self.playing_youtube_music_track() {
+      match track.uri.as_deref().and_then(youtube_music_link) {
+        Some(link) => self.copy_link(link),
+        None => self.set_status_message(self.strings().status.app.track_no_id, 4),
+      }
+      return;
+    }
 
     if let Some(CurrentPlaybackContext {
       item: Some(item), ..
@@ -547,19 +588,7 @@ impl App {
           match track_id {
             Some(id) if !id.is_empty() => {
               let url = format!("https://open.spotify.com/track/{}", id);
-              match clipboard.set_text(url.clone()) {
-                Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
-                Err(e) => {
-                  self.handle_error_with_message(
-                    anyhow!("failed to set clipboard content: {}", e),
-                    self
-                      .strings()
-                      .status
-                      .app
-                      .clipboard_set_failed(&e.to_string()),
-                  );
-                }
-              }
+              self.copy_link(url);
             }
             _ => {
               self.handle_error_with_message(
@@ -572,19 +601,7 @@ impl App {
         PlayableItem::Episode(episode) => {
           let episode_id = episode.id.id().to_string();
           let url = format!("https://open.spotify.com/episode/{}", episode_id);
-          match clipboard.set_text(url.clone()) {
-            Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
-            Err(e) => {
-              self.handle_error_with_message(
-                anyhow!("failed to set clipboard content: {}", e),
-                self
-                  .strings()
-                  .status
-                  .app
-                  .clipboard_set_failed(&e.to_string()),
-              );
-            }
-          }
+          self.copy_link(url);
         }
         _ => {}
       }
@@ -593,10 +610,17 @@ impl App {
 
   pub fn copy_album_url(&mut self) {
     info!("copying album url to clipboard");
-    let Some(clipboard) = &mut self.clipboard else {
+    if self.clipboard.is_none() {
       self.set_status_message(self.strings().status.app.clipboard_unavailable, 3);
       return;
-    };
+    }
+    if let Some(track) = self.playing_youtube_music_track() {
+      match track.album_id.as_deref().and_then(youtube_music_link) {
+        Some(link) => self.copy_link(link),
+        None => self.set_status_message(self.strings().status.app.album_no_id, 4),
+      }
+      return;
+    }
 
     if let Some(CurrentPlaybackContext {
       item: Some(item), ..
@@ -609,19 +633,7 @@ impl App {
           match album_id {
             Some(id) if !id.is_empty() => {
               let url = format!("https://open.spotify.com/album/{}", id);
-              match clipboard.set_text(url.clone()) {
-                Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
-                Err(e) => {
-                  self.handle_error_with_message(
-                    anyhow!("failed to set clipboard content: {}", e),
-                    self
-                      .strings()
-                      .status
-                      .app
-                      .clipboard_set_failed(&e.to_string()),
-                  );
-                }
-              }
+              self.copy_link(url);
             }
             _ => {
               self.handle_error_with_message(
@@ -634,23 +646,41 @@ impl App {
         PlayableItem::Episode(episode) => {
           let show_id = episode.show.id.id().to_string();
           let url = format!("https://open.spotify.com/show/{}", show_id);
-          match clipboard.set_text(url.clone()) {
-            Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
-            Err(e) => {
-              self.handle_error_with_message(
-                anyhow!("failed to set clipboard content: {}", e),
-                self
-                  .strings()
-                  .status
-                  .app
-                  .clipboard_set_failed(&e.to_string()),
-              );
-            }
-          }
+          self.copy_link(url);
         }
         _ => {}
       }
     }
+  }
+}
+
+/// The address that people share for a YouTube Music track or album.
+fn youtube_music_link(uri: &str) -> Option<String> {
+  let (kind, id) = uri.strip_prefix("ytmusic:")?.split_once(':')?;
+  let path = match kind {
+    "track" => "watch?v=",
+    "album" => "browse/",
+    _ => return None,
+  };
+  Some(format!("https://music.youtube.com/{path}{id}"))
+}
+
+#[cfg(test)]
+mod link_tests {
+  use super::youtube_music_link;
+
+  #[test]
+  fn a_youtube_music_song_and_its_album_copy_as_music_youtube_com_addresses() {
+    let link = youtube_music_link;
+    assert_eq!(
+      link("ytmusic:track:dQw4w9WgXcQ").as_deref(),
+      Some("https://music.youtube.com/watch?v=dQw4w9WgXcQ")
+    );
+    assert_eq!(
+      link("ytmusic:album:MPREb_1").as_deref(),
+      Some("https://music.youtube.com/browse/MPREb_1")
+    );
+    assert_eq!(link("spotify:track:0DiWol3AO6WpXZgp0goxAV"), None);
   }
 }
 

@@ -4,12 +4,15 @@ import type { SyncLinkView } from "./bindings/SyncLinkView";
 import type { UnmatchReason } from "./bindings/UnmatchReason";
 
 /** The sources a playlist can sync between; Local files cannot. */
-export const SYNC_SOURCES: Source[] = [
-  "Qobuz",
-  "Subsonic",
-  "Spotify",
-  "YouTube",
-];
+const SYNC_SOURCES: Source[] = ["Qobuz", "Subsonic", "Spotify", "YouTube"];
+
+/** The table's columns; YouTube Music joins once a link uses it. */
+export function syncColumns(links: SyncLinkView[]): Source[] {
+  const used = links.some((link) =>
+    [link, ...link.mirrors].some((end) => end.source === "YouTubeMusic"),
+  );
+  return used ? [...SYNC_SOURCES, "YouTubeMusic"] : SYNC_SOURCES;
+}
 
 export type CellRole = "master" | "synced" | "unmatched" | "never" | "none";
 

@@ -49,6 +49,20 @@ describe("LibraryHealth", () => {
     expect(html).toMatch(/class="crumb"[^]*? Back<\/button>/);
   });
 
+  it("spells YouTube Music out in the table and on its mirror", () => {
+    const mirror = {
+      ...sync.links[0].mirrors[0],
+      source: "YouTubeMusic" as const,
+    };
+    const html = render({
+      ...sync,
+      links: [{ ...sync.links[0], mirrors: [mirror] }],
+    });
+    expect(html).toContain("<span>YouTube Music</span>");
+    expect(html).toContain("YOUTUBE MUSIC</span>");
+    expect(html).not.toMatch(/>YouTubeMusic<|YOUTUBEMUSIC/);
+  });
+
   it("says which build can link when there are no links", () => {
     expect(render({ ...sync, links: [] })).toContain(
       "A build with Qobuz, Subsonic or YouTube can mirror a playlist",

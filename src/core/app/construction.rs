@@ -67,6 +67,7 @@ impl Default for App {
       library_source: Source::Spotify,
       parked_library: ParkedLibrary::default(),
       youtube_music_account: YouTubeMusicAccount::default(),
+      youtube_music_library_epoch: 0,
       #[cfg(feature = "youtube-music")]
       youtube_music: None,
       liked_song_ids_set: HashSet::new(),
@@ -104,7 +105,8 @@ impl Default for App {
       recommendations_seed: "".to_string(),
       radio_seed_id: None,
       track_table_epoch: 0,
-      radio_epoch: None,
+      radio_request: None,
+      page_request: None,
       source_track_table_load_epoch: None,
       search_results: SearchResult::default(),
       song_progress_ms: 0,
@@ -328,6 +330,7 @@ impl App {
   #[cfg(all(test, feature = "tui"))]
   pub(crate) fn under_source(mut self, source: Source) -> App {
     self.active_source = source;
+    self.show_library_of_source();
     self
   }
 
