@@ -1,35 +1,28 @@
 //! YouTube Music: the account and the catalog through the `ytmusic` crate, and
 //! its audio through the shared progressive player.
 
+pub mod account;
+mod catalog;
+mod credentials;
+pub mod dispatch;
+mod edits;
+mod library;
 pub mod map;
+mod radio;
+mod service;
 pub mod stream;
-
-use std::sync::{Arc, OnceLock};
+#[cfg(test)]
+mod testing;
 
 use anyhow::{Context, Result};
-use tokio::sync::Mutex;
 use ytmusic::YtMusic;
 
 use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
 pub use map::video_id;
+pub use service::{service, Service};
 
 pub const SCHEME: &str = "ytmusic:";
-
-/// The one client of the process: playback, the catalog and the account share its pace.
-pub async fn client(app: &Arc<Mutex<App>>) -> Option<YtMusic> {
-  static CLIENT: OnceLock<YtMusic> = OnceLock::new();
-  if let Some(client) = CLIENT.get() {
-    return Some(client.clone());
-  }
-  match YtMusic::new() {
-    Ok(client) => Some(CLIENT.get_or_init(|| client).clone()),
-    Err(e) => {
-      report_stream_error(&mut *app.lock().await, e.into());
-      None
-    }
-  }
-}
 
 /// The catalogue entry of the track at `uri`.
 pub async fn track_info(client: &YtMusic, uri: &str) -> Result<TrackInfo> {
@@ -41,13 +34,13 @@ pub async fn track_info(client: &YtMusic, uri: &str) -> Result<TrackInfo> {
     .context("no such track on YouTube Music")
 }
 
-/// Shows why a track did not play.
-pub fn report_stream_error(app: &mut App, error: anyhow::Error) {
-  log::warn!("[ytmusic] stream: {error:#}");
-  let message = app
-    .strings()
-    .status
-    .infra
-    .ytmusic_failed(&format!("{error:#}"));
+/// Shows a failed request as one status message.
+pub fn report_error(app: &mut App, error: &anyhow::Error) {
+  log::warn!("[ytmusic] {error:#}");
+  let strings = &app.strings().status.infra;
+  let message = match error.downcast_ref::<ytmusic::Error>() {
+    Some(ytmusic::Error::SignInRequired) => strings.ytmusic_needs_sign_in.to_string(),
+    _ => strings.ytmusic_failed(&format!("{error:#}")),
+  };
   app.set_error_status_message(message, 8);
 }

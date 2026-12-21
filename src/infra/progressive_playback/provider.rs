@@ -59,7 +59,9 @@ impl Provider {
         .await
         .map(Self::Qobuz),
       #[cfg(feature = "youtube-music")]
-      Source::YouTubeMusic => ytmusic::client(app).await.map(Self::YouTubeMusic),
+      Source::YouTubeMusic => ytmusic::service(app)
+        .await
+        .map(|service| Self::YouTubeMusic(service.client().clone())),
       _ => {
         let _ = app;
         None
@@ -126,7 +128,7 @@ impl Provider {
       #[cfg(feature = "qobuz")]
       Self::Qobuz(_) => qobuz::dispatch::report_stream_error(app, error),
       #[cfg(feature = "youtube-music")]
-      Self::YouTubeMusic(_) => ytmusic::report_stream_error(app, error),
+      Self::YouTubeMusic(_) => ytmusic::report_error(app, &error),
     }
   }
 }

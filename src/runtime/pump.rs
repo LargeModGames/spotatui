@@ -232,6 +232,21 @@ pub(super) async fn start_tokio(
       event => event,
     };
 
+    // The account and catalog requests of YouTube Music need neither the
+    // Spotify login nor an order against transport events.
+    #[cfg(feature = "youtube-music")]
+    let io_event = match io_event {
+      IoEvent::YtMusic(event) => {
+        let app = std::sync::Arc::clone(&network.app);
+        tokio::spawn(async move {
+          crate::infra::ytmusic::dispatch::route(&app, *event).await;
+          events_handled().notify_one();
+        });
+        continue;
+      }
+      event => event,
+    };
+
     // Source-agnostic service events (lyrics, cover art, telemetry,
     // announcements, friends, stats/recap) only touch `App` and their own HTTP
     // clients — never the Spotify login or `Network` state — so they

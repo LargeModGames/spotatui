@@ -886,6 +886,7 @@ pub fn default_binding(action: &Action) -> Exposure<TuiSurface> {
       Unbound("the terminal has no Browse page")
     }
     Action::SelectSource(_) => literal(ENTER, "Source and device picker"),
+    Action::YouTubeMusic(_) => Unbound("the source picker opens the sign-in"),
     Action::OpenAddTrackDialog => literal("w", "Track table"),
     Action::OpenAddTrackDialogFor { .. } => literal(
       "w",
@@ -1473,6 +1474,7 @@ mod tests {
     "SetVolume",
     "ShowPopup",
     "ShowScreen",
+    "YouTubeMusic",
   ];
 
   /// Bound only with `ai-dj`: their producers are on disk but compiled out here.
@@ -1731,6 +1733,7 @@ mod tests {
       Action::FetchBrowseCategories,
       Action::OpenBrowsePage { uri: text() },
       Action::SelectSource(Source::Spotify),
+      Action::YouTubeMusic(crate::core::app::YouTubeMusicRequest::SignIn),
       Action::OpenAddTrackDialog,
       Action::OpenAddTrackDialogFor {
         track_id: None,

@@ -37,6 +37,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::app::YouTubeMusicRequest;
 use crate::core::plugin_api::{PluginPopup, PluginScreenContent, ShowInfo, TrackInfo};
 use crate::core::sort::{SortContext, SortField};
 use crate::core::source::Source;
@@ -271,7 +272,7 @@ pub enum Action {
   OpenLibrary(LibraryTarget),
   /// Fetch Spotify's "Browse all" tiles; a no-op while they load and after they landed.
   FetchBrowseCategories,
-  /// Fetch a browse page by its `spotify:page:` URI; any other URI is ignored.
+  /// Fetch a browse page by its `spotify:page:` or `ytmusic:page:` URI; any other URI is ignored.
   OpenBrowsePage {
     uri: String,
   },
@@ -279,6 +280,8 @@ pub enum Action {
   /// the sidebar data that source needs. Browse scope only: never
   /// interrupts playback.
   SelectSource(Source),
+  /// Sign in to YouTube Music, sign out, or change the channel.
+  YouTubeMusic(YouTubeMusicRequest),
   /// Open the add-to-playlist picker for the track table's current
   /// selection; resolved from the selection at apply time.
   OpenAddTrackDialog,

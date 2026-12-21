@@ -101,6 +101,15 @@ pub struct InfraStatusStrings {
   pub qobuz_operation_failed: &'static str,
   pub qobuz_no_full_stream: &'static str,
   pub ytmusic_failed: &'static str,
+  pub ytmusic_sign_in_open: &'static str,
+  pub ytmusic_sign_in_busy: &'static str,
+  pub ytmusic_no_browser: &'static str,
+  pub ytmusic_signed_in: &'static str,
+  pub ytmusic_sign_in_failed: &'static str,
+  pub ytmusic_sign_in_cancelled: &'static str,
+  pub ytmusic_signed_out: &'static str,
+  pub ytmusic_session_ended: &'static str,
+  pub ytmusic_needs_sign_in: &'static str,
   pub music_busy_playback: &'static str,
   pub music_wait_pause: &'static str,
   pub music_not_running: &'static str,
@@ -527,6 +536,15 @@ impl InfraStatusStrings {
   }
   pub fn ytmusic_failed(&self, error: &str) -> String {
     super::format_template(self.ytmusic_failed, &[("error", error)])
+  }
+  pub fn ytmusic_sign_in_open(&self, browser: &str) -> String {
+    super::format_template(self.ytmusic_sign_in_open, &[("browser", browser)])
+  }
+  pub fn ytmusic_signed_in(&self, name: &str) -> String {
+    super::format_template(self.ytmusic_signed_in, &[("name", name)])
+  }
+  pub fn ytmusic_sign_in_failed(&self, error: &str) -> String {
+    super::format_template(self.ytmusic_sign_in_failed, &[("error", error)])
   }
   pub fn subsonic_playlists_failed(&self, error: &str) -> String {
     super::format_template(self.subsonic_playlists_failed, &[("error", error)])
@@ -1063,6 +1081,15 @@ pub const EN: InfraStatusStrings = InfraStatusStrings {
   qobuz_operation_failed: "Qobuz: {step}: {error}",
   qobuz_no_full_stream: "Qobuz did not offer this track in full: streaming needs a paid Qobuz subscription",
   ytmusic_failed: "YouTube Music: {error}",
+  ytmusic_sign_in_open: "YouTube Music: sign in in the new {browser} window. spotatui continues by itself",
+  ytmusic_sign_in_busy: "YouTube Music: the sign-in window is already open",
+  ytmusic_no_browser: "no browser found for the sign-in. Install Firefox, Chrome, Edge or Brave",
+  ytmusic_signed_in: "YouTube Music: signed in as {name}",
+  ytmusic_sign_in_failed: "YouTube Music sign-in failed: {error}",
+  ytmusic_sign_in_cancelled: "YouTube Music: the sign-in was stopped",
+  ytmusic_signed_out: "YouTube Music: signed out",
+  ytmusic_session_ended: "YouTube Music: the sign-in ended. Sign in again",
+  ytmusic_needs_sign_in: "YouTube Music: sign in to use this",
   music_busy_playback: "Music is busy; retry the playback request",
   music_wait_pause: "Waiting for Music to pause before switching source",
   music_not_running: "Music is not running; choose a Music track to start it",
@@ -1404,6 +1431,15 @@ pub const ZH_HANS: InfraStatusStrings = InfraStatusStrings {
   qobuz_operation_failed: "Qobuz：{step}失败：{error}",
   qobuz_no_full_stream: "Qobuz 未提供这首歌的完整音频：播放需要 Qobuz 付费订阅",
   ytmusic_failed: "YouTube Music：{error}",
+  ytmusic_sign_in_open: "YouTube Music：请在新的 {browser} 窗口中登录，spotatui 会自动继续",
+  ytmusic_sign_in_busy: "YouTube Music：登录窗口已打开",
+  ytmusic_no_browser: "找不到可用于登录的浏览器。请安装 Firefox、Chrome、Edge 或 Brave",
+  ytmusic_signed_in: "YouTube Music：已登录为 {name}",
+  ytmusic_sign_in_failed: "YouTube Music 登录失败：{error}",
+  ytmusic_sign_in_cancelled: "YouTube Music：登录已取消",
+  ytmusic_signed_out: "YouTube Music：已退出登录",
+  ytmusic_session_ended: "YouTube Music：登录已失效，请重新登录",
+  ytmusic_needs_sign_in: "YouTube Music：请先登录",
   music_busy_playback: "“音乐”正忙，请重试播放请求",
   music_wait_pause: "正在等待“音乐”暂停，再切换音源",
   music_not_running: "“音乐”未运行，请选择“音乐”中的曲目来启动它",
@@ -1746,6 +1782,15 @@ pub const ZH_HANT: InfraStatusStrings = InfraStatusStrings {
   qobuz_operation_failed: "Qobuz：{step}失敗：{error}",
   qobuz_no_full_stream: "Qobuz 未提供這首歌的完整音訊：播放需要 Qobuz 付費訂閱",
   ytmusic_failed: "YouTube Music：{error}",
+  ytmusic_sign_in_open: "YouTube Music：請在新的 {browser} 視窗中登入，spotatui 會自動繼續",
+  ytmusic_sign_in_busy: "YouTube Music：登入視窗已開啟",
+  ytmusic_no_browser: "找不到可用於登入的瀏覽器。請安裝 Firefox、Chrome、Edge 或 Brave",
+  ytmusic_signed_in: "YouTube Music：已登入為 {name}",
+  ytmusic_sign_in_failed: "YouTube Music 登入失敗：{error}",
+  ytmusic_sign_in_cancelled: "YouTube Music：登入已取消",
+  ytmusic_signed_out: "YouTube Music：已登出",
+  ytmusic_session_ended: "YouTube Music：登入已失效，請重新登入",
+  ytmusic_needs_sign_in: "YouTube Music：請先登入",
   music_busy_playback: "「音樂」忙碌中，請重試播放請求",
   music_wait_pause: "正在等待「音樂」暫停，再切換來源",
   music_not_running: "「音樂」未執行，請選擇「音樂」中的曲目來啟動它",

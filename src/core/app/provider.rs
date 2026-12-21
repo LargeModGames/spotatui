@@ -40,6 +40,21 @@ pub struct YouTubeMusicAccount {
   pub channels: Vec<YouTubeMusicChannel>,
 }
 
+/// What a frontend can ask of the YouTube Music sign-in.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
+#[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+pub enum YouTubeMusicRequest {
+  /// Open the sign-in window.
+  SignIn,
+  CancelSignIn,
+  SignOut,
+  /// Act for another channel of the sign-in, by its [`YouTubeMusicChannel::id`].
+  UseChannel {
+    id: Option<String>,
+  },
+}
+
 /// The library of the account provider that is not on screen. The live fields
 /// with the same names hold the library of [`App::library_source`].
 #[derive(Default)]
@@ -94,7 +109,7 @@ impl App {
     &self.youtube_music_account
   }
 
-  #[allow(dead_code)]
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
   pub(crate) fn set_youtube_music_account(&mut self, account: YouTubeMusicAccount) {
     if self.youtube_music_account != account {
       self.youtube_music_account = account;
@@ -102,6 +117,16 @@ impl App {
       self.display_revisions.bump(DisplayDomain::Library);
       self.display_revisions.bump(DisplayDomain::Settings);
     }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  pub(crate) fn youtube_music(&self) -> Option<Arc<crate::infra::ytmusic::Service>> {
+    self.youtube_music.clone()
+  }
+
+  #[cfg(feature = "youtube-music")]
+  pub(crate) fn set_youtube_music(&mut self, service: Arc<crate::infra::ytmusic::Service>) {
+    self.youtube_music = Some(service);
   }
 
   pub(crate) fn sessions(&self) -> Sessions {
@@ -170,7 +195,7 @@ impl App {
   }
 
   /// Empty the library of the YouTube Music account, after a sign-out or a switch.
-  #[allow(dead_code)]
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
   pub(crate) fn clear_youtube_music_library(&mut self) {
     self.with_library(Source::YouTubeMusic, |app| {
       // The answers of the old account carry the old numbers.

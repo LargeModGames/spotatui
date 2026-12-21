@@ -1139,6 +1139,27 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
       ["SENTINEL_ERROR_中"]
     );
     check!(
+      "status_infra.ytmusic_sign_in_open",
+      strings
+        .status
+        .infra
+        .ytmusic_sign_in_open("SENTINEL_BROWSER_中"),
+      ["SENTINEL_BROWSER_中"]
+    );
+    check!(
+      "status_infra.ytmusic_signed_in",
+      strings.status.infra.ytmusic_signed_in("SENTINEL_NAME_中"),
+      ["SENTINEL_NAME_中"]
+    );
+    check!(
+      "status_infra.ytmusic_sign_in_failed",
+      strings
+        .status
+        .infra
+        .ytmusic_sign_in_failed("SENTINEL_ERROR_中"),
+      ["SENTINEL_ERROR_中"]
+    );
+    check!(
       "status_infra.subsonic_playlists_failed",
       strings
         .status

@@ -261,6 +261,9 @@ impl App {
           self.begin_spotify_login_if_needed();
         }
       }
+      Action::YouTubeMusic(request) => {
+        self.dispatch_without_spinner(IoEvent::YtMusicAccount(request))
+      }
       Action::OpenAddTrackDialog => self.begin_add_track_to_playlist_flow_from_selection(),
       Action::OpenAddTrackDialogFor {
         track_id,

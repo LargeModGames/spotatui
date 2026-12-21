@@ -618,6 +618,7 @@
       "move_right": "Move selection right",
       "move_up": "Move selection up",
       "needs_spotify": "needs Spotify",
+      "needs_youtube_music": "needs a YouTube Music sign-in",
       "next_page": "Scroll down to next result page",
       "next_track": "Skip to next track",
       "no_matches_template": "No help rows match '{filter}'",
@@ -2102,7 +2103,16 @@
         "youtube_video_ffmpeg_missing": "Video needs ffmpeg: install it or put it on PATH (yt-dlp's --ffmpeg-location in SPOTATUI_YTDLP_ARGS also works)",
         "youtube_video_load_failed": "Cannot load the YouTube video: {detail}",
         "youtube_video_timeout": "Video download timed out after {seconds}s",
-        "ytmusic_failed": "YouTube Music: {error}"
+        "ytmusic_failed": "YouTube Music: {error}",
+        "ytmusic_needs_sign_in": "YouTube Music: sign in to use this",
+        "ytmusic_no_browser": "no browser found for the sign-in. Install Firefox, Chrome, Edge or Brave",
+        "ytmusic_session_ended": "YouTube Music: the sign-in ended. Sign in again",
+        "ytmusic_sign_in_busy": "YouTube Music: the sign-in window is already open",
+        "ytmusic_sign_in_cancelled": "YouTube Music: the sign-in was stopped",
+        "ytmusic_sign_in_failed": "YouTube Music sign-in failed: {error}",
+        "ytmusic_sign_in_open": "YouTube Music: sign in in the new {browser} window. spotatui continues by itself",
+        "ytmusic_signed_in": "YouTube Music: signed in as {name}",
+        "ytmusic_signed_out": "YouTube Music: signed out"
       },
       "runtime": {
         "apple_music_needs_macos": "Apple Music playback needs macOS",
@@ -2816,6 +2826,7 @@
       "move_right": "向右移动选中项",
       "move_up": "向上移动选中项",
       "needs_spotify": "需要 Spotify",
+      "needs_youtube_music": "需要登录 YouTube Music",
       "next_page": "向下翻到下一页",
       "next_track": "播放下一首",
       "no_matches_template": "没有与“{filter}”匹配的帮助条目",
@@ -4300,7 +4311,16 @@
         "youtube_video_ffmpeg_missing": "视频播放需要 ffmpeg：请安装并将其加入 PATH（也可在 SPOTATUI_YTDLP_ARGS 中设置 --ffmpeg-location）",
         "youtube_video_load_failed": "无法加载 YouTube 视频：{detail}",
         "youtube_video_timeout": "视频下载在 {seconds} 秒后超时",
-        "ytmusic_failed": "YouTube Music：{error}"
+        "ytmusic_failed": "YouTube Music：{error}",
+        "ytmusic_needs_sign_in": "YouTube Music：请先登录",
+        "ytmusic_no_browser": "找不到可用于登录的浏览器。请安装 Firefox、Chrome、Edge 或 Brave",
+        "ytmusic_session_ended": "YouTube Music：登录已失效，请重新登录",
+        "ytmusic_sign_in_busy": "YouTube Music：登录窗口已打开",
+        "ytmusic_sign_in_cancelled": "YouTube Music：登录已取消",
+        "ytmusic_sign_in_failed": "YouTube Music 登录失败：{error}",
+        "ytmusic_sign_in_open": "YouTube Music：请在新的 {browser} 窗口中登录，spotatui 会自动继续",
+        "ytmusic_signed_in": "YouTube Music：已登录为 {name}",
+        "ytmusic_signed_out": "YouTube Music：已退出登录"
       },
       "runtime": {
         "apple_music_needs_macos": "Apple Music 播放需要 macOS",
@@ -5014,6 +5034,7 @@
       "move_right": "向右移動選取項目",
       "move_up": "向上移動選取項目",
       "needs_spotify": "需要 Spotify",
+      "needs_youtube_music": "需要登入 YouTube Music",
       "next_page": "向下翻到下一頁",
       "next_track": "播放下一首",
       "no_matches_template": "沒有符合「{filter}」的說明項目",
@@ -6498,7 +6519,16 @@
         "youtube_video_ffmpeg_missing": "影片播放需要 ffmpeg：請安裝並加入 PATH（也可在 SPOTATUI_YTDLP_ARGS 中設定 --ffmpeg-location）",
         "youtube_video_load_failed": "無法載入 YouTube 影片：{detail}",
         "youtube_video_timeout": "影片下載在 {seconds} 秒後逾時",
-        "ytmusic_failed": "YouTube Music：{error}"
+        "ytmusic_failed": "YouTube Music：{error}",
+        "ytmusic_needs_sign_in": "YouTube Music：請先登入",
+        "ytmusic_no_browser": "找不到可用於登入的瀏覽器。請安裝 Firefox、Chrome、Edge 或 Brave",
+        "ytmusic_session_ended": "YouTube Music：登入已失效，請重新登入",
+        "ytmusic_sign_in_busy": "YouTube Music：登入視窗已開啟",
+        "ytmusic_sign_in_cancelled": "YouTube Music：登入已取消",
+        "ytmusic_sign_in_failed": "YouTube Music 登入失敗：{error}",
+        "ytmusic_sign_in_open": "YouTube Music：請在新的 {browser} 視窗中登入，spotatui 會自動繼續",
+        "ytmusic_signed_in": "YouTube Music：已登入為 {name}",
+        "ytmusic_signed_out": "YouTube Music：已登出"
       },
       "runtime": {
         "apple_music_needs_macos": "Apple Music 播放需要 macOS",

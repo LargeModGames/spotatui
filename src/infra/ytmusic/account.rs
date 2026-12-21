@@ -1,0 +1,421 @@
+//! The YouTube Music sign-in: the browser window, the channels and the end of a session.
+
+use std::sync::{Arc, Mutex as SyncMutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use tokio::sync::{oneshot, Mutex};
+use ytmusic::auth::browser::{Browser, SignIn};
+use ytmusic::auth::{Identity, Session};
+
+use super::credentials;
+use super::service::{Request, Service};
+use crate::core::app::{App, UserInfo, YouTubeMusicChannel};
+use crate::core::source::Source;
+
+/// The id of the signed-in account in `user`, and the owner of its playlists.
+pub const OWNER: &str = "ytmusic:me";
+
+/// Time for a password, a second factor and a channel choice.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// The way to close the open sign-in window.
+#[derive(Default)]
+pub struct SignInSlot(SyncMutex<Option<oneshot::Sender<()>>>);
+
+impl SignInSlot {
+  /// `None` when a window is open already.
+  fn open(&self) -> Option<oneshot::Receiver<()>> {
+    let mut slot = self.lock();
+    if slot.as_ref().is_some_and(|sender| !sender.is_closed()) {
+      return None;
+    }
+    let (sender, receiver) = oneshot::channel();
+    *slot = Some(sender);
+    Some(receiver)
+  }
+
+  fn cancel(&self) {
+    if let Some(sender) = self.lock().take() {
+      let _ = sender.send(());
+    }
+  }
+
+  fn lock(&self) -> std::sync::MutexGuard<'_, Option<oneshot::Sender<()>>> {
+    self
+      .0
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+}
+
+/// Shows the stored sign-in before the first frame. It makes no call.
+pub fn restore(app: &mut App) {
+  let signed_in = crate::core::paths::ytmusic_credentials_path()
+    .is_some_and(|path| credentials::read(&path).session.is_some());
+  if signed_in {
+    let mut account = app.youtube_music_account().clone();
+    account.signed_in = true;
+    app.set_youtube_music_account(account);
+  }
+}
+
+/// Opens the sign-in page in a separate browser window and takes over the session.
+pub async fn sign_in(request: &Request) -> Result<()> {
+  let Some(cancelled) = request.service.sign_in.open() else {
+    let mut app = request.app.lock().await;
+    let message = app.strings().status.infra.ytmusic_sign_in_busy;
+    app.set_status_message(message, 6);
+    return Ok(());
+  };
+  let result = browser_session(&request.app, cancelled).await;
+  set_signing_in(&request.app, false).await;
+  match result {
+    Ok(Some(session)) => {
+      if let Err(e) = adopt(&request.app, &request.service, session).await {
+        show_sign_in_error(&request.app, &e).await;
+      }
+    }
+    Ok(None) => {
+      let mut app = request.app.lock().await;
+      let message = app.strings().status.infra.ytmusic_sign_in_cancelled;
+      app.set_status_message(message, 6);
+    }
+    Err(e) => show_sign_in_error(&request.app, &e).await,
+  }
+  Ok(())
+}
+
+pub fn cancel_sign_in(request: &Request) {
+  request.service.sign_in.cancel();
+}
+
+/// `None` when the user stopped the sign-in in the app.
+async fn browser_session(
+  app: &Arc<Mutex<App>>,
+  cancelled: oneshot::Receiver<()>,
+) -> Result<Option<Session>> {
+  let browser = Browser::installed().into_iter().next();
+  let folder = crate::core::paths::ytmusic_sign_in_dir().context("no state directory")?;
+  let Some(browser) = browser else {
+    let message = app.lock().await.strings().status.infra.ytmusic_no_browser;
+    anyhow::bail!(message);
+  };
+  crate::core::paths::ensure_private_dir(&folder)?;
+  let mut window: SignIn = browser.sign_in(&folder).await?;
+  {
+    let mut app = app.lock().await;
+    let message = app
+      .strings()
+      .status
+      .infra
+      .ytmusic_sign_in_open(browser.name());
+    app.set_status_message(message, 30);
+  }
+  set_signing_in(app, true).await;
+  let done = tokio::select! {
+    result = tokio::time::timeout(SIGN_IN_TIMEOUT, window.wait()) => result.is_ok(),
+    _ = cancelled => false,
+  };
+  if !done {
+    window.cancel().await?;
+    return Ok(None);
+  }
+  Ok(Some(window.finish().await?))
+}
+
+/// Uses `session` after the server accepted it, and stores it.
+pub async fn adopt(app: &Arc<Mutex<App>>, service: &Arc<Service>, session: Session) -> Result<()> {
+  let previous = service.client().session();
+  service.client().set_session(Some(session));
+  let account = match service.client().account().await {
+    Ok(account) => account,
+    Err(e) => {
+      service.client().set_session(previous);
+      return Err(e.into());
+    }
+  };
+  service.new_account();
+  service.store_session().await;
+  let request = Request::new(app, service);
+  {
+    let mut app = app.lock().await;
+    app.clear_youtube_music_library();
+    let mut state = app.youtube_music_account().clone();
+    state.signed_in = true;
+    app.set_youtube_music_account(state);
+    let message = app.strings().status.infra.ytmusic_signed_in(&account.name);
+    app.set_status_message(message, 6);
+  }
+  show_user(&request, &account).await;
+  load_channels(&request).await;
+  reload(app).await;
+  Ok(())
+}
+
+pub async fn sign_out(request: &Request) -> Result<()> {
+  request.service.sign_in.cancel();
+  forget_session(request).await;
+  request.service.store_session().await;
+  let mut app = request.app.lock().await;
+  let message = app.strings().status.infra.ytmusic_signed_out;
+  app.set_status_message(message, 6);
+  Ok(())
+}
+
+/// Acts for another channel of the same sign-in. `None` is the login itself.
+pub async fn use_channel(request: &Request, id: Option<String>) -> Result<()> {
+  let session = request.client().session().context("no session")?;
+  let identity = Identity {
+    auth_user: session.identity().auth_user,
+    page_id: id,
+  };
+  if *session.identity() == identity {
+    return Ok(());
+  }
+  adopt(
+    &request.app,
+    &request.service,
+    session.with_identity(identity),
+  )
+  .await
+}
+
+/// The account of the library: its name, and its channels for the switch.
+pub async fn user(request: &Request) -> Result<()> {
+  if !request.client().is_signed_in() {
+    return Ok(());
+  }
+  let account = request.client().account().await?;
+  show_user(request, &account).await;
+  load_channels(request).await;
+  Ok(())
+}
+
+async fn show_user(request: &Request, account: &ytmusic::Account) {
+  if let Some(mut app) = request.library().await {
+    *app.user_mut() = Some(UserInfo {
+      id: OWNER.to_string(),
+      display_name: Some(account.name.clone()),
+      country: None,
+    });
+  }
+}
+
+async fn load_channels(request: &Request) {
+  let choices = match request.client().accounts().await {
+    Ok(choices) => choices,
+    Err(e) => {
+      log::warn!("[ytmusic] channels: {e}");
+      return;
+    }
+  };
+  let current = request.client().session().map(|s| s.identity().clone());
+  let channels = choices
+    .into_iter()
+    .map(|choice| YouTubeMusicChannel {
+      selected: current.as_ref() == Some(&choice.identity),
+      id: choice.identity.page_id,
+      name: choice.account.name,
+      handle: choice.account.handle,
+      image_url: super::map::cover(&choice.account.photo),
+    })
+    .collect();
+  if let Some(mut app) = request.library().await {
+    let mut state = app.youtube_music_account().clone();
+    state.channels = channels;
+    app.set_youtube_music_account(state);
+  }
+}
+
+/// The server refused the session. One more call decides, because a single
+/// refused change does not prove a sign-out. The file stays for the next start.
+pub async fn check_session(request: &Request) {
+  if !request.is_current() || !request.client().is_signed_in() {
+    return;
+  }
+  match request.client().account().await {
+    Err(e) if e.needs_sign_in() => {
+      forget_session(request).await;
+      let mut app = request.app.lock().await;
+      let message = app.strings().status.infra.ytmusic_session_ended;
+      app.set_error_status_message(message, 10);
+    }
+    _ => {}
+  }
+}
+
+async fn forget_session(request: &Request) {
+  request.client().set_session(None);
+  request.service.new_account();
+  let mut app = request.app.lock().await;
+  app.clear_youtube_music_library();
+  app.set_youtube_music_account(Default::default());
+}
+
+/// Loads what the sidebar and the home page of the shown library need.
+async fn reload(app: &Arc<Mutex<App>>) {
+  let mut app = app.lock().await;
+  if app.active_source == Source::YouTubeMusic {
+    app.load_source_sidebar(Source::YouTubeMusic);
+  }
+}
+
+async fn set_signing_in(app: &Arc<Mutex<App>>, signing_in: bool) {
+  let mut app = app.lock().await;
+  let mut account = app.youtube_music_account().clone();
+  account.signing_in = signing_in;
+  app.set_youtube_music_account(account);
+}
+
+async fn show_sign_in_error(app: &Arc<Mutex<App>>, error: &anyhow::Error) {
+  log::warn!("[ytmusic] sign-in: {error:#}");
+  let mut app = app.lock().await;
+  let message = app
+    .strings()
+    .status
+    .infra
+    .ytmusic_sign_in_failed(&format!("{error:#}"));
+  app.set_error_status_message(message, 10);
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::core::app::YouTubeMusicRequest;
+  use crate::core::test_helpers::playlist_info;
+  use crate::infra::network::IoEvent;
+  use crate::infra::ytmusic::dispatch::answer_now;
+  use crate::infra::ytmusic::testing::{account_menu, session, Answer, Mock};
+  use serde_json::{json, Value};
+
+  fn channels() -> Value {
+    let item = |name: &str, tokens: Value| {
+      json!({ "accountItem": {
+        "accountName": { "runs": [{ "text": name }] },
+        "hasChannel": true,
+        "serviceEndpoint": { "selectActiveIdentityEndpoint": { "supportedTokens": tokens } },
+      } })
+    };
+    json!({ "actions": [{ "getMultiPageMenuAction": { "menu": { "multiPageMenuRenderer": {
+      "sections": [{ "accountSectionListRenderer": { "contents": [{ "accountItemSectionRenderer": {
+        "contents": [
+          item("Ann", json!([{ "accountStateToken": {} }])),
+          item("Ann Band", json!([{ "pageIdToken": { "pageId": "1001" } }])),
+        ]
+      } }] } }]
+    } } } }] })
+  }
+
+  fn service(endpoint: &str, _body: &Value) -> Answer {
+    match endpoint {
+      "account/account_menu" => Ok(account_menu("Ann")),
+      "account/accounts_list" => Ok(channels()),
+      _ => Err(400),
+    }
+  }
+
+  fn status(app: &App) -> &str {
+    app.status_message().unwrap_or_default()
+  }
+
+  #[tokio::test]
+  async fn a_new_session_shows_the_account_and_its_channels() {
+    let mock = Mock::guest(service).await;
+    adopt(&mock.app, &mock.service, session()).await.unwrap();
+    let app = mock.app.lock().await;
+    assert_eq!(status(&app), "YouTube Music: signed in as Ann");
+    let user = app.user().as_ref().unwrap();
+    assert_eq!(
+      (user.id.as_str(), user.display_name.as_deref()),
+      (OWNER, Some("Ann"))
+    );
+    let account = app.youtube_music_account();
+    assert!(account.signed_in);
+    let channels: Vec<_> = account
+      .channels
+      .iter()
+      .map(|c| (c.name.as_str(), c.id.as_deref(), c.selected))
+      .collect();
+    assert_eq!(
+      channels,
+      [("Ann", None, true), ("Ann Band", Some("1001"), false)]
+    );
+  }
+
+  #[tokio::test]
+  async fn a_session_that_the_server_refuses_keeps_the_old_one() {
+    let mock = Mock::signed_in(|_, _| Err(401)).await;
+    let other = session().with_user_agent("other");
+    assert!(adopt(&mock.app, &mock.service, other).await.is_err());
+    assert!(mock.service.client().session() == Some(session()));
+    assert!(mock.app.lock().await.youtube_music_account().signed_in);
+  }
+
+  #[tokio::test]
+  async fn another_channel_starts_with_an_empty_library() {
+    let mock = Mock::signed_in(service).await;
+    let old = mock.request();
+    *old.library().await.unwrap().all_playlists_mut() =
+      vec![playlist_info("ytmusic:playlist:PL1", "Old", OWNER, false)];
+
+    let id = Some("1001".to_string());
+    let change = IoEvent::YtMusicAccount(YouTubeMusicRequest::UseChannel { id: id.clone() });
+    answer_now(&mock.app, change).await;
+
+    assert!(
+      old.library().await.is_none(),
+      "a late answer has no library"
+    );
+    assert_eq!(
+      mock.service.client().session().unwrap().identity().page_id,
+      id
+    );
+    let app = mock.app.lock().await;
+    assert!(app.all_playlists().is_empty());
+    let selected = app
+      .youtube_music_account()
+      .channels
+      .iter()
+      .find(|c| c.selected);
+    assert_eq!(selected.and_then(|c| c.id.clone()), id);
+  }
+
+  #[tokio::test]
+  async fn a_sign_out_forgets_the_session_and_the_library() {
+    let mock = Mock::signed_in(service).await;
+    let sign_out = IoEvent::YtMusicAccount(YouTubeMusicRequest::SignOut);
+    answer_now(&mock.app, sign_out).await;
+    assert!(!mock.service.client().is_signed_in());
+    let app = mock.app.lock().await;
+    assert_eq!(*app.youtube_music_account(), Default::default());
+    assert!(app.user().is_none());
+    assert_eq!(status(&app), "YouTube Music: signed out");
+  }
+
+  #[tokio::test]
+  async fn a_dead_session_ends_after_a_second_refusal() {
+    let mock = Mock::signed_in(|_, _| Err(401)).await;
+    answer_now(&mock.app, IoEvent::GetUser).await;
+    assert!(!mock.service.client().is_signed_in());
+    let app = mock.app.lock().await;
+    assert!(!app.youtube_music_account().signed_in);
+    assert!(app.status_message_is_error());
+    assert_eq!(
+      status(&app),
+      "YouTube Music: the sign-in ended. Sign in again"
+    );
+    assert!(!app.is_loading);
+  }
+
+  #[tokio::test]
+  async fn one_refused_request_does_not_end_a_live_session() {
+    let mock = Mock::signed_in(|endpoint, _| match endpoint {
+      "account/account_menu" => Ok(account_menu("Ann")),
+      _ => Err(401),
+    })
+    .await;
+    check_session(&mock.request()).await;
+    assert!(mock.service.client().is_signed_in());
+  }
+}

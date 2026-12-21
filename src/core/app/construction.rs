@@ -67,6 +67,8 @@ impl Default for App {
       library_source: Source::Spotify,
       parked_library: ParkedLibrary::default(),
       youtube_music_account: YouTubeMusicAccount::default(),
+      #[cfg(feature = "youtube-music")]
+      youtube_music: None,
       liked_song_ids_set: HashSet::new(),
       liked_lookup_pending: HashSet::new(),
       liked_lookup_worker_running: false,

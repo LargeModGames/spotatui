@@ -169,6 +169,18 @@ pub(crate) fn qobuz_credentials_path() -> Option<PathBuf> {
   app_config_dir().map(|dir| dir.join("qobuz_credentials.yml"))
 }
 
+/// The YouTube Music session file: `<config dir>/ytmusic_credentials.yml`.
+#[cfg(feature = "youtube-music")]
+pub(crate) fn ytmusic_credentials_path() -> Option<PathBuf> {
+  app_config_dir().map(|dir| dir.join("ytmusic_credentials.yml"))
+}
+
+/// The home of the short-lived browser profile of a sign-in: `<state dir>/ytmusic-sign-in`.
+#[cfg(feature = "youtube-music")]
+pub(crate) fn ytmusic_sign_in_dir() -> Option<PathBuf> {
+  app_state_dir().map(|dir| dir.join("ytmusic-sign-in"))
+}
+
 /// The Soloist API key: `<config dir>/soloist_credentials.yml`.
 #[cfg(feature = "soloist")]
 pub(crate) fn soloist_credentials_path() -> Option<PathBuf> {

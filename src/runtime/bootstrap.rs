@@ -687,6 +687,9 @@ pub(super) async fn boot(
     system_language,
   )));
 
+  #[cfg(feature = "youtube-music")]
+  crate::infra::ytmusic::account::restore(&mut *app.lock().await);
+
   if options.subcommand.is_some() {
     app.lock().await.use_english_messages();
   }

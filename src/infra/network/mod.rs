@@ -279,6 +279,9 @@ pub enum IoEvent {
   /// Spotify request. `infra::ytmusic::dispatch` takes it before the lane checks.
   #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
   YtMusic(Box<IoEvent>),
+  /// A request for the YouTube Music sign-in.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  YtMusicAccount(crate::core::app::YouTubeMusicRequest),
   /// A start held back while Music paused: sent after an acknowledged pause
   /// or proof the Apple Event was not delivered. The Music router hands
   /// `event` back to the pump. Never bypasses the claim gate.
@@ -585,6 +588,7 @@ impl IoEvent {
       | Self::GetHomeRecentlyPlayed
       | Self::GetMadeForYou
       | Self::GetBrowseCategories => library == Source::YouTubeMusic,
+      Self::YtMusicAccount(_) => true,
       _ => false,
     }
   }
@@ -721,6 +725,7 @@ impl Network {
         | IoEvent::GetQobuzSearchResults(..)
         | IoEvent::QobuzLogin(..)
         | IoEvent::YtMusic(_)
+        | IoEvent::YtMusicAccount(_)
         | IoEvent::AppleMusicHandoff { .. }
         | IoEvent::AppleMusicVolume { .. }
         | IoEvent::AppleMusicPage { .. }
@@ -1347,7 +1352,14 @@ impl Network {
       | IoEvent::GetQobuzTracks(..)
       | IoEvent::GetQobuzSearchResults(..)
       | IoEvent::QobuzLogin(..)
-      | IoEvent::YtMusic(_) => {}
+      | IoEvent::YtMusicAccount(_) => {}
+      // The pump takes these first; the command line has no pump.
+      IoEvent::YtMusic(event) => {
+        #[cfg(feature = "youtube-music")]
+        crate::infra::ytmusic::dispatch::answer_now(&self.app, *event).await;
+        #[cfg(not(feature = "youtube-music"))]
+        let _ = event;
+      }
       // Consumed by infra::apple_music::dispatch; only a build without the
       // Apple Music router gets here.
       IoEvent::AppleMusicHandoff { .. } | IoEvent::AppleMusicPage { .. } => {

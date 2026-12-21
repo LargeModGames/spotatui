@@ -323,6 +323,8 @@ pub struct App {
   library_source: Source,
   parked_library: ParkedLibrary,
   youtube_music_account: YouTubeMusicAccount,
+  #[cfg(feature = "youtube-music")]
+  youtube_music: Option<Arc<crate::infra::ytmusic::Service>>,
   pub playlist_offset: u32,
   // Each item carries its absolute playlist position (`page.offset + raw slot
   // index`) alongside the playable. The position is computed in the mapping

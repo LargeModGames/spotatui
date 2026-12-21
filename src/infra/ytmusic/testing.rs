@@ -1,0 +1,151 @@
+//! A mock of the YouTube Music service, with an `App` that uses it.
+
+use std::sync::{Arc, Mutex as SyncMutex};
+use std::time::SystemTime;
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+use ytmusic::auth::Session;
+
+use super::service::{Request, Service};
+use crate::core::app::App;
+use crate::core::source::Source;
+use crate::core::user_config::UserConfig;
+use crate::infra::network::IoEvent;
+
+/// The body of an answer, or the HTTP status of a failure.
+pub type Answer = Result<Value, u16>;
+type Requests = Arc<SyncMutex<Vec<(String, Value)>>>;
+
+pub struct Mock {
+  /// YouTube Music is the browse source.
+  pub app: Arc<Mutex<App>>,
+  pub service: Arc<Service>,
+  pub events: std::sync::mpsc::Receiver<IoEvent>,
+  requests: Requests,
+  _dir: tempfile::TempDir,
+}
+
+impl Mock {
+  /// `answer` gets the endpoint, for example `browse`, and the body of each call.
+  pub async fn signed_in(answer: impl Fn(&str, &Value) -> Answer + Send + Sync + 'static) -> Self {
+    Self::start(Some(session()), answer).await
+  }
+
+  pub async fn guest(answer: impl Fn(&str, &Value) -> Answer + Send + Sync + 'static) -> Self {
+    Self::start(None, answer).await
+  }
+
+  async fn start(
+    session: Option<Session>,
+    answer: impl Fn(&str, &Value) -> Answer + Send + Sync + 'static,
+  ) -> Self {
+    let requests = Requests::default();
+    let url = serve(Arc::clone(&requests), answer).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, events) = std::sync::mpsc::channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.state_path = Some(dir.path().join("state.yml"));
+    app.set_active_source(Source::YouTubeMusic);
+    let mut account = app.youtube_music_account().clone();
+    account.signed_in = session.is_some();
+    app.set_youtube_music_account(account);
+    let app = Arc::new(Mutex::new(app));
+    let service = Service::mock(&app, &url, session);
+    app.lock().await.set_youtube_music(Arc::clone(&service));
+    Self {
+      app,
+      service,
+      events,
+      requests,
+      _dir: dir,
+    }
+  }
+
+  pub fn request(&self) -> Request {
+    Request::new(&self.app, &self.service)
+  }
+
+  /// The endpoint and the body of each call until now.
+  pub fn requests(&self) -> Vec<(String, Value)> {
+    self.requests.lock().unwrap().clone()
+  }
+}
+
+pub fn session() -> Session {
+  Session::from_cookie_header("SAPISID=invented; LOGIN_INFO=invented").unwrap()
+}
+
+/// The answer that names the signed-in account.
+pub fn account_menu(name: &str) -> Value {
+  json!({ "actions": [{ "openPopupAction": { "popup": { "multiPageMenuRenderer": { "header": {
+    "activeAccountHeaderRenderer": { "accountName": { "runs": [{ "text": name }] } }
+  } } } } }] })
+}
+
+async fn serve(
+  requests: Requests,
+  answer: impl Fn(&str, &Value) -> Answer + Send + Sync + 'static,
+) -> String {
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let url = format!("http://{}", listener.local_addr().unwrap());
+  let answer = Arc::new(answer);
+  tokio::spawn(async move {
+    while let Ok((stream, _)) = listener.accept().await {
+      let (requests, answer) = (Arc::clone(&requests), Arc::clone(&answer));
+      tokio::spawn(async move {
+        let _ = reply(stream, &requests, &*answer).await;
+      });
+    }
+  });
+  url
+}
+
+async fn reply(
+  mut stream: TcpStream,
+  requests: &Requests,
+  answer: &(impl Fn(&str, &Value) -> Answer + ?Sized),
+) -> std::io::Result<()> {
+  let mut data = Vec::new();
+  let head_end = loop {
+    if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+      break at;
+    }
+    if stream.read_buf(&mut data).await? == 0 {
+      return Ok(());
+    }
+  };
+  let head = String::from_utf8_lossy(&data[..head_end]).to_ascii_lowercase();
+  let length = head
+    .lines()
+    .find_map(|line| line.strip_prefix("content-length: "))
+    .and_then(|length| length.parse().ok())
+    .unwrap_or(0);
+  let mut body = data.split_off(head_end + 4);
+  while body.len() < length {
+    if stream.read_buf(&mut body).await? == 0 {
+      return Ok(());
+    }
+  }
+  let path = head.split(' ').nth(1).unwrap_or_default();
+  let endpoint = path
+    .trim_start_matches("/youtubei/v1/")
+    .split('?')
+    .next()
+    .unwrap_or_default();
+  let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+  let result = answer(endpoint, &body);
+  requests.lock().unwrap().push((endpoint.to_string(), body));
+  let (status, text) = match result {
+    Ok(value) => (200, value.to_string()),
+    Err(status) => (status, "{}".to_string()),
+  };
+  let head = format!(
+    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+    text.len()
+  );
+  stream.write_all((head + &text).as_bytes()).await?;
+  stream.shutdown().await
+}
