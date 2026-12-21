@@ -18,5 +18,14 @@
   album or an artist. The clicked track plays at once, and the list loads behind
   it page by page. `list` numbers the start: a page of an older start is dropped.
   With `behavior.streaming_autoplay`, a radio goes on after the last track.
+- Change the rows of a live session only through `list::change_rows`. It also
+  moves the row that the session resumes after the native queue.
 - A track that its source calls unavailable is stepped over, five in a row at
-  most. Any other failure ends the session.
+  most. When no next row is there yet, the session waits for one (`wants_row`),
+  from the list or from the radio. Any other failure ends the session.
+- During a load the sink still has the track before. Read the pause and the
+  position through `is_paused` and `restore_point`, never from `player`, and
+  change the pause through `set_paused`.
+- A list start loads before it takes the sink. `requested_start_is_current` says
+  if the user asked for something else since; the end of a track is not such a
+  request.

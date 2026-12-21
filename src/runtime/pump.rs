@@ -300,14 +300,14 @@ pub(super) async fn start_tokio(
         radio_restore = RadioRestore::new();
       }
       // A new explicit start can overtake a local startup restore off the pump.
-      #[cfg(any(
-        feature = "local-files",
-        feature = "internet-radio",
-        feature = "youtube-music"
-      ))]
+      #[cfg(any(feature = "local-files", feature = "internet-radio"))]
       if start_playback_uri(&io_event).is_some() || matches!(io_event, IoEvent::AdvanceNativeQueue)
       {
         network.app.lock().await.begin_decoded_start();
+      }
+      #[cfg(feature = "youtube-music")]
+      if start_playback_uri(&io_event).is_some() {
+        network.app.lock().await.note_requested_start();
       }
       // The Apple Music router runs before every other router: while Music owns
       // playback it takes the transport events, and it holds a start for

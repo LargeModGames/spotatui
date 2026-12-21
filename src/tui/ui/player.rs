@@ -1042,7 +1042,7 @@ fn draw_progressive_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
       name
     },
     artists: track.map(|t| t.artists.join(", ")).unwrap_or_default(),
-    is_playing: !session.player.is_paused(),
+    is_playing: !session.is_paused(),
     position_ms: session.player.position().as_millis(),
     duration_ms: track.map(|t| t.duration_ms).unwrap_or(0),
     volume_percent: app.runtime_state.volume_percent,

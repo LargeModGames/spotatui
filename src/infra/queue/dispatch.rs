@@ -195,7 +195,7 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
       Some(true)
     }
     IoEvent::Seek(position_ms) => {
-      let _ = player.seek(Duration::from_millis(*position_ms as u64));
+      player.seek_detached(Duration::from_millis(*position_ms as u64));
       Some(true)
     }
     IoEvent::ChangeVolume(volume) => {
@@ -218,7 +218,7 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
     }
     // A forward-only queue has no "previous"; restart the current queued track.
     IoEvent::PreviousTrack | IoEvent::ForcePreviousTrack => {
-      let _ = player.seek(Duration::from_millis(0));
+      player.seek_detached(Duration::ZERO);
       Some(true)
     }
     _ => None,
@@ -306,7 +306,7 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
 
 /// Drop the queue slot (stopping its player) and forget any suspended context,
 /// but keep the queued items. Called when the user starts an unrelated playback.
-async fn clear_queue_playback(app: &Arc<Mutex<App>>) {
+pub(crate) async fn clear_queue_playback(app: &Arc<Mutex<App>>) {
   #[cfg(feature = "audio-decode-queue")]
   {
     let player = {
@@ -1454,6 +1454,7 @@ async fn resume_progressive(
     match guard.progressive_playback.as_mut() {
       Some(s) if index == s.index && s.finished_file().is_some() => {
         s.advancing = true;
+        s.suspended = false;
         s.finished_file()
           .map(|path| (Arc::clone(&s.player), path.to_path_buf()))
       }

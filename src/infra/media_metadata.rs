@@ -318,7 +318,7 @@ fn source_playback_snapshot(
       track.image_url.clone(),
       session.player.position().as_millis(),
       // Until the new stream commits, the sink still holds the old track.
-      !session.player.is_paused() && !session.advancing,
+      !session.is_paused() && !session.advancing,
       app,
     );
     snapshot.context_uri = session.context.clone();

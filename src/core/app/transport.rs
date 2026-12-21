@@ -165,12 +165,8 @@ impl App {
 
     // A progressive session (Qobuz, YouTube Music) works the same way.
     #[cfg(feature = "progressive-playback")]
-    if let Some(session) = &self.progressive_playback {
-      if session.player.is_paused() {
-        session.player.resume();
-      } else {
-        session.player.pause();
-      }
+    if let Some(session) = self.progressive_playback.as_mut() {
+      session.set_paused(!session.is_paused());
       return;
     }
 

@@ -259,27 +259,30 @@ impl App {
     self.decoded_sink_claim = Some(source);
   }
 
-  #[cfg(any(
-    feature = "local-files",
-    feature = "internet-radio",
-    feature = "youtube-music"
-  ))]
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
   pub(crate) fn begin_decoded_start(&mut self) -> u64 {
     self.decoded_start_generation = self.decoded_start_generation.wrapping_add(1);
     self.decoded_start_generation
   }
 
-  /// The number of the last start. A start that must wait compares it when it is ready.
+  /// Count a start that the user asked for. The end of a track is not one.
   #[cfg(feature = "youtube-music")]
-  pub(crate) fn last_decoded_start(&self) -> u64 {
-    self.decoded_start_generation
+  pub(crate) fn note_requested_start(&mut self) {
+    self.requested_starts = self.requested_starts.wrapping_add(1);
   }
 
-  #[cfg(any(
-    feature = "local-files",
-    feature = "internet-radio",
-    feature = "youtube-music"
-  ))]
+  /// The number of the last requested start. One that must load first compares it when it is ready.
+  #[cfg(feature = "youtube-music")]
+  pub(crate) fn last_requested_start(&self) -> u64 {
+    self.requested_starts
+  }
+
+  #[cfg(feature = "youtube-music")]
+  pub(crate) fn requested_start_is_current(&self, number: u64) -> bool {
+    self.requested_starts == number && !self.apple_music_owns_playback()
+  }
+
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
   pub(crate) fn decoded_start_is_current(&self, generation: u64) -> bool {
     self.decoded_start_generation == generation && !self.apple_music_owns_playback()
   }
@@ -886,8 +889,8 @@ impl App {
     self.decoded_context_player()
   }
 
-  /// Whether `player` is paused as the user sees it: a YouTube track change in
-  /// its stage reports how the new track starts, not the sink the stage paused.
+  /// Whether `player` is paused as the user sees it: a track change of YouTube,
+  /// Qobuz or YouTube Music reports how the new track starts, not the sink.
   #[cfg(feature = "audio-decode")]
   pub(crate) fn decoded_player_paused(
     &self,
@@ -897,6 +900,14 @@ impl App {
     #[cfg(feature = "youtube")]
     if let Some(s) = self
       .youtube_playback
+      .as_ref()
+      .filter(|s| !self.queue_owns_playback() && std::sync::Arc::ptr_eq(&s.player, player))
+    {
+      return s.is_paused();
+    }
+    #[cfg(feature = "progressive-playback")]
+    if let Some(s) = self
+      .progressive_playback
       .as_ref()
       .filter(|s| !self.queue_owns_playback() && std::sync::Arc::ptr_eq(&s.player, player))
     {

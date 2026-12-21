@@ -880,9 +880,9 @@ impl LocalPlayer {
 
   /// [`play_prepared`](Self::play_prepared) without the final play, like
   /// [`stage_file`](Self::stage_file).
-  #[cfg(any(
-    feature = "progressive-playback",
-    all(test, feature = "internet-radio")
+  #[cfg(all(
+    test,
+    any(feature = "internet-radio", feature = "progressive-playback")
   ))]
   pub fn stage_prepared(&self, stream: PreparedStream) -> Result<()> {
     self.stage_prepared_at(self.begin_stage(), stream)
