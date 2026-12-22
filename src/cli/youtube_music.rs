@@ -8,8 +8,8 @@ use anyhow::{anyhow, bail, Result};
 use clap::{Arg, ArgMatches, Command};
 use rspotify::model::enums::RepeatState;
 use serde_json::{json, Value};
-use ytmusic::model::{Item, LikeStatus, Track};
-use ytmusic::{ArtistSection, Link, YtMusic};
+use ytmusic::model::{LikeStatus, Track};
+use ytmusic::{Link, YtMusic};
 
 use super::clap::check_play_uri_flags;
 use super::cli_app::{random_offset, seek_target};
@@ -211,27 +211,12 @@ async fn seek(player: &RunningPlayer, seconds: &str) -> Result<()> {
 
 /// The tracks that `play` can start with for a track, album, playlist or artist: at most one page.
 async fn tracks_of(client: &YtMusic, uri: &str) -> Result<Vec<TrackInfo>> {
-  let tracks = if let Some(id) = map::video_id(uri) {
-    client.tracks(&[id]).await?
-  } else if let Some(id) = map::album_id(uri) {
-    client.album(&id).await?.tracks
-  } else if let Some(id) = map::playlist_id(uri) {
-    service::playlist_tracks(client, &id).await?.0.items
-  } else if let Some(id) = map::artist_id(uri) {
-    let page = client.artist(&id).await?;
-    let songs = page.shelf(ArtistSection::TopSongs);
-    let items = songs.map(|shelf| shelf.items.clone()).unwrap_or_default();
-    items
-      .into_iter()
-      .filter_map(|item| match item {
-        Item::Track(track) => Some(track),
-        _ => None,
-      })
-      .collect()
-  } else {
-    bail!("'{uri}' is not a YouTube Music URI")
-  };
-  Ok(map::tracks(&tracks))
+  if let Some(mut songs) = service::Songs::of(client, uri) {
+    let rows = songs.next_page().await?.unwrap_or_default();
+    return Ok(rows.into_iter().flatten().collect());
+  }
+  let id = map::video_id(uri).ok_or_else(|| anyhow!("'{uri}' is not a YouTube Music URI"))?;
+  Ok(map::tracks(&client.tracks(&[id]).await?))
 }
 
 async fn playlist_tracks(client: &YtMusic, uri: &str, max: usize) -> Result<Vec<Track>> {
