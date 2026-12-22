@@ -10,7 +10,7 @@ spotatui talks to Spotify the way the official app does. Press `d` to pick where
 - **Any Spotify Connect device**: the official app on your computer or phone, or [spotifyd](https://github.com/Spotifyd/spotifyd). Start that device first; it then shows up in the `d` list. If spotifyd does not show up, see [its logging docs](https://github.com/Spotifyd/spotifyd#logging).
 - **Speakers on your network**: Google Cast devices and Spotify Connect speakers on the LAN.
 
-Spotify in spotatui needs a **Premium** account: the login refuses a free account. The other sources (Local Files, Subsonic, Internet Radio, YouTube, Qobuz) play through spotatui's own audio engine and need none of this; Apple Music plays in the Music app.
+Spotify in spotatui needs a **Premium** account: the login refuses a free account. The other sources (Local Files, Subsonic, Internet Radio, YouTube, YouTube Music, Qobuz) play through spotatui's own audio engine and need none of this; Apple Music plays in the Music app.
 
 ## Setup
 
@@ -38,7 +38,8 @@ The same section holds `enable_streaming`, `streaming_device_name` (the name
 in the Connect device list), `streaming_audio_cache`, `streaming_audio_cache_limit`
 and `streaming_autoplay`.
 Set `streaming_autoplay: false` to disable Spotify's related-songs autoplay;
-restart spotatui for the change to take effect.
+restart spotatui for the change to take effect. The same key stops the radio
+that YouTube Music plays after a list, there without a restart.
 Autoplay is per device, so this applies only to the spotatui Connect device,
 not your phone or other Connect devices. The bitrate setting controls
 the librespot native player directly; the Spotify app may still describe a
@@ -83,7 +84,7 @@ spotatui can send most of the Spotify connection through an HTTP proxy (see the 
 - Only `http://` proxy URLs work, even in `https_proxy`. An `https://` value is ignored, with a warning in the [log](configuration.md#logging) that says to write `http://` instead. `socks5://`, other schemes and values without a scheme are ignored too.
 - If the first value found is invalid, spotatui does **not** try the next variable. It ignores the proxy and connects directly.
 - A user name and password in the URL are dropped with a warning. A proxy that requires a login answers 407, so the Spotify sessions cannot connect and native streaming does not start.
-- The proxy applies to both Spotify sessions: the one for your library, search and remote control, and the native player. These rules do not cover the other sources (Local Files, Subsonic, Internet Radio, YouTube, Qobuz).
+- The proxy applies to both Spotify sessions: the one for your library, search and remote control, and the native player. These rules do not cover the other sources (Local Files, Subsonic, Internet Radio, YouTube, YouTube Music, Qobuz).
 - The pairing-code login does not read `SPOTATUI_STREAMING_PROXY`. On a proxy-only network, set `https_proxy` too before you log in.
 - The access-point connection and the sessions' HTTP requests use the proxy. The dealer websocket does not, so on a network that blocks all direct outbound connections the Connect device still won't register.
 
