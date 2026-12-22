@@ -696,7 +696,7 @@ mod tests {
   async fn the_tracks_of_a_playlist_are_listed_over_all_pages_up_to_the_limit() {
     let mock = Mock::guest(|_, body| {
       Ok(match body.get("continuation") {
-        Some(_) => test_answers::playlist_next(&[THREE]),
+        Some(_) => test_answers::playlist_next(&[THREE], None),
         None => test_answers::playlist("Mix", &[ONE, TWO], Some("next")),
       })
     })

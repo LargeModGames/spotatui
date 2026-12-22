@@ -11,6 +11,7 @@ use tokio::sync::Mutex;
 use ytmusic::auth::Session;
 
 use super::service::{Request, Service};
+use super::test_answers::{self, Song};
 use crate::core::app::App;
 use crate::core::source::Source;
 use crate::core::user_config::UserConfig;
@@ -122,36 +123,17 @@ pub fn watch_page(ids: &[&str], next: Option<&str>) -> Value {
   } } } })
 }
 
-/// The first page of a playlist, with the token of the next one.
+/// The first page of a playlist, with the token of the next one. A song has its id as title.
 pub fn playlist_page(ids: &[&str], next: Option<&str>) -> Value {
-  json!({ "contents": { "twoColumnBrowseResultsRenderer": { "secondaryContents": {
-    "sectionListRenderer": { "contents": [
-      { "musicPlaylistShelfRenderer": { "contents": playlist_rows(ids, next) } }
-    ] }
-  } } } })
+  test_answers::playlist("List", &songs(ids), next)
 }
 
 pub fn next_playlist_page(ids: &[&str], next: Option<&str>) -> Value {
-  json!({ "onResponseReceivedActions": [
-    { "appendContinuationItemsAction": { "continuationItems": playlist_rows(ids, next) } }
-  ] })
+  test_answers::playlist_next(&songs(ids), next)
 }
 
-fn playlist_rows(ids: &[&str], next: Option<&str>) -> Vec<Value> {
-  let row = |id: &&str| {
-    json!({ "musicResponsiveListItemRenderer": {
-      "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{
-        "text": id, "navigationEndpoint": { "watchEndpoint": { "videoId": id } }
-      }] } } }],
-      "playlistItemData": { "videoId": id }
-    } })
-  };
-  let token = next.map(|token| {
-    json!({ "continuationItemRenderer": {
-      "continuationEndpoint": { "continuationCommand": { "token": token } }
-    } })
-  });
-  ids.iter().map(row).chain(token).collect()
+fn songs<'a>(ids: &[&'a str]) -> Vec<Song<'a>> {
+  ids.iter().map(|&id| (id, id, "Ann", false)).collect()
 }
 
 fn watch_panel(ids: &[&str], next: Option<&str>) -> Value {

@@ -70,52 +70,62 @@ pub fn queue(songs: &[Song]) -> Value {
 
 /// The page of a playlist, with the token of the next page.
 pub fn playlist(title: &str, songs: &[Song], next: Option<&str>) -> Value {
-  let mut rows: Vec<Value> = songs.iter().map(row).collect();
-  rows.extend(next.map(|token| {
-    json!({ "continuationItemRenderer": { "continuationEndpoint": {
-      "continuationCommand": { "token": token }
-    } } })
-  }));
+  playlist_of_rows(title, songs.iter().map(row).collect(), next)
+}
+
+pub fn playlist_of_rows(title: &str, rows: Vec<Value>, next: Option<&str>) -> Value {
   json!({ "contents": { "twoColumnBrowseResultsRenderer": {
     "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [
       { "musicResponsiveHeaderRenderer": { "title": { "runs": [{ "text": title }] } } }
     ] } } } }],
     "secondaryContents": { "sectionListRenderer": { "contents": [
-      { "musicPlaylistShelfRenderer": { "contents": rows } }
+      { "musicPlaylistShelfRenderer": { "contents": with_next(rows, next) } }
     ] } },
   } } })
 }
 
-/// The next page of a playlist.
-pub fn playlist_next(songs: &[Song]) -> Value {
-  let rows: Vec<Value> = songs.iter().map(row).collect();
+/// A later page of a playlist.
+pub fn playlist_next(songs: &[Song], next: Option<&str>) -> Value {
+  next_rows(songs.iter().map(row).collect(), next)
+}
+
+pub fn next_rows(rows: Vec<Value>, next: Option<&str>) -> Value {
   json!({ "onResponseReceivedActions": [
-    { "appendContinuationItemsAction": { "continuationItems": rows } }
+    { "appendContinuationItemsAction": { "continuationItems": with_next(rows, next) } }
   ] })
+}
+
+fn with_next(mut rows: Vec<Value>, next: Option<&str>) -> Vec<Value> {
+  rows.extend(next.map(|token| {
+    json!({ "continuationItemRenderer": { "continuationEndpoint": {
+      "continuationCommand": { "token": token }
+    } } })
+  }));
+  rows
+}
+
+/// A card of the library. `kind` is the end of its page type, for example `ALBUM`.
+pub fn card(kind: &str, page: &str, title: &str, owned: bool) -> Value {
+  let edit = json!({ "menuNavigationItemRenderer": { "navigationEndpoint": {
+    "playlistEditorEndpoint": { "playlistId": page.trim_start_matches("VL") }
+  } } });
+  json!({ "musicTwoRowItemRenderer": {
+    "title": { "runs": [{ "text": title }] },
+    "navigationEndpoint": { "browseEndpoint": {
+      "browseId": page,
+      "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": {
+        "pageType": format!("MUSIC_PAGE_TYPE_{kind}")
+      } },
+    } },
+    "menu": { "menuRenderer": { "items": if owned { vec![edit] } else { vec![] } } },
+  } })
 }
 
 /// The playlists of the library: the id, the title, and whether the account can edit it.
 pub fn library_playlists(playlists: &[(&str, &str, bool)]) -> Value {
   let cards: Vec<Value> = playlists
     .iter()
-    .map(|(id, title, owned)| {
-      let menu = match owned {
-        true => json!([{ "menuNavigationItemRenderer": { "navigationEndpoint": {
-          "playlistEditorEndpoint": { "playlistId": id }
-        } } }]),
-        false => json!([]),
-      };
-      json!({ "musicTwoRowItemRenderer": {
-        "title": { "runs": [{ "text": title }] },
-        "navigationEndpoint": { "browseEndpoint": {
-          "browseId": format!("VL{id}"),
-          "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": {
-            "pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
-          } },
-        } },
-        "menu": { "menuRenderer": { "items": menu } },
-      } })
-    })
+    .map(|(id, title, owned)| card("PLAYLIST", &format!("VL{id}"), title, *owned))
     .collect();
   json!({ "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": {
     "selected": true,

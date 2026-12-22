@@ -600,6 +600,7 @@ mod tests {
   use serde_json::{json, Value};
 
   use super::super::service::Service;
+  use super::super::test_answers;
   use super::super::testing::{Answer, Mock};
   use super::*;
   use crate::core::app::{RouteId, TrackTableContext};
@@ -631,47 +632,17 @@ mod tests {
     } })
   }
 
-  fn with_next(mut rows: Vec<Value>, next: Option<&str>) -> Vec<Value> {
-    rows.extend(next.map(|token| {
-      json!({ "continuationItemRenderer": {
-        "continuationEndpoint": { "continuationCommand": { "token": token } }
-      } })
-    }));
-    rows
-  }
-
   fn first_songs(rows: Vec<Value>, next: Option<&str>) -> Answer {
-    Ok(
-      json!({ "contents": { "twoColumnBrowseResultsRenderer": { "secondaryContents": {
-      "sectionListRenderer": { "contents": [
-        { "musicPlaylistShelfRenderer": { "contents": with_next(rows, next) } }
-      ] }
-    } } } }),
-    )
+    Ok(test_answers::playlist_of_rows("List", rows, next))
   }
 
   fn later_songs(rows: Vec<Value>, next: Option<&str>) -> Answer {
-    Ok(json!({ "onResponseReceivedActions": [
-      { "appendContinuationItemsAction": { "continuationItems": with_next(rows, next) } }
-    ] }))
+    Ok(test_answers::next_rows(rows, next))
   }
 
   fn card(kind: &str, id: &str, own: bool) -> Value {
-    let list = id.trim_start_matches("VL");
-    let edit = json!({ "menuNavigationItemRenderer": { "navigationEndpoint": {
-      "playlistEditorEndpoint": { "playlistId": list }
-    } } });
-    json!({ "musicTwoRowItemRenderer": {
-      "title": { "runs": [{ "text": format!("Name {list}") }] },
-      "subtitle": { "runs": [{ "text": "Someone" }] },
-      "navigationEndpoint": { "browseEndpoint": {
-        "browseId": id,
-        "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": {
-          "pageType": format!("MUSIC_PAGE_TYPE_{kind}")
-        } }
-      } },
-      "menu": { "menuRenderer": { "items": if own { json!([edit]) } else { json!([]) } } }
-    } })
+    let name = format!("Name {}", id.trim_start_matches("VL"));
+    test_answers::card(kind, id, &name, own)
   }
 
   fn cards(kind: &str, ids: &[&str]) -> Vec<Value> {

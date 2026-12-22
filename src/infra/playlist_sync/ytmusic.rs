@@ -404,6 +404,7 @@ mod tests {
   use crate::core::playlist_sync::store::{self, PlaylistSyncFile};
   use crate::core::playlist_sync::{Endpoint, LinkOutcome, SyncReport};
   use crate::infra::playlist_sync::{run::run_all, SyncClients};
+  use crate::infra::ytmusic::test_answers;
   use crate::infra::ytmusic::testing::{account_menu, Answer, Mock};
   use serde_json::{json, Value};
   use std::sync::Mutex as SyncMutex;
@@ -561,20 +562,15 @@ mod tests {
         }
         let (id, from) = token.split_once('+').unwrap();
         let rows = self.rows_from(id, from.parse().unwrap());
-        return Ok(json!({ "onResponseReceivedActions": [
-          { "appendContinuationItemsAction": { "continuationItems": rows } }
-        ] }));
+        return Ok(test_answers::next_rows(rows, None));
       }
       let id = body["browseId"].as_str().unwrap();
       if id == "FEmusic_liked_playlists" {
-        let cards: Vec<Value> = self.playlists.iter().map(card).collect();
-        return Ok(
-          json!({ "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [
-          { "tabRenderer": { "content": { "sectionListRenderer": { "contents": [
-            { "gridRenderer": { "items": cards } }
-          ] } } } }
-        ] } } }),
-        );
+        let lists = self.playlists.iter();
+        let lists: Vec<_> = lists
+          .map(|list| (list.id.as_str(), list.title.as_str(), list.owned))
+          .collect();
+        return Ok(test_answers::library_playlists(&lists));
       }
       if self.hidden_reads > 0 {
         self.hidden_reads -= 1;
@@ -650,22 +646,6 @@ mod tests {
         { "musicShelfRenderer": { "contents": [song(&row)] } }
       ] } } } }
     ] } } })
-  }
-
-  fn card(list: &Playlist) -> Value {
-    let editor = json!({ "menuNavigationItemRenderer": { "navigationEndpoint": {
-      "playlistEditorEndpoint": { "playlistId": list.id }
-    } } });
-    json!({ "musicTwoRowItemRenderer": {
-      "title": { "runs": [{ "text": list.title }] },
-      "navigationEndpoint": { "browseEndpoint": {
-        "browseId": format!("VL{}", list.id),
-        "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": {
-          "pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
-        } }
-      } },
-      "menu": { "menuRenderer": { "items": if list.owned { vec![editor] } else { vec![] } } },
-    } })
   }
 
   async fn server(account: Account) -> (Mock, Shared) {
