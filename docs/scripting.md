@@ -196,10 +196,10 @@ Use the async `get_*` reads below when you want to trigger a fetch and be told w
 ### Async data reads
 
 These request fresh data from Spotify, or from YouTube Music while it is the source on screen, and
-deliver it to a callback, following the same
-`callback(data, err)` convention as HTTP. The call returns immediately; the callback runs on a
-later UI tick once the data has arrived. If nothing arrives within 15 seconds the callback
-receives `(nil, "request timed out")`. Callbacks are one-shot.
+deliver it to a callback, following the same `callback(data, err)` convention as HTTP. The call
+returns immediately; the callback runs on a later UI tick once the data has arrived. If nothing
+arrives within 15 seconds the callback receives `(nil, "request timed out")`. Callbacks are
+one-shot.
 
 - `spotatui.get_playlists(cb)` - `cb(array of playlist tables, err)`.
 - `spotatui.get_queue(cb)` - `cb({ currently_playing, items }, err)`. Each queue item is
