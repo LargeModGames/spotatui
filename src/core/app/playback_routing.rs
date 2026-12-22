@@ -1060,10 +1060,15 @@ impl App {
       .as_ref()
       .and_then(|snapshot| snapshot.liked_id())
       .is_some_and(|id| self.liked_song_ids_set.contains(id));
-    let device = self
-      .current_playback_context
-      .as_ref()
-      .map(|ctx| ctx.device.name.clone());
+    // The Spotify context can name another device while a decoded source plays here.
+    let device = if self.active_decoded_source() {
+      Some(self.user_config.behavior.streaming_device_name.clone())
+    } else {
+      self
+        .current_playback_context
+        .as_ref()
+        .map(|ctx| ctx.device.name.clone())
+    };
     let item_uri = snapshot
       .as_ref()
       .and_then(|snapshot| snapshot.item_uri.as_deref());
@@ -1708,6 +1713,24 @@ mod tests {
       seen + 3
     );
   }
+
+  #[test]
+  fn a_decoded_source_plays_on_this_device() {
+    let mut app = make_app_simple();
+    app.current_playback_context = Some(make_external_context());
+    app.note_display_changes();
+    let elsewhere = app.playback_view.2.clone();
+    app.claim_decoded_sink(Source::YouTube);
+    app.note_display_changes();
+
+    let here = app.playback_view.2.clone();
+    assert_eq!(
+      here.as_ref(),
+      Some(&app.user_config.behavior.streaming_device_name)
+    );
+    assert_ne!(here, elsewhere);
+  }
+
   #[test]
   fn releasing_the_claim_hands_the_sink_back_to_spotify() {
     let mut app = make_app_simple();
