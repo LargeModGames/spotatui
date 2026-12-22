@@ -837,6 +837,7 @@ fn track_info_to_sync_track(t: TrackInfo) -> SyncTrack {
     isrc: None,
     title: t.name,
     artist: t.artists.into_iter().next().unwrap_or_default(),
+    other_artists: Vec::new(),
     duration_ms: (t.duration_ms > 0).then_some(t.duration_ms),
   }
 }

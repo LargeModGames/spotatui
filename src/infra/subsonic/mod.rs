@@ -567,6 +567,7 @@ fn song_to_sync_track(s: &types::SubsonicSong) -> SyncTrack {
     isrc: s.isrc.first().cloned(),
     title: s.title.clone(),
     artist: s.artist.clone().unwrap_or_default(),
+    other_artists: Vec::new(),
     duration_ms: s.duration.filter(|d| *d > 0).map(|d| d * 1000),
   }
 }

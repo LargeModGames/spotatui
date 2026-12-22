@@ -340,6 +340,12 @@ fn sync_track(track: &Track, key: String) -> SyncTrack {
       .first()
       .map(|artist| artist.name.clone())
       .unwrap_or_default(),
+    other_artists: track
+      .artists
+      .iter()
+      .skip(1)
+      .map(|artist| artist.name.clone())
+      .collect(),
     duration_ms: track.duration.map(|length| length.as_millis() as u64),
   }
 }
@@ -654,6 +660,7 @@ mod tests {
       isrc: None,
       title: format!("Song {key}"),
       artist: "Ann".to_string(),
+      other_artists: Vec::new(),
       duration_ms: Some(181_000),
     }
   }

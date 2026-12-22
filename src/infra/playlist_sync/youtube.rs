@@ -133,6 +133,7 @@ fn stored_to_sync_track(t: &StoredTrack) -> SyncTrack {
     isrc: None,
     title: t.title.clone(),
     artist: t.channel.clone(),
+    other_artists: Vec::new(),
     duration_ms: (t.duration_ms > 0).then_some(t.duration_ms),
   }
 }
@@ -219,6 +220,7 @@ mod tests {
       isrc: None,
       title: title.to_string(),
       artist: artist.to_string(),
+      other_artists: Vec::new(),
       duration_ms,
     }
   }

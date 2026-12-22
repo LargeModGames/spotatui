@@ -230,6 +230,12 @@ fn sync_track_of(raw: &RawTrack, key: String) -> SyncTrack {
       .first()
       .map(|artist| artist.name.clone())
       .unwrap_or_default(),
+    other_artists: raw
+      .artists
+      .iter()
+      .skip(1)
+      .map(|artist| artist.name.clone())
+      .collect(),
     duration_ms: raw.duration_ms.filter(|ms| *ms > 0),
   }
 }
@@ -369,6 +375,7 @@ mod tests {
       isrc: None,
       title: title.to_string(),
       artist: artist.to_string(),
+      other_artists: Vec::new(),
       duration_ms: None,
     }
   }
@@ -454,6 +461,7 @@ mod tests {
     assert_eq!(read.tracks[0].isrc.as_deref(), Some("GBARL9300135"));
     assert_eq!(read.tracks[0].title, "Never Gonna Give You Up");
     assert_eq!(read.tracks[0].artist, "Rick Astley");
+    assert_eq!(read.tracks[0].other_artists, ["Someone Else"]);
     assert_eq!(read.tracks[0].duration_ms, Some(213573));
     let keys: Vec<&str> = read
       .not_syncable

@@ -759,6 +759,7 @@ fn track_to_sync_track(t: &types::Track) -> SyncTrack {
     isrc: t.isrc.clone(),
     title: t.title.clone(),
     artist: performer.map(|n| n.name.clone()).unwrap_or_default(),
+    other_artists: Vec::new(),
     duration_ms: (t.duration > 0).then_some(t.duration * 1000),
   }
 }

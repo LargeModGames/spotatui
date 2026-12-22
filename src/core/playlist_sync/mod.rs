@@ -10,6 +10,7 @@ use crate::core::source::Source;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 
 /// Duration window for a title match, widened by the sources that report whole seconds.
 const DURATION_TOLERANCE_MS: u64 = 2_000;
@@ -25,6 +26,8 @@ pub struct SyncTrack {
   pub title: String,
   /// The first credited artist only.
   pub artist: String,
+  #[serde(default)]
+  pub other_artists: Vec<String>,
   pub duration_ms: Option<u64>,
 }
 
@@ -233,8 +236,8 @@ pub fn duration_tolerance_ms(source: Source) -> u64 {
 }
 
 /// Index of the candidate that is the same recording as `target`, if any. The same
-/// title wins over one that is the same without its suffix, and then
-/// the closest length wins.
+/// first artist wins, then the same title over one that is the same without its
+/// suffix, and then the closest length.
 pub fn pick_candidate_within(
   target: &SyncTrack,
   candidates: &[SyncTrack],
@@ -271,31 +274,77 @@ fn pick(
   }
   let (stripped, credited) = split_title_suffix(&target.title);
   let stripped = normalize_text(&stripped);
-  let artist = normalize_text(&target.artist);
+  let artist = compact_name(&target.artist);
   let rank = |candidate: &SyncTrack| {
     let distance = match (target.duration_ms, candidate.duration_ms) {
       (Some(left), Some(right)) => Some(left.abs_diff(right)),
       _ => None,
     };
-    if normalize_text(&candidate.artist) != artist || distance.is_some_and(|ms| ms > tolerance_ms) {
+    let has_other_lead = compact_name(&candidate.artist) != artist;
+    let is_other_artist = has_other_lead
+      && !is_credited(&candidate.artist, target)
+      && !is_credited(&target.artist, candidate);
+    if is_other_artist || distance.is_some_and(|ms| ms > tolerance_ms) {
       return None;
     }
     let distance = distance.unwrap_or(u64::MAX);
     let listed = normalize_text(&candidate.title);
     if listed == title {
-      return Some((0, distance));
+      return Some((has_other_lead, 0, distance));
     }
     let (base, has_credit) = split_title_suffix(&candidate.title);
     // Without its length, a longer title can be another edition.
     let can_strip = !whole_titles && distance != u64::MAX;
     let is_same = listed == stripped || (can_strip && normalize_text(&base) == stripped);
-    (is_same && !stripped.is_empty()).then_some((1 + u8::from(credited != has_credit), distance))
+    let title_rank = 1 + u8::from(credited != has_credit);
+    (is_same && !stripped.is_empty()).then_some((has_other_lead, title_rank, distance))
   };
   let ranked = candidates.iter().enumerate();
   ranked
     .filter_map(|(index, candidate)| Some((rank(candidate)?, index)))
     .min()
     .map(|(_, index)| index)
+}
+
+/// Whether `track` credits this artist, or every artist of a joined name such as
+/// "Ann & Bob". One part alone proves nothing: it can be a part of a band name.
+fn is_credited(name: &str, track: &SyncTrack) -> bool {
+  let credits: Vec<&String> = iter::once(&track.artist)
+    .chain(&track.other_artists)
+    .collect();
+  let whole = compact_name(name);
+  if !whole.is_empty() && credits.iter().any(|credit| compact_name(credit) == whole) {
+    return true;
+  }
+  let parts = split_names(name);
+  let listed: Vec<String> = credits
+    .iter()
+    .flat_map(|credit| split_names(credit))
+    .collect();
+  parts.len() > 1 && parts.iter().all(|part| listed.contains(part))
+}
+
+/// The names in one name field, each in its [`compact_name`] form.
+fn split_names(field: &str) -> Vec<String> {
+  let spaced = field.replace([',', '&', '|', '/'], " & ");
+  let words: Vec<&str> = spaced.split_whitespace().collect();
+  let names = words.split(|word| {
+    let word = word.trim_end_matches('.').to_lowercase();
+    matches!(word.as_str(), "&" | "feat" | "ft" | "x" | "vs")
+  });
+  names
+    .map(|name| compact_name(&name.join(" ")))
+    .filter(|name| !name.is_empty())
+    .collect()
+}
+
+/// An artist name without its spaces and without "and", so that "K.K." is "KK".
+fn compact_name(name: &str) -> String {
+  let normalized = normalize_text(name);
+  normalized
+    .split(' ')
+    .filter(|word| *word != "and")
+    .collect()
 }
 
 /// The title without trailing annotations, except labels for a different recording.
@@ -800,6 +849,7 @@ mod tests {
       isrc: None,
       title: title.to_string(),
       artist: artist.to_string(),
+      other_artists: Vec::new(),
       duration_ms: Some(duration_ms),
     }
   }
@@ -1260,6 +1310,78 @@ mod tests {
       assert_eq!(pick_candidate(&one, std::slice::from_ref(&two)), None);
       assert_eq!(pick_candidate(&two, std::slice::from_ref(&one)), None);
     }
+  }
+
+  fn by(artists: &[&str]) -> SyncTrack {
+    let mut song = track("m1", "Song", artists[0], 180_000);
+    song.other_artists = keys(&artists[1..]);
+    song
+  }
+
+  fn is_same(left: &[&str], right: &[&str]) -> bool {
+    let one_way = pick_candidate(&by(left), &[by(right)]).is_some();
+    assert_eq!(pick_candidate(&by(right), &[by(left)]).is_some(), one_way);
+    one_way
+  }
+
+  #[test]
+  fn a_song_can_name_its_artists_in_another_order() {
+    assert!(is_same(
+      &["Alan Walker", "Ava Max"],
+      &["Ava Max", "Alan Walker"]
+    ));
+    assert!(is_same(&["Ann", "Bob"], &["Bob"]));
+    assert!(is_same(&["K.K.", "Bob"], &["Bob", "KK"]));
+    assert!(is_same(&["Vishal-Shekhar"], &["Bob", "Vishal & Shekhar"]));
+    assert!(!is_same(&["Ann", "Bob"], &["Cy", "Dan"]));
+  }
+
+  #[test]
+  fn a_guest_or_a_composer_that_both_songs_share_is_not_enough() {
+    assert!(!is_same(
+      &["Vienna Orchestra", "Beethoven"],
+      &["Berlin Orchestra", "Beethoven"]
+    ));
+  }
+
+  #[test]
+  fn one_name_field_can_hold_every_artist() {
+    for joined in [
+      "Ann, Bob feat. Cy",
+      "Bob & Ann ft Cy",
+      "Ann | Bob | Cy",
+      "Ann/Bob/Cy",
+      "Ann x Bob vs. Cy",
+    ] {
+      assert!(is_same(&[joined], &["Ann", "Bob", "Cy"]), "{joined}");
+      assert!(is_same(&[joined], &["Cy & Ann, Bob"]), "{joined}");
+      assert!(!is_same(&[joined], &["Ann", "Bob"]), "{joined}");
+    }
+  }
+
+  #[test]
+  fn a_part_of_a_band_name_is_not_the_band() {
+    for (band, part) in [
+      ("Simon & Garfunkel", "Garfunkel"),
+      ("Earth, Wind & Fire", "Fire"),
+      ("AC/DC", "DC"),
+      ("Lil Nas X", "Lil Nas"),
+      ("X Ambassadors", "Ambassadors"),
+      ("The Queen Tribute Band", "Queen"),
+    ] {
+      assert!(is_same(&[band], &[band]), "{band}");
+      assert!(is_same(&[band, "Bob"], &["Bob", band]), "{band}");
+      assert!(!is_same(&[band], &[part]), "{band}");
+      assert!(!is_same(&[band, "Bob"], &[part]), "{band}");
+    }
+  }
+
+  #[test]
+  fn the_same_first_artist_wins_over_a_shared_one() {
+    let mut remaster = by(&["Ann"]);
+    remaster.title = "Song (Remastered)".to_string();
+    let candidates = [by(&["Bob", "Ann"]), remaster];
+    assert_eq!(pick_candidate(&by(&["Ann", "Bob"]), &candidates), Some(1));
   }
 
   #[test]

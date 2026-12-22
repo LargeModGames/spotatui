@@ -432,6 +432,7 @@ impl<C: SyncClient> MirrorWork<'_, C> {
       isrc: None,
       title: String::new(),
       artist: String::new(),
+      other_artists: Vec::new(),
       duration_ms: None,
     });
     let master: Vec<SyncTrack> = self.master.iter().cloned().chain(expected).collect();
@@ -993,6 +994,7 @@ mod tests {
       isrc: None,
       title: title.to_string(),
       artist: "Radiohead".to_string(),
+      other_artists: Vec::new(),
       duration_ms: Some(238_000),
     }
   }

@@ -86,9 +86,16 @@ candidate that is the same recording:
 1. **ISRC exact.** The recording code both tracks carry, compared with case and
    separators ignored. On Spotify the ISRC is searched first, so a match costs
    one call.
-2. **Title, first artist and duration.** Title and first artist have to be equal
-   once lowercased with punctuation collapsed, and the two durations have to be
-   within two seconds. The search and comparison can drop trailing parentheses,
+2. **Title, artist and duration.** The titles have to be equal once lowercased with
+   punctuation collapsed, the two tracks have to share an artist, and the two
+   durations have to be within two seconds. The candidate with the same first
+   artist wins. Without one, it is enough that the first artist of one track is
+   credited anywhere on the other. Names are compared without spaces and without
+   "and". A joined name such as "Ann & Bob" or "Ann feat. Bob" counts when the
+   other track credits every name in it. One part of it is never enough, so
+   "Fire" is not "Earth, Wind & Fire". Qobuz and Subsonic give the sync only one
+   artist per track.
+   The search and comparison can drop trailing parentheses,
    brackets or ` - …` suffixes from the master title, including collaborator
    credits, `- Mono` and `(Bonus Track)`. A suffix stays when it names another
    recording: when it contains a full word such as `live`, `acoustic`, `demo`,
@@ -103,7 +110,7 @@ this check is stricter. A row counts as the song only with an equal ISRC, or whe
 its full title is the master title, with or without the suffixes of the master.
 So "Song (Spanish Version)" on the mirror does not stand in for "Song".
 
-YouTube Music carries no ISRC, so a song there always matches by title, first
+YouTube Music carries no ISRC, so a song there always matches by title,
 artist and duration. It tells whole seconds, and its files are often some seconds
 longer, so in a link with YouTube Music on either side the two durations have to
 be within four seconds.
