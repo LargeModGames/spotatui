@@ -118,7 +118,7 @@ The YouTube Music sign-in (youtube-music builds). Search and playback work with 
 | `channels` | List the channels of the sign-in; `*` marks the one in use |
 | `use-channel <CHANNEL>` | Use the library of another channel, by its name, handle or id |
 
-YouTube Music has no official interface for apps, and Google can restrict an account that uses one. A spotatui that is already running reads the new sign-in at its next start.
+YouTube Music has no official interface for apps, and Google can restrict an account that uses one. Do not sign in on a computer that you share with people you do not trust ([why](youtube-music.md#sign-in)). A spotatui that is already running uses a new sign-in, a sign-out or another channel only after its next start.
 
 ## `sync`
 
