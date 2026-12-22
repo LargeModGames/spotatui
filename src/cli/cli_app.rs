@@ -1,5 +1,6 @@
-use crate::core::app::SearchResult;
-use crate::core::plugin_api::PlayableInfo;
+use crate::core::app::{App, SearchResult};
+use crate::core::plugin_api::{PlayableInfo, PlaylistInfo};
+use crate::core::source::Source;
 use crate::core::user_config::UserConfig;
 use crate::infra::network::{IoEvent, Network};
 
@@ -171,9 +172,8 @@ impl CliApp {
       }
       Type::Playlist => {
         self.ask(IoEvent::GetPlaylists).await?;
-        if let Some(playlists) = &self.net.app.lock().await.playlists() {
+        if let Some(playlists) = listed_playlists(&*self.net.app.lock().await) {
           playlists
-            .items
             .iter()
             .take(limit)
             .map(|p| {
@@ -816,6 +816,16 @@ pub(super) fn parse_track_limit(max: &str) -> Result<u32> {
   }
 }
 
+/// The playlists that `list` shows. A page of YouTube Music is shorter than the
+/// highest `--limit`, so its whole list counts.
+fn listed_playlists(app: &App) -> Option<&[PlaylistInfo]> {
+  let first_page = app.playlists().as_ref()?;
+  match app.active_source {
+    Source::YouTubeMusic => Some(app.all_playlists()),
+    _ => Some(&first_page.items),
+  }
+}
+
 /// The position `playback --seek` jumps to, in ms. Saturates instead of
 /// overflowing, so a huge value lands past the track's end and the caller
 /// skips to the next track instead of seeking back near the start.
@@ -890,9 +900,9 @@ fn album_share_url(item: Option<&PlayableItem>) -> Result<String> {
 #[cfg(test)]
 mod tests {
   use super::{
-    album_share_url, device_id_by_name, first_result_uri, parse_query_limit, parse_track_limit,
-    playable_format_type, playlist_items_total, random_offset, seek_target, track_share_url,
-    SearchResult, Type,
+    album_share_url, device_id_by_name, first_result_uri, listed_playlists, parse_query_limit,
+    parse_track_limit, playable_format_type, playlist_items_total, random_offset, seek_target,
+    track_share_url, App, SearchResult, Source, Type,
   };
   use crate::cli::util::{render_format, Format};
   use crate::core::plugin_api::{EpisodeInfo, PlayableInfo};
@@ -908,6 +918,22 @@ mod tests {
   fn a_track_limit_refuses_zero_and_non_numbers() {
     for max in ["0", "-1", "ten", ""] {
       assert!(parse_track_limit(max).is_err(), "{max}");
+    }
+  }
+
+  #[test]
+  fn list_shows_all_pages_of_the_youtube_music_playlists() {
+    let playlist = |id: &str| playlist_info(id, id, "me", false);
+    for (source, expected) in [(Source::YouTubeMusic, 2), (Source::Spotify, 1)] {
+      let mut app = App::default();
+      app.set_active_source(source);
+      assert!(listed_playlists(&app).is_none());
+      *app.playlists_mut() = Some(Paged {
+        items: vec![playlist("one")],
+        ..Default::default()
+      });
+      *app.all_playlists_mut() = vec![playlist("one"), playlist("two")];
+      assert_eq!(listed_playlists(&app).unwrap().len(), expected);
     }
   }
 
