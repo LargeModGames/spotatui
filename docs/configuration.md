@@ -113,21 +113,21 @@ The color override can also be a named theme color such as `LightBlue`. It survi
 
 `startup_route` picks which screen opens at launch. Its data is fetched automatically, so the screen arrives populated. Only context-free screens are valid (nothing that needs an album id, artist id, or search query):
 
-| Value | Screen | Alias | Needs Spotify |
+| Value | Screen | Alias | Sign-in needed |
 |---|---|---|---|
 | `home` (default) | Home | | no |
 | `recently_played` | Recently Played | `recent` | yes |
 | `podcasts` | Podcasts | | yes |
-| `discover` | Discover | | yes |
+| `discover` | Discover | | Spotify only |
 | `artists` | Followed Artists | `library` | yes |
 | `album_list` | Saved Albums | `albums` | yes |
 | `stats` | Stats | | no |
 
-Unknown values fall back to `home` with a warning. Without a Spotify session
-the Settings screen offers only `home` and `stats`, unless `config.yml` already
-names a Spotify screen, which then stays selectable. A Spotify screen still
-opens without a session, but empty. This is also true when YouTube Music is your
-source.
+Unknown values fall back to `home` with a warning. Settings offers screens
+that the selected source can load, plus the value already in your config.
+With YouTube Music selected, Discover works as a guest. Recently Played,
+Podcasts, Followed Artists and Saved Albums use the signed-in YouTube Music
+channel. For the other sources those screens and Discover use Spotify.
 
 ## Default sorting
 
@@ -265,7 +265,7 @@ Each track plays while it downloads: the encrypted stream is decrypted and rebui
 
 Search and playback need no account and no `yt-dlp`. How to sign in for your library, and what the source can do, is in [YouTube Music](youtube-music.md). The session is in `ytmusic_credentials.yml` next to `config.yml`.
 
-When you are signed in and a song counts as played (half of it, or four minutes), spotatui adds it to the listening history of the account, which the recommendations use. To keep the plays out of that history:
+When you are signed in and a song counts as played (half of it, or four minutes), spotatui adds it to the listening history of the account, which the recommendations use. Changing channels during a song prevents that listen from being sent to the new channel. You can turn off reporting with this setting.
 
 ```yaml
 behavior:

@@ -2,6 +2,8 @@ import { EN, type GuiStrings, fmt } from "./i18n";
 import type { Action } from "./bindings/Action";
 import type { PartyPayload } from "./bindings/PartyPayload";
 import type { PartyRoom } from "./bindings/PartyRoom";
+import type { Source } from "./bindings/Source";
+import { sourceOf } from "./format";
 
 /** The relay's room codes are six characters of A-Z and 0-9. */
 export const CODE_LENGTH = 6;
@@ -68,16 +70,24 @@ function hue(name: string): number {
   return hash;
 }
 
-/**
- * Guests follow the host only while a Spotify track plays outside the native
- * queue: a queue slot or a decoded source owns the sink and the relay stops.
- */
-export function relaying(
-  room: PartyRoom,
+/** The room follows a song or episode of its own provider outside the native queue. */
+export function followsRoom(
+  source: Source,
   queueNow: boolean,
   playingUri: string | null,
 ): boolean {
   return (
-    room.host && !queueNow && /^spotify:(track|episode):/.test(playingUri ?? "")
+    !queueNow &&
+    sourceOf(playingUri) === source &&
+    /^(spotify|ytmusic):(track|episode):/.test(playingUri ?? "")
   );
+}
+
+export function relaying(
+  room: PartyRoom,
+  queueNow: boolean,
+  playingUri: string | null,
+  source: Source,
+): boolean {
+  return room.host && followsRoom(source, queueNow, playingUri);
 }

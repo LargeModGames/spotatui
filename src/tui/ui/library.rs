@@ -406,7 +406,7 @@ mod tests {
       assert!(content.contains(row), "{row}: {content}");
     }
     assert!(!content.contains("sign in"), "{content}");
-    assert!(!content.contains("Podcasts"), "{content}");
+    assert!(content.contains("Podcasts"), "{content}");
   }
 
   fn folder(name: &str) -> PlaylistInfo {

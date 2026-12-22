@@ -57,19 +57,8 @@ fn handle_down_press_on_selected_block(app: &mut App) {
   }
 }
 
-/// YouTube Music has no podcast results, so its pane is not drawn.
-fn has_podcasts(app: &App) -> bool {
-  app.active_source != Source::YouTubeMusic
-}
-
 fn handle_down_press_on_hovered_block(app: &mut App) {
   match app.view.search_hovered_block {
-    SearchResultBlock::AlbumSearch if !has_podcasts(app) => {
-      app.view.search_hovered_block = SearchResultBlock::SongSearch;
-    }
-    SearchResultBlock::PlaylistSearch if !has_podcasts(app) => {
-      app.view.search_hovered_block = SearchResultBlock::ArtistSearch;
-    }
     SearchResultBlock::AlbumSearch => {
       app.view.search_hovered_block = SearchResultBlock::ShowSearch;
     }
@@ -145,12 +134,6 @@ fn handle_up_press_on_hovered_block(app: &mut App) {
   match app.view.search_hovered_block {
     SearchResultBlock::AlbumSearch => {
       app.view.search_hovered_block = SearchResultBlock::SongSearch;
-    }
-    SearchResultBlock::SongSearch if !has_podcasts(app) => {
-      app.view.search_hovered_block = SearchResultBlock::AlbumSearch;
-    }
-    SearchResultBlock::ArtistSearch if !has_podcasts(app) => {
-      app.view.search_hovered_block = SearchResultBlock::PlaylistSearch;
     }
     SearchResultBlock::SongSearch => {
       app.view.search_hovered_block = SearchResultBlock::ShowSearch;
@@ -338,7 +321,7 @@ fn selected_search_show_row(app: &App) -> Option<&ShowInfo> {
   app.search_results().shows.as_ref()?.items.get(index)
 }
 
-/// The highlighted show's Spotify id, for the save/unsave keys.
+/// The highlighted show's id, for the save/unsave keys.
 fn selected_search_show_id(app: &App) -> Option<String> {
   selected_search_show_row(app)?.id.clone()
 }
@@ -611,9 +594,7 @@ pub fn handler(key: Key, app: &mut App) {
     return;
   }
   // The video list exists only on a YouTube search.
-  if app.view.search_hovered_block == SearchResultBlock::VideoSearch
-    || (app.view.search_hovered_block == SearchResultBlock::ShowSearch && !has_podcasts(app))
-  {
+  if app.view.search_hovered_block == SearchResultBlock::VideoSearch {
     app.view.search_hovered_block = SearchResultBlock::SongSearch;
     app.view.search_selected_block = SearchResultBlock::Empty;
   }
@@ -1129,7 +1110,7 @@ mod youtube_tests {
   }
 
   #[test]
-  fn the_keys_of_the_search_results_reach_youtube_music_and_skip_the_podcast_pane() {
+  fn the_keys_of_the_search_results_reach_youtube_music_including_podcasts() {
     use crate::core::plugin_api::{AlbumInfo, ArtistInfo};
     use crate::core::test_helpers::{
       app_on_youtube_music, youtube_music_events, youtube_music_track,
@@ -1157,19 +1138,27 @@ mod youtube_tests {
         total: 1,
         ..Default::default()
       }),
+      shows: Some(Paged {
+        items: vec![ShowInfo {
+          id: Some("ytmusic:show:PLtalk".to_string()),
+          ..Default::default()
+        }],
+        total: 1,
+        ..Default::default()
+      }),
       ..Default::default()
     });
     app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
 
-    // The pane is left from a Spotify search.
-    app.view.search_hovered_block = SearchResultBlock::ShowSearch;
+    app.view.search_hovered_block = SearchResultBlock::SongSearch;
     for (key, block) in [
       (Key::Down, SearchResultBlock::AlbumSearch),
+      (Key::Down, SearchResultBlock::ShowSearch),
       (Key::Down, SearchResultBlock::SongSearch),
+      (Key::Up, SearchResultBlock::ShowSearch),
       (Key::Up, SearchResultBlock::AlbumSearch),
       (Key::Right, SearchResultBlock::PlaylistSearch),
-      (Key::Down, SearchResultBlock::ArtistSearch),
-      (Key::Up, SearchResultBlock::PlaylistSearch),
+      (Key::Down, SearchResultBlock::ShowSearch),
     ] {
       handler(key, &mut app);
       assert_eq!(app.view.search_hovered_block, block, "{key:?}");
@@ -1179,6 +1168,7 @@ mod youtube_tests {
       (SearchResultBlock::SongSearch, "sr"),
       (SearchResultBlock::AlbumSearch, "\nwD"),
       (SearchResultBlock::ArtistSearch, "\nwDr"),
+      (SearchResultBlock::ShowSearch, "\nwD"),
     ] {
       app.view.search_hovered_block = block;
       app.view.search_selected_block = SearchResultBlock::Empty;

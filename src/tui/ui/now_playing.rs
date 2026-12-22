@@ -90,14 +90,21 @@ impl NowPlayingView {
 }
 
 /// The names that play after the playing item, in the order the queue screen
-/// lists them: spotatui's own queue first, then Spotify's.
+/// lists them: spotatui's own queue first, then the active context.
 fn queued_after(app: &App, playing_uri: Option<&str>) -> Vec<String> {
   let native = app
     .native_queue
     .iter()
     .map(|track| track.display_name(app.strings()).to_owned());
   native
-    .chain(spotify_queued_after(app, playing_uri))
+    .chain(match app.youtube_music_up_next() {
+      Some(rows) => rows
+        .iter()
+        .take(UP_NEXT_LEN)
+        .map(|t| t.display_name(app.strings()).to_owned())
+        .collect(),
+      None => spotify_queued_after(app, playing_uri),
+    })
     .take(UP_NEXT_LEN)
     .collect()
 }
@@ -380,6 +387,28 @@ mod tests {
       explicit: true,
       device: Some("spotatui".to_string()),
     }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn up_next_lists_queued_songs_before_the_playing_youtube_music_context() {
+    let test = crate::infra::progressive_playback::testing::session_app(&["a", "b", "c"]).await;
+    let mut app = test.mock.app.lock().await;
+    app
+      .native_queue
+      .push(crate::core::test_helpers::queued_track(
+        "ytmusic:track:q",
+        "queued",
+      ));
+    assert_eq!(
+      queued_after(&app, Some("ytmusic:track:a")),
+      ["queued", "b", "c"]
+    );
+    app.queue_suspended = Some(crate::core::queue::SuspendedContext::Progressive {
+      resume_index: Some(2),
+      resume_position_ms: 0,
+    });
+    assert_eq!(queued_after(&app, Some("ytmusic:track:q")), ["queued", "c"]);
   }
 
   #[test]

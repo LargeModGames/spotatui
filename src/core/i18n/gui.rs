@@ -239,7 +239,7 @@ pub struct GuiStrings {
   pub leave_party: &'static str,
   pub everyone_hears: &'static str,
   pub you_hear: &'static str,
-  pub spotify_follow_only: &'static str,
+  pub party_follow_only: &'static str,
   pub stopped_following: &'static str,
   pub each_own_copy: &'static str,
   pub guest_controls: &'static str,

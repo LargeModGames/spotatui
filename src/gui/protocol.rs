@@ -481,6 +481,9 @@ pub(crate) struct QueuePayload {
   spotify: QueueSnapshot,
   native: Vec<TrackInfo>,
   now: Option<TrackInfo>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  youtube_music: Option<Vec<TrackInfo>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -626,7 +629,7 @@ pub(crate) struct SourcePlaylists {
   followed_artists: Vec<ArtistInfo>,
   /// `LoadMore(SavedArtists)` fetches the next page.
   followed_artists_has_more: bool,
-  /// Spotify's saved podcast shows cached so far; `OpenLibrary(Podcasts)` fetches them.
+  /// The active library's saved podcast shows cached so far; `OpenLibrary(Podcasts)` fetches them.
   saved_shows: Vec<ShowInfo>,
   /// `LoadMore(SavedShows)` fetches the next page.
   saved_shows_has_more: bool,
@@ -805,7 +808,7 @@ pub(crate) struct PodcastPage {
   loaded: bool,
   /// The episodes cached so far, newest first.
   episodes: Vec<EpisodeInfo>,
-  /// The show's episode count as Spotify reports it.
+  /// The reported episode count, or the number loaded so far.
   total: u32,
   /// `LoadMore(ShowEpisodes)` fetches the next page.
   has_more: bool,
@@ -847,8 +850,11 @@ pub(crate) struct PartyPayload {
   phase: PartyPhase,
   /// Present while hosting or joined.
   room: Option<PartyRoom>,
-  /// False without a Spotify session: a party cannot start or join.
+  /// The provider chosen when the room opened, or the one a new room will use.
+  source: Source,
+  // Whether this provider can start or join a party.
   available: bool,
+  spotify_connected: bool,
 }
 
 #[derive(Serialize)]
@@ -1197,8 +1203,9 @@ fn channel_message(
       payload: device_list(app),
     },
     DisplayDomain::Queue => {
-      let (spotify, native, now) = app.queue_view();
-      let spotify = spotify
+      let view = app.queue_view();
+      let spotify = view
+        .spotify
         .as_ref()
         .map(|queue| QueueSnapshot {
           currently_playing: queue
@@ -1216,11 +1223,21 @@ fn channel_message(
         rev,
         payload: Box::new(QueuePayload {
           spotify,
-          native: native
+          native: view
+            .native
             .iter()
             .map(|track| track.displayed(app.strings()))
             .collect(),
-          now: now.as_ref().map(|track| track.displayed(app.strings())),
+          now: view
+            .now
+            .as_ref()
+            .map(|track| track.displayed(app.strings())),
+          youtube_music: view.youtube_music.as_ref().map(|tracks| {
+            tracks
+              .iter()
+              .map(|track| track.displayed(app.strings()))
+              .collect()
+          }),
         }),
       }
     }
@@ -1603,7 +1620,9 @@ fn party(app: &App) -> PartyPayload {
       guests: session.guests.clone(),
       shared_control: session.control_mode == ControlMode::SharedControl,
     }),
-    available: app.spotify_connected,
+    source: app.party_source(),
+    available: app.party_available(),
+    spotify_connected: app.spotify_connected,
   }
 }
 
@@ -2832,6 +2851,46 @@ mod tests {
     }
   }
 
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn the_queue_follows_the_playing_list_and_keeps_user_additions_separate() {
+    let test =
+      crate::infra::progressive_playback::testing::session_app(&["One", "Two", "Three"]).await;
+    let mut app = test.mock.app.lock().await;
+    app.progressive_playback.as_mut().unwrap().context = Some("ytmusic:playlist:LM".into());
+    app
+      .native_queue
+      .push(crate::core::test_helpers::queued_track(
+        "ytmusic:track:q",
+        "Queued",
+      ));
+    app.note_display_changes();
+    let messages = resync(&app, None);
+    let queue = &pushed(&messages, "queue")["payload"];
+    assert_eq!(queue["native"][0]["name"], "Queued");
+    assert_eq!(queue["youtube_music"][0]["name"], "Two");
+    assert_eq!(queue["youtube_music"][1]["name"], "Three");
+    assert_eq!(
+      pushed(&messages, "playback")["payload"]["item"]["context_name"],
+      app.strings().sidebar.liked_songs
+    );
+    let before = app.display_revisions();
+    app.set_active_source(Source::Spotify);
+    app.progressive_playback.as_mut().unwrap().index = 1;
+    app.note_display_changes();
+    let updated = diff(&before, &app, Language::En);
+    assert_eq!(
+      pushed(&updated, "queue")["payload"]["youtube_music"][0]["name"],
+      "Three"
+    );
+    app.apply(Action::RefreshQueue);
+    assert!(!test
+      .mock
+      .events
+      .try_iter()
+      .any(|e| matches!(e, IoEvent::GetQueue)));
+  }
+
   #[cfg(all(feature = "youtube-music", feature = "streaming"))]
   #[tokio::test]
   async fn a_youtube_music_song_carries_its_pages_and_its_list_until_a_queued_song_plays() {
@@ -3204,8 +3263,23 @@ mod tests {
     let party = &pushed(&resync(&app, None), "party")["payload"];
 
     assert_eq!(party["phase"], "disconnected");
+    assert_eq!(party["source"], "Spotify");
+    assert_eq!(party["spotify_connected"], false);
     assert!(party["room"].is_null());
     assert_eq!(party["available"], false);
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_youtube_music_party_is_available_without_implying_a_spotify_login() {
+    let (mut app, _rx) = app();
+    app.spotify_connected = false;
+    let before = app.display_revisions();
+    app.set_active_source(Source::YouTubeMusic);
+    let party = &pushed(&diff(&before, &app, Language::En), "party")["payload"];
+    assert_eq!(party["source"], "YouTubeMusic");
+    assert_eq!(party["spotify_connected"], false);
+    assert_eq!(party["available"], true);
   }
 
   #[test]
@@ -3216,6 +3290,7 @@ mod tests {
 
     app.set_party_status(PartyStatus::Hosting);
     app.set_party_session(Some(PartySession {
+      source: Source::Spotify,
       role: PartyRole::Host,
       code: "ABC123".to_string(),
       guests: vec!["Sam".to_string()],

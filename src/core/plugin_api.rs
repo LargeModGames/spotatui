@@ -805,9 +805,52 @@ pub fn recently_played_snapshot(app: &App) -> Vec<TrackInfo> {
     .unwrap_or_default()
 }
 
-/// The Spotify playback queue. An unavailable queue (no active device) maps to
-/// an empty snapshot rather than an error.
+/// The playback queue. The YouTube Music player already has the upcoming rows.
 pub fn queue_snapshot(app: &App) -> QueueSnapshot {
+  if app.uses_youtube_music_queue() {
+    let row = |t: &TrackInfo| {
+      if t
+        .uri
+        .as_deref()
+        .is_some_and(|uri| uri.starts_with("ytmusic:episode:"))
+      {
+        QueueItemSnapshot {
+          kind: "episode".into(),
+          track: None,
+          episode: Some(EpisodeInfo {
+            id: t.id.clone(),
+            uri: t.uri.clone(),
+            name: t.name.clone(),
+            show_name: t.artists.join(", "),
+            duration_ms: t.duration_ms,
+            description: String::new(),
+            release_date: t.release_date.clone().unwrap_or_default(),
+            is_playable: t.is_playable,
+            resume_point: None,
+            image_url: t.image_url.clone(),
+          }),
+        }
+      } else {
+        QueueItemSnapshot {
+          kind: "track".into(),
+          track: Some(t.clone()),
+          episode: None,
+        }
+      }
+    };
+    return QueueSnapshot {
+      currently_playing: app
+        .queue_now_track()
+        .or_else(|| app.playing_youtube_music_item())
+        .map(row),
+      items: app
+        .native_queue
+        .iter()
+        .chain(app.youtube_music_up_next().unwrap_or_default())
+        .map(row)
+        .collect(),
+    };
+  }
   let Some(queue) = app.queue.as_ref() else {
     return QueueSnapshot::default();
   };

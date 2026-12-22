@@ -1,10 +1,14 @@
 //! The songs of a playlist, an album or an artist, for the player.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use anyhow::Result;
 use ytmusic::model::{Continuation, Item, Page, Track};
 use ytmusic::{AlbumId, ArtistSection, ChannelId, Error, PlaylistId, YtMusic};
 
-use super::{map, radio};
+use super::pages::Playlist;
+use super::{map, podcasts, radio, Service};
 use crate::core::plugin_api::TrackInfo;
 
 /// Reads the songs of a list page by page.
@@ -12,24 +16,33 @@ pub struct Songs {
   uri: String,
   client: YtMusic,
   next: Option<Next>,
+  seen: HashSet<Continuation>,
 }
 
 #[derive(Clone)]
 enum Next {
-  Playlist(PlaylistId),
-  PlaylistPage(Continuation),
+  Playlist(Arc<Playlist>, Option<Continuation>),
+  Show(PlaylistId),
+  Episodes(Continuation),
   Album(AlbumId),
   Artist(ChannelId),
 }
 
 /// Whether `uri` names a list and not one song.
 pub fn is_list(uri: &str) -> bool {
-  first_page(uri).is_some()
+  first_page(uri, None).is_some()
 }
 
-fn first_page(uri: &str) -> Option<Next> {
+fn first_page(uri: &str, service: Option<&Service>) -> Option<Next> {
   map::playlist_id(uri)
-    .map(Next::Playlist)
+    .map(|id| {
+      let list = match service {
+        Some(service) => service.playlist(&id),
+        None => Playlist::new(id),
+      };
+      Next::Playlist(list, None)
+    })
+    .or_else(|| map::show_id(uri).map(Next::Show))
     .or_else(|| map::album_id(uri).map(Next::Album))
     .or_else(|| map::artist_id(uri).map(Next::Artist))
 }
@@ -57,9 +70,29 @@ impl Songs {
   pub fn of(client: &YtMusic, uri: &str) -> Option<Self> {
     Some(Self {
       uri: uri.to_string(),
+      seen: HashSet::new(),
       client: client.clone(),
-      next: Some(first_page(uri)?),
+      next: Some(first_page(uri, None)?),
     })
+  }
+
+  /// Use the same playlist pages that the table is fetching or has already shown.
+  pub fn for_playback(service: &Service, uri: &str) -> Option<Self> {
+    Some(Self {
+      uri: uri.to_string(),
+      seen: HashSet::new(),
+      client: service.client().clone(),
+      next: Some(first_page(uri, Some(service))?),
+    })
+  }
+
+  /// Only space out new requests. A cached page or the end can land immediately.
+  pub fn needs_request(&self) -> bool {
+    match &self.next {
+      None => false,
+      Some(Next::Playlist(list, token)) => !list.requested(token),
+      Some(_) => true,
+    }
   }
 
   pub fn uri(&self) -> &str {
@@ -73,16 +106,29 @@ impl Songs {
       return Ok(None);
     };
     let (rows, after) = self.read(next).await?;
-    self.next = after;
+    self.next = after.filter(|next| match next {
+      Next::Playlist(_, Some(token)) | Next::Episodes(token) => self.seen.insert(token.clone()),
+      _ => true,
+    });
     let row = |track: &Track| map::track(track).filter(|track| track.is_playable);
     Ok(Some(rows.iter().map(row).collect()))
   }
 
   async fn read(&self, next: Next) -> ytmusic::Result<(Vec<Track>, Option<Next>)> {
-    let playlist = |page: Page<Track>| (page.items, page.next.map(Next::PlaylistPage));
+    let playlist = |list, page: Page<Track>| {
+      (
+        page.items,
+        page.next.map(|token| Next::Playlist(list, Some(token))),
+      )
+    };
+    let episodes = |page: Page<Track>| (page.items, page.next.map(Next::Episodes));
     Ok(match next {
-      Next::Playlist(id) => playlist(playlist_tracks(&self.client, &id).await?.0),
-      Next::PlaylistPage(token) => playlist(self.client.playlist_next(&token).await?),
+      Next::Show(id) => episodes(podcasts::first_page(&self.client, &id).await?.1),
+      Next::Episodes(token) => episodes(podcasts::next_page(&self.client, &token).await?),
+      Next::Playlist(list, token) => {
+        let (page, _) = list.read(&self.client, token).await?;
+        playlist(list, page)
+      }
       Next::Album(id) => (self.client.album(&id).await?.tracks, None),
       Next::Artist(id) => {
         let page = self.client.artist(&id).await?;
@@ -94,7 +140,10 @@ impl Songs {
           .as_ref()
           .and_then(|more| PlaylistId::new(more.browse_id.as_str()).ok());
         match all {
-          Some(id) => playlist(self.client.playlist(&id).await?.tracks),
+          Some(id) => {
+            let page = self.client.playlist(&id).await?;
+            playlist(Playlist::new(id), page.tracks)
+          }
           None => (shelf.items.iter().filter_map(song).cloned().collect(), None),
         }
       }
@@ -115,10 +164,12 @@ mod tests {
   use super::*;
 
   #[test]
-  fn only_a_playlist_an_album_and_an_artist_are_lists() {
+  fn a_playlist_an_album_an_artist_and_a_show_are_lists() {
     assert!(is_list("ytmusic:playlist:PLa"));
     assert!(is_list("ytmusic:album:MPREb_a"));
     assert!(is_list("ytmusic:artist:UCa"));
+    assert!(is_list("ytmusic:show:PLtalk"));
+    assert!(!is_list("ytmusic:episode:a"));
     assert!(!is_list("ytmusic:track:a"));
     assert!(!is_list("spotify:playlist:a"));
   }

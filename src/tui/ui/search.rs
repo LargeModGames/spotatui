@@ -318,13 +318,8 @@ pub fn draw_search_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     return;
   }
 
-  // YouTube Music has no podcast results.
   let on_youtube_music = app.active_source == crate::core::source::Source::YouTubeMusic;
-  let heights = if on_youtube_music {
-    [50, 50, 0]
-  } else {
-    [35, 35, 25]
-  };
+  let heights = [35, 35, 30];
   let [song_artist_area, albums_playlist_area, podcasts_area] =
     layout_chunk.layout(&Layout::vertical(heights.map(Constraint::Percentage)));
 
@@ -483,34 +478,32 @@ pub fn draw_search_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     }
   }
 
-  if !on_youtube_music {
-    draw_selectable_list(
-      f,
-      app,
-      podcasts_area,
-      app.strings().screens.podcasts,
-      &match &app.search_results().shows {
-        Some(podcasts) => podcasts
-          .items
-          .iter()
-          .map(|item| {
-            let mut show_name = String::new();
-            if let Some(ref id) = item.id {
-              if app.saved_show_ids_set().contains(id.as_str()) {
-                show_name.push_str(&app.user_config.padded_liked_icon());
-              }
+  draw_selectable_list(
+    f,
+    app,
+    podcasts_area,
+    app.strings().screens.podcasts,
+    &match &app.search_results().shows {
+      Some(podcasts) => podcasts
+        .items
+        .iter()
+        .map(|item| {
+          let mut show_name = String::new();
+          if let Some(ref id) = item.id {
+            if app.saved_show_ids_set().contains(id.as_str()) {
+              show_name.push_str(&app.user_config.padded_liked_icon());
             }
-            show_name.push_str(&item.name);
-            show_name
-          })
-          .collect(),
-        None => vec![],
-      },
-      get_search_results_highlight_state(app, SearchResultBlock::ShowSearch),
-      app.view.search_selected_shows_index,
-      &app.view.search_shows_scroll_offset,
-    );
-  }
+          }
+          show_name.push_str(&item.name);
+          show_name
+        })
+        .collect(),
+      None => vec![],
+    },
+    get_search_results_highlight_state(app, SearchResultBlock::ShowSearch),
+    app.view.search_selected_shows_index,
+    &app.view.search_shows_scroll_offset,
+  );
 }
 
 #[cfg(test)]
@@ -723,7 +716,7 @@ mod tests {
   }
 
   #[test]
-  fn youtube_music_results_fill_the_area_with_four_blocks_and_mark_the_playing_song() {
+  fn youtube_music_results_show_podcasts_and_mark_the_playing_song() {
     use crate::core::test_helpers::{app_on_youtube_music, youtube_music_track};
     let (mut app, _rx) = app_on_youtube_music(false);
     let area = Rect::new(0, 0, 90, 30);
@@ -745,7 +738,7 @@ mod tests {
     for panel in ["Songs", "Artists", "Albums", "Playlists"] {
       assert!(content.contains(panel), "{panel}: {content}");
     }
-    assert!(!content.contains("Podcasts"), "{content}");
+    assert!(content.contains("Podcasts"), "{content}");
     assert!(!content.contains("Spotify"), "{content}");
     let liked = format!("{}Song One", app.user_config.padded_liked_icon());
     assert!(content.contains(&liked), "{content}");

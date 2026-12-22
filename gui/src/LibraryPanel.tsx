@@ -68,10 +68,8 @@ type Filter = "Playlists" | "Albums" | "Artists" | "Podcasts";
 
 /** The lists of a source: an account has more than playlists, and YouTube Music needs its sign-in for them. */
 function libraryFilters(active: Source | null, signedOut: boolean): Filter[] {
-  if (active === "Spotify")
+  if (isAccountSource(active) && !signedOut)
     return ["Playlists", "Albums", "Artists", "Podcasts"];
-  if (active === "YouTubeMusic" && !signedOut)
-    return ["Playlists", "Albums", "Artists"];
   return ["Playlists"];
 }
 
@@ -161,6 +159,25 @@ export const LibraryPanel = memo(function LibraryPanel({
   } | null>(null);
   const createButton = useRef<HTMLButtonElement>(null);
   const rowsBox = useRef<HTMLDivElement>(null);
+  // One first-page read after the pointer or keyboard settles. Cancel it
+  // when the highlighted row leaves the panel, including on account changes.
+  const prefetchTimer = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => window.clearTimeout(prefetchTimer.current),
+    [library, playlists, needle, filter],
+  );
+  const highlightPlaylist = useCallback(
+    (uri: string | null) => {
+      window.clearTimeout(prefetchTimer.current);
+      if (uri) {
+        prefetchTimer.current = window.setTimeout(
+          () => send({ PrefetchPlaylist: uri }),
+          200,
+        );
+      }
+    },
+    [send],
+  );
   const askedFor = useRef<unknown>(null);
   const pinFocus = useRef<{
     uri: string;
@@ -377,6 +394,11 @@ export const LibraryPanel = memo(function LibraryPanel({
             expanded={expanded}
             onToggle={toggle}
             onMenu={openMenu}
+            highlight={
+              active === "YouTubeMusic" && !signedOut
+                ? highlightPlaylist
+                : undefined
+            }
             playingContext={playingContext}
           />
         )}
@@ -664,6 +686,7 @@ export const PlaylistRows = memo(function PlaylistRows({
   expanded,
   onToggle,
   onMenu,
+  highlight,
   playingContext = null,
 }: {
   s?: GuiStrings;
@@ -679,6 +702,7 @@ export const PlaylistRows = memo(function PlaylistRows({
   expanded: ReadonlySet<string>;
   onToggle: (uri: string) => void;
   onMenu: OpenMenu;
+  highlight?: (uri: string | null) => void;
   /** The currently playing context URI, to mark the playing row. */
   playingContext?: string | null;
 }) {
@@ -723,6 +747,7 @@ export const PlaylistRows = memo(function PlaylistRows({
     return `${path}:${occurrence}`;
   };
   const pick = (row: SidebarRow) => {
+    highlight?.(null);
     if (!source) return;
     if (source === "Radio") {
       const action = openRow(source, row);
@@ -764,6 +789,11 @@ export const PlaylistRows = memo(function PlaylistRows({
         pinned={row.pinned}
         depth={depth}
         onClick={() => pick(row)}
+        onHighlight={
+          highlight && !(view.page === "playlist" && view.uri === row.uri)
+            ? (active) => highlight(active ? row.uri : null)
+            : undefined
+        }
         onMenu={
           removal || pinsEditable
             ? (at, opener) => onMenu(target, at, opener)
@@ -899,6 +929,7 @@ function Row({
   pinned = false,
   depth = 0,
   onClick,
+  onHighlight,
   onMenu,
 }: {
   s?: GuiStrings;
@@ -910,6 +941,7 @@ function Row({
   playing?: boolean;
   pinned?: boolean;
   depth?: number;
+  onHighlight?: (active: boolean) => void;
   /** Absent, the row cannot open anything. */
   onClick?: () => void;
   /** Absent, the row has no context menu. */
@@ -942,6 +974,10 @@ function Row({
       type="button"
       className={playing ? "library-row now" : "library-row"}
       data-playlist-uri={playlistUri}
+      onMouseEnter={() => onHighlight?.(true)}
+      onMouseLeave={() => onHighlight?.(false)}
+      onFocus={() => onHighlight?.(true)}
+      onBlur={() => onHighlight?.(false)}
       title={onMenu ? `${title}\n${s.row_menu_hint}` : title}
       aria-current={current ? "page" : undefined}
       aria-haspopup={onMenu ? "menu" : undefined}

@@ -190,7 +190,7 @@ describe("LibraryPanel", () => {
     });
     expect(html).toContain(">Albums<");
     expect(html).toContain(">Artists<");
-    expect(html).not.toContain(">Podcasts<");
+    expect(html).toContain(">Podcasts<");
     expect(html).toContain('title="Recently played"');
     expect(html).toContain('aria-label="Sort playlists"');
     expect(html).toContain('<option value="spotify" selected="">YouTube Music');

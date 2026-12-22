@@ -1,0 +1,1 @@
+- **YouTube Music playlists open faster.** The sidebar loads the first page after you pause on a playlist. Reopening a recent list or playing from it reuses pages already loaded or on their way.

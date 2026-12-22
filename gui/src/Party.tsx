@@ -1,17 +1,19 @@
 import { useStringsReader } from "./useStringsReader";
 import { copyLink } from "./pagesModel";
-import { EN, type GuiStrings } from "./i18n";
+import { EN, fmt, sourceLabel, type GuiStrings } from "./i18n";
 import { useEffect, useState, type KeyboardEvent } from "react";
 import type { Action } from "./bindings/Action";
 import type { NowPlaying } from "./bindings/NowPlaying";
 import type { PartyPayload } from "./bindings/PartyPayload";
 import type { PartyRoom } from "./bindings/PartyRoom";
 import type { QueuePayload } from "./bindings/QueuePayload";
+import { contextTracks } from "./libraryModel";
 import type { Position } from "./connection";
 import { clock, sourceOf } from "./format";
 import { KeyHints } from "./KeyHints";
 import "./Party.css";
 import {
+  followsRoom,
   headline,
   joinRequest,
   listeners,
@@ -82,6 +84,7 @@ function Start({
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const available = party?.available ?? false;
+  const source = sourceLabel(party?.source ?? "Spotify", s);
   const connecting = party?.phase === "connecting";
   const join = joinRequest(code, name);
   // A click waits for the next party push, so a double click cannot open two rooms. Without a
@@ -93,14 +96,16 @@ function Start({
     <div className="party" data-focus tabIndex={-1}>
       <div className="party-head">
         <h1>{s.listening_party}</h1>
-        <span>{connecting ? s.connecting : s.party_intro}</span>
+        <span>
+          {connecting ? s.connecting : fmt(s.party_intro, { source })}
+        </span>
       </div>
       {!available && <p className="notice-line">{s.party_needs_spotify}</p>}
       <div className="party-start">
         <section aria-label={s.host_party}>
           <span className="label">{s.host}</span>
           <h2>{s.start_party}</h2>
-          <p>{s.party_host_intro}</p>
+          <p>{fmt(s.party_host_intro, { source })}</p>
           <button
             type="button"
             className="primary"
@@ -179,18 +184,12 @@ function Room({
   const [confirming, setConfirming] = useState(false);
   const [want, setWant] = useState<QueueCursor>({ index: 0, uri: null });
   const playingUri = item?.uri ?? null;
-  const live = relaying(room, queue?.now != null, playingUri);
-  // A guest follows only while its own sink plays the Spotify track the host sent.
+  const source = sourceLabel(party.source, s);
+  const live = relaying(room, queue?.now != null, playingUri, party.source);
   const following =
-    room.host ||
-    (queue?.now == null && /^spotify:(track|episode):/.test(playingUri ?? ""));
+    room.host || followsRoom(party.source, queue?.now != null, playingUri);
   const native = queue?.native ?? [];
-  const mirror =
-    sourceOf(playingUri) === "Spotify"
-      ? (queue?.spotify.items ?? []).flatMap((entry) =>
-          entry.track ? [entry.track] : [],
-        )
-      : [];
+  const mirror = contextTracks(queue, sourceOf(playingUri) === "Spotify");
   const cursor = queueRow(native, want);
   const elapsed = usePosition(position, (item?.is_playing ?? false) && active);
 
@@ -284,9 +283,11 @@ function Room({
             </div>
           </div>
           {room.host && !live && (
-            <p className="hint">{s.spotify_follow_only}</p>
+            <p className="hint">{fmt(s.party_follow_only, { source })}</p>
           )}
-          {!following && <p className="hint">{s.stopped_following}</p>}
+          {!following && (
+            <p className="hint">{fmt(s.stopped_following, { source })}</p>
+          )}
           <span className="label">{s.each_own_copy}</span>
           <ul className="listeners">
             {listeners(room, s).map((listener, index) => (

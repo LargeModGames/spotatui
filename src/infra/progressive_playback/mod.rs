@@ -611,7 +611,9 @@ fn go_on(app: &Arc<Mutex<App>>, guard: &mut App) {
   }
   let repeat = guard.decoded_repeat;
   #[cfg(feature = "youtube-music")]
-  let autoplay = guard.user_config.behavior.streaming_autoplay;
+  let autoplay = guard.user_config.behavior.streaming_autoplay
+    && !guard.user_config.behavior.stop_after_current_track
+    && !guard.following_youtube_music_host();
   let Some(s) = guard.progressive_playback.as_mut().filter(|s| s.wants_row) else {
     return;
   };
@@ -725,6 +727,54 @@ fn announce(app: &mut App) {
   }
 }
 
+/// Sync messages already run on the serial pump. Apply pause and position to
+/// this player only, including while its first bytes are still on the way.
+#[cfg(feature = "youtube-music")]
+pub(crate) async fn follow_host(app: &Arc<Mutex<App>>, uri: String, point: ResumePoint) {
+  let mut guard = app.lock().await;
+  if !guard.following_youtube_music_host() || guard.party_yields_to_local_playback() {
+    return;
+  }
+  if let Some(session) = guard.progressive_playback.as_mut() {
+    session.take_started();
+    if session.current().and_then(|row| row.uri.as_ref()) == Some(&uri) {
+      // Only an explicit retry can restart an unavailable track, never a heartbeat.
+      if !session.has_failed() {
+        let here = session.restore_point();
+        if here.position_ms.abs_diff(point.position_ms) > 3000 {
+          session.seek(point.position_ms);
+        }
+        if here.paused != point.paused {
+          session.set_paused(point.paused);
+        }
+      }
+      return;
+    }
+  }
+
+  #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+  guard.begin_decoded_start();
+  guard.note_requested_start();
+  let start = guard.last_requested_start();
+  let tracks = tracks_for_uris(&guard, &[uri]);
+  drop(guard);
+  start_tracks(app, Source::YouTubeMusic, tracks, 0, Some(point), |app| {
+    app.following_youtube_music_host()
+      && app.requested_start_is_current(start)
+      && !app.queue_owns_playback()
+  })
+  .await;
+}
+
+fn tracks_for_uris(app: &App, uris: &[String]) -> Vec<TrackInfo> {
+  let search = app
+    .search_results()
+    .tracks
+    .as_ref()
+    .map(|p| p.items.as_slice());
+  snapshot_tracks(&app.track_table.tracks, search, uris)
+}
+
 /// Begin playing a list of tracks of one source, taking over the session and starting
 /// at `start_idx` (clamped into range). `resume` is applied when the first
 /// track plays (session restore), so it is in place before the fetch starts.
@@ -736,15 +786,7 @@ pub(crate) async fn start_queue(
   resume: Option<ResumePoint>,
 ) -> Option<u64> {
   let source = uris.first().and_then(|uri| source_of(uri))?;
-  let tracks = {
-    let guard = app.lock().await;
-    let search = guard
-      .search_results()
-      .tracks
-      .as_ref()
-      .map(|p| p.items.as_slice());
-    snapshot_tracks(&guard.track_table.tracks, search, uris)
-  };
+  let tracks = tracks_for_uris(&*app.lock().await, uris);
   start_tracks(app, source, tracks, start_idx, resume, |_| true).await
 }
 
@@ -860,7 +902,14 @@ async fn skip(app: &Arc<Mutex<App>>, direction: Direction) -> bool {
   match advance_index(s.index, s.tracks.len(), s.repeat_now(mode), forward) {
     Some(target) => {
       s.backward = !forward;
-      if let Err(source) = begin_index(app, &mut guard, target, None) {
+      // Only a natural end carries the driver's paused start. A manual skip
+      // during a download must not inherit the previous track's restore point.
+      let resume = if forward && s.advancing && !s.is_loading() && s.player.is_finished() {
+        s.resume_at.take()
+      } else {
+        None
+      };
+      if let Err(source) = begin_index(app, &mut guard, target, resume) {
         drop(guard);
         abandon(app, source).await;
       }

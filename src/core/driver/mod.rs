@@ -177,6 +177,9 @@ pub struct Driver {
   /// Last track the shared detector fired lyrics for, so the lookup re-fires
   /// only on an actual track change rather than every tick.
   last_track_identity: Option<TrackIdentity>,
+  // A sidebar row and the time it became selected. None for the time once sent.
+  #[cfg(all(feature = "tui", feature = "youtube-music"))]
+  playlist_focus: Option<(usize, Option<Instant>)>,
   /// The item and position the last tick saw, so "Up next" refreshes on every
   /// playback transition, a repeated track included.
   last_playback_mark: plan::PlaybackMark,
@@ -197,7 +200,10 @@ pub struct Driver {
 /// The startup route's data fetch, gated on what the route needs.
 fn fetch_startup_route(app: &mut App) {
   let route = app.get_current_route().id.clone();
-  if !app.availability(route.startup_requirement()).is_available() {
+  if !app
+    .availability(route.startup_requirement(app.active_source))
+    .is_available()
+  {
     return;
   }
   match route {
@@ -262,6 +268,8 @@ impl Driver {
       mpris_state: presence::MprisState::default(),
       window_title: presence::WindowTitleState::default(),
       last_track_identity: None,
+      #[cfg(all(feature = "tui", feature = "youtube-music"))]
+      playlist_focus: None,
       last_playback_mark: plan::PlaybackMark::default(),
       play_counter: play_count::PlayCounter::default(),
       #[cfg(feature = "art-decode")]
@@ -269,6 +277,21 @@ impl Driver {
       last_session_save: None,
       session_was_present: false,
     }
+  }
+
+  /// Wait for a pause in scrolling before resolving the row in sidebar order.
+  #[cfg(all(feature = "tui", feature = "youtube-music"))]
+  fn playlist_focus_due(&mut self, selected: Option<usize>, now: Instant) -> bool {
+    match (selected, self.playlist_focus) {
+      (Some(row), Some((old, start))) if old == row => {
+        if start.is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_millis(200)) {
+          self.playlist_focus = Some((row, None));
+          return true;
+        }
+      }
+      _ => self.playlist_focus = selected.map(|row| (row, Some(now))),
+    }
+    false
   }
 
   /// One tick. The frontend calls this at its tick rate with the `App` lock
@@ -296,6 +319,19 @@ impl Driver {
     }
 
     app.update_on_tick(elapsed);
+    #[cfg(all(feature = "tui", feature = "youtube-music"))]
+    {
+      let focused = app.active_source == crate::core::source::Source::YouTubeMusic
+        && app.get_current_route().active_block == crate::core::app::ActiveBlock::MyPlaylists;
+      if self.playlist_focus_due(
+        app.view.selected_playlist_index.filter(|_| focused),
+        env.now,
+      ) {
+        if let Some(uri) = app.selected_sidebar_playlist_id() {
+          app.prefetch_playlist(uri);
+        }
+      }
+    }
 
     #[cfg(feature = "streaming")]
     app.flush_pending_native_seek();
@@ -647,6 +683,16 @@ impl Driver {
         Some(QueueNowPlaying::Decoded(d))
           if plan::native_queue_advance_due(d.player.is_finished(), d.advancing) =>
         {
+          #[cfg(feature = "youtube-music")]
+          if app.user_config.behavior.stop_after_current_track
+            && d
+              .track
+              .uri
+              .as_deref()
+              .is_some_and(|uri| uri.starts_with("ytmusic:"))
+          {
+            app.queue_slot_desired_playing = false;
+          }
           d.advancing = true; // atomic check-and-set: one dispatch only
           true
         }
@@ -1152,6 +1198,45 @@ mod tests {
       app.desired_lyrics_identity,
       Some(("One".to_string(), "Two".to_string()))
     );
+  }
+
+  #[cfg(all(feature = "tui", feature = "youtube-music"))]
+  #[test]
+  fn a_pause_in_sidebar_scrolling_prefetches_only_the_final_playlist_once() {
+    let now = Instant::now();
+    let mut driver = Driver::new(None, None);
+    let mut due = |row, ms| driver.playlist_focus_due(row, now + Duration::from_millis(ms));
+    assert!(!due(Some(1), 0));
+    assert!(!due(Some(2), 100));
+    assert!(!due(Some(2), 210));
+    assert!(due(Some(2), 301));
+    assert!(!due(Some(2), 2000));
+    assert!(!due(None, 2100));
+    assert!(!due(Some(2), 2500));
+    assert!(due(Some(2), 2700));
+  }
+
+  #[cfg(feature = "tui")]
+  #[test]
+  fn youtube_music_startup_uses_its_own_login_and_discover_works_for_guests() {
+    use crate::core::test_helpers::{app_on_youtube_music, youtube_music_events};
+    for signed_in in [false, true] {
+      let (mut app, rx) = app_on_youtube_music(signed_in);
+      app.spotify_connected = !signed_in;
+      app.push_navigation_stack(RouteId::Podcasts, ActiveBlock::Podcasts);
+      fetch_startup_route(&mut app);
+      assert_eq!(
+        youtube_music_events(&rx)
+          .iter()
+          .any(|e| matches!(e, IoEvent::GetCurrentUserSavedShows(None))),
+        signed_in
+      );
+      app.push_navigation_stack(RouteId::Discover, ActiveBlock::Discover);
+      fetch_startup_route(&mut app);
+      assert!(youtube_music_events(&rx)
+        .iter()
+        .any(|e| matches!(e, IoEvent::GetMadeForYou)));
+    }
   }
 
   #[test]

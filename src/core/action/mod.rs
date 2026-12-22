@@ -263,6 +263,8 @@ pub enum Action {
   /// Open a resource page (album/artist/show/playlist) by id. Never starts
   /// playback; Open and Play stay disjoint.
   Open(OpenTarget),
+  /// A sidebar playlist held under the pointer or cursor. Never navigates.
+  PrefetchPlaylist(String),
   /// Open a show's episode list from a snapshot the producer holds
   /// ([`OpenTarget::Show`] only knows an id). Top-level because `ShowInfo`
   /// has no `Eq`.

@@ -17,7 +17,7 @@ import {
 import { SourceBadge } from "./SourceBadge";
 import { Cover } from "./ui";
 
-/** The docked queue panel: the native queue can be played, moved and removed; Spotify's is read-only. */
+/** Only songs added to the native queue can be moved or removed. */
 export function QueueDrawer({
   s = EN,
   queue,
@@ -38,12 +38,14 @@ export function QueueDrawer({
   const native = queue?.native ?? [];
   // The Web API queue mirrors Spotify playback only; under another source it is stale.
   const spotify = sourceOf(item?.uri ?? null) === "Spotify";
-  const mirrored = spotify
-    ? (queue?.spotify.items ?? []).flatMap((entry) => {
-        const line = itemLine(entry, s);
-        return line ? [line] : [];
-      })
-    : [];
+  const mirrored =
+    queue?.youtube_music?.map(trackLine) ??
+    (spotify
+      ? (queue?.spotify.items ?? []).flatMap((entry) => {
+          const line = itemLine(entry, s);
+          return line ? [line] : [];
+        })
+      : []);
   const [want, setWant] = useState<QueueCursor>({ index: 0, uri: null });
   const cursor = queueRow(native, want);
 
@@ -162,8 +164,13 @@ export function QueueDrawer({
         )}
         {mirrored.length > 0 && (
           <>
-            <h3>{s.next_from_spotify}</h3>
-            <ol className="mirror" aria-label={s.next_from_spotify_label}>
+            <h3>{queue?.youtube_music ? s.up_next : s.next_from_spotify}</h3>
+            <ol
+              className="mirror"
+              aria-label={
+                queue?.youtube_music ? s.up_next : s.next_from_spotify_label
+              }
+            >
               {mirrored.map((line, index) => (
                 <li key={`${index}-${line.uri ?? line.title}`}>
                   <Row s={s} line={line} />

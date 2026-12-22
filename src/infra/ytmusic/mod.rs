@@ -9,6 +9,8 @@ mod edits;
 mod library;
 mod lyrics;
 pub mod map;
+mod pages;
+mod podcasts;
 pub mod radio;
 pub mod report;
 mod service;
@@ -26,8 +28,10 @@ use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 pub use edits::set_like;
+pub use library::show_recent_playlist;
 pub use lyrics::lyrics;
 pub use map::video_id;
+pub(crate) use pages::PageTokens;
 pub use radio::more;
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 pub use service::note_likes;
@@ -40,10 +44,7 @@ pub const SCHEME: &str = "ytmusic:";
 pub async fn track_info(client: &YtMusic, uri: &str) -> Result<TrackInfo> {
   let id = video_id(uri).context("not a YouTube Music track")?;
   let tracks = client.tracks(&[id]).await?;
-  tracks
-    .first()
-    .and_then(map::track)
-    .context("no such track on YouTube Music")
+  map::requested_track(&tracks, uri).context("no such track on YouTube Music")
 }
 
 /// Whether the session ended or the request needs one.

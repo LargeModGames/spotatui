@@ -208,7 +208,7 @@ impl App {
 
   /// The queue view the Queue revision counted.
   #[cfg(feature = "gui")]
-  pub(crate) fn queue_view(&self) -> &(Option<QueueState>, Vec<TrackInfo>, Option<TrackInfo>) {
+  pub(crate) fn queue_view(&self) -> &QueueView {
     &self.queue_view
   }
 

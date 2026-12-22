@@ -78,6 +78,9 @@ pub enum YouTubeMusicRequest {
 #[derive(Default)]
 pub(super) struct ParkedLibrary {
   library: Library,
+  episode_table_context: EpisodeTableContext,
+  selected_show_full: Option<SelectedFullShow>,
+  selected_show_simplified: Option<SelectedShow>,
   artists: Vec<crate::core::plugin_api::ArtistInfo>,
   user: Option<UserInfo>,
   playlists: Option<Paged<PlaylistInfo>>,
@@ -140,7 +143,7 @@ impl App {
   }
 
   /// The number of the shown YouTube Music library; `None` while Spotify's shows.
-  #[cfg(feature = "gui")]
+  #[cfg(any(feature = "gui", feature = "youtube-music"))]
   pub(crate) fn shown_youtube_music_library(&self) -> Option<u64> {
     let shown = library_of(self.active_source) == Source::YouTubeMusic;
     shown.then_some(self.youtube_music_library_epoch)
@@ -242,6 +245,36 @@ impl App {
     }
   }
 
+  pub(super) fn youtube_music_show_name(&self, uri: &str) -> Option<String> {
+    let (full, simple, library) = if self.library_source == Source::YouTubeMusic {
+      (
+        &self.selected_show_full,
+        &self.selected_show_simplified,
+        &self.library,
+      )
+    } else {
+      let parked = &self.parked_library;
+      (
+        &parked.selected_show_full,
+        &parked.selected_show_simplified,
+        &parked.library,
+      )
+    };
+    full
+      .iter()
+      .map(|row| &row.show)
+      .chain(simple.iter().map(|row| &row.show))
+      .chain(
+        library
+          .saved_shows
+          .pages
+          .iter()
+          .flat_map(|page| &page.items),
+      )
+      .find(|show| show.id.as_deref() == Some(uri))
+      .map(|show| show.name.clone())
+  }
+
   /// Run `work` with the library of `source` in the live fields.
   pub(crate) fn with_library<T>(&mut self, source: Source, work: impl FnOnce(&mut Self) -> T) -> T {
     let previous = self.library_source;
@@ -268,31 +301,45 @@ impl App {
       DisplayDomain::Library,
       DisplayDomain::LikedSongs,
       DisplayDomain::RecentlyPlayed,
+      DisplayDomain::Show,
     ] {
       self.display_revisions.bump(domain);
     }
   }
 
-  fn leave_library_screens(&mut self, shows_saved_tracks: bool) {
+  fn leave_library_screens(&mut self, close_table: bool) {
     let mut first = true;
     self.navigation_stack.retain(|route| {
       std::mem::take(&mut first)
-        || !match route.id {
+        || !matches!(
+          route.id,
           RouteId::AlbumList
-          | RouteId::Artists
-          | RouteId::Discover
-          | RouteId::Podcasts
-          | RouteId::RecentlyPlayed => true,
-          RouteId::TrackTable => shows_saved_tracks,
-          _ => false,
-        }
+            | RouteId::Artists
+            | RouteId::Discover
+            | RouteId::Podcasts
+            | RouteId::PodcastEpisodes
+            | RouteId::RecentlyPlayed
+        )
     });
-    if shows_saved_tracks {
-      self.active_saved_track_filter = None;
-      self.set_track_table(Vec::new(), TrackTableContext::MyPlaylists);
-      self.track_table.context = None;
+    if close_table {
+      self.leave_track_table();
     }
     self.view.album_list_index = 0;
+    self.view.shows_list_index = 0;
+    self.view.episode_list_index = 0;
+    self.display_revisions.bump(DisplayDomain::Route);
+  }
+
+  fn leave_track_table(&mut self) {
+    let mut first = true;
+    self
+      .navigation_stack
+      .retain(|route| std::mem::take(&mut first) || route.id != RouteId::TrackTable);
+    self.active_saved_track_filter = None;
+    self.pending_track_table_selection = None;
+    self.set_track_table(Vec::new(), TrackTableContext::MyPlaylists);
+    self.track_table.context = None;
+    self.display_revisions.bump(DisplayDomain::TrackTable);
     self.display_revisions.bump(DisplayDomain::Route);
   }
 
@@ -319,20 +366,36 @@ impl App {
     self.liked_lookup_pending.retain(is_other);
     self.followed_artist_ids_set.retain(is_other);
     self.saved_album_ids_set.retain(is_other);
+    self.saved_show_ids_set.retain(is_other);
     self.liked_state_epoch = self.liked_state_epoch.wrapping_add(1);
     #[cfg(feature = "dj-core")]
     {
       self.dj.youtube_music_library = None;
     }
+    // The shared table can still show a playlist from a parked library.
+    let mut close_table = false;
+    if self
+      .playlist_track_table_id
+      .as_deref()
+      .is_some_and(|id| provider_of(id) == Source::YouTubeMusic)
+    {
+      close_table = self.is_playlist_track_table_context();
+      self.pending_playlist_open = None;
+      self.clear_playlist_pages();
+    }
     if self.library_source == Source::YouTubeMusic {
-      let shows_saved_tracks = self.track_table.context == Some(TrackTableContext::SavedTracks);
-      self.leave_library_screens(shows_saved_tracks);
+      self.set_search_results(SearchResult::default());
+      close_table |= self.track_table.context == Some(TrackTableContext::SavedTracks);
+      self.leave_library_screens(close_table);
+    } else if close_table {
+      self.leave_track_table();
     }
     for domain in [
       DisplayDomain::Source,
       DisplayDomain::Library,
       DisplayDomain::LikedSongs,
       DisplayDomain::RecentlyPlayed,
+      DisplayDomain::Show,
       DisplayDomain::Artist,
       DisplayDomain::Album,
     ] {
@@ -358,6 +421,9 @@ impl App {
     }
     swap!(
       library,
+      episode_table_context,
+      selected_show_full,
+      selected_show_simplified,
       artists,
       user,
       playlists,
@@ -557,6 +623,46 @@ mod tests {
     assert_ne!(app.liked_state_epoch, epoch);
     app.set_active_source(Source::YouTubeMusic);
     assert!(names(&app).is_empty());
+  }
+
+  #[test]
+  fn a_channel_change_drops_the_private_playlist_and_rejects_late_pages() {
+    for source in [Source::YouTubeMusic, Source::Spotify] {
+      let (mut app, _rx, _dir) = app();
+      app.set_active_source(Source::YouTubeMusic);
+      let id = "ytmusic:playlist:PL1";
+      app.open_playlist_tracks(id.into(), TrackTableContext::MyPlaylists);
+      let generation = app.playlist_tracks_prefetch_generation;
+      app.set_active_source(source);
+      app.set_search_results(SearchResult {
+        query: Some("example".into()),
+        ..Default::default()
+      });
+      app.clear_youtube_music_library();
+
+      assert!(app.playlist_track_table_id.is_none());
+      assert!(app.pending_playlist_open.is_none());
+      assert_ne!(app.get_current_route().id, RouteId::TrackTable);
+      assert_eq!(
+        app.search_results().query.is_some(),
+        source == Source::Spotify
+      );
+      app.open_playlist_tracks(id.into(), TrackTableContext::MyPlaylists);
+      assert!(app
+        .store_playlist_tracks_page(id, generation, Default::default())
+        .is_none());
+    }
+  }
+
+  #[test]
+  fn a_channel_change_keeps_an_open_spotify_playlist() {
+    let (mut app, _rx, _dir) = app();
+    let id = "37i9dQZF1DX4WYpdgoIcn6";
+    app.open_playlist_tracks(id.into(), TrackTableContext::PlaylistSearch);
+    app.clear_youtube_music_library();
+    assert_eq!(app.current_playlist_track_table_id().as_deref(), Some(id));
+    assert_eq!(app.pending_playlist_open.as_deref(), Some(id));
+    assert_eq!(app.get_current_route().id, RouteId::TrackTable);
   }
 
   #[test]

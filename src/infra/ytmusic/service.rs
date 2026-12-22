@@ -35,6 +35,7 @@ pub struct Service {
   /// Rises with each sign-in, sign-out and channel switch.
   account: AtomicU64,
   lists: SyncMutex<HashMap<String, ListState>>,
+  playlists: SyncMutex<super::pages::Recent>,
   /// The track URIs whose rating the server told already.
   rated: SyncMutex<HashSet<String>>,
   /// When the user changed each item, and whether it is in the library now.
@@ -44,6 +45,8 @@ pub struct Service {
   /// Held by a running change and by a switch of the account, so that all calls
   /// of a change go to the account that it is for.
   turn: Mutex<()>,
+  pub(super) reading_shows: Mutex<()>,
+  pub(super) prefetching: Mutex<()>,
   pub(super) catalog: super::catalog::Catalog,
   pub(super) sign_in: super::account::SignInSlot,
 }
@@ -56,10 +59,13 @@ impl Service {
       credentials,
       account: AtomicU64::new(0),
       lists: SyncMutex::default(),
+      playlists: SyncMutex::default(),
       rated: SyncMutex::default(),
       changed: SyncMutex::default(),
       changes,
       turn: Mutex::default(),
+      reading_shows: Mutex::default(),
+      prefetching: Mutex::default(),
       catalog: Default::default(),
       sign_in: Default::default(),
     });
@@ -127,6 +133,7 @@ impl Service {
   pub(crate) fn new_account(&self) {
     self.account.fetch_add(1, Ordering::SeqCst);
     self.lists().clear();
+    *self.playlists() = Default::default();
     self.rated().clear();
     self.changed().clear();
     self.catalog.forget_pages();
@@ -137,6 +144,14 @@ impl Service {
       .lists
       .lock()
       .unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+
+  fn playlists(&self) -> MutexGuard<'_, super::pages::Recent> {
+    self.playlists.lock().unwrap_or_else(|e| e.into_inner())
+  }
+
+  pub(crate) fn playlist(&self, id: &ytmusic::PlaylistId) -> Arc<super::pages::Playlist> {
+    self.playlists().get(id)
   }
 
   fn rated(&self) -> MutexGuard<'_, HashSet<String>> {
@@ -151,6 +166,13 @@ impl Service {
       .changed
       .lock()
       .unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+
+  /// Most playlist rows already carried their rating. Keep them out of the
+  /// event pump, including the rows shown again when a later page arrives.
+  pub(crate) fn retain_unrated_songs(&self, ids: &mut Vec<String>) {
+    let rated = self.rated();
+    ids.retain(|id| id.starts_with("ytmusic:track:") && !rated.contains(id));
   }
 
   /// The tracks of `uris` with no known rating. They count as rated from now on.
@@ -213,6 +235,22 @@ impl Service {
     };
   }
 
+  /// The preceding page must also be fetched again or its cached answer
+  /// would keep sending the same rejected token on every retry.
+  pub(super) fn refuse_page(&self, list: &str, offset: u32) {
+    self.playlists().forget(list);
+    self.remember_page(list, offset, None);
+  }
+
+  pub(super) fn earlier_token(&self, list: &str, offset: u32, token: &Continuation) -> bool {
+    self.lists().get(list).is_some_and(|state| {
+      state
+        .tokens
+        .iter()
+        .any(|(at, old)| *at <= offset && old == token)
+    })
+  }
+
   /// The last known page of `list` that starts at or before `offset`.
   pub fn nearest_page(&self, list: &str, offset: u32) -> Option<(u32, Continuation)> {
     let lists = self.lists();
@@ -250,12 +288,14 @@ impl Service {
 
   /// Forget the pages and rows of a list that changed.
   pub fn forget_list(&self, list: &str) {
+    self.playlists().forget(list);
     self.lists().remove(list);
   }
 
   /// Forget the page tokens of a list that changed. The rows stay known,
   /// because the screen shows them until a new page lands.
-  pub(super) fn forget_pages(&self, list: &str) {
+  pub(crate) fn forget_pages(&self, list: &str) {
+    self.playlists().forget(list);
     if let Some(state) = self.lists().get_mut(list) {
       state.tokens.clear();
     }
@@ -319,6 +359,9 @@ pub fn note_likes(app: &mut App, tracks: &[Track], epoch: u64) {
   }
   let service = app.youtube_music();
   for track in tracks {
+    if track.kind == ytmusic::model::TrackKind::Episode {
+      continue;
+    }
     let (Some(id), Some(like)) = (&track.video_id, track.like) else {
       continue;
     };

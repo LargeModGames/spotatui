@@ -32,7 +32,7 @@ pub async fn toggle_like(request: &Request, uri: &str) -> Result<()> {
 
 /// Rate a song as liked or not, whatever its rating is now.
 pub async fn set_like(request: &Request, uri: &str, like: bool) -> Result<()> {
-  let id = map::video_id(uri).context("not a YouTube Music song")?;
+  let id = map::song_id(uri).context("not a YouTube Music song")?;
   let status = if like {
     LikeStatus::Liked
   } else {
@@ -51,6 +51,29 @@ pub async fn set_like(request: &Request, uri: &str, like: bool) -> Result<()> {
   request.service.remember_change(uri, like);
   let liked_songs = map::playlist_uri(&PlaylistId::liked_songs());
   request.service.forget_pages(&liked_songs);
+  Ok(())
+}
+
+pub async fn save_show(request: &Request, uri: &str, save: bool) -> Result<()> {
+  let id = map::show_id(uri).context("not a YouTube Music show")?;
+  settle(|| request.client().save_playlist(&id, save)).await?;
+  if let Some(mut app) = request.library().await {
+    request.service.remember_change(uri, save);
+    let show = super::podcasts::known_show(&app, uri);
+    if save {
+      app.saved_show_ids_set_mut().insert(uri.to_string());
+    } else {
+      app.saved_show_ids_set_mut().remove(uri);
+    }
+    if let Some(page) = app.library_mut().saved_shows.pages.first_mut() {
+      page.items.retain(|s| s.id.as_deref() != Some(uri));
+      if let Some(show) = show.filter(|_| save) {
+        page.items.insert(0, show);
+      }
+      page.limit = page.items.len() as u32;
+      page.total = page.limit;
+    }
+  }
   Ok(())
 }
 
@@ -89,11 +112,15 @@ pub async fn follow_artists(request: &Request, uris: &[String], follow: bool) ->
 pub async fn save_playlist(request: &Request, uri: &str) -> Result<()> {
   let id = map::playlist_id(uri).context("not a YouTube Music playlist")?;
   settle(|| request.client().save_playlist(&id, true)).await?;
+  let cache = request.service.playlist(&id);
   let page = request.client().playlist(&id).await;
   if let Some(mut app) = request.library().await {
     request.service.remember_change(uri, true);
     match page {
-      Ok(page) => show_playlist(&mut app, map::playlist(&page.playlist)),
+      Ok(page) => {
+        cache.remember_first(page.tracks, page.playlist.track_count);
+        show_playlist(&mut app, map::playlist(&page.playlist));
+      }
       Err(_) => app.dispatch(IoEvent::GetPlaylists),
     }
   }
@@ -156,11 +183,9 @@ pub async fn add_to_playlist(request: &Request, playlist: &str, track: &str) -> 
     (None, None) => strings.playlist_added.to_string(),
   };
   if present.is_none() {
-    request.service.forget_pages(playlist);
     app.mark_playlist_track_pages_stale(playlist);
     if app.is_current_route_playlist_track_table_for(playlist) {
-      let offset = app.playlist_offset;
-      app.dispatch(IoEvent::GetPlaylistItems(playlist.to_string(), offset));
+      app.reload_playlist_tracks(playlist.to_string());
     }
   }
   app.set_status_message(message, 3);
@@ -183,7 +208,6 @@ pub async fn remove_from_playlist(
   let Some(mut app) = request.library().await else {
     return Ok(());
   };
-  request.service.forget_pages(playlist);
   app.mark_playlist_track_pages_stale(playlist);
   app.reload_playlist_tracks(playlist.to_string());
   let strings = &app.strings().status.infra;
@@ -364,6 +388,7 @@ async fn walk(
   mut visit: impl FnMut(usize, &Track) -> bool,
 ) -> ytmusic::Result<()> {
   let mut page = request.client().playlist(id).await?.tracks;
+  let mut tokens = super::PageTokens::default();
   let mut position = 0;
   loop {
     for row in &page.items {
@@ -372,9 +397,10 @@ async fn walk(
       }
       position += 1;
     }
-    let Some(next) = page.next.filter(|_| !page.items.is_empty()) else {
+    let Some(next) = page.next else {
       return Ok(());
     };
+    tokens.visit(&next)?;
     page = request.client().playlist_next(&next).await?;
   }
 }
@@ -788,6 +814,22 @@ mod tests {
         assert_eq!(body["actions"], edit);
       }
     }
+  }
+
+  #[tokio::test]
+  async fn a_repeated_token_never_proves_that_a_playlist_row_is_unique() {
+    use super::super::testing::{next_playlist_page, playlist_page};
+    let visits = AtomicUsize::new(0);
+    let mock = Mock::signed_in(move |_, _| match visits.fetch_add(1, Ordering::SeqCst) {
+      0 => Ok(playlist_page(&["a"], Some("second"))),
+      1 => Ok(next_playlist_page(&["b"], Some("second"))),
+      _ => Err(400),
+    })
+    .await;
+    let id = map::playlist_id(LIST).unwrap();
+    let result = walk(&mock.request(), &id, |_, _| false).await;
+    assert!(matches!(result, Err(Error::Shape(_))));
+    assert_eq!(mock.requests().len(), 2);
   }
 
   #[tokio::test]

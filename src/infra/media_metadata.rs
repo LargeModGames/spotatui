@@ -450,9 +450,18 @@ fn source_snapshot(
       image_url,
       duration_ms,
     },
-    item_kind: PlaybackItemKind::Track,
+    item_kind: if item_uri
+      .as_deref()
+      .is_some_and(|uri| uri.starts_with("ytmusic:episode:"))
+    {
+      PlaybackItemKind::Episode
+    } else {
+      PlaybackItemKind::Track
+    },
     // Only a source with an account library has ids that can be liked.
-    item_id: item_uri.clone().filter(|uri| uri.starts_with("ytmusic:")),
+    item_id: item_uri
+      .clone()
+      .filter(|uri| uri.starts_with("ytmusic:track:")),
     item_uri,
     context_uri: None,
     source: PlaybackSource::ExternalDevice,

@@ -38,9 +38,11 @@ impl App {
     if self.is_playlist_track_filter_active() {
       return;
     }
-    let mut tracks: Vec<TrackInfo> = Vec::new();
-    let mut track_ids: Vec<String> = Vec::new();
-    let mut positions: Vec<usize> = Vec::new();
+    // Reuse the unchanged prefix when another page lands. Still project
+    // every page in order so a replacement, a filter or a gap can shorten it.
+    let mut tracks = std::mem::take(&mut self.track_table.tracks);
+    let mut track_ids = Vec::with_capacity(tracks.len());
+    let mut positions = Vec::with_capacity(tracks.len());
     let mut expected_offset = 0;
     let mut seen_offsets = HashSet::new();
     let mut active_index = 0;
@@ -56,14 +58,17 @@ impl App {
           if let Some(id) = track.id.as_ref() {
             track_ids.push(id.clone());
           }
-          tracks.push(track.clone());
+          if tracks.get(positions.len()) != Some(track) {
+            tracks.truncate(positions.len());
+            tracks.push(track.clone());
+          }
           positions.push(*position as usize);
         }
       }
 
       expected_offset = expected_offset.saturating_add(page.limit);
       active_index = page_index;
-      active_page = Some(page.clone());
+      active_page = Some(page);
 
       if page.next.is_none() {
         break;
@@ -71,8 +76,9 @@ impl App {
     }
 
     self.playlist_track_pages.index = active_index;
-    self.playlist_tracks = active_page;
+    self.playlist_tracks = active_page.cloned();
     self.playlist_offset = 0;
+    tracks.truncate(positions.len());
     self.replace_track_table_tracks(tracks);
     self.playlist_track_positions = Some(positions);
     self.check_liked_tracks(track_ids);
@@ -121,6 +127,24 @@ impl App {
     Some(index)
   }
 
+  /// Only warm a row in the signed-in YouTube Music sidebar. A late hover
+  /// from an old library must never fetch a playlist for the new account.
+  pub(crate) fn prefetch_playlist(&self, uri: String) {
+    if cfg!(feature = "youtube-music")
+      && self.active_source == Source::YouTubeMusic
+      && self.youtube_music_account().signed_in
+      && self.pending_playlist_open.is_none()
+      && uri.starts_with("ytmusic:playlist:")
+      && !crate::core::playlist_sync::is_personal_list(&uri)
+      && self.all_playlists().iter().any(|row| row.uri == uri)
+    {
+      self.dispatch_without_spinner(IoEvent::PrefetchPlaylist(
+        uri,
+        self.youtube_music_library_epoch,
+      ));
+    }
+  }
+
   /// Open a playlist's track table: navigate immediately (the cleared table is
   /// the loading state) and fetch page 1. The fetch response used to be what
   /// pushed the route, so a queued or slow fetch made Enter look dead and
@@ -139,6 +163,10 @@ impl App {
     self.pending_playlist_open = Some(playlist_id.clone());
     self.reset_playlist_tracks_view(playlist_id.clone(), context);
     self.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
+    #[cfg(feature = "youtube-music")]
+    if crate::infra::ytmusic::show_recent_playlist(self, &playlist_id) {
+      return;
+    }
     self.set_status_message(self.strings().status.app.loading_playlist, 3);
     self.dispatch(IoEvent::GetPlaylistItems(playlist_id, self.playlist_offset));
   }
@@ -358,20 +386,25 @@ impl App {
     self.active_saved_track_filter = None;
     self.view.input_context = InputContext::GlobalSearch;
     self.track_table_epoch = self.track_table_epoch.wrapping_add(1);
-    self.playlist_tracks_prefetch_generation =
-      self.playlist_tracks_prefetch_generation.wrapping_add(1);
-    self.playlist_tracks_prefetch_in_flight.clear();
+    self.clear_playlist_pages();
     self.playlist_track_table_id = Some(playlist_id);
-    self.active_playlist_track_filter = None;
-    self.pending_playlist_track_search = None;
-    self.playlist_track_pages.clear();
-    self.playlist_tracks = None;
-    self.playlist_offset = 0;
     self.pending_track_table_selection = None;
     self.view.track_table_index = 0;
     self.track_table.tracks.clear();
     self.track_table.context = Some(context);
     self.playlist_track_positions = None;
+  }
+
+  pub(super) fn clear_playlist_pages(&mut self) {
+    self.playlist_tracks_prefetch_generation =
+      self.playlist_tracks_prefetch_generation.wrapping_add(1);
+    self.playlist_tracks_prefetch_in_flight.clear();
+    self.playlist_track_table_id = None;
+    self.active_playlist_track_filter = None;
+    self.pending_playlist_track_search = None;
+    self.playlist_track_pages.clear();
+    self.playlist_tracks = None;
+    self.playlist_offset = 0;
   }
 
   /// Mark the open playlist's cached pages as stale after a mutation (an add
@@ -384,6 +417,12 @@ impl App {
   /// `reset_playlist_tracks_view` clears the mark via `clear()` when a
   /// playlist opens.
   pub fn mark_playlist_track_pages_stale(&mut self, playlist_id: &str) {
+    #[cfg(feature = "youtube-music")]
+    if playlist_id.starts_with("ytmusic:") {
+      if let Some(service) = self.youtube_music() {
+        service.forget_pages(playlist_id);
+      }
+    }
     if self.is_playlist_track_table_active_for(playlist_id) {
       self.playlist_track_pages.mark_stale();
     }
@@ -885,6 +924,94 @@ mod tests {
       Some(20)
     );
     assert!(rx.try_recv().is_err());
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  #[ignore = "local timing of page insertion and display snapshots, no network or audio"]
+  fn measure_youtube_music_playlist_table() {
+    use crate::core::test_helpers::youtube_music_track;
+    use std::time::Instant;
+
+    for total in [500_u32, 1_400, 5_000] {
+      let mut samples = Vec::new();
+      for _ in 0..7 {
+        let mut app = App::default();
+        let id = "ytmusic:playlist:PLlarge";
+        app.reset_playlist_tracks_view(id.to_owned(), TrackTableContext::MyPlaylists);
+        let generation = app.playlist_tracks_prefetch_generation;
+        let pages: Vec<_> = (0..total)
+          .step_by(100)
+          .map(|offset| Paged {
+            offset,
+            total,
+            limit: 100,
+            items: (offset..offset + 100)
+              .map(|i| {
+                let track = youtube_music_track(&format!("{i:011}"), &format!("Song {i}"));
+                (i, PlayableInfo::Track(track))
+              })
+              .collect(),
+            next: (offset + 100 < total).then(|| "more".to_string()),
+            previous: None,
+          })
+          .collect();
+
+        let start = Instant::now();
+        for page in pages {
+          app
+            .store_playlist_tracks_page(id, generation, page)
+            .unwrap();
+          app.note_track_table_changes();
+        }
+        samples.push(start.elapsed());
+        assert_eq!(app.track_table.tracks.len(), total as usize);
+        assert_eq!(app.track_table_view.tracks, app.track_table.tracks);
+      }
+      samples.sort();
+      eprintln!(
+        "{total} rows, 100 per page, median of seven: {:?}",
+        samples[3]
+      );
+    }
+  }
+
+  #[test]
+  fn a_growing_playlist_refreshes_changed_metadata_and_can_shrink_again() {
+    let mut app = App::default();
+    let id = "37i9dQZF1DX4WYpdgoIcn6";
+    app.reset_playlist_tracks_view(id.into(), TrackTableContext::MyPlaylists);
+    let generation = app.playlist_tracks_prefetch_generation;
+    let first = playlist_page(0, 2, &[id], true);
+    app
+      .store_playlist_tracks_page(id, generation, first.clone())
+      .unwrap();
+    app.note_track_table_changes();
+
+    let mut changed = first.clone();
+    let PlayableInfo::Track(row) = &mut changed.items[0].1 else {
+      unreachable!()
+    };
+    row.name = "Updated title".to_string();
+    app
+      .store_playlist_tracks_page(id, generation, changed)
+      .unwrap();
+    app
+      .store_playlist_tracks_page(id, generation, playlist_page(1, 2, &[id], false))
+      .unwrap();
+    app.note_track_table_changes();
+    assert_eq!(app.track_table_view.tracks.len(), 2);
+    assert_eq!(app.track_table_view.tracks[0].name, "Updated title");
+    assert_eq!(app.track_table_view.positions, Some(vec![0, 1]));
+
+    app
+      .store_playlist_tracks_page(id, generation, playlist_page(0, 1, &[id], false))
+      .unwrap();
+    app.note_track_table_changes();
+    assert_eq!(app.track_table_view.positions, Some(vec![0]));
+    assert_eq!(app.track_table_view.tracks, app.track_table.tracks);
+    assert_eq!(app.track_table.tracks.len(), 1);
+    assert_eq!(app.track_table.tracks[0].name, "Track 0-0");
   }
 
   #[test]

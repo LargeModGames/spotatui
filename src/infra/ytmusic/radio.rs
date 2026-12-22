@@ -37,7 +37,7 @@ pub async fn open(request: &Request, seed: Option<&str>, first: Option<TrackInfo
     .filter_map(|track| track.uri.clone())
     .collect();
   app.set_track_table(tracks, TrackTableContext::RecommendedTracks);
-  let is_track = map::video_id(seed).is_some();
+  let is_track = map::song_id(seed).is_some();
   app.set_radio_seed_id(is_track.then(|| seed.to_string()));
   open.show(&mut app, RouteId::Recommendations, ActiveBlock::TrackTable);
   if app.radio_plays() {
@@ -47,7 +47,7 @@ pub async fn open(request: &Request, seed: Option<&str>, first: Option<TrackInfo
 }
 
 async fn target(client: &YtMusic, seed: &str) -> Result<WatchTarget> {
-  if let Some(id) = map::video_id(seed) {
+  if let Some(id) = map::song_id(seed) {
     return Ok(WatchTarget::song_radio(&id));
   }
   if let Some(id) = map::artist_id(seed) {
@@ -80,7 +80,7 @@ pub(super) fn mix(list: PlaylistId) -> WatchTarget {
 
 /// The songs that the radio of the song `after` plays next.
 pub async fn more(client: &YtMusic, after: &str) -> Result<Vec<TrackInfo>> {
-  let id = map::video_id(after).context("not a YouTube Music track")?;
+  let id = map::song_id(after).context("not a YouTube Music track")?;
   let queue = client.watch(&WatchTarget::song_radio(&id)).await?;
   // The radio starts with the song itself.
   let mut next = map::tracks(queue.tracks.items.get(1..).unwrap_or_default());

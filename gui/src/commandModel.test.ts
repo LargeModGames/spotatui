@@ -222,11 +222,17 @@ describe("pastedLink", () => {
       ["playlist?list=PL_a-1", "ytmusic:playlist:PL_a-1"],
       ["playlist?si=x&list=VLPL_a-1", "ytmusic:playlist:PL_a-1"],
       ["browse/MPREb_1", "ytmusic:album:MPREb_1"],
+      ["browse/MPSPPLtalk", "ytmusic:show:PLtalk"],
       ["channel/UC1?feature=share", "ytmusic:artist:UC1"],
     ])
       expect(play(`https://music.youtube.com/${link}`, compiled)).toEqual({
         PlayContext: { uri, offset: null },
       });
+    expect(
+      play("https://music.youtube.com/podcast/episode0001", compiled),
+    ).toEqual({
+      PlayUris: { uris: ["ytmusic:episode:episode0001"], offset: null },
+    });
     expect(play("https://music.youtube.com/explore", compiled)).toBeNull();
     expect(play(song)).toBeNull();
   });

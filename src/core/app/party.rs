@@ -4,8 +4,7 @@ use super::*;
 const HOST_STATE_FRESH: Duration = Duration::from_secs(5);
 
 #[cfg(test)]
-const PARTY_NEEDS_SPOTIFY: &str =
-  "Listening Party needs Spotify. Press `d` and pick Spotify to log in.";
+const PARTY_NEEDS_SPOTIFY: &str = "For a Spotify party, press `d` and choose Spotify to sign in.";
 
 impl App {
   pub(crate) fn party_status(&self) -> &PartyStatus {
@@ -33,22 +32,51 @@ impl App {
     Some(session)
   }
 
-  /// Host a party; needs a Spotify session, the relay drives Spotify playback.
+  pub(crate) fn party_source(&self) -> Source {
+    if let Some(session) = self.party_session() {
+      return session.source;
+    }
+    if cfg!(feature = "youtube-music") && self.active_source == Source::YouTubeMusic {
+      Source::YouTubeMusic
+    } else {
+      Source::Spotify
+    }
+  }
+
+  pub(crate) fn party_available(&self) -> bool {
+    self.spotify_connected || self.party_source() == Source::YouTubeMusic
+  }
+
+  #[cfg(feature = "youtube-music")]
+  pub(crate) fn following_youtube_music_host(&self) -> bool {
+    self.party_session().is_some_and(|session| {
+      session.source == Source::YouTubeMusic && session.role == PartyRole::Guest
+    })
+  }
+
+  /// Send the provider with the request, before the user can change browse source.
   pub(crate) fn start_party(&mut self) {
-    if !self.spotify_connected {
+    if !self.party_available() {
       self.set_status_message(self.strings().status.app.party_needs_spotify, 6);
       return;
     }
-    self.dispatch(IoEvent::StartParty(ControlMode::HostOnly));
+    self.dispatch(IoEvent::StartParty(
+      ControlMode::HostOnly,
+      self.party_source(),
+    ));
   }
 
   /// Join a party; same session requirement as `start_party`.
   pub(crate) fn join_party(&mut self, code: String, name: String) {
-    if !self.spotify_connected {
+    if !self.party_available() {
       self.set_status_message(self.strings().status.app.party_needs_spotify, 6);
       return;
     }
-    self.dispatch(IoEvent::JoinParty { code, name });
+    self.dispatch(IoEvent::JoinParty {
+      code,
+      name,
+      source: self.party_source(),
+    });
     // The typed code and name are consumed only by a join that went out.
     self.view.party_input.clear();
     self.view.party_input_idx = 0;
@@ -70,14 +98,26 @@ impl App {
     self.dispatch(IoEvent::SetPartyControlMode(updated_mode));
   }
 
-  /// The party follows Spotify transport only. Coarser than the transport
-  /// guard on purpose: a queued Spotify track keeps librespot, but a guest must
-  /// not drive the host's queue slot. A parked native backend has no Spotify
-  /// playback to relay or follow.
+  /// A room never takes a queue slot, another decoded source or Music.app.
+  /// A YouTube Music guest can start from idle, including a parked Spotify
+  /// backend, but a guest command must never drive an unrelated host player.
   pub(crate) fn party_yields_to_local_playback(&self) -> bool {
-    self.apple_music_owns_playback()
-      || self.playback_owner().owns_local_sink()
-      || self.native_parked_here()
+    let owner = self.playback_owner();
+    if let Some(session) = self
+      .party_session()
+      .filter(|s| s.source == Source::YouTubeMusic)
+    {
+      return match owner {
+        PlaybackOwner::AppleMusic | PlaybackOwner::Queue => true,
+        PlaybackOwner::Decoded => self.playing_youtube_music_item().is_none(),
+        PlaybackOwner::NativeSpotify | PlaybackOwner::Spotify | PlaybackOwner::None => {
+          session.role == PartyRole::Host
+            || crate::infra::media_metadata::tracking_playback_snapshot(self)
+              .is_some_and(|s| s.is_playing)
+        }
+      };
+    }
+    self.apple_music_owns_playback() || owner.owns_local_sink() || self.native_parked_here()
   }
 
   /// A guest heard the host publish playback it can follow. No revision bump: nothing shows it.
@@ -131,7 +171,7 @@ impl App {
     if !self.relay_party_transport(action) {
       return false;
     }
-    if self.native_is_playing.is_some() {
+    if self.party_source() == Source::Spotify && self.native_is_playing.is_some() {
       self.native_is_playing = Some(!playing);
     }
     true
@@ -152,6 +192,30 @@ mod tests {
 
     assert!(rx.try_recv().is_err());
     assert_eq!(app.status_message.as_deref(), Some(PARTY_NEEDS_SPOTIFY));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_youtube_music_party_needs_no_spotify_login_and_keeps_the_requested_provider() {
+    let (mut app, rx) = session_free_app();
+    app.active_source = Source::YouTubeMusic;
+    app.apply(Action::StartParty);
+    app.apply(Action::JoinParty {
+      code: "ABC123".into(),
+      name: "Guest".into(),
+    });
+    app.active_source = Source::Spotify;
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::StartParty(_, Source::YouTubeMusic))
+    ));
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::JoinParty {
+        source: Source::YouTubeMusic,
+        ..
+      })
+    ));
   }
 
   #[test]
@@ -199,6 +263,7 @@ mod tests {
     let (tx, rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
     app.set_party_session(Some(PartySession {
+      source: Source::Spotify,
       role,
       code: "ABC123".to_string(),
       guests: Vec::new(),

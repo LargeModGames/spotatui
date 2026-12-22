@@ -31,7 +31,7 @@ export function isAccountSong(uri: string | null): uri is string {
 
 /** The URI of an item id: Spotify ids are bare, YouTube Music ids are URIs already. */
 export function uriOfId(
-  kind: "track" | "album" | "artist",
+  kind: "track" | "album" | "artist" | "show" | "episode",
   id: string,
 ): string {
   return id.includes(":") ? id : `spotify:${kind}:${id}`;
@@ -42,12 +42,16 @@ const YOUTUBE_MUSIC_PATHS: Record<string, string> = {
   playlist: "playlist?list=",
   album: "browse/",
   artist: "channel/",
+  show: "browse/MPSP",
+  episode: "podcast/",
 };
 
 /** The web page of a Spotify or YouTube Music item; null for any other URI. */
 export function webLink(uri: string): string | null {
   const [, scheme, kind, id] =
-    /^(spotify|ytmusic):(track|playlist|album|artist):(.+)$/.exec(uri) ?? [];
+    /^(spotify|ytmusic):(track|playlist|album|artist|show|episode):([\w-]+)$/.exec(
+      uri,
+    ) ?? [];
   if (!id) return null;
   return scheme === "spotify"
     ? `https://open.spotify.com/${kind}/${id}`

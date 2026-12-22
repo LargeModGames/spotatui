@@ -30,7 +30,7 @@ In a build with YouTube Music, `play`, `list`, `search` and `playback` also work
 
 - A `ytmusic:` URI or a `music.youtube.com` link always goes to YouTube Music, and a `spotify:` URI to Spotify.
 - Without a URI, YouTube Music answers when it is the source that spotatui last showed, or when it is your only account. Spotify answers otherwise. `list` needs a library: it reads the Spotify one when you use YouTube Music without a sign-in.
-- The `--shows` and `--show` flags find nothing on YouTube Music.
+- Use `search --shows` to find podcasts and `play --show --name "Show name"` to start a show. You can also play a specific `ytmusic:episode:` URI.
 - Playback of YouTube Music needs a running spotatui with `behavior.mcp_enabled: true` (mcp-server builds), because the command itself has no player. `play` starts a whole list there, in place of the one that plays, and keeps your queue. `playback` controls that spotatui when you have no Spotify login. Only `--device` and `--transfer` need Spotify.
 
 ## `playback` (alias `pb`)
@@ -65,7 +65,7 @@ Play a URI, or search by name and play the first match. Give exactly one of `--u
 
 | Flag | Purpose |
 | --- | --- |
-| `-u, --uri <URI>` | A `spotify:track:`, `album:`, `artist:`, `playlist:` or `show:` URI, or a `ytmusic:track:`, `album:`, `artist:` or `playlist:` URI or its link |
+| `-u, --uri <URI>` | A `spotify:track:`, `album:`, `artist:`, `playlist:` or `show:` URI, or a `ytmusic:track:`, `album:`, `artist:`, `playlist:`, `show:` or `episode:` URI or its link |
 | `-n, --name <NAME>` | Search and play the first match; needs one type flag below |
 | `-b, --album` / `-a, --artist` / `-t, --track` / `-w, --show` / `-p, --playlist` | What to search for |
 | `-q, --queue` | Queue the track instead of playing it (tracks only) |

@@ -10,7 +10,7 @@ use crate::core::app::App;
 
 /// `None` when YouTube Music has none, so another service can answer.
 pub async fn lyrics(app: &Arc<Mutex<App>>, uri: &str) -> Option<Lyrics> {
-  let id = map::video_id(uri)?;
+  let id = map::song_id(uri)?;
   let service = service(app).await?;
   let result = service.client().lyrics(&id).await;
   result

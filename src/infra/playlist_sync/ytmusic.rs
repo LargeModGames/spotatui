@@ -13,7 +13,7 @@ use super::{PlaylistRead, SyncClient};
 use crate::core::app::App;
 use crate::core::playlist_sync::{is_personal_list, pick_candidate_within, SyncReason, SyncTrack};
 use crate::core::source::Source;
-use crate::infra::ytmusic::{account, map, service, Request};
+use crate::infra::ytmusic::{account, map, service, PageTokens, Request};
 
 /// Removals per call.
 const WRITE_CHUNK: usize = 50;
@@ -64,6 +64,7 @@ impl YouTubeMusicClient {
     }
     let mut tracks = page.tracks.items;
     let mut next = page.tracks.next;
+    let mut tokens = PageTokens::default();
     for _ in 0..MAX_PAGES {
       let Some(token) = next else {
         return Ok(Entries {
@@ -71,6 +72,7 @@ impl YouTubeMusicClient {
           tracks,
         });
       };
+      tokens.visit(&token)?;
       let page = client.playlist_next(&token).await?;
       tracks.extend(page.items);
       next = page.next;
@@ -135,6 +137,7 @@ impl YouTubeMusicClient {
   async fn own_playlist(&self, wanted: &str) -> Result<Option<String>, Error> {
     let client = self.request.client();
     let mut page = client.library_playlists().await?;
+    let mut tokens = PageTokens::default();
     for _ in 0..MAX_PAGES {
       let own = page.items.iter().find_map(|playlist| {
         let uri = map::playlist_uri(&playlist.id);
@@ -147,6 +150,7 @@ impl YouTubeMusicClient {
       let Some(token) = page.next else {
         return Ok(None);
       };
+      tokens.visit(&token)?;
       page = client.library_playlists_next(&token).await?;
     }
     Err(Error::Shape("library without an end"))
@@ -278,8 +282,16 @@ impl SyncClient for YouTubeMusicClient {
   }
 
   async fn read_playlist(&self, playlist_uri: &str) -> Result<PlaylistRead> {
-    match self.entries(&playlist_id(playlist_uri)?).await {
-      Ok(entries) => Ok(playlist_read(&entries.tracks)),
+    let id = playlist_id(playlist_uri)?;
+    let cache = self.request.service.playlist(&id);
+    match self.entries(&id).await {
+      Ok(entries) => {
+        let read = playlist_read(&entries.tracks);
+        if self.request.is_current() {
+          cache.remember_complete(entries.tracks);
+        }
+        Ok(read)
+      }
       Err(e) => Err(self.explain(e).await),
     }
   }
@@ -721,6 +733,16 @@ mod tests {
     assert_eq!(read.tracks[0], target("a"));
     assert_eq!(read.not_syncable[0].key, "d");
     assert_eq!(read.lost[0].key, "SET2");
+
+    // A mirror already read every row, including entries it cannot sync.
+    let mut app = mock.app.lock().await;
+    app.open_playlist_tracks(
+      ROAD.to_string(),
+      crate::core::app::TrackTableContext::MyPlaylists,
+    );
+    assert_eq!(app.track_table.tracks.len(), 5);
+    assert!(app.playlist_track_pages.is_complete());
+    assert_eq!(mock.service.row(ROAD, 1).unwrap().as_str(), "SET2");
   }
 
   #[tokio::test]

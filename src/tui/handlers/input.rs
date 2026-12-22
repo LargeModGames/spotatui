@@ -256,6 +256,7 @@ fn youtube_music_target(uri: String) -> Option<OpenTarget> {
       id: uri,
       name: String::new(),
     }),
+    "show" => Some(OpenTarget::Show(uri)),
     "playlist" => Some(OpenTarget::Playlist {
       id: uri,
       from_search: false,

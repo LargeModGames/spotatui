@@ -17,7 +17,7 @@ use crate::core::app::{
 };
 use crate::core::pagination::Paged;
 use crate::core::playlist_sync::normalize_text;
-use crate::core::plugin_api::{AlbumInfo, ArtistInfo, ArtistRef, PlaylistInfo};
+use crate::core::plugin_api::{AlbumInfo, ArtistInfo, ArtistRef, PlaylistInfo, ShowInfo};
 use crate::core::source::Source;
 use crate::infra::network::metadata::MetadataTtlCache;
 use crate::infra::network::search::SPOTIFY_SEARCH_LIMIT;
@@ -103,7 +103,7 @@ impl<'a> Open<'a> {
   }
 
   /// Nobody waits for the error of an open that a later one replaced.
-  async fn finish(&self, request: &Request, result: Result<()>) -> Result<()> {
+  pub(super) async fn finish(&self, request: &Request, result: Result<()>) -> Result<()> {
     match result {
       Err(e) if !self.is_wanted(&*request.app.lock().await) => {
         log::debug!("[ytmusic] an old page failed: {e:#}");
@@ -141,6 +141,7 @@ struct Found {
   albums: Vec<AlbumInfo>,
   artists: Vec<ArtistInfo>,
   playlists: Vec<PlaylistInfo>,
+  shows: Vec<ShowInfo>,
 }
 
 impl Found {
@@ -152,7 +153,8 @@ impl Found {
     }
     for item in items {
       match item {
-        // The app has no screen for a podcast.
+        Item::Podcast(show) => push(&mut self.shows, map::show(&show), |show| show.uri.clone()),
+        // Episodes belong to their show's list, not the song results.
         Item::Track(track) if track.kind == TrackKind::Episode => {}
         Item::Track(track) => push(&mut self.tracks, track, |track| track.video_id.clone()),
         Item::Album(album) => push(&mut self.albums, map::album(&album), |album| {
@@ -177,7 +179,7 @@ impl Found {
       artists: Some(all(self.artists.clone())),
       playlists: Some(all(self.playlists.clone())),
       videos: None,
-      shows: None,
+      shows: Some(all(self.shows.clone())),
     }
   }
 }
@@ -211,6 +213,7 @@ impl Search<'_> {
     }
     note_likes(&mut app, &found.tracks, self.liked_epoch);
     app.set_search_results(found.results(self.query));
+    super::podcasts::check_saved(&app, &found.shows);
     app.plugin_data_generations.bump(PluginDataKind::Search);
     true
   }
@@ -219,7 +222,16 @@ impl Search<'_> {
     let client = self.request.client();
     let mut found = Found::default();
     if let Some(uri) = map::uri_of(self.query) {
-      found.add(linked_item(client, &uri).await?);
+      if let Some(id) = map::show_id(&uri) {
+        let (show, _) = super::podcasts::first_page(client, &id).await?;
+        found.shows.push(show);
+      } else if let Some(item) = linked_item(self.request, &uri).await? {
+        // A pasted link can address a single episode outside its show.
+        match item {
+          Item::Track(track) => found.tracks.push(track),
+          other => found.add([other]),
+        }
+      }
       self.publish(&found).await;
       return Ok(());
     }
@@ -259,12 +271,19 @@ impl Search<'_> {
         .unwrap_or_default()
         .items
     };
-    let (albums, artists, playlists) = tokio::join!(
+    let (albums, artists, playlists, podcasts) = tokio::join!(
       more(found.albums.len(), SearchFilter::Albums),
       more(found.artists.len(), SearchFilter::Artists),
-      more(found.playlists.len(), SearchFilter::CommunityPlaylists)
+      more(found.playlists.len(), SearchFilter::CommunityPlaylists),
+      more(found.shows.len(), SearchFilter::Podcasts)
     );
-    found.add(albums.into_iter().chain(artists).chain(playlists));
+    found.add(
+      albums
+        .into_iter()
+        .chain(artists)
+        .chain(playlists)
+        .chain(podcasts),
+    );
     self.publish(&found).await;
     Ok(())
   }
@@ -284,10 +303,19 @@ fn is_video_of(item: &Item, songs: &[Item]) -> bool {
   video.kind == TrackKind::Video && tracks_of(songs).iter().any(is_same)
 }
 
-async fn linked_item(client: &YtMusic, uri: &str) -> Result<Option<Item>> {
+async fn linked_item(request: &Request, uri: &str) -> Result<Option<Item>> {
+  let client = request.client();
   if let Some(id) = map::video_id(uri) {
-    let tracks = client.tracks(&[id]).await?;
-    return Ok(tracks.into_iter().next().map(Item::Track));
+    let tracks = client.tracks(std::slice::from_ref(&id)).await?;
+    let item = tracks
+      .into_iter()
+      .find(|t| t.video_id.as_ref() == Some(&id));
+    return Ok(item.map(|mut track| {
+      if uri.starts_with("ytmusic:episode:") {
+        track.kind = TrackKind::Episode;
+      }
+      Item::Track(track)
+    }));
   }
   if let Some(id) = map::artist_id(uri) {
     return Ok(Some(Item::Artist(client.artist(&id).await?.artist)));
@@ -295,7 +323,7 @@ async fn linked_item(client: &YtMusic, uri: &str) -> Result<Option<Item>> {
   let album = match map::playlist_id(uri) {
     Some(list) if list.is_album_audio() => client.album_of_playlist(&list).await?,
     Some(list) => {
-      return Ok(Some(Item::Playlist(linked_playlist(client, list).await?)));
+      return Ok(Some(Item::Playlist(linked_playlist(request, list).await?)));
     }
     None => map::album_id(uri).context("not a YouTube Music link")?,
   };
@@ -303,9 +331,14 @@ async fn linked_item(client: &YtMusic, uri: &str) -> Result<Option<Item>> {
 }
 
 /// A mix with no page of its own has the name of the song that it starts with.
-async fn linked_playlist(client: &YtMusic, list: PlaylistId) -> Result<Playlist> {
+async fn linked_playlist(request: &Request, list: PlaylistId) -> Result<Playlist> {
+  let client = request.client();
+  let cache = request.service.playlist(&list);
   let error = match client.playlist(&list).await {
-    Ok(page) => return Ok(page.playlist),
+    Ok(page) => {
+      cache.remember_first(page.tracks, page.playlist.track_count);
+      return Ok(page.playlist);
+    }
     Err(e) => e,
   };
   if !list.is_generated() {
@@ -935,6 +968,7 @@ mod tests {
     const SONGS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
     const ALBUMS: &str = "EgWKAQIYAWoMEA4QChADEAQQCRAF";
     const ARTISTS: &str = "EgWKAQIgAWoMEA4QChADEAQQCRAF";
+    const PODCASTS: &str = "EgWKAQJQAWoMEA4QChADEAQQCRAF";
     Ok(search_results(match body["params"].as_str() {
       None => json!([
         card("ARTIST", "UCband", json!([{ "text": "Artist" }])),
@@ -950,6 +984,7 @@ mod tests {
         card("ARTIST", "UCband", json!([])),
         card("ARTIST", "UCother", json!([]))
       ]),
+      Some(PODCASTS) => json!([card("PODCAST_SHOW_DETAIL_PAGE", "MPSPPLtalk", json!([]))]),
       Some(_) => json!([card("PLAYLIST", "VLPLa", json!([]))]),
     }))
   }
@@ -984,6 +1019,10 @@ mod tests {
     assert_eq!(
       uris(&results.playlists, |list| &list.uri),
       ["ytmusic:playlist:PLa"]
+    );
+    assert_eq!(
+      uris(&results.shows, |show| show.uri.as_deref().unwrap()),
+      ["ytmusic:show:PLtalk"]
     );
     let mut liked: Vec<_> = app.liked_song_ids_set().iter().cloned().collect();
     liked.sort();
@@ -1077,6 +1116,44 @@ mod tests {
     let app = mock.app.lock().await;
     let tracks = &app.search_results().tracks.as_ref().unwrap().items;
     assert_eq!(track_uris(tracks), ["ytmusic:track:video-00001"]);
+    assert_eq!(mock.requests().len(), 1);
+  }
+
+  #[tokio::test]
+  async fn an_episode_link_keeps_its_identity_when_the_queue_omits_its_kind() {
+    let mock = Mock::guest(|_, _| Ok(songs(&[queue_row("episode0001", None)]))).await;
+    let source_rev = mock.app.lock().await.source_revision();
+    search(
+      &mock.request(),
+      "https://music.youtube.com/podcast/episode0001",
+      source_rev,
+    )
+    .await
+    .unwrap();
+    let app = mock.app.lock().await;
+    let tracks = &app.search_results().tracks.as_ref().unwrap().items;
+    assert_eq!(track_uris(tracks), ["ytmusic:episode:episode0001"]);
+  }
+
+  #[tokio::test]
+  async fn opening_a_pasted_playlist_uses_the_rows_that_came_with_its_title() {
+    let mock =
+      Mock::guest(|_, _| Ok(super::super::testing::playlist_page(&["a", "b"], None))).await;
+    let rev = mock.app.lock().await.source_revision();
+    search(
+      &mock.request(),
+      "https://music.youtube.com/playlist?list=PLdemo",
+      rev,
+    )
+    .await
+    .unwrap();
+    let mut app = mock.app.lock().await;
+    app.open_playlist_tracks(
+      "ytmusic:playlist:PLdemo".into(),
+      crate::core::app::TrackTableContext::PlaylistSearch,
+    );
+    assert_eq!(app.track_table.tracks.len(), 2);
+    assert!(app.playlist_track_pages.is_complete());
     assert_eq!(mock.requests().len(), 1);
   }
 

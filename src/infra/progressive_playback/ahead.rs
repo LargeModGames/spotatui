@@ -87,7 +87,7 @@ pub fn on_tick(app: &mut App) {
   let repeat = app.decoded_repeat;
   let is_alone = app.native_queue.is_empty() && repeat != RepeatMode::Track;
   #[cfg(feature = "youtube-music")]
-  let autoplay = app.user_config.behavior.streaming_autoplay;
+  let autoplay = app.user_config.behavior.streaming_autoplay && !app.following_youtube_music_host();
   let Some(s) = app.progressive_playback.as_mut() else {
     return;
   };
@@ -100,6 +100,26 @@ pub fn on_tick(app: &mut App) {
   }
   let next =
     advance_index(s.index, s.tracks.len(), s.repeat_now(repeat), true).filter(|_| is_alone);
+  #[cfg(feature = "youtube-music")]
+  if app.user_config.behavior.stop_after_current_track && s.provider.youtube_music().is_some() {
+    // Drop even a track that is already queued in the sink. On natural end the
+    // normal advance still chooses the right row, but it starts paused.
+    s.ahead = Ahead::Idle;
+    if s.player.is_finished() {
+      if app.native_queue.is_empty() {
+        s.resume_at = Some(crate::infra::queue::ResumePoint {
+          position_ms: 0,
+          paused: true,
+        });
+        if is_alone && next.is_none() && s.growing {
+          s.wait_for_rows();
+        }
+      } else {
+        app.queue_slot_desired_playing = false;
+      }
+    }
+    return;
+  }
   if is_alone && next.is_none() && s.growing && s.player.is_finished() {
     s.wait_for_rows();
     return;
@@ -275,6 +295,81 @@ pub(super) mod tests {
     let app = test.mock.app.lock().await;
     let start = app.progressive_playback.as_ref().unwrap().restore_point();
     assert_eq!((start.position_ms, start.paused), (0, true));
+  }
+
+  #[tokio::test]
+  async fn stop_after_current_retracts_a_waiting_track_and_stages_the_next_paused() {
+    let test = session_app(&["a", "b"]).await;
+    {
+      let mut app = test.mock.app.lock().await;
+      wait_behind(&mut app, 1);
+      app.user_config.behavior.stop_after_current_track = true;
+      app.progressive_playback.as_mut().unwrap().tracks[0].duration_ms = 20_000;
+      on_tick(&mut app);
+      on_tick(&mut app);
+      assert!(matches!(ahead(&app), Ahead::Idle));
+      assert_eq!(events(&test.mock.events), 0);
+    }
+    test.play_out();
+    wait_for(&test.mock.app, |app| {
+      app
+        .progressive_playback
+        .as_ref()
+        .unwrap()
+        .player
+        .is_finished()
+    })
+    .await;
+    {
+      let mut app = test.mock.app.lock().await;
+      on_tick(&mut app);
+      let session = app.progressive_playback.as_mut().unwrap();
+      assert_eq!(session.index, 0);
+      assert!(session.is_paused());
+      // The driver latches this before it dispatches the automatic Next.
+      session.advancing = true;
+    }
+    super::super::route_event(&test.mock.app, &IoEvent::NextTrack).await;
+    let app = test.mock.app.lock().await;
+    let session = app.progressive_playback.as_ref().unwrap();
+    assert_eq!(session.index, 1);
+    assert!(session.is_paused());
+    assert_eq!(session.restore_point().position_ms, 0);
+  }
+
+  #[tokio::test]
+  async fn stop_after_current_allows_manual_skips_and_pauses_a_queue_handoff() {
+    let test = session_app(&["a", "b"]).await;
+    test
+      .mock
+      .app
+      .lock()
+      .await
+      .user_config
+      .behavior
+      .stop_after_current_track = true;
+    super::super::route_event(&test.mock.app, &IoEvent::NextTrack).await;
+    let app = test.mock.app.lock().await;
+    let session = app.progressive_playback.as_ref().unwrap();
+    assert_eq!(session.index, 1);
+    assert!(!session.is_paused());
+    drop(app);
+    let test = session_app(&["a", "b"]).await;
+    test.play_out();
+    wait_for(&test.mock.app, |app| {
+      app
+        .progressive_playback
+        .as_ref()
+        .unwrap()
+        .player
+        .is_finished()
+    })
+    .await;
+    let mut app = test.mock.app.lock().await;
+    app.user_config.behavior.stop_after_current_track = true;
+    app.native_queue.push(track("queued"));
+    on_tick(&mut app);
+    assert!(!app.queue_slot_desired_playing);
   }
 
   #[tokio::test]

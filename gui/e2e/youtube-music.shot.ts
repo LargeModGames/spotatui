@@ -8,6 +8,7 @@ import {
   library,
   libraryUnavailable,
   playing,
+  podcast,
   recentlyPlayed,
   settings,
   SIGNED_IN,
@@ -70,6 +71,124 @@ async function openLive(page: Page, messages: ServerMessage[]) {
 
 const libraryPanel = (page: Page) =>
   page.getByRole("navigation", { name: "Your Library" });
+
+test("YouTube Music opens a saved show and plays the first available episode in context", async ({
+  page,
+}) => {
+  const message = podcast.find((m) => m.kind === "show");
+  const original = message?.payload.page;
+  if (!message || !original) throw new Error("Missing podcast fixture");
+  const context = "ytmusic:show:PLtalk";
+  const show = { ...original.show, id: context, uri: context };
+  const episodes = original.episodes.map((episode, index) => {
+    const uri = "ytmusic:episode:episode000" + index;
+    return { ...episode, uri, id: uri, is_playable: index > 0 };
+  });
+  const account = youTubeMusic(SIGNED_IN).map((m) =>
+    m.kind === "library"
+      ? {
+          ...m,
+          payload: {
+            ...m.payload,
+            saved_shows: [show],
+            saved_show_ids: [context],
+          },
+        }
+      : m,
+  );
+  const { count } = await openLive(page, [
+    ...nightcall,
+    ...account,
+    { ...message, payload: { page: { ...original, show, episodes } } },
+  ]);
+  await libraryPanel(page).getByRole("button", { name: "Podcasts" }).click();
+  await libraryPanel(page)
+    .getByRole("button", { name: /Score Notes/ })
+    .click();
+  await expect(
+    page.getByRole("button", { name: /Play The organ of Interstellar/ }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "Play the newest episode" }).click();
+  await expect
+    .poll(() =>
+      count({ PlayTrackInContext: { context, track: episodes[1].uri } }),
+    )
+    .toBe(1);
+  await page.getByRole("button", { name: "Following", exact: true }).click();
+  await expect.poll(() => count({ UnsaveShow: context })).toBe(1);
+});
+
+test("YouTube Music guests can host without a Spotify session", async ({
+  page,
+}) => {
+  const { count } = await openLive(page, [
+    ...nightcall,
+    ...youTubeMusic(SIGNED_OUT),
+    {
+      kind: "party",
+      rev: 1,
+      payload: {
+        phase: "disconnected",
+        room: null,
+        source: "YouTubeMusic",
+        spotify_connected: false,
+        available: true,
+      },
+    },
+  ]);
+  await page.getByText("Nightcall").first().waitFor();
+  await page.keyboard.press("6");
+  await expect(
+    page.getByText("Everyone should choose YouTube Music before joining."),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Start a party" }).click();
+  await expect.poll(() => count("StartParty")).toBe(1);
+});
+
+test("YouTube Music Up next follows the playing list across a browse switch", async ({
+  page,
+}) => {
+  const frame = nightcall.find((m) => m.kind === "queue");
+  const liked = youTubeMusic(SIGNED_IN).find((m) => m.kind === "liked");
+  if (!frame || !liked) throw new Error("Missing queue fixture");
+  const { push } = await openLive(page, [
+    ...nightcall.filter((m) => m.kind !== "queue"),
+    ...youTubeMusic(SIGNED_IN),
+    {
+      ...frame,
+      payload: {
+        ...frame.payload,
+        now: null,
+        native: frame.payload.native.slice(0, 1),
+        youtube_music: liked.payload.tracks.slice(0, 1),
+      },
+    },
+  ]);
+  await page.getByText("Nightcall").first().waitFor();
+  await page.keyboard.press("Shift+Q");
+  const panel = page.getByRole("region", { name: "Queue" });
+  await expect(panel.getByRole("option")).toHaveCount(1);
+  await expect(panel.getByText("Midnight City")).toBeVisible();
+  await push(library);
+  await expect(panel.getByText("Midnight City")).toBeVisible();
+});
+
+test("only the YouTube Music playlist under a settled pointer is prefetched", async ({
+  page,
+}) => {
+  const { count } = await openLive(page, [
+    ...nightcall,
+    ...youTubeMusic(SIGNED_IN),
+  ]);
+  const panel = libraryPanel(page);
+  await panel.getByRole("button", { name: /Late night synths/ }).hover();
+  await panel.getByRole("button", { name: /Live sessions/ }).hover();
+  await expect
+    .poll(() => count({ PrefetchPlaylist: "ytmusic:playlist:1" }))
+    .toBe(1);
+  expect(count({ PrefetchPlaylist: "ytmusic:playlist:3" })).toBe(0);
+  await expect(page.getByText("Nightcall").first()).toBeVisible();
+});
 
 test("the YouTube Music sign-in", async ({ page }) => {
   await openWith(page, [...nightcall, ...youTubeMusic(SIGNED_OUT)]);
@@ -161,7 +280,13 @@ test("a switch to an account with no session sends no request for the open Liked
   const partyWithoutSpotify: ServerMessage = {
     kind: "party",
     rev: 1,
-    payload: { phase: "disconnected", room: null, available: false },
+    payload: {
+      phase: "disconnected",
+      room: null,
+      source: "YouTubeMusic",
+      spotify_connected: false,
+      available: true,
+    },
   };
 
   await libraryPanel(page).getByRole("button", { name: "Liked Songs" }).click();

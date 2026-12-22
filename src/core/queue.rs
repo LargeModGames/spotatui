@@ -54,9 +54,8 @@ pub fn queue_item_source(uri: &str) -> QueueItemSource {
 /// `spotify:album:`/`spotify:playlist:` would all be classified Spotify and then
 /// queued as if they were tracks.
 ///
-/// So callers taking a URI from an agent gate on this first. `spotify:track:` and
-/// `ytmusic:track:` are the only forms of these two services that name a single
-/// track; the other schemes are
+/// Callers taking a URI from an agent gate on this first. Accept single songs
+/// and YouTube Music episodes, never a playlist or show. Other schemes are
 /// opaque handles minted by their own sources, which cannot be validated further
 /// here. `radio:` is deliberately absent — a live stream is not a finite track
 /// and `App::add_track_to_native_queue` rejects it.
@@ -73,6 +72,7 @@ pub fn is_playable_track_uri(uri: &str) -> bool {
     "subsonic:",
     "youtube:",
     "ytmusic:track:",
+    "ytmusic:episode:",
     "qobuz:",
   ]
   .iter()

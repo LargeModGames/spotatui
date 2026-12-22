@@ -255,7 +255,8 @@ native streaming fast paths (librespot) when the native player is active.
   your saved device preference).
 - `spotatui.play_uri(uri)` - play a `spotify:track:`/`spotify:episode:` uri directly, or start
   a `spotify:album:`/`playlist:`/`artist:`/`show:` uri as a context. The YouTube Music uris
-  `ytmusic:track:`, `ytmusic:album:`, `ytmusic:playlist:` and `ytmusic:artist:` work the same way.
+  `ytmusic:track:`, `ytmusic:episode:`, `ytmusic:album:`, `ytmusic:playlist:`, `ytmusic:artist:`
+  and `ytmusic:show:` work the same way.
   Anything else raises.
 - `spotatui.play_context(uri, offset?)` - play a container uri, optionally from a 0-based
   track offset.
@@ -274,7 +275,7 @@ Arguments are lightly validated (non-empty, well-formed uri kinds, in-range numb
 arguments raise a Lua error at call time. The network call itself still happens later, so a
 valid-looking id that Spotify rejects surfaces as a normal API error message, not a Lua error.
 
-In a build with YouTube Music, every playlist, track, album and artist argument also takes a
+In a build with YouTube Music, every playlist, track, album, artist and show argument also takes a
 `ytmusic:` uri. Such an id is always the full uri, in snapshots too, and it alone decides which
 account the change goes to. `create_playlist` with no tracks uses the account of the source on
 screen. While `active_source` is `"youtubemusic"`, the reads (`get_playlists`, `get_saved_tracks`,

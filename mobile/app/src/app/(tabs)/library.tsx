@@ -30,7 +30,7 @@ export default function LibraryTab() {
 }
 
 function LibraryScreen() {
-  const { youtube, signedOut } = useShownLibrary();
+  const { signedOut } = useShownLibrary();
   const term = useTerminal();
   const send = useSend();
   const { item } = usePlayback();
@@ -87,8 +87,7 @@ function LibraryScreen() {
       if (library?.saved_shows_has_more) more = 'SavedShows';
       break;
   }
-  // YouTube Music has no podcasts here.
-  const filters = !signedOut && <Filters options={youtube ? FILTERS.slice(0, 3) : FILTERS} value={filter} onPick={pick} inset={20} />;
+  const filters = !signedOut && <Filters options={FILTERS} value={filter} onPick={pick} inset={20} />;
   const list = (
     <FlatList
       key={filter}

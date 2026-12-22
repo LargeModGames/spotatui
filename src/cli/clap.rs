@@ -46,7 +46,7 @@ fn parse_play_uri(uri: &str) -> Result<String, String> {
   let expected = if cfg!(feature = "youtube-music") {
     "expected a spotify:track:, spotify:album:, spotify:artist:, \
 spotify:playlist: or spotify:show: URI, or the link or ytmusic: URI of a YouTube Music \
-track, album, artist or playlist"
+track, album, artist, playlist, show or episode"
   } else {
     "expected a spotify:track:, spotify:album:, spotify:artist:, \
 spotify:playlist: or spotify:show: URI"

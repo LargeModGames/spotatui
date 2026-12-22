@@ -652,6 +652,8 @@ pub fn spawn_history_collector(app: Arc<Mutex<App>>) -> HistoryCollectorHandle {
 
     // Now-playing tracking state
     let mut now_playing_tracker = NowPlayingTracker::default();
+    #[cfg(feature = "youtube-music")]
+    let mut report_to = None;
 
     loop {
       tokio::select! {
@@ -671,11 +673,16 @@ pub fn spawn_history_collector(app: Arc<Mutex<App>>) -> HistoryCollectorHandle {
 
       // Re-read the token from the guard we already hold: it can be pasted or
       // cleared in Settings mid-session, and the collector is only spawned once.
+      #[cfg(feature = "youtube-music")]
+      let recipient;
       let (snapshot, latest_token) = if let Ok(app_guard) = app.try_lock() {
-        (
-          tracking_playback_snapshot(&app_guard),
-          app_guard.user_config.behavior.sync_token.clone(),
-        )
+        let snapshot = tracking_playback_snapshot(&app_guard);
+        #[cfg(feature = "youtube-music")]
+        {
+          let uri = snapshot.as_ref().and_then(|item| item.item_uri.as_deref());
+          recipient = crate::infra::ytmusic::report::recipient(&app, &app_guard, uri);
+        }
+        (snapshot, app_guard.user_config.behavior.sync_token.clone())
       } else {
         continue;
       };
@@ -719,7 +726,17 @@ pub fn spawn_history_collector(app: Arc<Mutex<App>>) -> HistoryCollectorHandle {
         }
       }
 
-      match collector.observe(snapshot) {
+      #[cfg(feature = "youtube-music")]
+      let previous = collector.current.as_ref().map(|listen| listen.started_at);
+      let result = collector.observe(snapshot);
+      // A replay, a stop or even a discarded zero-length listen can roll the session.
+      #[cfg(feature = "youtube-music")]
+      let finished = if previous != collector.current.as_ref().map(|listen| listen.started_at) {
+        std::mem::replace(&mut report_to, recipient)
+      } else {
+        None
+      };
+      match result {
         Ok(Some(record)) => {
           {
             let mut app = app.lock().await;
@@ -728,9 +745,13 @@ pub fn spawn_history_collector(app: Arc<Mutex<App>>) -> HistoryCollectorHandle {
           }
           if record.qualified {
             #[cfg(feature = "youtube-music")]
-            if let Some(uri) = &record.item_uri {
+            if let (Some(request), Some(uri)) = (finished, &record.item_uri) {
               let listened = std::time::Duration::from_millis(record.listened_ms);
-              crate::infra::ytmusic::report::report_play(&app, uri, listened);
+              network_tasks.spawn(crate::infra::ytmusic::report::report_play(
+                request,
+                uri.clone(),
+                listened,
+              ));
             }
             if let Some(totals) = &mut day_totals {
               let date = record.ended_at.with_timezone(&Local).date_naive();

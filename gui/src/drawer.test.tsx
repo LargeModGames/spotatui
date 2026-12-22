@@ -95,6 +95,17 @@ describe("QueueDrawer", () => {
     expect(html).toContain("Freeze");
   });
 
+  it("shows YouTube Music after the editable queue and hides the old Spotify list", () => {
+    const html = drawer("ytmusic:track:now", {
+      ...queue,
+      youtube_music: [track("Following", "ytmusic:track:2")],
+    });
+    expect(html.indexOf("Following")).toBeGreaterThan(html.indexOf("Lovesong"));
+    expect(html).not.toContain("Next from: Spotify");
+    expect(html).not.toContain("Freeze");
+    expect(html.match(/role="option"/g)).toHaveLength(1);
+  });
+
   it("offers a Clear button when songs are queued", () => {
     const html = drawer("spotify:track:0");
     expect(html).toMatch(/<button[^>]*>Clear<\/button>/);

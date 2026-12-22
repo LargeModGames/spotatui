@@ -99,6 +99,12 @@ describe("upNext", () => {
     ]);
     expect(upNext(queue, false).map((t) => t.name)).toEqual(["Native"]);
     expect(upNext(undefined, true)).toEqual([]);
+    queue.youtube_music = [track("Music", "ytmusic:track:a")];
+    expect(upNext(queue, false).map((t) => t.name)).toEqual([
+      "Native",
+      "Music",
+    ]);
+    expect(upNext(queue, true).map((t) => t.name)).toEqual(["Native", "Music"]);
   });
 });
 

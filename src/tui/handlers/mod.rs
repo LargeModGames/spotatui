@@ -383,9 +383,7 @@ pub fn handle_app(key: Key, app: &mut App) {
     }
     _ if key == app.user_config.keys.listening_party => {
       // A running party stays reachable without a session, so it can be left.
-      if app.availability(Requirement::SpotifySession) != Availability::Available
-        && *app.party_status() == PartyStatus::Disconnected
-      {
+      if !app.party_available() && *app.party_status() == PartyStatus::Disconnected {
         app.set_status_message(app.strings().status.app.party_needs_spotify, 6);
       } else {
         app.apply(Action::Navigate(NavTarget::Party));
@@ -529,7 +527,7 @@ pub(super) fn open_global_search(app: &mut App) -> bool {
 
 /// Only a Spotify or a YouTube Music item has a link to copy.
 fn copy_url(app: &mut App, copy: Action) {
-  if app.playing_youtube_music_track().is_some() {
+  if app.playing_youtube_music_item().is_some() {
     app.apply(copy);
     return;
   }

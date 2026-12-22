@@ -1012,10 +1012,22 @@ impl App {
       return None;
     }
     let snapshot = snapshot?;
+    let uri = snapshot.context_uri.as_deref()?;
+    if uri.starts_with("ytmusic:artist:") {
+      return self
+        .playing_youtube_music_item()?
+        .artist_refs
+        .iter()
+        .find(|artist| artist.id.as_deref() == Some(uri))
+        .map(|artist| artist.name.clone());
+    }
+    if uri.starts_with("ytmusic:show:") {
+      return self.youtube_music_show_name(uri);
+    }
     context_display_name(
-      snapshot.context_uri.as_deref()?,
+      uri,
       self.spotify_context_name.as_ref(),
-      self.all_playlists(),
+      self.playlist_shelf(provider_of(uri)).playlists,
       &snapshot.metadata.album,
       &self.polled_track_artists(snapshot.item_uri.as_deref()),
       self.strings(),
@@ -1082,19 +1094,29 @@ impl App {
       context_name,
     );
     if view != self.playback_view {
+      if self.uses_youtube_music_queue() {
+        self.plugin_data_generations.bump(PluginDataKind::Queue);
+      }
       self.playback_view = view;
       self.display_revisions.bump(DisplayDomain::Playback);
     }
 
-    if self.queue_view.0 != self.queue
-      || self.queue_view.1 != self.native_queue
-      || self.queue_view.2.as_ref() != self.queue_now_track()
+    let youtube_music = self.youtube_music_up_next();
+    if self.queue_view.spotify != self.queue
+      || self.queue_view.native != self.native_queue
+      || self.queue_view.now.as_ref() != self.queue_now_track()
+      || self.queue_view.youtube_music.as_deref() != youtube_music
     {
-      self.queue_view = (
-        self.queue.clone(),
-        self.native_queue.clone(),
-        self.queue_now_track().cloned(),
-      );
+      let youtube_music = youtube_music.map(<[_]>::to_vec);
+      if youtube_music.is_some() || self.queue_view.youtube_music.is_some() {
+        self.plugin_data_generations.bump(PluginDataKind::Queue);
+      }
+      self.queue_view = QueueView {
+        spotify: self.queue.clone(),
+        native: self.native_queue.clone(),
+        now: self.queue_now_track().cloned(),
+        youtube_music,
+      };
       self.display_revisions.bump(DisplayDomain::Queue);
     }
     self.note_discover_changes();
@@ -1118,7 +1140,7 @@ pub(crate) fn context_display_name(
   if let Some((_, name)) = described.filter(|(described_uri, _)| described_uri == uri) {
     return Some(name.clone());
   }
-  if uri.contains(":collection") {
+  if uri.contains(":collection") || uri == "ytmusic:playlist:LM" {
     return Some(strings.sidebar.liked_songs.to_string());
   }
   match uri.split(':').nth(1)? {

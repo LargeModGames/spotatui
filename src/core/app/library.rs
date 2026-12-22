@@ -28,7 +28,7 @@ pub(crate) fn library_row_requirements() -> &'static [(LibraryTarget, Requiremen
     ),
     (
       LibraryTarget::Podcasts,
-      Requirement::Source(Source::Spotify),
+      Requirement::Capability(Capability::Library),
     ),
     #[cfg(feature = "local-files")]
     (LibraryTarget::LocalFiles, Requirement::None),
@@ -418,9 +418,10 @@ pub enum AlbumTableContext {
   Full,
 }
 
-#[derive(Clone, PartialEq, Debug, Copy)]
+#[derive(Clone, PartialEq, Debug, Copy, Default)]
 pub enum EpisodeTableContext {
   Simplified,
+  #[default]
   Full,
 }
 
@@ -517,6 +518,19 @@ impl App {
 
   /// Ask which of the shown tracks are liked.
   pub(super) fn check_liked_tracks(&mut self, ids: Vec<String>) {
+    #[cfg(feature = "youtube-music")]
+    if ids.first().is_some_and(|uri| uri.starts_with("ytmusic:")) {
+      if self.youtube_music_account().signed_in {
+        let mut unknown = ids;
+        if let Some(service) = self.youtube_music() {
+          service.retain_unrated_songs(&mut unknown);
+        }
+        if !unknown.is_empty() {
+          self.dispatch_without_spinner(IoEvent::CurrentUserSavedTracksContains(unknown));
+        }
+      }
+      return;
+    }
     if !ids.is_empty() {
       self.dispatch(IoEvent::CurrentUserSavedTracksContains(ids));
     }
@@ -1217,7 +1231,10 @@ impl App {
       .iter()
       .filter_map(|show| show.id.clone())
       .collect();
-    self.saved_show_ids_set.extend(ids);
+    self.saved_show_ids_set_mut().extend(ids);
+    if self.library_is_shown() {
+      self.view.shows_list_index = 0;
+    }
     let shows = &mut self.library_mut().saved_shows;
     if first {
       *shows = ScrollableResultPages::new();
@@ -1253,6 +1270,7 @@ impl App {
   pub(crate) fn store_show_episodes_page(&mut self, page: Paged<EpisodeInfo>, first: bool) {
     // Only the show page draws episodes, so a page never resends the library.
     self.display_revisions.bump(DisplayDomain::Show);
+    self.view.episode_list_index = 0;
     let episodes = &mut self.library.show_episodes;
     if first {
       *episodes = ScrollableResultPages::new();

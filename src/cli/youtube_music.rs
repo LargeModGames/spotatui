@@ -209,11 +209,14 @@ async fn seek(player: &RunningPlayer, seconds: &str) -> Result<()> {
   Ok(())
 }
 
-/// The tracks that `play` can start with for a track, album, playlist or artist: at most one page.
+/// The tracks that `play` can start with for a song, episode or list: at most one page.
 async fn tracks_of(client: &YtMusic, uri: &str) -> Result<Vec<TrackInfo>> {
   if let Some(mut songs) = service::Songs::of(client, uri) {
     let rows = songs.next_page().await?.unwrap_or_default();
     return Ok(rows.into_iter().flatten().collect());
+  }
+  if uri.starts_with("ytmusic:episode:") {
+    return Ok(vec![service::track_info(client, uri).await?]);
   }
   let id = map::video_id(uri).ok_or_else(|| anyhow!("'{uri}' is not a YouTube Music URI"))?;
   Ok(map::tracks(&client.tracks(&[id]).await?))
@@ -223,7 +226,9 @@ async fn playlist_tracks(client: &YtMusic, uri: &str, max: usize) -> Result<Vec<
   let id = map::playlist_id(uri).ok_or_else(|| anyhow!("'{uri}' is not a playlist URI"))?;
   let mut page = service::playlist_tracks(client, &id).await?.0;
   let mut tracks = page.items;
+  let mut tokens = service::PageTokens::default();
   while let Some(next) = page.next.take().filter(|_| tracks.len() < max) {
+    tokens.visit(&next)?;
     page = client.playlist_next(&next).await?;
     tracks.append(&mut page.items);
   }
@@ -465,7 +470,10 @@ impl CliApp {
         Flag::Like(liked) => {
           let playing = now_playing(player).await?;
           let uri = playing.uri().ok_or_else(|| anyhow!("no track playing"))?;
-          map::video_id(uri).ok_or_else(|| anyhow!(NOT_YOUTUBE_MUSIC))?;
+          if uri.starts_with("ytmusic:episode:") {
+            bail!("spotatui only supports likes for YouTube Music songs");
+          }
+          map::song_id(uri).ok_or_else(|| anyhow!(NOT_YOUTUBE_MUSIC))?;
           let arguments = json!({ "uris": [uri], "liked": liked });
           player.call("like_tracks", arguments).await?;
           rated = Some((uri.to_string(), liked));
@@ -520,7 +528,7 @@ impl CliApp {
     let known = rated.filter(|(rated, _)| rated == uri);
     let mut liked = known.as_ref().is_some_and(|(_, liked)| *liked);
     let asks = known.is_none() && format.contains("%f");
-    if let Some(id) = map::video_id(uri).filter(|_| asks) {
+    if let Some(id) = map::song_id(uri).filter(|_| asks) {
       let tracks = self.youtube_music_client().await?.tracks(&[id]).await?;
       liked = tracks
         .first()
@@ -723,6 +731,20 @@ mod tests {
       track: "ytmusic:track:video-00001".to_string(),
     };
     assert_eq!(*calls, [DjToolCall::Control(start)]);
+  }
+
+  #[tokio::test]
+  async fn playing_an_episode_preserves_its_kind_when_the_lookup_reports_a_song() {
+    let mock = Mock::guest(|_, _| Ok(test_answers::queue(&[TWO]))).await;
+    let (player, calls) = running_player().await;
+    let mut cli = CliApp::new(Network::new(None, &mock.app), UserConfig::new());
+    let uri = "ytmusic:episode:video-00002".to_string();
+    let result = cli
+      .start_in_running_player(&player, &uri, false, false, "%u")
+      .await
+      .unwrap();
+    assert_eq!(result, uri);
+    assert_eq!(*calls.lock().unwrap(), [DjToolCall::PlayNow { uri }]);
   }
 
   #[tokio::test]

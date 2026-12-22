@@ -748,7 +748,7 @@ pub fn parse_call(name: &str, args: &Value) -> Result<DjToolCall, ToolCallError>
       // argument is the whole request.
       if !crate::core::queue::is_playable_track_uri(&uri) {
         return Err(invalid(
-          "uri must name a single playable track (spotify:track:…, ytmusic:track:…, \
+          "uri must name a single playable track (spotify:track:…, ytmusic:track:…, ytmusic:episode:…, \
            file:…, subsonic:…, youtube:…, or qobuz:track:…); album, playlist and \
            https links are not playable here",
         ));
@@ -1729,6 +1729,7 @@ mod tests {
 
     for uri in [
       "spotify:track:abc",
+      "ytmusic:episode:episode0001",
       "file:/music/a.flac",
       "youtube:abc",
       "qobuz:track:1",

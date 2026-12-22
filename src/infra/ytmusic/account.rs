@@ -20,9 +20,6 @@ pub const OWNER: &str = "ytmusic:me";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const SIGN_IN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
-/// Time for the browser to close at the end of the process.
-const STOP_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
-
 /// The way to close the open sign-in window.
 #[derive(Default)]
 pub struct SignInSlot {
@@ -149,7 +146,9 @@ pub fn cancel_sign_in(request: &Request) {
 }
 
 /// Stops an open sign-in before the process ends, and waits until its browser profile is gone.
+#[cfg(any(test, feature = "tui", feature = "gui"))]
 pub async fn stop_sign_in(app: &Arc<Mutex<App>>) {
+  const STOP_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
   let service = {
     let mut app = app.lock().await;
     let mut account = app.youtube_music_account().clone();

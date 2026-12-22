@@ -531,8 +531,18 @@ impl App {
     self.dispatch(IoEvent::TransferPlaybackToDevice(device_id, persist));
   }
 
-  /// The YouTube Music track that plays now.
+  /// The song that can be rated or added to a playlist.
   pub(crate) fn playing_youtube_music_track(&self) -> Option<&TrackInfo> {
+    self.playing_youtube_music_item().filter(|track| {
+      track
+        .uri
+        .as_deref()
+        .is_some_and(|uri| uri.starts_with("ytmusic:track:"))
+    })
+  }
+
+  /// The song or episode that plays now.
+  pub(crate) fn playing_youtube_music_item(&self) -> Option<&TrackInfo> {
     let track = match self.playback_owner() {
       PlaybackOwner::Queue => self.queue_now_track(),
       #[cfg(feature = "progressive-playback")]
@@ -543,7 +553,21 @@ impl App {
       _ => None,
     }?;
     let uri = track.uri.as_deref()?;
-    uri.starts_with("ytmusic:track:").then_some(track)
+    uri.starts_with("ytmusic:").then_some(track)
+  }
+
+  /// A queue entry need not belong to the show that resumes underneath it.
+  pub(super) fn playing_youtube_music_show(&self) -> Option<&str> {
+    #[cfg(feature = "youtube-music")]
+    if self.playback_owner() == PlaybackOwner::Decoded {
+      let session = self.progressive_playback.as_ref()?;
+      let episode = session.current()?.uri.as_deref()?;
+      let uri = session.context.as_deref()?;
+      if episode.starts_with("ytmusic:episode:") && uri.starts_with("ytmusic:show:") {
+        return Some(uri);
+      }
+    }
+    None
   }
 
   fn copy_link(&mut self, url: String) {
@@ -571,7 +595,7 @@ impl App {
       self.set_status_message(self.strings().status.app.clipboard_unavailable, 3);
       return;
     }
-    if let Some(track) = self.playing_youtube_music_track() {
+    if let Some(track) = self.playing_youtube_music_item() {
       match track.uri.as_deref().and_then(youtube_music_link) {
         Some(link) => self.copy_link(link),
         None => self.set_status_message(self.strings().status.app.track_no_id, 4),
@@ -616,8 +640,12 @@ impl App {
       self.set_status_message(self.strings().status.app.clipboard_unavailable, 3);
       return;
     }
-    if let Some(track) = self.playing_youtube_music_track() {
-      match track.album_id.as_deref().and_then(youtube_music_link) {
+    if let Some(track) = self.playing_youtube_music_item() {
+      match self
+        .playing_youtube_music_show()
+        .or(track.album_id.as_deref())
+        .and_then(youtube_music_link)
+      {
         Some(link) => self.copy_link(link),
         None => self.set_status_message(self.strings().status.app.album_no_id, 4),
       }
@@ -656,11 +684,13 @@ impl App {
   }
 }
 
-/// The address that people share for a YouTube Music track or album.
+/// The share link for the current song, album, episode or show.
 fn youtube_music_link(uri: &str) -> Option<String> {
   let (kind, id) = uri.strip_prefix("ytmusic:")?.split_once(':')?;
   let path = match kind {
     "track" => "watch?v=",
+    "episode" => "podcast/",
+    "show" => "browse/MPSP",
     "album" => "browse/",
     _ => return None,
   };

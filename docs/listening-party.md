@@ -2,7 +2,7 @@
 
 A **Listening Party** keeps the playback of a host and one or more guests in sync, so everyone hears the same track at the same position. spotatui connects them through a small WebSocket relay.
 
-Every participant needs a Spotify login, and Spotify in spotatui needs Premium. The party follows Spotify tracks only: while the host plays another source, the room stays open but the guests get nothing new.
+Choose the same source as the host **before joining**. Spotify parties require a Spotify Premium login for each participant. [YouTube Music](youtube-music.md) parties work with public songs and episodes, including as a guest. Each participant streams their own copy. A room cannot translate between services.
 
 ## Opening the party menu
 
@@ -25,9 +25,11 @@ Press `2` or `j`, type the 6-character code, then your display name (up to 32 ch
 | Mode | Behavior |
 | --- | --- |
 | **Host only** (default) | Only the host controls playback; guests follow. |
-| **Shared control** | The host accepts playback commands from guests. spotatui guests do not send any yet, so this changes nothing for them today. |
+| **Shared control** | Guests who are following the host can send transport controls such as play, pause and skip to the host. |
 
 ## While a party runs
+
+The room keeps the source you chose when you started or joined it, even when you browse another library. If the host plays from a different source or the personal queue, guests stop getting updates until the host returns. A guest playing another source or using the personal queue keeps control of that player.
 
 The playbar shows `Party: N listeners` (host) or `Party: following <host>` (guest), and a status message tells you when someone joins or leaves.
 

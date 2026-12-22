@@ -105,7 +105,9 @@ describe("Room", () => {
     const html = render({
       item: { ...item, uri: "file:///21/03.flac", context_uri: null },
     });
-    expect(html).toContain("The tracklist shows for Spotify albums.");
+    expect(html).toContain(
+      "Tracklists are available for Spotify and YouTube Music albums.",
+    );
   });
 
   it("shows estimated lyrics without a current line", () => {

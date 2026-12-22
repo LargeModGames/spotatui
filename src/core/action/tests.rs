@@ -2542,7 +2542,7 @@ fn start_party_hosts_in_host_only_control() {
   app.apply(Action::StartParty);
 
   match rx.try_recv() {
-    Ok(IoEvent::StartParty(mode)) => assert_eq!(mode, ControlMode::HostOnly),
+    Ok(IoEvent::StartParty(mode, Source::Spotify)) => assert_eq!(mode, ControlMode::HostOnly),
     _other => panic!("expected a host-only StartParty"),
   }
 }
@@ -2557,7 +2557,11 @@ fn join_party_carries_the_code_and_the_guest_name() {
   });
 
   match rx.try_recv() {
-    Ok(IoEvent::JoinParty { code, name }) => {
+    Ok(IoEvent::JoinParty {
+      code,
+      name,
+      source: Source::Spotify,
+    }) => {
       assert_eq!(code, "ABC123");
       assert_eq!(name, "Guest");
     }
@@ -2578,6 +2582,7 @@ fn leave_party_dispatches_the_leave() {
 fn toggle_party_control_mode_flips_the_session_and_tells_the_relay() {
   let (mut app, rx) = app_with_channel();
   app.set_party_session(Some(PartySession {
+    source: Source::Spotify,
     role: PartyRole::Host,
     code: "ABC123".to_string(),
     guests: Vec::new(),

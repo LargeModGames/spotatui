@@ -50,7 +50,7 @@ followed_artists: Array<ArtistInfo>,
  */
 followed_artists_has_more: boolean, 
 /**
- * Spotify's saved podcast shows cached so far; `OpenLibrary(Podcasts)` fetches them.
+ * The active library's saved podcast shows cached so far; `OpenLibrary(Podcasts)` fetches them.
  */
 saved_shows: Array<ShowInfo>, 
 /**

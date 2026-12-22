@@ -1,0 +1,1 @@
+- **Up next and stop after this track** now follow the playing YouTube Music list, including when you browse a different source or insert a track into the queue.

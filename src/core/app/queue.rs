@@ -8,7 +8,54 @@ pub struct QueueState {
   pub queue: Vec<PlayableInfo>,
 }
 
+/// The queue as of the most recent display revision. Only the native rows
+/// support reordering and removal.
+#[derive(Default)]
+pub(crate) struct QueueView {
+  pub spotify: Option<QueueState>,
+  pub native: Vec<TrackInfo>,
+  pub now: Option<TrackInfo>,
+  pub youtube_music: Option<Vec<TrackInfo>>,
+}
+
 impl App {
+  /// The next 20 rows, like the Spotify mirror. A suspended list resumes at
+  /// its parked index. An empty slice means that this list has no more rows.
+  pub(crate) fn youtube_music_up_next(&self) -> Option<&[TrackInfo]> {
+    #[cfg(feature = "youtube-music")]
+    if let Some(session) = self.progressive_playback.as_ref() {
+      use crate::core::queue::SuspendedContext;
+      use crate::infra::queue::SuspendCause;
+      if session.provider.source() != Source::YouTubeMusic || self.apple_music_owns_playback() {
+        return None;
+      }
+      let start = match &self.queue_suspended {
+        Some(SuspendedContext::Progressive { resume_index, .. }) => *resume_index,
+        None if !self.queue_owns_playback() && !session.suspended => {
+          session.row_after_queue(self.decoded_repeat, SuspendCause::AutoAdvance)
+        }
+        _ => return None,
+      };
+      let remaining = start
+        .and_then(|i| session.tracks.get(i..))
+        .unwrap_or_default();
+      let limit = if self.decoded_repeat == RepeatMode::Track {
+        1
+      } else {
+        20
+      };
+      return Some(&remaining[..remaining.len().min(limit)]);
+    }
+    None
+  }
+
+  /// A locally known YouTube Music queue needs no Spotify request.
+  pub(crate) fn uses_youtube_music_queue(&self) -> bool {
+    self.youtube_music_up_next().is_some()
+      || self.playing_youtube_music_item().is_some()
+      || (!self.spotify_connected && self.active_source == Source::YouTubeMusic)
+  }
+
   /// Add an item to the Spotify Web API queue of the active device. A YouTube
   /// Music track goes to the queue of spotatui, once its title is known.
   pub(crate) fn add_to_spotify_queue(&mut self, uri: String) {
@@ -241,7 +288,7 @@ impl App {
   /// The track currently playing through the queue slot, if any. Used by
   /// persistence to prepend it back onto the saved queue so a mid-queue quit
   /// doesn't lose the in-flight track.
-  pub(super) fn queue_now_track(&self) -> Option<&TrackInfo> {
+  pub(crate) fn queue_now_track(&self) -> Option<&TrackInfo> {
     #[cfg(feature = "queue")]
     {
       match self.queue_now.as_ref()? {
@@ -257,10 +304,11 @@ impl App {
     }
   }
 
-  /// A `"{name} - {artists}"` label for the track playing through the queue slot,
-  /// for the Queue screen's "Now playing" row. `None` when the slot is empty.
+  /// The queue screen's current item from a native slot or a YouTube Music list.
   pub fn queue_now_display(&self) -> Option<String> {
-    let track = self.queue_now_track()?;
+    let track = self
+      .queue_now_track()
+      .or_else(|| self.playing_youtube_music_item())?;
     Some(format!(
       "{} - {}",
       track.display_name(self.strings()),

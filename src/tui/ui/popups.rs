@@ -424,6 +424,11 @@ fn context_preview_lines(app: &App, max: usize) -> Vec<String> {
       .unwrap_or_default()
   };
 
+  #[cfg(feature = "youtube-music")]
+  if let Some(tracks) = app.youtube_music_up_next() {
+    return track_rows(tracks, 0, max);
+  }
+
   // 1. A suspended context is authoritative: the queue is draining over it.
   #[cfg(any(feature = "queue", feature = "internet-radio"))]
   if let Some(ctx) = app.queue_suspended.as_ref() {
@@ -513,11 +518,13 @@ pub fn draw_queue_in(f: &mut Frame<'_>, app: &App, area: Rect) {
   let style = app.user_config.theme.base_style();
   let mut items: Vec<ListItem> = Vec::new();
 
-  // Row 0: "Now playing" header. Prefer the native queue slot's current track;
-  // fall back to the Spotify Web-API mirror (external Connect device) otherwise.
+  // Row 0: the native slot or playing list takes precedence over Spotify's mirror.
   let now_text = app
     .queue_now_display()
     .or_else(|| {
+      if app.uses_youtube_music_queue() {
+        return None;
+      }
       app
         .queue
         .as_ref()
@@ -541,13 +548,14 @@ pub fn draw_queue_in(f: &mut Frame<'_>, app: &App, area: Rect) {
     // With an empty native queue, fall back to displaying the legacy Spotify
     // mirror only when controlling an external Connect device (the queue there
     // lives Spotify-side). Otherwise show a hint.
-    if app.spotify_external_device_active() {
+    if !app.uses_youtube_music_queue() && app.spotify_external_device_active() {
       if let Some(q) = app.queue.as_ref() {
         for item in &q.queue {
           items.push(ListItem::new(queue_item_line(item, app.strings())).style(style));
         }
       }
-    } else if !app.queue_owns_playback() {
+    } else if !app.queue_owns_playback() && app.youtube_music_up_next().is_none_or(<[_]>::is_empty)
+    {
       // While the queue owns playback the last queued track is the "Now playing"
       // row above, so an "empty" hint would contradict it — omit it there.
       items.push(
@@ -2100,6 +2108,11 @@ pub fn draw_party(f: &mut Frame<'_>, app: &App) {
     PartyStatus::Hosting => app.strings().popups.party_hosting_title,
     PartyStatus::Joined => app.strings().popups.party_joined_title,
     _ => app.strings().popups.party_title,
+  };
+  let title = if app.party_source() == Source::YouTubeMusic {
+    format!("{title} · YouTube Music")
+  } else {
+    title.to_owned()
   };
 
   let paragraph = Paragraph::new(lines)

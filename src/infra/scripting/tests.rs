@@ -2402,6 +2402,31 @@ mod data_read_tests {
     }
   }
 
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_youtube_music_queue_read_resolves_locally_in_playback_order() {
+    let test = crate::infra::progressive_playback::testing::session_app(&["Now", "Later"]).await;
+    let mut app = test.mock.app.lock().await;
+    app
+      .native_queue
+      .push(track("ytmusic:track:queued", "Queued"));
+    let mut engine = ScriptEngine::new().unwrap();
+    engine
+      .load_source(
+        "reader",
+        r#"
+      spotatui.get_queue(function(data, err)
+        spotatui.notify(data.currently_playing.track.name .. ":" ..
+          data.items[1].track.name .. ":" .. data.items[2].track.name, 1)
+      end)
+    "#,
+      )
+      .unwrap();
+    engine.process_data_requests_for_test(&mut app, Instant::now());
+    assert!(matches!(one(&engine), Action::Notify(msg, 1) if msg == "Now:Queued:Later"));
+    assert!(test.mock.events.try_recv().is_err());
+  }
+
   #[test]
   fn get_queue_resolves_with_flattened_items() {
     let mut engine = ScriptEngine::new().unwrap();

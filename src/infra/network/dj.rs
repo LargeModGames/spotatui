@@ -1266,7 +1266,7 @@ impl Network {
     uris: &[String],
   ) -> anyhow::Result<HashMap<String, SongLike>> {
     let epoch = request.liked_epoch().await;
-    let ids: Vec<_> = uris.iter().filter_map(|uri| map::video_id(uri)).collect();
+    let ids: Vec<_> = uris.iter().filter_map(|uri| map::song_id(uri)).collect();
     let tracks = request.client().tracks(&ids).await?;
     let mut app = request.library().await.context("the account changed")?;
     youtube_music::note_likes(&mut app, &tracks, epoch);
@@ -1288,7 +1288,7 @@ impl Network {
       Err(e) => Err(e),
     };
     let tracks = match found {
-      Ok(tracks) => map::tracks(&tracks),
+      Ok(tracks) => tracks,
       Err(e) => {
         let failed = uris.iter().map(|uri| format!("{uri}: {e}"));
         report.lookup_errors.extend(failed);
@@ -1296,8 +1296,8 @@ impl Network {
       }
     };
     for uri in uris {
-      match tracks.iter().find(|track| track.uri.as_ref() == Some(*uri)) {
-        Some(track) if track.is_playable => report.resolved.push(track.clone()),
+      match map::requested_track(&tracks, uri) {
+        Some(track) if track.is_playable => report.resolved.push(track),
         Some(_) => report.unresolved.push(format!("{uri} (not playable)")),
         None => report.unresolved.push(uri.to_string()),
       }
@@ -1371,8 +1371,10 @@ impl Network {
       }
     }
 
-    let is_youtube_music =
-      |uri: &String| cfg!(feature = "youtube-music") && uri.starts_with("ytmusic:track:");
+    let is_youtube_music = |uri: &String| {
+      cfg!(feature = "youtube-music")
+        && (uri.starts_with("ytmusic:track:") || uri.starts_with("ytmusic:episode:"))
+    };
     #[cfg(feature = "youtube-music")]
     {
       let youtube_music: Vec<&String> = uris.iter().filter(|uri| is_youtube_music(uri)).collect();

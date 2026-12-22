@@ -790,8 +790,7 @@ pub struct App {
   display_revisions: DisplayRevisions,
   /// The playback view the Playback revision last counted.
   playback_view: PlaybackView,
-  /// The queue view the Queue revision last counted: the Spotify mirror, the native queue, the playing slot.
-  queue_view: (Option<QueueState>, Vec<TrackInfo>, Option<TrackInfo>),
+  queue_view: QueueView,
   /// Retained content of plugin-registered custom screens, keyed by screen
   /// name. Written by script effects; read by the draw loop.
   pub plugin_screens:

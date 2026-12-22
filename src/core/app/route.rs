@@ -197,9 +197,13 @@ impl RouteId {
   ];
 
   /// What a startup route needs before its screen opens populated.
-  pub(crate) fn startup_requirement(&self) -> Requirement {
+  pub(crate) fn startup_requirement(&self, source: Source) -> Requirement {
     match self {
       RouteId::Home | RouteId::Stats => Requirement::None,
+      RouteId::Discover if source == Source::YouTubeMusic => {
+        Requirement::Capability(Capability::Catalog)
+      }
+      _ if source == Source::YouTubeMusic => Requirement::Capability(Capability::Library),
       _ => Requirement::SpotifySession,
     }
   }
@@ -280,6 +284,7 @@ impl App {
       self.cancel_apple_music_browse();
       self.cancel_youtube_search();
       self.display_revisions.bump(DisplayDomain::Source);
+      self.display_revisions.bump(DisplayDomain::Party);
       self.view.playlist_scroll_offset.set(0);
       self.set_search_results(SearchResult::default());
     }
@@ -478,8 +483,9 @@ impl App {
         album_request(track).ok_or(self.strings().status.app.queued_no_album)
       }
       PlayingItem::NotSpotify => self
-        .playing_youtube_music_track()
-        .and_then(album_request)
+        .playing_youtube_music_show()
+        .map(|uri| IoEvent::GetShow(uri.to_string()))
+        .or_else(|| self.playing_youtube_music_track().and_then(album_request))
         .ok_or(self.strings().status.app.jump_album_spotify),
       PlayingItem::Nothing => Err(self.strings().status.app.nothing_playing),
     };
@@ -575,6 +581,8 @@ impl App {
       self.open_playlist_tracks(playlist_id, TrackTableContext::MyPlaylists);
     } else if uri.starts_with("ytmusic:album:") {
       self.dispatch(IoEvent::GetAlbum(uri.to_string()));
+    } else if uri.starts_with("ytmusic:show:") {
+      self.dispatch(IoEvent::GetShow(uri.to_string()));
     } else if uri.starts_with("ytmusic:artist:") {
       self.jump_to_artist_album();
     }
@@ -725,10 +733,9 @@ mod tests {
     assert!(matches!(rx.try_recv(), Ok(IoEvent::GetAlbumForTrack(id)) if id == "queuedtrack"));
   }
 
-  #[cfg(feature = "audio-decode-queue")]
+  #[cfg(feature = "youtube-music")]
   #[test]
   fn a_playing_youtube_music_song_opens_its_album_and_its_artist() {
-    use crate::infra::queue::{DecodedQueuePlayback, QueueNowPlaying};
     let (mut app, rx) = session_free_app();
     let mut track = queue_track(Some("ytmusic:track:song"), "Song");
     track.album_id = Some("ytmusic:album:album".to_string());
@@ -736,15 +743,7 @@ mod tests {
       id: Some("ytmusic:artist:artist".to_string()),
       name: "Artist".to_string(),
     }];
-    app.queue_now = Some(QueueNowPlaying::Decoded(DecodedQueuePlayback {
-      player: Arc::new(crate::infra::audio::LocalPlayer::without_audio_device()),
-      track,
-      advancing: false,
-      fetch_id: 0,
-      tempfile: None,
-      abort_handle: None,
-      quality: None,
-    }));
+    crate::core::test_helpers::play_on_youtube_music(&mut app, track);
 
     app.jump_to_album();
     assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(event))
@@ -753,6 +752,21 @@ mod tests {
     app.jump_to_artist_album();
     assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(event))
       if matches!(&*event, IoEvent::GetArtist(id, ..) if id == "ytmusic:artist:artist")));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_playing_youtube_music_episode_opens_its_show() {
+    let test = crate::infra::progressive_playback::testing::session_app(&["one"]).await;
+    let mut app = test.mock.app.lock().await;
+    let session = app.progressive_playback.as_mut().unwrap();
+    session.context = Some("ytmusic:show:PLtalk".into());
+    session.tracks[0].uri = Some("ytmusic:episode:one".into());
+    app.jump_to_album();
+    assert!(
+      matches!(test.mock.events.try_recv(), Ok(IoEvent::YtMusic(event))
+      if matches!(&*event, IoEvent::GetShow(id) if id == "ytmusic:show:PLtalk"))
+    );
   }
 
   #[test]

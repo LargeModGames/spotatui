@@ -8,7 +8,7 @@ use anyhow::Result;
 use tokio::sync::{mpsc, Mutex};
 
 use super::service::{service, Request};
-use super::{account, catalog, edits, library, radio};
+use super::{account, catalog, edits, library, podcasts, radio};
 use crate::core::app::{App, YouTubeMusicRequest};
 use crate::infra::network::IoEvent;
 
@@ -61,6 +61,8 @@ fn is_change(event: &IoEvent) -> bool {
   matches!(
     event,
     IoEvent::ToggleSaveTrack(_)
+      | IoEvent::CurrentUserSavedShowAdd(_)
+      | IoEvent::CurrentUserSavedShowDelete(_)
       | IoEvent::CurrentUserSavedAlbumAdd(_)
       | IoEvent::CurrentUserSavedAlbumDelete(_)
       | IoEvent::UserFollowArtists(_)
@@ -85,6 +87,12 @@ async fn change(request: &Request, event: IoEvent) -> Result<()> {
 }
 
 async fn answer(request: &Request, event: IoEvent) {
+  // A prefetch owns no spinner or error surface. An actual open retries a
+  // failure and reports it through the normal path.
+  if matches!(event, IoEvent::PrefetchPlaylist(..)) {
+    let _ = run(request, event).await;
+    return;
+  }
   let result = if is_change(&event) {
     change(request, event).await
   } else {
@@ -127,6 +135,23 @@ async fn run(request: &Request, event: IoEvent) -> Result<()> {
     }
 
     IoEvent::GetPlaylists => library::playlists(request).await,
+    IoEvent::PrefetchPlaylist(uri, library) => {
+      let (Some(id), Ok(_one)) = (
+        super::map::playlist_id(&uri),
+        request.service.prefetching.try_lock(),
+      ) else {
+        return Ok(());
+      };
+      let list = {
+        let app = request.app.lock().await;
+        if !request.is_current() || app.shown_youtube_music_library() != Some(library) {
+          return Ok(());
+        }
+        request.service.playlist(&id)
+      };
+      list.read(request.client(), None).await?;
+      Ok(())
+    }
     IoEvent::GetPlaylistItems(uri, offset) => library::playlist_page(request, &uri, offset).await,
     IoEvent::SearchPlaylistTracks(uri, query) => {
       library::search_playlist(request, &uri, &query).await
@@ -135,6 +160,18 @@ async fn run(request: &Request, event: IoEvent) -> Result<()> {
     IoEvent::GetCurrentSavedTracks(offset) => library::liked_songs(request, offset).await,
     IoEvent::CurrentUserSavedTracksContains(uris) => library::check_likes(request, &uris).await,
     IoEvent::GetCurrentUserSavedAlbums(offset) => library::albums(request, offset).await,
+    IoEvent::GetCurrentUserSavedShows(_) => podcasts::saved(request, true).await,
+    IoEvent::CurrentUserSavedShowsContains(_) => podcasts::saved(request, false).await,
+    IoEvent::GetShowEpisodes(show) => {
+      let uri = show.id.clone().unwrap_or_default();
+      podcasts::open(request, &uri, Some(*show)).await
+    }
+    IoEvent::GetShow(uri) => podcasts::open(request, &uri, None).await,
+    IoEvent::GetCurrentShowEpisodes(uri, offset) => {
+      podcasts::more(request, &uri, offset.unwrap_or_default()).await
+    }
+    IoEvent::CurrentUserSavedShowAdd(uri) => edits::save_show(request, &uri, true).await,
+    IoEvent::CurrentUserSavedShowDelete(uri) => edits::save_show(request, &uri, false).await,
     IoEvent::GetFollowedArtists(after) => library::artists(request, after).await,
     IoEvent::GetRecentlyPlayed => library::history(request, true).await,
     IoEvent::GetRecentlyPlayedSilent | IoEvent::GetHomeRecentlyPlayed => {

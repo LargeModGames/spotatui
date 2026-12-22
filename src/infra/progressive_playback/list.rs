@@ -32,7 +32,7 @@ pub(super) async fn start(
     app.lock().await.end_suspended_session();
     return;
   };
-  let Some(songs) = Songs::of(service.client(), uri) else {
+  let Some(songs) = Songs::for_playback(&service, uri) else {
     report_invalid_uri(app, Source::YouTubeMusic).await;
     app.lock().await.end_suspended_session();
     return;
@@ -118,7 +118,7 @@ async fn spawn_loader(
       if !is_live {
         return;
       }
-      if head.is_none() {
+      if head.is_none() && songs.needs_request() {
         tokio::time::sleep(PAGE_PAUSE).await;
       }
     }
@@ -230,6 +230,10 @@ impl ProgressivePlayback {
   /// Whether playback stops after this track unless the radio goes on.
   pub(super) fn wants_radio(&self, repeat: RepeatMode) -> bool {
     self.provider.youtube_music().is_some()
+      && self
+        .current()
+        .and_then(|t| t.uri.as_deref())
+        .is_some_and(|uri| uri.starts_with("ytmusic:track:"))
       && repeat == RepeatMode::Off
       && !self.growing
       && self.index + 1 >= self.tracks.len()

@@ -104,12 +104,17 @@ const YOUTUBE_MUSIC_LINKS: [RegExp, string][] = [
   [/^watch\?(?:.*&)?v=([\w-]+)/, "track"],
   [/^playlist\?(?:.*&)?list=(?:VL)?([\w-]+)/, "playlist"],
   [/^browse\/VL([\w-]+)/, "playlist"],
+  [/^browse\/MPSP([\w-]+)/, "show"],
+  [/^browse\/MPED([\w-]{11})(?:[?#]|$)/, "episode"],
+  [/^podcast\/([\w-]{11})(?:[?#]|$)/, "episode"],
+  [/^podcast\/([\w-]+)/, "show"],
   [/^browse\/(MPREb_[\w-]+)/, "album"],
   [/^(?:channel|browse)\/(UC[\w-]+)/, "artist"],
 ];
 
 function youtubeMusicUri(text: string): string | null {
-  if (/^ytmusic:(track|album|artist|playlist):[\w-]+$/.test(text)) return text;
+  if (/^ytmusic:(track|album|artist|playlist|show|episode):[\w-]+$/.test(text))
+    return text;
   const path = /^https?:\/\/music\.youtube\.com\/(.+)$/.exec(text)?.[1] ?? "";
   for (const [pattern, kind] of YOUTUBE_MUSIC_LINKS) {
     const id = pattern.exec(path)?.[1];
@@ -130,9 +135,10 @@ export function pastedLink(
   if (!uri) return null;
   return {
     source: sourceOf(uri),
-    action: uri.includes(":track:")
-      ? { PlayUris: { uris: [uri], offset: null } }
-      : { PlayContext: { uri, offset: null } },
+    action:
+      uri.includes(":track:") || uri.includes(":episode:")
+        ? { PlayUris: { uris: [uri], offset: null } }
+        : { PlayContext: { uri, offset: null } },
   };
 }
 

@@ -312,7 +312,13 @@ export const partyNone: ServerMessage[] = [
   {
     kind: "party",
     rev: 1,
-    payload: { phase: "disconnected", room: null, available: true },
+    payload: {
+      phase: "disconnected",
+      room: null,
+      source: "Spotify",
+      spotify_connected: true,
+      available: true,
+    },
   },
 ];
 
@@ -707,6 +713,8 @@ export const partyHosting: ServerMessage[] = [
     rev: 2,
     payload: {
       phase: "hosting",
+      source: "Spotify",
+      spotify_connected: true,
       available: true,
       room: {
         host: true,

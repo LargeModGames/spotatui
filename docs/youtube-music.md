@@ -11,7 +11,7 @@ spotatui has both. They are two separate sources, each with its own playlists.
 | | YouTube Music | YouTube |
 |---|---|---|
 | You need | Nothing; a Google sign-in for your library | [yt-dlp](https://github.com/yt-dlp/yt-dlp) |
-| Search | Songs, albums, artists and playlists | Songs and videos |
+| Search | Songs, albums, artists, playlists and podcasts | Songs and videos |
 | Playlists | In your account | In a file on your computer |
 | Liked songs, albums, artists, Discover, radio | Yes | No |
 | Video | No | Yes, [in the terminal](configuration.md#youtube-video-in-the-tui) |
@@ -66,11 +66,23 @@ If your Google account has more than one YouTube channel, each channel has its o
 
 [Log in to Spotify](installation.md#connecting-to-spotify) and sign in to YouTube Music. Then, in the terminal app, make Spotify the source, highlight a playlist in the sidebar, press `M` and pick **YouTube Music**. spotatui creates a private playlist with the same name in your account, or uses the one you already have, and copies the songs. Every later start of spotatui copies the changes of the Spotify playlist too. Changes on YouTube Music are not copied back. The steps, the match rules and how to stop the sync are in [Playlist sync](playlist-sync.md).
 
+## Opening a playlist
+
+The first rows appear as soon as the first page arrives. You can play a song while the rest of the list loads. The table and player share those requests.
+
+Pausing on a playlist for 200 ms in the terminal sidebar or hovering or focusing it on the desktop starts a first-page read. Only one preview loads at a time. spotatui keeps up to twelve pages of each of the four most recent playlists in memory for one minute. An edit in spotatui, a channel change or signing out clears the affected pages. If you edit on another device, reopen the list after a minute to see those changes. [Playlist sync](playlist-sync.md) always checks the server.
+
+## Podcasts
+
+Search for a show or paste its YouTube Music link. Open a show to choose a playable episode in the terminal or desktop app. On mobile, tapping a show starts playback. With a sign-in, follow shows to find them in **Podcasts** in your library. A show ends after its last episode without starting a song radio.
+
 ## Good to know
 
-- **Links:** paste a `music.youtube.com`, `youtube.com` or `youtu.be` link into the search to get that song, album, artist or playlist.
+- **Links:** paste a `music.youtube.com`, `youtube.com` or `youtu.be` link into the search to get that song, album, artist, playlist, show or episode.
 - **Radio:** press `r` on a song in the terminal, or use **Go to song radio** in its menu on the page. When the last song of a list ends and repeat is off, a radio of similar songs goes on. Turn off **Autoplay** in the Settings to stop there.
 - **Listening history:** with a sign-in, the songs you hear go into the history of your account. [One setting](configuration.md#youtube-music) turns that off.
+- **Up next** shows up to 20 upcoming songs or episodes from the playing list after the tracks you queued yourself. Changing the source you browse keeps the playing list.
+- **[Listening Party](listening-party.md)** works when the host and guests all choose YouTube Music. Each listener needs access to the item.
 - **New playlists are private.** Change that in YouTube Music.
 - **Everywhere else:** the [command line](cli.md#spotify-and-youtube-music), the [MCP server](mcp-setup.md), the [AI DJ](ai-dj.md) and [Lua plugins](scripting.md) work with YouTube Music too.
 
@@ -78,8 +90,8 @@ If your Google account has more than one YouTube channel, each channel has its o
 
 - **Audio quality:** spotatui plays AAC at about 128 kbps, and there is no setting for it. The 256 kbps files of YouTube Premium are not available, also with a Premium account.
 - **Songs that do not play:** songs with an age limit, private songs, songs for paying members, songs that are not available in your country, and live streams. spotatui shows the reason and goes to the next song of the list.
-- **Not in spotatui:** podcasts, uploaded songs, the picture of music videos, and changes to the name or the order of a playlist.
-- **Listening Party** follows Spotify tracks only.
+- **Episodes** can lack descriptions, release dates and saved progress. The app does not sync episode bookmarks between devices.
+- **Other limits** include uploaded songs, the picture of music videos, remote device transfer and changes to the name or order of a playlist.
 
 ## Troubleshooting
 

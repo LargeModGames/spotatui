@@ -113,6 +113,19 @@ fn ensure_connected(
 
 fn public_item_link(uri: &str) -> Option<(&'static str, String)> {
   match uri.split_once(':')? {
+    #[cfg(feature = "youtube-music")]
+    ("ytmusic", _) => {
+      let id = crate::infra::ytmusic::map::public_video_id(uri)?;
+      let path = if uri.starts_with("ytmusic:episode:") {
+        "podcast/"
+      } else {
+        "watch?v="
+      };
+      Some((
+        "Open in YouTube Music",
+        format!("https://music.youtube.com/{path}{id}"),
+      ))
+    }
     #[cfg(feature = "youtube")]
     ("youtube", id) if id.len() == 11 && crate::infra::youtube::is_valid_video_id(id) => Some((
       "Open on YouTube",
@@ -228,6 +241,18 @@ mod tests {
     );
   }
 
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn youtube_music_buttons_link_to_the_song_or_episode_only() {
+    for (kind, path) in [("track", "watch?v="), ("episode", "podcast/")] {
+      let uri = format!("ytmusic:{kind}:video-00001");
+      let url = format!("https://music.youtube.com/{path}video-00001");
+      let buttons = buttons_with_links(&uri, &url);
+      assert_eq!(buttons[0]["label"], "Open in YouTube Music");
+      assert_eq!(buttons[0]["url"], url);
+    }
+  }
+
   #[test]
   fn private_or_invalid_items_only_link_to_the_repo() {
     for uri in [
@@ -236,6 +261,10 @@ mod tests {
       "spotify:track:bad?token=secret",
       "youtube:5NV6Rdv1a3I&token=secret",
       "youtube:short",
+      "ytmusic:playlist:video-00001",
+      "ytmusic:track:short",
+      "ytmusic:episode:video-00001?token=secret",
+      "ytmusic:track:video-0000?",
       "youtube:5NV6Rdv1a3?",
     ] {
       assert_eq!(

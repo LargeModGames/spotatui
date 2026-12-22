@@ -7,10 +7,13 @@ use ytmusic::{AlbumId, ChannelId, Link, PlaylistId, VideoId, WatchTarget};
 use super::account::OWNER;
 use crate::core::app::{BrowseItem, DiscoverPlaylist};
 use crate::core::plugin_api::{
-  AlbumInfo, ArtistInfo, ArtistRef, GeneratedTrackName, PlaylistInfo, TrackInfo,
+  AlbumInfo, ArtistInfo, ArtistRef, EpisodeInfo, GeneratedTrackName, PlaylistInfo, ShowInfo,
+  TrackInfo,
 };
 
 const TRACK: &str = "ytmusic:track:";
+const SHOW: &str = "ytmusic:show:";
+const EPISODE: &str = "ytmusic:episode:";
 const ALBUM: &str = "ytmusic:album:";
 const ARTIST: &str = "ytmusic:artist:";
 const PLAYLIST: &str = "ytmusic:playlist:";
@@ -18,12 +21,67 @@ const PAGE: &str = "ytmusic:page:";
 /// Wide enough for the cover panel of every frontend.
 const COVER_SIZE: u32 = 544;
 
-pub fn video_id(uri: &str) -> Option<VideoId> {
+pub fn song_id(uri: &str) -> Option<VideoId> {
   VideoId::new(uri.strip_prefix(TRACK)?).ok()
+}
+
+/// Songs and podcast episodes share the player and queue lookup.
+pub fn video_id(uri: &str) -> Option<VideoId> {
+  VideoId::new(
+    uri
+      .strip_prefix(TRACK)
+      .or_else(|| uri.strip_prefix(EPISODE))?,
+  )
+  .ok()
+}
+
+/// Only share a complete video id outside the app.
+pub fn public_video_id(uri: &str) -> Option<VideoId> {
+  video_id(uri).filter(|id| id.as_str().len() == 11)
 }
 
 pub fn track_uri(id: &VideoId) -> String {
   format!("{TRACK}{}", id.as_str())
+}
+
+pub fn show_id(uri: &str) -> Option<PlaylistId> {
+  PlaylistId::new(uri.strip_prefix(SHOW)?).ok()
+}
+
+pub fn show_uri(id: &PlaylistId) -> String {
+  format!("{SHOW}{id}")
+}
+
+pub fn show(podcast: &model::Podcast) -> ShowInfo {
+  let uri = show_uri(&podcast.id);
+  ShowInfo {
+    id: Some(uri.clone()),
+    uri: Some(uri),
+    name: podcast.title.clone(),
+    publisher: podcast
+      .author
+      .as_ref()
+      .map(|author| author.name.clone())
+      .unwrap_or_default(),
+    image_url: cover(&podcast.thumbnails),
+    ..ShowInfo::default()
+  }
+}
+
+pub fn episode(track: &Track, show: &ShowInfo) -> EpisodeInfo {
+  let uri = track.video_id.as_ref().map(|id| format!("{EPISODE}{id}"));
+  EpisodeInfo {
+    id: uri.clone(),
+    is_playable: track.available && uri.is_some(),
+    uri,
+    name: track.title.clone(),
+    show_name: show.name.clone(),
+    image_url: cover(&track.thumbnails).or_else(|| show.image_url.clone()),
+    duration_ms: track.duration.map_or(0, |time| time.as_millis() as u64),
+    description: String::new(),
+    release_date: String::new(),
+    resume_point: None,
+  }
 }
 
 pub fn album_id(uri: &str) -> Option<AlbumId> {
@@ -54,17 +112,33 @@ pub fn playlist_uri(id: &PlaylistId) -> String {
 pub fn uri_of(text: &str) -> Option<String> {
   let text = text.trim();
   if text.starts_with(super::SCHEME) {
-    let track = video_id(text).map(|id| track_uri(&id));
+    let track = video_id(text).map(|_| text.to_string());
     return track
+      .or_else(|| show_id(text).map(|id| show_uri(&id)))
       .or_else(|| album_id(text).map(|id| album_uri(&id)))
       .or_else(|| artist_id(text).map(|id| artist_uri(&id)))
       .or_else(|| playlist_id(text).map(|id| playlist_uri(&id)));
+  }
+  // A watch link does not distinguish an episode from a song. A podcast
+  // link does. Use the same host and id validation as the crate's parser.
+  let path = text.split(['?', '#']).next()?.trim_end_matches('/');
+  if let Some((base, id)) = path
+    .rsplit_once("/browse/MPED")
+    .or_else(|| path.rsplit_once("/podcast/"))
+  {
+    if id.len() == 11 {
+      let link = Link::parse(&format!("{base}/watch?v={id}"))?;
+      if matches!(link, Link::Track { video, .. } if video.as_str() == id) {
+        return Some(format!("{EPISODE}{id}"));
+      }
+    }
   }
   match Link::parse(text)? {
     Link::Track { video, .. } => Some(track_uri(&video)),
     Link::Album(id) => Some(album_uri(&id)),
     Link::Artist(id) => Some(artist_uri(&id)),
     Link::Playlist(id) => Some(playlist_uri(&id)),
+    Link::Podcast(id) => Some(show_uri(&id)),
     _ => None,
   }
 }
@@ -132,9 +206,23 @@ pub fn track(track: &Track) -> Option<TrackInfo> {
   track.video_id.as_ref().map(|_| row(track))
 }
 
+/// A queue lookup can omit the episode kind. Keep the requested identity,
+/// matching by video id because a missing video leaves no row in the answer.
+pub fn requested_track(tracks: &[Track], uri: &str) -> Option<TrackInfo> {
+  let id = video_id(uri)?;
+  let track = tracks.iter().find(|t| t.video_id.as_ref() == Some(&id))?;
+  let mut info = row(track);
+  info.id = Some(uri.to_string());
+  info.uri = info.id.clone();
+  Some(info)
+}
+
 /// The row of a playlist entry. A deleted or private one has no id and cannot play.
 pub fn row(track: &Track) -> TrackInfo {
-  let uri = track.video_id.as_ref().map(track_uri);
+  let uri = track.video_id.as_ref().map(|id| match track.kind {
+    TrackKind::Episode => format!("{EPISODE}{id}"),
+    _ => track_uri(id),
+  });
   let artist_refs = artist_refs(&track.artists);
   let album = track.album.as_ref();
   TrackInfo {
@@ -341,10 +429,31 @@ mod tests {
         "ytmusic:artist:UCa",
       ),
       ("ytmusic:album:MPREb_a", "ytmusic:album:MPREb_a"),
+      (
+        "https://music.youtube.com/browse/MPSPPLtalk",
+        "ytmusic:show:PLtalk",
+      ),
+      ("ytmusic:show:PLtalk", "ytmusic:show:PLtalk"),
+      ("ytmusic:episode:episode0001", "ytmusic:episode:episode0001"),
+      (
+        "https://music.youtube.com/podcast/episode0001?si=x",
+        "ytmusic:episode:episode0001",
+      ),
+      (
+        "music.youtube.com/browse/MPEDepisode0001",
+        "ytmusic:episode:episode0001",
+      ),
     ] {
       assert_eq!(uri_of(text).as_deref(), Some(uri), "{text}");
     }
-    for text in ["daft punk", "youtube", "ytmusic:album:x", "spotify:track:a"] {
+    for text in [
+      "daft punk",
+      "youtube",
+      "ytmusic:album:x",
+      "spotify:track:a",
+      "https://music.youtube.com.example.org/podcast/episode0001",
+      "https://evil@music.youtube.com/browse/MPEDepisode0001",
+    ] {
       assert_eq!(uri_of(text), None, "{text}");
     }
   }

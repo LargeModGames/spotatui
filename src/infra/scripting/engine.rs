@@ -631,6 +631,12 @@ impl ScriptEngine {
         continue;
       }
 
+      if req.kind == PluginDataKind::Queue && app.uses_youtube_music_queue() {
+        let value = self.data_value(req.kind, app);
+        self.deliver_data_result(req.token, value.map_err(|e| e.to_string()));
+        continue;
+      }
+
       let requested_gen = app.plugin_data_generations.get(req.kind);
       let event = match req.kind {
         PluginDataKind::Playlists => Some(IoEvent::GetPlaylists),

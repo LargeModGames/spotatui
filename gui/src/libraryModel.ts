@@ -38,17 +38,24 @@ const PLAYLIST_KEYS: Record<
   AppleMusic: "apple_music",
 };
 
-/** The queue after the playing track: the native queue first, then Spotify's while Spotify plays. */
+/** The playing list resumes after the editable queue, even across a source change. */
+export function contextTracks(
+  queue: QueuePayload | null | undefined,
+  spotifyPlays: boolean,
+): TrackInfo[] {
+  return (
+    queue?.youtube_music ??
+    ((spotifyPlays && queue?.spotify.items) || []).flatMap((item) =>
+      item.track ? [item.track] : [],
+    )
+  );
+}
+
 export function upNext(
   queue: QueuePayload | undefined,
   spotifyPlays: boolean,
 ): TrackInfo[] {
-  return [
-    ...(queue?.native ?? []),
-    ...((spotifyPlays && queue?.spotify.items) || []).flatMap((item) =>
-      item.track ? [item.track] : [],
-    ),
-  ];
+  return [...(queue?.native ?? []), ...contextTracks(queue, spotifyPlays)];
 }
 
 /** The sidebar list for a source; stations carry no count. */

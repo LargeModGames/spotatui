@@ -48,7 +48,10 @@ pub(super) fn play_selected(app: &mut App) {
 /// Total selectable rows: the now-playing header plus every queue item, or the
 /// Spotify queue rows the screen shows for an external device.
 fn row_count(app: &App) -> usize {
-  1 + if app.native_queue.is_empty() && app.spotify_external_device_active() {
+  1 + if app.native_queue.is_empty()
+    && !app.uses_youtube_music_queue()
+    && app.spotify_external_device_active()
+  {
     app.queue.as_ref().map_or(0, |q| q.queue.len())
   } else {
     app.native_queue.len()

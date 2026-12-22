@@ -532,7 +532,7 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Literal("D"),
       help.context_library_podcasts,
     )
-    .needs(SPOTIFY),
+    .needs(LIBRARY),
     row(help.playlist_delete, Literal("D"), help.context_playlist).needs(PLAYLIST_WRITE),
     row(help.playlist_mirror, Literal("M"), help.context_playlist).needs(PLAYLIST_SYNC),
     row(help.radio_remove, Literal("D"), help.context_radio).needs(RADIO),
@@ -548,9 +548,9 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Literal("S"),
       help.context_selected_playlist,
     ),
-    row(help.episode_sort, Literal("S"), help.context_selected_show).needs(SPOTIFY),
-    row(help.show_follow, Literal("s"), help.context_selected_show).needs(SPOTIFY),
-    row(help.show_unfollow, Literal("D"), help.context_selected_show).needs(SPOTIFY),
+    row(help.episode_sort, Literal("S"), help.context_selected_show).needs(SPOTIFY_OR_YTM),
+    row(help.show_follow, Literal("s"), help.context_selected_show).needs(LIBRARY),
+    row(help.show_unfollow, Literal("D"), help.context_selected_show).needs(LIBRARY),
     row(
       help.queue_add,
       Binding(|k| k.add_item_to_queue),
@@ -613,7 +613,7 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Binding(|k| k.listening_party),
       help.context_general,
     )
-    .needs(SESSION),
+    .needs(crate::core::requirement::SESSION_OR_YOUTUBE_MUSIC),
     #[cfg(feature = "ai-dj")]
     row(help.dj_open, Binding(|k| k.dj_open), help.context_ai_dj),
     #[cfg(feature = "ai-dj")]
@@ -866,6 +866,7 @@ pub fn default_binding(action: &Action) -> Exposure<TuiSurface> {
       Unbound("no sort menu opens on Recently Played")
     }
     Action::Open(_) => literal(ENTER, "Selected block"),
+    Action::PrefetchPlaylist(_) => Unbound("a short pause on a playlist row triggers the read"),
     Action::OpenShowEpisodes(_) => literal(ENTER, "Library -> Podcasts"),
     Action::OpenLibrary(
       LibraryTarget::Discover
@@ -1240,7 +1241,7 @@ mod tests {
   }
 
   #[test]
-  fn the_help_of_youtube_music_lists_the_library_keys_and_no_podcast_key() {
+  fn the_help_of_youtube_music_distinguishes_the_library_and_guest_keys() {
     let help = &crate::core::i18n::EN.help;
     let rows = |signed_in| help_rows(&crate::core::test_helpers::app_on_youtube_music(signed_in).0);
     let has = |rows: &[Vec<String>], description: &str, context: &str| {
@@ -1250,6 +1251,9 @@ mod tests {
     };
     let library = [
       (help.album_delete, help.context_library_albums),
+      (help.show_remove, help.context_library_podcasts),
+      (help.show_follow, help.context_selected_show),
+      (help.show_unfollow, help.context_selected_show),
       (help.artist_unfollow, help.context_artist_unfollow),
       (help.album_save, help.context_save_album),
       (help.follow_artist_playlist, help.context_search_results),
@@ -1259,6 +1263,8 @@ mod tests {
       (help.quick_add_playing, help.context_global),
     ];
     let no_sign_in = [
+      (help.party_open, help.context_general),
+      (help.episode_sort, help.context_selected_show),
       (help.current_album, help.context_general),
       (help.current_artist_albums, help.context_general),
       (help.current_context, help.context_general),
@@ -1268,11 +1274,6 @@ mod tests {
       (help.stats_play, help.context_stats),
       (help.playlist_pin, help.context_playlist),
     ];
-    let spotify = [
-      (help.show_remove, help.context_library_podcasts),
-      (help.show_follow, help.context_selected_show),
-      (help.party_open, help.context_general),
-    ];
     let (guest, member) = (rows(false), rows(true));
     for (description, context) in library {
       assert!(has(&member, description, context), "{description}");
@@ -1281,9 +1282,6 @@ mod tests {
     for (description, context) in no_sign_in {
       assert!(has(&member, description, context), "{description}");
       assert!(has(&guest, description, context), "{description}");
-    }
-    for (description, context) in spotify {
-      assert!(!has(&member, description, context), "{description}");
     }
   }
 
@@ -1530,6 +1528,7 @@ mod tests {
     "OpenChangelogLink",
     "Pause",
     "Play",
+    "PrefetchPlaylist",
     "QueueTracks",
     "RefreshDevices",
     "RefreshQueue",
@@ -1791,6 +1790,7 @@ mod tests {
       Action::Navigate(NavTarget::Queue),
       Action::Back,
       Action::LoadMore(ListTarget::PlaylistTracks),
+      Action::PrefetchPlaylist("ytmusic:playlist:PLmix".to_string()),
       Action::Sort {
         context: SortContext::PlaylistTracks,
         field: SortField::default(),

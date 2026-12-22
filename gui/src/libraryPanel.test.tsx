@@ -345,7 +345,7 @@ describe("LibraryPanel header and filters", () => {
     expect(panel("Radio")).not.toContain('aria-label="Create playlist"');
   });
 
-  it("adds the Podcasts filter for Spotify only", () => {
+  it("adds the Podcasts filter for Spotify and leaves it out for YouTube", () => {
     expect(panel("Spotify")).toContain('aria-pressed="false">Podcasts<');
     expect(panel("YouTube")).not.toContain(">Podcasts<");
   });

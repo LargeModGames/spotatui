@@ -1,0 +1,1 @@
+- **Changing YouTube Music channels** clears the previous playlist and prevents an earlier listen from being reported on the new channel.

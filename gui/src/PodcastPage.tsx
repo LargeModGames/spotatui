@@ -131,10 +131,10 @@ export const PodcastPage = memo(function PodcastPage({
 
   const play = useCallback(
     (index: number) => {
-      const action = episodePlay(episodes, index);
+      const action = episodePlay(episodes, index, id);
       if (action) send(action);
     },
-    [episodes, send],
+    [episodes, id, send],
   );
 
   if (!page)
@@ -253,7 +253,7 @@ export function ShowHeader({
           large
           disabled={newest < 0}
           onClick={() => {
-            const action = episodePlay(page.episodes, newest);
+            const action = episodePlay(page.episodes, newest, showId);
             if (action) send(action);
           }}
         />
@@ -362,7 +362,7 @@ export const EpisodeRow = memo(function EpisodeRow({
             className="episode-play"
             tabIndex={-1}
             aria-label={fmt(s.play_named, { name: episode.name })}
-            disabled={!episode.uri}
+            disabled={!episode.uri || !episode.is_playable}
             onClick={inRow(() => onPlay(index))}
             onDoubleClick={stop}
           >

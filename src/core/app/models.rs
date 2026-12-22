@@ -241,7 +241,7 @@ impl App {
     let has_more = self.track_table_has_more_rows();
     let positions = match self.track_table.context {
       Some(TrackTableContext::MyPlaylists | TrackTableContext::PlaylistSearch) if uri.is_some() => {
-        self.playlist_track_positions.clone()
+        self.playlist_track_positions.as_ref()
       }
       _ => None,
     };
@@ -249,22 +249,28 @@ impl App {
       Some(TrackTableContext::RecommendedTracks) => self.radio_seed_id.clone(),
       _ => None,
     };
-    let view = &self.track_table_view;
+    let view = &mut self.track_table_view;
+    let tracks = &self.track_table.tracks;
+    let same_prefix = tracks.starts_with(&view.tracks);
     if view.uri == uri
       && view.has_more == has_more
-      && view.positions == positions
+      && view.positions.as_ref() == positions
       && view.radio == radio
-      && view.tracks == self.track_table.tracks
+      && same_prefix
+      && view.tracks.len() == tracks.len()
     {
       return;
     }
-    self.track_table_view = TrackTableView {
-      uri,
-      tracks: self.track_table.tracks.clone(),
-      has_more,
-      positions,
-      radio,
-    };
+    // A growing list only needs a snapshot of the newly visible rows.
+    if same_prefix {
+      view.tracks.extend_from_slice(&tracks[view.tracks.len()..]);
+    } else {
+      view.tracks.clone_from(tracks);
+    }
+    view.uri = uri;
+    view.has_more = has_more;
+    view.positions = positions.cloned();
+    view.radio = radio;
     self.display_revisions.bump(DisplayDomain::TrackTable);
   }
 

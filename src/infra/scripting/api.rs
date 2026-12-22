@@ -447,7 +447,7 @@ pub(super) fn install_api(
         Action::PlayContext { uri, offset: None }
       } else {
         return Err(mlua::Error::RuntimeError(format!(
-          "spotatui.play_uri: expected a spotify:track/episode/album/playlist/artist/show or ytmusic:track/album/playlist/artist uri, got '{uri}'"
+          "spotatui.play_uri: expected a spotify:track/episode/album/playlist/artist/show or ytmusic:track/episode/album/playlist/artist/show uri, got '{uri}'"
         )));
       };
       shared.effects.borrow_mut().push(action);
@@ -463,7 +463,7 @@ pub(super) fn install_api(
     let play_context = lua.create_function(move |_, (uri, offset): (String, Option<usize>)| {
       if !is_context_uri(&uri) {
         return Err(mlua::Error::RuntimeError(format!(
-          "spotatui.play_context: expected a spotify:album/playlist/artist/show or ytmusic:album/playlist/artist uri, got '{uri}'"
+          "spotatui.play_context: expected a spotify:album/playlist/artist/show or ytmusic:album/playlist/artist/show uri, got '{uri}'"
         )));
       }
       shared
@@ -915,6 +915,7 @@ fn is_track_uri(uri: &str) -> bool {
   uri.starts_with("spotify:track:")
     || uri.starts_with("spotify:episode:")
     || uri.starts_with("ytmusic:track:")
+    || uri.starts_with("ytmusic:episode:")
 }
 
 /// True for the container URIs of Spotify and YouTube Music playable as a context.
@@ -926,6 +927,7 @@ fn is_context_uri(uri: &str) -> bool {
     || uri.starts_with("ytmusic:album:")
     || uri.starts_with("ytmusic:playlist:")
     || uri.starts_with("ytmusic:artist:")
+    || uri.starts_with("ytmusic:show:")
 }
 
 fn require_nonempty(function_name: &str, arg_name: &str, value: &str) -> mlua::Result<()> {

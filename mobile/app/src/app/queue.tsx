@@ -18,7 +18,7 @@ export default function QueueScreen() {
   const { send, item, queue, next } = useQueue();
   const now = queue?.now;
   const queued = queue?.native ?? [];
-  const fromSpotify = next.slice(queued.length);
+  const fromContext = next.slice(queued.length);
   const clear = () => send('ClearQueue');
   const list = (
     <ScrollView snapToInterval={term?.row} contentContainerStyle={!term && styles.sections}>
@@ -54,9 +54,9 @@ export default function QueueScreen() {
           })}
         </Section>
       )}
-      {fromSpotify.length > 0 && (
+      {fromContext.length > 0 && (
         <Section title={item?.context_name ? `Next from ${item.context_name}` : 'Next up'}>
-          {fromSpotify.map((track, index) => (
+          {fromContext.map((track, index) => (
             <TrackRow key={`${index}-${track.uri}`} image={track.image_url} title={track.name} subtitle={track.artists.join(', ')} />
           ))}
         </Section>

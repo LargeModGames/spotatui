@@ -121,6 +121,8 @@ impl std::fmt::Display for PartyStatus {
 
 #[derive(Clone, Debug)]
 pub struct PartySession {
+  /// Chosen at host or join time. Browsing another catalog never changes the room.
+  pub source: crate::core::source::Source,
   pub role: PartyRole,
   pub code: String,
   pub guests: Vec<String>,

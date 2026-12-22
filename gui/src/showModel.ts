@@ -1,4 +1,5 @@
 import { EN, type GuiStrings, fmt } from "./i18n";
+import { uriOfId, webLink } from "./format";
 import type { Action } from "./bindings/Action";
 import type { EpisodeInfo } from "./bindings/EpisodeInfo";
 import type { PodcastPage } from "./bindings/PodcastPage";
@@ -6,24 +7,28 @@ import type { PodcastPage } from "./bindings/PodcastPage";
 /** The row this far from the end of the loaded episodes asks for the next page once it scrolls into view. */
 export const NEAR_END = 5;
 
-/** Play the episodes from `index`: every episode with a URI, the offset counting only those. */
+/** Play the selected episode, counting only available rows in a URI list. */
 export function episodePlay(
   episodes: EpisodeInfo[],
   index: number,
+  context?: string | null,
 ): Action | null {
-  if (!episodes[index]?.uri) return null;
+  const track = episodes[index]?.uri;
+  if (!track || !episodes[index].is_playable) return null;
+  if (context?.startsWith("ytmusic:show:"))
+    return { PlayTrackInContext: { context, track } };
   const uris = episodes.flatMap((episode) =>
-    episode.uri ? [episode.uri] : [],
+    episode.uri && episode.is_playable ? [episode.uri] : [],
   );
   const offset = episodes
     .slice(0, index)
-    .filter((episode) => episode.uri).length;
+    .filter((episode) => episode.uri && episode.is_playable).length;
   return { PlayUris: { uris, offset } };
 }
 
 /** The newest episode that can play; the list is newest first. -1 when none can. */
 export function newestEpisode(episodes: EpisodeInfo[]): number {
-  return episodes.findIndex((episode) => episode.uri);
+  return episodes.findIndex((episode) => episode.uri && episode.is_playable);
 }
 
 /** "45 min", "1 hr 5 min", "2 hr", or "30 sec" under a minute; empty for no length. */
@@ -111,11 +116,11 @@ export function longDescription(text: string): boolean {
 }
 
 export function showLink(id: string): string {
-  return `https://open.spotify.com/show/${id}`;
+  return webLink(uriOfId("show", id)) ?? "";
 }
 
 export function episodeLink(id: string): string {
-  return `https://open.spotify.com/episode/${id}`;
+  return webLink(uriOfId("episode", id)) ?? "";
 }
 
 /** The show the channel holds for navigation: only one whose episodes landed, so back to a failed show fetches again. */

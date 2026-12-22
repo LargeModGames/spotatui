@@ -85,7 +85,11 @@ impl App {
         self.move_queue_item(&uri, from, to);
       }
       Action::ClearQueue => self.clear_native_queue(),
-      Action::RefreshQueue => self.dispatch_without_spinner(IoEvent::GetQueue),
+      Action::RefreshQueue => {
+        if !self.uses_youtube_music_queue() {
+          self.dispatch_without_spinner(IoEvent::GetQueue);
+        }
+      }
       Action::RefreshDevices => self.dispatch_without_spinner(IoEvent::GetDevicesSilent),
       Action::ReconnectNativeStreaming => self.reconnect_native_streaming(),
       Action::Search(query) => {
@@ -199,6 +203,7 @@ impl App {
       },
       Action::Sort { context, field } => self.apply_sort_field(context, field),
       Action::ToggleSortOrder(context) => self.toggle_sort_order(context),
+      Action::PrefetchPlaylist(uri) => self.prefetch_playlist(uri),
       Action::Open(target) => match target {
         super::OpenTarget::Album { id, from_search } => {
           if from_search {
@@ -402,7 +407,9 @@ fn apply_navigate(app: &mut App, target: NavTarget) {
   match target {
     NavTarget::Home => app.push_navigation_stack(RouteId::Home, ActiveBlock::Empty),
     NavTarget::Queue => {
-      app.dispatch(IoEvent::GetQueue);
+      if !app.uses_youtube_music_queue() {
+        app.dispatch(IoEvent::GetQueue);
+      }
       app.push_navigation_stack(RouteId::Queue, ActiveBlock::Queue);
     }
     NavTarget::Settings => app.open_settings_screen(),
