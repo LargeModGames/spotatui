@@ -174,13 +174,14 @@ The playback table has these fields:
 `repeat` is a Lua reserved word, so index it with `pb["repeat"]`, not `pb.repeat`. (The matching
 action is named `set_repeat` for the same reason.)
 
-The track's additional fields: `id` is the Spotify base62 track id (`nil` for local/unknown
-tracks); `album_id` is the album's base62 id, when known; `artist_refs` is an array of
+The track's additional fields: `id` is the Spotify base62 track id, or the full `ytmusic:track:` uri
+of a YouTube Music track (`nil` for local/unknown tracks); `album_id` is the album's base62 id or
+its `ytmusic:album:` uri, when known; `artist_refs` is an array of
 `{ id, name }` navigable artist references, populated when the source provides per-artist data
 and empty when only the combined `artists` display list is available (e.g. native-playback
 snapshots); `is_playable` and `is_local` default to `true`/`false`; `track_number` defaults to
 `0` and `explicit` to `false` when unknown; `image_url` is a directly-fetchable cover-art URL
-when the source provides one (e.g. Subsonic, YouTube, Qobuz), otherwise `nil`; `release_date` is
+when the source provides one (e.g. Subsonic, YouTube Music, Qobuz), otherwise `nil`; `release_date` is
 the release date of the track's album as the source reports it (`"1997"`, `"1997-01"` or
 `"1997-01-20"`; Spotify sends `"0000"` for an unknown date), or `nil` when the source has none.
 It is filled in track lists such as search results and saved tracks; the track in the playback
@@ -194,7 +195,8 @@ Use the async `get_*` reads below when you want to trigger a fetch and be told w
 
 ### Async data reads
 
-These request fresh data from Spotify and deliver it to a callback, following the same
+These request fresh data from Spotify, or from YouTube Music while it is the source on screen, and
+deliver it to a callback, following the same
 `callback(data, err)` convention as HTTP. The call returns immediately; the callback runs on a
 later UI tick once the data has arrived. If nothing arrives within 15 seconds the callback
 receives `(nil, "request timed out")`. Callbacks are one-shot.
@@ -354,8 +356,8 @@ spotatui.storage_set("play_count", plays)
 
 Theme values use the same string forms as `config.yml` (named color or `"r, g, b"`), so they
 can round-trip through `spotatui.set_theme`. Secrets and service credentials (sync token,
-relay URL, Subsonic credentials, the Qobuz token, Discord client id) are never exposed, and
-source-specific settings (Subsonic, YouTube, Qobuz) are not part of the snapshot. The snapshot is
+relay URL, Subsonic credentials, the Qobuz token, the YouTube Music session, Discord client id) are never exposed, and
+source-specific settings (Subsonic, YouTube, YouTube Music, Qobuz) are not part of the snapshot. The snapshot is
 populated once the app is running; reading it at load time (before the `start` event) returns
 empty defaults.
 
@@ -633,7 +635,7 @@ Trees are capped at 8 levels of nesting and 256 widgets per screen.
 `{ type = "cover_art" }` renders the artwork spotatui has *already* downloaded and decoded for
 the current track - there is no second download, and the app keeps ownership of the terminal
 graphics protocol, resizing, placement and cleanup. It works for every source that supplies
-art (Spotify, Subsonic, YouTube, Qobuz, local files with an embedded picture).
+art (Spotify, Subsonic, YouTube, YouTube Music, Qobuz, local files with an embedded picture).
 
 - `source` - optional; only `"current"` is accepted today. Any other value is an error, so a
   future source fails loudly on an old build rather than showing the wrong image.
