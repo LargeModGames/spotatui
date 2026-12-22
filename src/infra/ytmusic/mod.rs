@@ -32,7 +32,7 @@ pub use radio::more;
 #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
 pub use service::note_likes;
 pub use service::{service, Request, Service};
-pub use songs::{is_list, Songs};
+pub use songs::{is_list, playlist_tracks, Songs};
 
 pub const SCHEME: &str = "ytmusic:";
 

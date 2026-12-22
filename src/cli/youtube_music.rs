@@ -216,7 +216,7 @@ async fn tracks_of(client: &YtMusic, uri: &str) -> Result<Vec<TrackInfo>> {
   } else if let Some(id) = map::album_id(uri) {
     client.album(&id).await?.tracks
   } else if let Some(id) = map::playlist_id(uri) {
-    client.playlist(&id).await?.tracks.items
+    service::playlist_tracks(client, &id).await?.0.items
   } else if let Some(id) = map::artist_id(uri) {
     let page = client.artist(&id).await?;
     let songs = page.shelf(ArtistSection::TopSongs);
@@ -236,7 +236,7 @@ async fn tracks_of(client: &YtMusic, uri: &str) -> Result<Vec<TrackInfo>> {
 
 async fn playlist_tracks(client: &YtMusic, uri: &str, max: usize) -> Result<Vec<Track>> {
   let id = map::playlist_id(uri).ok_or_else(|| anyhow!("'{uri}' is not a playlist URI"))?;
-  let mut page = client.playlist(&id).await?.tracks;
+  let mut page = service::playlist_tracks(client, &id).await?.0;
   let mut tracks = page.items;
   while let Some(next) = page.next.take().filter(|_| tracks.len() < max) {
     page = client.playlist_next(&next).await?;
@@ -559,7 +559,9 @@ mod tests {
   use crate::infra::dj::tools::{DjToolCall, PlaybackControl, QueueItem, ToolOutcome};
   use crate::infra::network::Network;
   use crate::infra::ytmusic::test_answers::{self, Song};
-  use crate::infra::ytmusic::testing::{account_menu, Mock};
+  use crate::infra::ytmusic::testing::{
+    account_menu, next_playlist_page, playlist_page, watch_page, Mock,
+  };
   use std::sync::{Arc, Mutex};
 
   const ONE: Song = ("video-00001", "One", "Ann", true);
@@ -740,6 +742,31 @@ mod tests {
       .await
       .unwrap();
     assert_eq!(*calls.lock().unwrap(), [DjToolCall::PlayNow { uri }]);
+  }
+
+  #[tokio::test]
+  async fn a_mix_is_its_first_page_with_and_without_a_page_of_its_own() {
+    let uri = "ytmusic:playlist:RDa";
+    for has_page in [true, false] {
+      let mock = Mock::guest(move |endpoint, body| match endpoint {
+        "browse" if !has_page => Err(404),
+        "browse" if body.get("continuation").is_some() => Ok(next_playlist_page(&["c"], None)),
+        "browse" => Ok(playlist_page(&["a", "b"], Some("more"))),
+        _ => Ok(watch_page(&["a", "b"], Some("more"))),
+      })
+      .await;
+      let args = ["--playlist-tracks", uri, "-f", "%u"];
+      let listed = run(&mock, crate::cli::list_subcommand(), &args).await;
+      assert_eq!(listed.unwrap(), "ytmusic:track:a\nytmusic:track:b");
+
+      let (player, calls) = running_player().await;
+      let mut cli = CliApp::new(Network::new(None, &mock.app), UserConfig::new());
+      let played = cli
+        .start_in_running_player(&player, uri, false, false, "%u")
+        .await;
+      assert_eq!(played.unwrap(), "ytmusic:track:a");
+      assert_eq!(calls.lock().unwrap().len(), 1);
+    }
   }
 
   #[tokio::test]

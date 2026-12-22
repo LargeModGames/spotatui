@@ -87,7 +87,7 @@ spotatui play --playlist --name "Your Playlist" --random
 | `--playlist-tracks <URI>` | List the tracks of a playlist, given its `spotify:playlist:` or `ytmusic:playlist:` URI, or its `open.spotify.com` or `music.youtube.com` link |
 | `--limit <N>` | Maximum results: 1-50, or any number of tracks with `--playlist-tracks` |
 
-With `--playlist-tracks`, every track of the playlist is listed unless `--limit` stops it earlier, and the default format is `%t - %a (%u)`. A playlist episode fills `%t` with its name and `%h` with its show.
+With `--playlist-tracks`, every track of the playlist is listed unless `--limit` stops it earlier (a mix has no end, so only its first page), and the default format is `%t - %a (%u)`. A playlist episode fills `%t` with its name and `%h` with its show.
 
 ```bash
 spotatui list --liked --limit 50

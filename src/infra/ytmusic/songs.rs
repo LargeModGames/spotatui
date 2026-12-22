@@ -36,7 +36,7 @@ fn first_page(uri: &str) -> Option<Next> {
 
 /// The first tracks of a playlist, and its length when the server tells it. A
 /// mix has no end, so it is only this page: the radio of the player follows it.
-pub(super) async fn playlist_tracks(
+pub async fn playlist_tracks(
   client: &YtMusic,
   id: &PlaylistId,
 ) -> ytmusic::Result<(Page<Track>, Option<u32>)> {
