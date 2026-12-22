@@ -23,7 +23,8 @@ use super::process::{self, Exit, SpawnFailure, SpawnPlan};
 use super::protocol::{self, Command, Event, Status};
 use super::{prefs, Notice};
 use crate::core::app::App;
-use crate::core::user_config::StartupBehavior;
+use crate::core::user_config::{SoloistQuality, StartupBehavior};
+use crate::infra::spotify::{playback_settings, session};
 
 pub struct Config {
   pub generation: u64,
@@ -32,7 +33,7 @@ pub struct Config {
   pub key: ApiKey,
   pub data_dir: PathBuf,
   pub cache_dir: PathBuf,
-  pub quality: u8,
+  pub quality: SoloistQuality,
   pub initial_volume: u8,
   pub startup_behavior: Option<StartupBehavior>,
   pub startup_shuffle: bool,
@@ -457,6 +458,11 @@ struct Seen {
 }
 
 impl Seen {
+  /// The event begins a login: this child's first one, or one after a logout.
+  fn starts_login(&self, logged_in: bool) -> bool {
+    logged_in && !self.logged_in
+  }
+
   /// The login state an event reports; after a logout the pairing prompt may show again.
   fn auth(&mut self, logged_in: bool) -> Option<Notice> {
     if logged_in {
@@ -583,6 +589,16 @@ fn seed_new_accounts(data_dir: &Path, quality: u8, before: &BTreeSet<String>) ->
   Some(fresh.iter().any(|user| !before.contains(user)))
 }
 
+async fn store_device_settings(device_id: String, level: u8) {
+  let stored = match session::current().await {
+    Ok(session) => playback_settings::store_soloist_settings(&session, &device_id, level).await,
+    Err(unavailable) => Err(anyhow::anyhow!(unavailable.message())),
+  };
+  if let Err(error) = stored {
+    warn!("soloist: could not store the device settings: {error:#}");
+  }
+}
+
 fn confirms_login(event: &Event) -> bool {
   matches!(
     event,
@@ -665,7 +681,7 @@ async fn run_once(
   }
   clear_orphan(config).await;
   remove_stale(&config.data_dir);
-  match prefs::write_quality(&config.data_dir, config.quality) {
+  match prefs::write_quality(&config.data_dir, config.quality.enumeration()) {
     Ok(0) => {}
     Ok(written) => {
       info!("soloist: set the quality and normalization keys in {written} prefs file(s)")
@@ -853,6 +869,8 @@ async fn watch_connected(
   let mut seed_watch = false;
   let offline_at = tokio::time::Instant::now() + OFFLINE_AFTER;
   let mut offline_pending = !users_before.is_empty();
+  // Aborted with this child, so its write cannot land after the next child's.
+  let mut settings_writes = tokio::task::JoinSet::new();
   loop {
     tokio::select! {
       event = log_rx.recv(), if log_open => {
@@ -893,6 +911,7 @@ async fn watch_connected(
             debug!("soloist: command refused: {message}");
           }
           let logged_in = confirms_login(&event);
+          let login_starts = seen.starts_login(logged_in);
           if logged_in || matches!(event, Event::Auth { logged_in: false, .. }) {
             if let Some(notice) = seen.auth(logged_in) {
               notify_link(app, config, shared, link, notice).await;
@@ -909,6 +928,12 @@ async fn watch_connected(
               continue;
             };
             app.apply_soloist_event(link, &event);
+            if login_starts {
+              settings_writes.spawn(store_device_settings(
+                link.device_id().to_string(),
+                config.quality.server_level(),
+              ));
+            }
             if logged_in && !seen.login_handled {
               seen.login_handled = true;
               offline_pending = false;
@@ -919,7 +944,7 @@ async fn watch_connected(
             }
           }
           if seed_watch {
-            if let Some(restart) = seed_new_accounts(&config.data_dir, config.quality, users_before) {
+            if let Some(restart) = seed_new_accounts(&config.data_dir, config.quality.enumeration(), users_before) {
               seed_watch = false;
               seed_restart = restart;
             }
@@ -1155,7 +1180,7 @@ mod tests {
       key: super::super::auth::key_with(Some("test-key".to_string()), None).unwrap(),
       data_dir: dir.join("data"),
       cache_dir: dir.join("cache"),
-      quality: 5,
+      quality: SoloistQuality::Lossless,
       initial_volume: 50,
       startup_behavior: None,
       startup_shuffle: false,
@@ -1686,6 +1711,17 @@ mod tests {
       }
       assert_eq!(seen.note(&LogEvent::LoginFailed), None);
     }
+  }
+
+  #[test]
+  fn only_the_first_event_of_each_login_starts_one() {
+    let mut seen = Seen::default();
+    let starts = [true, true, false, true].map(|logged_in| {
+      let starts = seen.starts_login(logged_in);
+      seen.auth(logged_in);
+      starts
+    });
+    assert_eq!(starts, [true, false, false, true]);
   }
 
   #[test]

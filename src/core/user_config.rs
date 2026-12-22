@@ -474,6 +474,16 @@ impl SoloistQuality {
       SoloistQuality::Lossless => 5,
     }
   }
+
+  /// The level in the device's server settings; lossless is what the mobile app stores there.
+  pub fn server_level(self) -> u8 {
+    match self {
+      SoloistQuality::Normal => 2,
+      SoloistQuality::High => 3,
+      SoloistQuality::VeryHigh => 4,
+      SoloistQuality::Lossless => 6,
+    }
+  }
 }
 
 fn parse_key(key: String) -> Result<Key> {

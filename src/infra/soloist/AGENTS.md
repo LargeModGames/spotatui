@@ -40,10 +40,12 @@ under `streaming_device_name`, and spotatui starts no librespot Spirc device.
 - The API key goes on Soloist's argv (no other input exists), so other local
   programs can read it. Never log the argv, the key, or the account name:
   `logline::redact` runs on every stdout line before it reaches the log.
-- The playback keys in `settings/Users/*/prefs` (quality,
-  `audio.normalize_v2=false`) are undocumented internal state; the official
-  quality path is the per-device menu in the Spotify mobile app.
-  The playbar badge shows what the log measured, never the setting.
+- After each login the supervisor stores the user's quality and normalization off
+  in the device's server settings (`infra/spotify/playback_settings.rs`), which
+  replaces a choice from the mobile app. The playback keys in
+  `settings/Users/*/prefs` are undocumented internal state and count only on
+  accounts without those settings. The playbar badge shows what the log measured,
+  never the setting.
 - Never host, bundle or redistribute the Soloist binary. The Soloist Path
   row's button downloads the official build from Spotify's CDN
   (`download.rs`), and only when the user presses it.

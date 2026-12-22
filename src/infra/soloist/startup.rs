@@ -6,7 +6,7 @@ use tokio::sync::Mutex;
 
 use super::{auth, supervisor, Notice};
 use crate::core::app::App;
-use crate::core::user_config::{BehaviorConfig, StartupBehavior};
+use crate::core::user_config::{BehaviorConfig, SoloistQuality, StartupBehavior};
 
 // Engine changes and download completions run on the concurrent service lane.
 static ENGINE_SWITCH: Mutex<()> = Mutex::const_new(());
@@ -15,7 +15,7 @@ pub(crate) struct SoloistStart {
   pub generation: u64,
   pub soloist_path: Option<String>,
   pub device_name: String,
-  pub quality: u8,
+  pub quality: SoloistQuality,
   pub initial_volume: u8,
   pub startup_behavior: Option<StartupBehavior>,
   pub startup_shuffle: bool,
@@ -33,7 +33,7 @@ impl SoloistStart {
       generation,
       soloist_path: behavior.soloist_path.clone(),
       device_name: behavior.streaming_device_name.clone(),
-      quality: behavior.soloist_audio_quality.enumeration(),
+      quality: behavior.soloist_audio_quality,
       initial_volume,
       startup_behavior,
       startup_shuffle,
