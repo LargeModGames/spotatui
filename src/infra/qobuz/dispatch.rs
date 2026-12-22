@@ -239,12 +239,12 @@ fn report_locked(app: &mut App, step: QobuzStep, err: anyhow::Error) {
   }
 }
 
-/// Deliberate divergence from `handle_error`: a status message, no error route.
 /// Report a track that did not play.
 pub(crate) fn report_stream_error(app: &mut App, err: anyhow::Error) {
   report_locked(app, QobuzStep::Stream, err);
 }
 
+/// Deliberate divergence from `handle_error`: a status message, no error route.
 async fn set_error(app: &Arc<Mutex<App>>, message: String) {
   app.lock().await.set_error_status_message(message, 6);
 }

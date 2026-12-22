@@ -665,8 +665,8 @@ pub struct App {
   /// live from the player here, never touching Spotify/librespot fields.
   #[cfg(feature = "subsonic")]
   pub subsonic_playback: Option<crate::infra::subsonic::SubsonicPlaybackState>,
-  /// The active Qobuz playback session, or `None` when another backend owns
-  /// playback. Same decoupling contract as [`local_playback`](Self::local_playback).
+  /// The active Qobuz or YouTube Music playback session, or `None` when another
+  /// backend owns playback. Same decoupling contract as [`local_playback`](Self::local_playback).
   #[cfg(feature = "progressive-playback")]
   pub progressive_playback: Option<crate::infra::progressive_playback::ProgressivePlayback>,
   /// The active internet-radio playback session (multi-source Phase 5), or
