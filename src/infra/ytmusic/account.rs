@@ -21,7 +21,7 @@ pub const OWNER: &str = "ytmusic:me";
 const SIGN_IN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// Time for the browser to close at the end of the process.
-const STOP_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+const STOP_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The way to close the open sign-in window.
 #[derive(Default)]
@@ -103,7 +103,7 @@ where
     app.set_status_message(message, 6);
     return Ok(());
   };
-  let _turn = slot.turn.lock().await;
+  let turn = slot.turn.lock().await;
   let wanted = request.app.lock().await.youtube_music_account().signing_in;
   let result = if wanted && cancelled.try_recv().is_err() {
     open_window(cancelled).await
@@ -111,6 +111,7 @@ where
     drop(cancelled);
     Ok(None)
   };
+  drop(turn);
   let _account_turn = request.service.turn().await;
   let mut app = request.app.lock().await;
   let mut account = app.youtube_music_account().clone();
@@ -152,9 +153,7 @@ pub async fn stop_sign_in(app: &Arc<Mutex<App>>) {
   let service = {
     let mut app = app.lock().await;
     let mut account = app.youtube_music_account().clone();
-    if !std::mem::take(&mut account.signing_in) {
-      return;
-    }
+    account.signing_in = false;
     app.set_youtube_music_account(account);
     app.youtube_music()
   };
@@ -180,30 +179,23 @@ pub async fn remove_leftover_profile() {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn remove_leftover_in(folder: &std::path::Path) -> Result<()> {
+  let lock = profile_lock(folder)?;
   // Another spotatui can have its sign-in open.
-  if let Some(_lock) = lock_profile(folder)? {
+  if lock.try_lock().is_ok() {
     ytmusic::auth::browser::remove_leftover_profile(folder).await?;
   }
   Ok(())
 }
 
-/// The lock of the browser profile in `folder`. `None` when a sign-in holds it.
+/// The file that a sign-in locks as long as its browser profile in `folder` lives.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn lock_profile(folder: &std::path::Path) -> Result<Option<std::fs::File>> {
-  let file = std::fs::OpenOptions::new()
+fn profile_lock(folder: &std::path::Path) -> Result<std::fs::File> {
+  std::fs::OpenOptions::new()
     .write(true)
     .create(true)
     .truncate(false)
     .open(folder.join("lock"))
-    .context("opening the lock of the sign-in")?;
-  match file.try_lock() {
-    Ok(()) => Ok(Some(file)),
-    Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-    Err(std::fs::TryLockError::Error(e)) => {
-      log::warn!("[ytmusic] the sign-in runs without its lock: {e}");
-      Ok(Some(file))
-    }
-  }
+    .context("opening the lock of the sign-in")
 }
 
 /// A phone has no browser that gives its cookies: its app calls [`sign_in_with_cookies`].
@@ -229,9 +221,14 @@ async fn browser_session(
     anyhow::bail!(message);
   };
   crate::core::paths::ensure_private_dir(&folder)?;
-  let Some(_lock) = lock_profile(&folder)? else {
-    anyhow::bail!(app.lock().await.strings().status.infra.ytmusic_sign_in_busy);
-  };
+  let lock = profile_lock(&folder)?;
+  match lock.try_lock() {
+    Ok(()) => {}
+    Err(std::fs::TryLockError::WouldBlock) => {
+      anyhow::bail!(app.lock().await.strings().status.infra.ytmusic_sign_in_busy)
+    }
+    Err(e) => log::warn!("[ytmusic] the sign-in runs without its lock: {e}"),
+  }
   let mut window: SignIn = browser.sign_in(&folder).await?;
   {
     let mut app = app.lock().await;
@@ -748,24 +745,30 @@ mod tests {
 
   #[tokio::test]
   async fn the_end_of_the_app_waits_until_the_window_is_closed() {
-    let mock = Mock::guest(service).await;
-    ask(&mock, YouTubeMusicRequest::SignIn).await;
-    let closed = AtomicBool::new(false);
-    let window = |cancelled: oneshot::Receiver<()>| async {
-      let _ = cancelled.await;
-      tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-      closed.store(true, Ordering::SeqCst);
-      Ok(None)
-    };
-    let request = mock.request();
-    let quit = async {
-      tokio::task::yield_now().await;
-      stop_sign_in(&mock.app).await;
-      assert!(closed.load(Ordering::SeqCst));
-    };
-    let (result, ()) = tokio::join!(sign_in_through(&request, window), quit);
-    result.unwrap();
-    assert!(!mock.app.lock().await.youtube_music_account().signing_in);
+    for cancelled_before in [false, true] {
+      let mock = Mock::guest(service).await;
+      ask(&mock, YouTubeMusicRequest::SignIn).await;
+      let closed = AtomicBool::new(false);
+      let window = |cancelled: oneshot::Receiver<()>| async {
+        if cancelled_before {
+          ask(&mock, YouTubeMusicRequest::CancelSignIn).await;
+        } else {
+          let _ = cancelled.await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        closed.store(true, Ordering::SeqCst);
+        Ok(None)
+      };
+      let request = mock.request();
+      let quit = async {
+        tokio::task::yield_now().await;
+        stop_sign_in(&mock.app).await;
+        assert!(closed.load(Ordering::SeqCst), "{cancelled_before}");
+      };
+      let (result, ()) = tokio::join!(sign_in_through(&request, window), quit);
+      result.unwrap();
+      assert!(!mock.app.lock().await.youtube_music_account().signing_in);
+    }
   }
 
   #[tokio::test]
@@ -773,7 +776,8 @@ mod tests {
     let folder = tempfile::tempdir().unwrap();
     let profile = folder.path().join("ytmusic-sign-in");
     std::fs::create_dir(&profile).unwrap();
-    let open_sign_in = lock_profile(folder.path()).unwrap().unwrap();
+    let open_sign_in = profile_lock(folder.path()).unwrap();
+    open_sign_in.lock().unwrap();
     remove_leftover_in(folder.path()).await.unwrap();
     assert!(profile.exists());
     // A forked child can keep the file open for a short time.
