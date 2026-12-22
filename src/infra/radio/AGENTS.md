@@ -1,4 +1,4 @@
-### Alternative sources (Local / Subsonic / Radio / YouTube / Qobuz)
+### Alternative sources (Local / Subsonic / Radio / YouTube / Qobuz / YouTube Music)
 
 - Connect, headers, playlist bodies, format probing and startup buffering
   share one 25-second tune-in deadline. Headers and bodies have their own

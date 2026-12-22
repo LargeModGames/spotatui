@@ -3,7 +3,9 @@
 - One session, `App::progressive_playback`, plays the tracks of every source
   whose files play while they download. `Provider` holds what differs: how a
   track is opened, its quality setting, its errors. A new source of this kind is
-  a new `Provider` variant, never a second session.
+  a new `Provider` variant, never a second session. The cargo feature
+  `progressive-playback` comes with `qobuz` or `youtube-music`; never enable it by
+  hand.
 - The session is published at once with `advancing` set, and the fetch runs off
   the pump behind a `fetch_id` guard. A superseded stream is dropped, which
   cancels its download.
