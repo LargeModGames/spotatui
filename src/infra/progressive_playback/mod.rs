@@ -580,7 +580,7 @@ async fn fail_fetch(app: &Arc<Mutex<App>>, fetch_id: u64, provider: &Provider, e
     s.wait_for_play();
     return;
   }
-  if s.failures < MAX_FAILURES {
+  if s.failures < MAX_FAILURES || s.backward {
     s.failures += 1;
     s.wait_for_rows();
     if let Some(start) = &mut s.resume_at {
@@ -610,9 +610,15 @@ fn go_on(app: &Arc<Mutex<App>>, guard: &mut App) {
   let repeat = s.repeat_now(repeat);
   let (row, count) = (s.index, s.tracks.len());
   let step = |forward| advance_index(row, count, repeat, forward).filter(|&next| next != row);
-  let mut next = step(!s.backward);
-  if next.is_none() && s.backward {
-    s.backward = false;
+  let mut next = None;
+  if s.backward && s.failures <= MAX_FAILURES {
+    next = step(false);
+  }
+  if next.is_none() {
+    // The way back to the row that played has its own limit.
+    if std::mem::take(&mut s.backward) {
+      s.failures = 0;
+    }
     next = step(true);
   }
   if let Some(next) = next {
@@ -1325,7 +1331,13 @@ mod tests {
   #[cfg(feature = "youtube-music")]
   #[tokio::test]
   async fn previous_goes_past_an_unavailable_track() {
-    for (list, row) in [(["good", "gone", "b"], 0), (["gone", "gone", "good"], 2)] {
+    let dead_rows = |count| [vec!["gone"; count], vec!["good"]].concat();
+    for (list, row) in [
+      (vec!["good", "gone", "b"], 0),
+      (dead_rows(2), 2),
+      (dead_rows(5), 5),
+      (dead_rows(8), 8),
+    ] {
       let test = testing::session_app_with(&list, testing::only_good_plays).await;
       let app = &test.mock.app;
       app
@@ -1334,7 +1346,7 @@ mod tests {
         .progressive_playback
         .as_mut()
         .unwrap()
-        .index = 2;
+        .index = list.len() - 1;
       assert!(route_event(app, &IoEvent::PreviousTrack).await);
       testing::wait_for(app, |app| {
         app.progressive_playback.as_ref().unwrap().index == row

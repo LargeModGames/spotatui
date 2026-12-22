@@ -21,7 +21,8 @@
 - Change the rows of a live session only through `list::change_rows`. It also
   moves the row that the session resumes after the native queue.
 - A track that its source calls unavailable is stepped over, five in a row at
-  most, and backward after Previous (`backward`). When no next row is there yet,
+  most, and backward after Previous (`backward`). At that limit or at the first
+  row, the way turns back to the row that played. When no next row is there yet,
   the session waits for one (`wants_row`), from the list or from the radio. After
   any other failure (`has_failed`) the session keeps its list and waits: silent,
   paused where the track starts, and with `advancing` set, so nothing goes on by
