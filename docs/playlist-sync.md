@@ -102,8 +102,8 @@ candidate that is the same recording:
      first artist of one track has to be credited anywhere on the other. Names are
      compared without spaces and without "and". A joined name such as "Ann & Bob"
      or "Ann feat. Bob" counts when the other track credits every name in it. One
-     part of it is never enough, so "Fire" is not "Earth, Wind & Fire". Qobuz and
-     Subsonic give the sync only one artist per track.
+     part of it is never enough, so "Fire" and "Wind & Fire" are not "Earth, Wind &
+     Fire". Qobuz and Subsonic give the sync only one artist per track.
 3. **Nothing else.** A live version or a cover carrying the same title is left
    unmatched rather than silently substituted.
 

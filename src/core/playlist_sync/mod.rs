@@ -330,9 +330,12 @@ fn is_credited(name: &str, track: &SyncTrack) -> bool {
     return true;
   }
   let parts = split_names(name);
+  // "Crosby, Stills & Nash" is not "Crosby, Stills, Nash & Young".
   let listed: Vec<String> = credits
     .iter()
-    .flat_map(|credit| split_names(credit))
+    .map(|credit| split_names(credit))
+    .filter(|names| names.iter().all(|name| parts.contains(name)))
+    .flatten()
     .collect();
   parts.len() > 1 && parts.iter().all(|part| listed.contains(part))
 }
@@ -1433,6 +1436,15 @@ mod tests {
       assert!(!is_same(&[band], &[part]), "{band}");
       assert!(!is_same(&[band, "Bob"], &[part]), "{band}");
     }
+  }
+
+  #[test]
+  fn a_band_is_not_the_larger_band_that_holds_its_names() {
+    assert!(!is_same(
+      &["Crosby, Stills & Nash"],
+      &["Crosby, Stills, Nash & Young"]
+    ));
+    assert!(!is_same(&["Wind & Fire"], &["Bob", "Earth, Wind & Fire"]));
   }
 
   #[test]
