@@ -92,6 +92,8 @@ pub struct ProgressivePlayback {
   ahead: Ahead,
   /// The tracks in a row that could not play.
   failures: u8,
+  /// Previous chose the row, so a track that cannot play is stepped over backward.
+  backward: bool,
 }
 
 impl Drop for ProgressivePlayback {
@@ -599,7 +601,13 @@ fn go_on(app: &Arc<Mutex<App>>, guard: &mut App) {
   };
   // A list that still grows does not repeat yet.
   let repeat = if s.growing { RepeatMode::Off } else { repeat };
-  let next = advance_index(s.index, s.tracks.len(), repeat, true).filter(|&next| next != s.index);
+  let (row, count) = (s.index, s.tracks.len());
+  let step = |forward| advance_index(row, count, repeat, forward).filter(|&next| next != row);
+  let mut next = step(!s.backward);
+  if next.is_none() && s.backward {
+    s.backward = false;
+    next = step(true);
+  }
   if let Some(next) = next {
     let start = s.resume_at.take();
     if begin_index(app, guard, next, start).is_ok() {
@@ -682,6 +690,7 @@ async fn commit_fetch(app: &Arc<Mutex<App>>, fetch_id: u64, track: ReadyTrack) {
   }
   s.advancing = false;
   s.failures = 0;
+  s.backward = false;
   announce(&mut guard);
 }
 
@@ -802,6 +811,7 @@ async fn publish(
     suspended: false,
     ahead: Ahead::Idle,
     failures: 0,
+    backward: false,
   };
   // Honor the player-global decoded shuffle for the freshly built queue.
   if guard.decoded_shuffle {
@@ -826,6 +836,7 @@ async fn skip(app: &Arc<Mutex<App>>, direction: Direction) -> bool {
   let forward = matches!(direction, Direction::Next);
   match advance_index(s.index, s.tracks.len(), mode, forward) {
     Some(target) => {
+      s.backward = !forward;
       if let Err(source) = begin_index(app, &mut guard, target, None) {
         drop(guard);
         abandon(app, source).await;
@@ -1302,6 +1313,30 @@ mod tests {
     }
     assert!(route_event(app, &IoEvent::Seek(5_000)).await);
     assert_eq!(start(&*app.lock().await).position_ms, 0);
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn previous_goes_past_an_unavailable_track() {
+    for (list, row) in [(["good", "gone", "b"], 0), (["gone", "gone", "good"], 2)] {
+      let test = testing::session_app_with(&list, testing::only_good_plays).await;
+      let app = &test.mock.app;
+      app
+        .lock()
+        .await
+        .progressive_playback
+        .as_mut()
+        .unwrap()
+        .index = 2;
+      assert!(route_event(app, &IoEvent::PreviousTrack).await);
+      testing::wait_for(app, |app| {
+        app.progressive_playback.as_ref().unwrap().index == row
+      })
+      .await;
+      tokio::time::sleep(Duration::from_millis(100)).await;
+      let guard = app.lock().await;
+      assert_eq!(guard.progressive_playback.as_ref().unwrap().index, row);
+    }
   }
 
   #[cfg(feature = "youtube-music")]

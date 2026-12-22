@@ -140,6 +140,7 @@ pub(super) async fn session_app_with(
     suspended: false,
     ahead: Ahead::Idle,
     failures: 0,
+    backward: false,
   });
   let mixer = SyncMutex::new(Some(Box::new(mixer) as Box<_>));
   SessionTest { mock, mixer }

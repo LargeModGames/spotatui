@@ -21,11 +21,11 @@
 - Change the rows of a live session only through `list::change_rows`. It also
   moves the row that the session resumes after the native queue.
 - A track that its source calls unavailable is stepped over, five in a row at
-  most. When no next row is there yet, the session waits for one (`wants_row`),
-  from the list or from the radio. After any other failure (`has_failed`) the
-  session keeps its list and waits: silent, paused where the track starts, and
-  with `advancing` set, so nothing goes on by itself. Play opens the track again,
-  and Next and Previous leave it.
+  most, and backward after Previous (`backward`). When no next row is there yet,
+  the session waits for one (`wants_row`), from the list or from the radio. After
+  any other failure (`has_failed`) the session keeps its list and waits: silent,
+  paused where the track starts, and with `advancing` set, so nothing goes on by
+  itself. Play opens the track again, and Next and Previous leave it.
 - A session with no `fetch` and no `tempfile` counts as failed, unless it waits
   for a row or the native queue has the sink. Only a failed open clears `fetch`
   alone: any other code sets `tempfile`, `wants_row`, `suspended` or the next
