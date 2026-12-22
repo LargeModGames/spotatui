@@ -292,7 +292,9 @@ async fn remove_own(request: &Request, id: &PlaylistId, is_new: bool) -> ytmusic
   let page = loop {
     match (client.playlist(id).await, waits.next()) {
       // The server has no page of a new playlist yet.
-      (Err(Error::NotFound), Some(wait)) if is_new => tokio::time::sleep(wait).await,
+      (Err(Error::NotFound), Some(wait)) if is_new && request.is_current() => {
+        tokio::time::sleep(wait).await
+      }
       (page, _) => break page?,
     }
   };
@@ -440,6 +442,7 @@ mod tests {
   use serde_json::{json, Value};
 
   use super::super::dispatch::route;
+  use super::super::service::Service;
   use super::super::testing::{account_menu, Answer, Mock};
   use super::*;
   use crate::core::app::{ActiveBlock, RouteId, TrackTableContext};
@@ -715,6 +718,25 @@ mod tests {
       .unwrap();
     assert_eq!(endpoints(&mock).pop().unwrap(), "playlist/delete");
     assert_eq!(sidebar(&mock).await, ["Gym", "Theirs"]);
+  }
+
+  #[tokio::test]
+  async fn the_delete_of_a_new_playlist_ends_its_waits_after_a_sign_out() {
+    let service = Arc::new(std::sync::OnceLock::<Arc<Service>>::new());
+    let signed_out = Arc::clone(&service);
+    let mock = Mock::signed_in(move |endpoint, _| {
+      if endpoint == "browse" {
+        signed_out.get().unwrap().new_account();
+      }
+      Ok(json!({}))
+    })
+    .await;
+    assert!(service.set(Arc::clone(&mock.service)).is_ok());
+    show_lists(&mock).await;
+    mock.service.remember_change(LIST, true);
+    remove_playlist(&mock.request(), LIST).await.unwrap();
+    let calls = endpoints(&mock);
+    assert_eq!(calls.iter().filter(|name| *name == "browse").count(), 1);
   }
 
   #[tokio::test]
