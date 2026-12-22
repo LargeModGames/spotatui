@@ -1,0 +1,1 @@
+- **The volume buttons of the phone set the volume of the mobile app**: the app had a volume of its own on top of the volume of the phone. It now plays at full level, and the volume slider shows only while another device plays.
