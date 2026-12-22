@@ -243,7 +243,7 @@ mod tests {
     let content = rendered(&app, Rect::new(0, 0, 100, 20));
 
     assert!(
-      content.contains("press m to mirror it"),
+      content.contains("press M to mirror it"),
       "empty hint missing: {content}"
     );
     assert!(content.contains("Sync now"), "help bar missing: {content}");

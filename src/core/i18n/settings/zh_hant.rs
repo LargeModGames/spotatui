@@ -66,7 +66,7 @@ pub const ZH_HANT: SettingsStrings = SettingsStrings {
   behavior_streaming_audio_cache_limit_name: "串流音訊快取上限",
   behavior_streaming_audio_cache_limit_description: "串流音訊快取的最大大小，例如 1G 或 512M。留空或設為 0 表示無上限。僅在啟用音訊快取時適用，重新啟動後生效",
   behavior_streaming_autoplay_name: "自動續播",
-  behavior_streaming_autoplay_description: "清單結束後播放相關歌曲（重新啟動後生效）",
+  behavior_streaming_autoplay_description: "清單結束後播放相關歌曲（Spotify 重新啟動後生效）",
   behavior_startup_behavior_name: "啟動時的播放狀態",
   behavior_startup_behavior_description: "spotatui 啟動時的播放狀態。繼續：恢復上次工作階段原有狀態，包括已儲存的非 Spotify 曲目；播放：一律開始播放；暫停：一律暫停。",
   behavior_startup_route_name: "啟動頁面",

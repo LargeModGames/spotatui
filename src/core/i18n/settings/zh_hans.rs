@@ -66,7 +66,7 @@ pub const ZH_HANS: SettingsStrings = SettingsStrings {
   behavior_streaming_audio_cache_limit_name: "流媒体音频缓存上限",
   behavior_streaming_audio_cache_limit_description: "流媒体音频缓存的最大大小，例如 1G 或 512M。留空或设为 0 表示不限制。仅在启用音频缓存时适用，重启后生效",
   behavior_streaming_autoplay_name: "自动续播",
-  behavior_streaming_autoplay_description: "列表结束后播放相关歌曲（重启后生效）",
+  behavior_streaming_autoplay_description: "列表结束后播放相关歌曲（Spotify 重启后生效）",
   behavior_startup_behavior_name: "启动时的播放状态",
   behavior_startup_behavior_description: "spotatui 启动时的播放状态。继续：恢复上次会话原有状态，包括已保存的非 Spotify 曲目；播放：始终开始播放；暂停：始终暂停。",
   behavior_startup_route_name: "启动页面",

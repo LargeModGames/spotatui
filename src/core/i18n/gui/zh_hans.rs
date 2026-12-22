@@ -186,7 +186,7 @@ pub const ZH_HANS: GuiStrings = GuiStrings {
   loading_links: "正在加载关联的播放列表…",
   no_links: "没有关联的播放列表。",
   mirror_instructions:
-    "包含 Qobuz、Subsonic 或 YouTube 的版本可同步播放列表：退出此窗口，在终端中选中播放列表并按 m。",
+    "包含 Qobuz、Subsonic、YouTube 或 YouTube Music 的版本可同步播放列表：退出此窗口，在终端中选中播放列表并按 M。",
   last_sync: "上次同步",
   linked_playlists: "关联的播放列表",
   selected_playlist: "选中的播放列表",
@@ -397,7 +397,7 @@ pub const ZH_HANS: GuiStrings = GuiStrings {
   source_needs_login: "需要登录",
   source_free: "免费",
   source_youtube_note: "免费，需要 yt-dlp 程序",
-  source_youtube_music_note: "你的音乐库和快速流式播放，通过浏览器登录",
+  source_youtube_music_note: "免费，通过浏览器登录后可使用你的音乐库",
   source_subsonic_note: "免费，需要 Subsonic/Navidrome 服务器",
   source_qobuz_note: "需要付费订阅，通过浏览器登录",
   source_apple_note: "macOS“音乐”应用，需要自动化权限",
