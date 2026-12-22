@@ -92,6 +92,10 @@ pub struct LocalPlayer {
   /// neither clear a newer track nor append behind it. The decode between
   /// them runs outside it.
   stage_transition: Mutex<()>,
+  /// The stage and the target of a detached seek that is not done.
+  pending_seek: Mutex<Option<(u64, Duration)>>,
+  /// Held during a detached seek, so the seeks land one after the other.
+  seek_turn: Mutex<()>,
   #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
   stop_calls: AtomicU64,
 }
@@ -444,6 +448,8 @@ impl LocalPlayer {
       reopen: Mutex::new(ReopenState::default()),
       stage_generation: AtomicU64::new(0),
       stage_transition: Mutex::new(()),
+      pending_seek: Mutex::new(None),
+      seek_turn: Mutex::new(()),
       #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
       stop_calls: AtomicU64::new(0),
     }
@@ -975,11 +981,23 @@ impl LocalPlayer {
   }
 
   /// Seek on the blocking pool and return at once: a seek past the downloaded
-  /// part of a track waits for the network.
+  /// part of a track waits for the network. Until it is done, [`position`](Self::position)
+  /// tells the target. A later seek replaces one that waits for its turn.
   #[cfg(feature = "audio-decode-queue")]
   pub fn seek_detached(self: std::sync::Arc<Self>, position: Duration) {
+    let target = Some((self.stage_generation.load(Ordering::SeqCst), position));
+    *self.pending_seek.lock().unwrap() = target;
     tokio::task::spawn_blocking(move || {
+      let _turn = self.seek_turn.lock().unwrap();
+      if *self.pending_seek.lock().unwrap() != target {
+        return;
+      }
       let _ = self.seek(position);
+      self
+        .pending_seek
+        .lock()
+        .unwrap()
+        .take_if(|pending| Some(*pending) == target);
     });
   }
 
@@ -1008,7 +1026,11 @@ impl LocalPlayer {
 
   /// The playback position of the current source.
   pub fn position(&self) -> Duration {
-    self.player().get_pos()
+    let stage = self.stage_generation.load(Ordering::SeqCst);
+    match *self.pending_seek.lock().unwrap() {
+      Some((seek_stage, target)) if seek_stage == stage => target,
+      _ => self.player().get_pos(),
+    }
   }
 
   /// Whether the sink has no source loaded. A drained sink ends the current
@@ -1198,6 +1220,31 @@ pub(super) mod tests {
     assert!(reopen_due(DEVICE_REOPEN_ATTEMPTS - 1, long_ago));
     assert!(!reopen_due(DEVICE_REOPEN_ATTEMPTS, long_ago));
   }
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_seek_that_is_not_done_already_moves_the_position() {
+    let (player, mut output) = LocalPlayer::on_mixer();
+    let player = Arc::new(player);
+    player.player().append(rodio::buffer::SamplesBuffer::new(
+      std::num::NonZeroU16::new(1).unwrap(),
+      std::num::NonZeroU32::new(44_100).unwrap(),
+      vec![0.25; 44_100 * 12],
+    ));
+    player.resume();
+    for seconds in [5, 10] {
+      let target = Duration::from_secs(seconds);
+      Arc::clone(&player).seek_detached(target);
+      assert_eq!(player.position(), target);
+    }
+    // The seeks need an audio thread that reads.
+    while player.pending_seek.lock().unwrap().is_some() {
+      output.by_ref().take(441).for_each(drop);
+      tokio::task::yield_now().await;
+    }
+    output.by_ref().take(4_410).for_each(drop);
+    assert_eq!(player.position().as_secs(), 10);
+  }
+
   /// Notes the end of the last byte range that a decoder read.
   #[cfg(feature = "youtube-music")]
   struct Watched(std::io::Cursor<&'static [u8]>, Arc<AtomicU64>);
