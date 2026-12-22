@@ -27,8 +27,9 @@
   with `advancing` set, so nothing goes on by itself. Play opens the track again,
   and Next and Previous leave it.
 - A session with no `fetch` and no `tempfile` counts as failed, unless it waits
-  for a row or the native queue has the sink. Clear `fetch` only when one of
-  these is true, or when the open failed.
+  for a row or the native queue has the sink. Only a failed open clears `fetch`
+  alone: any other code sets `tempfile`, `wants_row`, `suspended` or the next
+  `fetch` under the same lock.
 - During a load the sink still has the track before. Read the pause and the
   position through `is_paused` and `restore_point`, never from `player`, and
   change the pause through `set_paused`.
