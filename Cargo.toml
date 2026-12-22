@@ -1,6 +1,6 @@
 [package]
 name = "spotatui"
-description = "Terminal music player for Spotify, local files, Subsonic, radio, YouTube, Qobuz"
+description = "Terminal music player for Spotify, local files, Subsonic, radio, YouTube, YouTube Music, Qobuz"
 homepage = "https://spotatui.com"
 documentation = "https://github.com/LargeModGames/spotatui/tree/main/docs"
 repository = "https://github.com/LargeModGames/spotatui"
