@@ -1,6 +1,6 @@
 # spotatui docs
 
-[spotatui](https://github.com/LargeModGames/spotatui) is a fast music player for the terminal and the desktop, written in Rust: Spotify through its own built-in client, plus local files, Subsonic/Navidrome, internet radio, YouTube and Qobuz, and Apple Music on macOS.
+[spotatui](https://github.com/LargeModGames/spotatui) is a fast music player for the terminal and the desktop, written in Rust: Spotify through its own built-in client, plus local files, Subsonic/Navidrome, internet radio, YouTube, YouTube Music and Qobuz, and Apple Music on macOS.
 
 ## Get started
 

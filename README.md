@@ -3,7 +3,7 @@
 </h1>
 <p align="center">
   A fast music player for the terminal and the desktop, written in Rust.<br>
-  Spotify through its own built-in client, plus local files, Subsonic/Navidrome, internet radio, YouTube and Qobuz, and Apple Music on macOS.
+  Spotify through its own built-in client, plus local files, Subsonic/Navidrome, internet radio, YouTube, YouTube Music and Qobuz, and Apple Music on macOS.
 </p>
 <p align="center">
   <a href="https://spotatui.com/download"><strong>Download</strong></a> · <a href="#installation">Install</a> · <a href="docs/README.md">Docs</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="https://spotatui.com/discord">Discord</a>
@@ -46,7 +46,7 @@
 
 ## About
 
-spotatui is a music player with two frontends: a desktop app and a terminal app. They share one login, one configuration and one listening history. Spotify is optional: it is one of seven sources.
+spotatui is a music player with two frontends: a desktop app and a terminal app. They share one login, one configuration and one listening history. Spotify is optional: it is one of eight sources.
 
 - Synced lyrics, and a real-time audio visualizer.
 - A play queue that mixes tracks from different sources.
@@ -62,7 +62,7 @@ spotatui started as a fork of [spotify-tui](https://github.com/Rigellute/spotify
 
 ## Installation
 
-Spotify is optional: every other source works without an account.
+Spotify is optional: local files, internet radio, YouTube and YouTube Music work without an account, while Subsonic/Navidrome and Qobuz need one.
 
 **Desktop app**
 
@@ -109,10 +109,11 @@ Then:
 | **Subsonic / Navidrome** | A server account |
 | **Internet Radio** | Nothing (30k+ stations from [radio-browser.info](https://www.radio-browser.info)) |
 | **YouTube** | [yt-dlp](https://github.com/yt-dlp/yt-dlp) on your `PATH` (plus `ffmpeg` for in-pane video via `Y`) |
+| **YouTube Music** | Nothing (a Google sign-in adds [your library](docs/youtube-music.md)) |
 | **Qobuz** | A paid Qobuz account |
 | **Apple Music** | macOS and the Music app |
 
-Local Files, Subsonic, Internet Radio, YouTube and Qobuz play through spotatui's own audio engine. Apple Music plays in the Music app, and spotatui is its remote. The setup of each source is in [Configuration](docs/configuration.md).
+Local Files, Subsonic, Internet Radio, YouTube, YouTube Music and Qobuz play through spotatui's own audio engine. Apple Music plays in the Music app, and spotatui is its remote. The setup of each source is in [Configuration](docs/configuration.md).
 
 Spotify plays in spotatui itself, on any Spotify Connect device, or on Cast and Connect speakers on your network. See [Where Spotify plays](docs/native-streaming.md#where-spotify-plays). For lossless audio, or an account that native streaming cannot play, spotatui can run Spotify's own player: see [Soloist](docs/soloist.md).
 
@@ -122,6 +123,7 @@ Spotify plays in spotatui itself, on any Spotify Connect device, or on Cast and 
 |---|---|
 | Install another way, or build from source | [Installation](docs/installation.md) |
 | Change settings, keys or the theme | [Configuration](docs/configuration.md), [Keybindings](docs/keybindings.md), [Themes](docs/themes.md) |
+| Use YouTube Music, or bring your Spotify playlists there | [YouTube Music](docs/youtube-music.md) |
 | Control spotatui from your shell | [CLI](docs/cli.md) |
 | Write or install a Lua plugin | [PLUGINS.md](PLUGINS.md), [Scripting API](docs/scripting.md) |
 | Let an AI pick the music | [AI DJ](docs/ai-dj.md), [MCP setup](docs/mcp-setup.md) |
