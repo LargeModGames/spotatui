@@ -461,7 +461,7 @@ async fn serve_until_quit(
         last_tick = now;
         publisher.publish(&app);
         publisher.tick(&app, now);
-        send_media(media_state.as_ref(), &app, &mut media_sent_at);
+        send_media(media_state.as_ref(), &app, &mut media_sent_at, false);
         if !hosted && publisher.abandoned(now, plays_here(&app)) {
           log::info!("no page connected and nothing played here for a minute; quitting");
           break;
@@ -512,7 +512,11 @@ async fn serve_until_quit(
           if app.user_config.behavior.enable_media_keys {
             app.apply(media_action(command));
             publisher.publish(&app);
-            send_media(media_state.as_ref(), &app, &mut media_sent_at);
+            let pressed = matches!(
+              command,
+              MediaCommand::Play | MediaCommand::Pause | MediaCommand::Toggle
+            );
+            send_media(media_state.as_ref(), &app, &mut media_sent_at, pressed);
           }
         }
         None => media_commands = None,
@@ -521,7 +525,7 @@ async fn serve_until_quit(
       _ = super::pump::events_handled().notified() => {
         let app = app.lock().await;
         publisher.publish(&app);
-        send_media(media_state.as_ref(), &app, &mut media_sent_at);
+        send_media(media_state.as_ref(), &app, &mut media_sent_at, false);
       }
       message = inbox.recv() => match message {
         Some(ClientMessage::Action { action }) => {
@@ -601,11 +605,13 @@ fn owns_sound(app: &App) -> bool {
   ) || app.soloist_is_target()
 }
 
-/// Send the media controls `app`'s state when they must hear of it.
+/// Send the media controls `app`'s state when they must hear of it. A `pressed` play button
+/// already shows the other state, so it gets an answer even when nothing changed.
 fn send_media(
   state: Option<&tokio::sync::watch::Sender<Option<MediaState>>>,
   app: &App,
   sent_at: &mut Instant,
+  pressed: bool,
 ) {
   let Some(state) = state else {
     return;
@@ -613,7 +619,7 @@ fn send_media(
   let now = Instant::now();
   let next = media_state_of(app);
   state.send_if_modified(|shown| {
-    let changed = media_changed(shown.as_ref(), next.as_ref(), now - *sent_at);
+    let changed = pressed || media_changed(shown.as_ref(), next.as_ref(), now - *sent_at);
     if changed {
       *shown = next;
       *sent_at = now;
@@ -816,6 +822,18 @@ mod tests {
     ));
     assert!(media_changed(Some(&shown), None, Duration::ZERO));
     assert!(!media_changed(None, None, Duration::ZERO));
+  }
+
+  #[test]
+  fn a_play_press_that_changes_nothing_gets_an_answer() {
+    let (state, mut shown) = tokio::sync::watch::channel(None);
+    let app = App::default();
+    let mut sent_at = Instant::now();
+    send_media(Some(&state), &app, &mut sent_at, false);
+    assert!(!shown.has_changed().unwrap());
+    send_media(Some(&state), &app, &mut sent_at, true);
+    assert!(shown.has_changed().unwrap());
+    assert_eq!(*shown.borrow_and_update(), None);
   }
 
   #[test]
