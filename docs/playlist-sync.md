@@ -96,7 +96,8 @@ candidate that is the same recording:
      it starts with `part` or `pt`, regardless of case. Collaborator credits are
      still stripped when a name contains one of those words, and also when they
      stand before such a suffix. A title can also start with the surname of its
-     artist: "Einaudi: Experience" is "Experience" by Ludovico Einaudi.
+     artist: "Einaudi: Experience" is "Experience" by Ludovico Einaudi. The words
+     "Pt." and "Part" are equal.
    - *Artists.* The candidate with the same first artist wins. Without one, the
      first artist of one track has to be credited anywhere on the other. Names are
      compared without spaces and without "and". A joined name such as "Ann & Bob"

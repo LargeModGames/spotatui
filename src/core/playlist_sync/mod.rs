@@ -268,7 +268,7 @@ fn pick(
     return isrc_hit;
   }
 
-  let title = normalize_text(&target.title);
+  let title = normalize_title(&target.title);
   if title.is_empty() {
     return None;
   }
@@ -287,7 +287,7 @@ fn pick(
       return None;
     }
     let distance = distance.unwrap_or(u64::MAX);
-    let listed = normalize_text(&candidate.title);
+    let listed = normalize_title(&candidate.title);
     if listed == title {
       return Some((has_other_lead, 0, distance));
     }
@@ -316,7 +316,7 @@ fn base_title(track: &SyncTrack) -> (String, bool) {
   };
   let piece = title.split_once(": ").filter(|(name, _)| is_surname(name));
   let title = piece.map_or(title.as_str(), |(_, piece)| piece);
-  (normalize_text(title), credited)
+  (normalize_title(title), credited)
 }
 
 /// Whether `track` credits this artist, or every artist of a joined name such as
@@ -479,6 +479,16 @@ pub fn normalize_text(value: &str) -> String {
     }
   }
   out
+}
+
+/// [`normalize_text`] for a title, where "pt" reads as "part".
+pub fn normalize_title(title: &str) -> String {
+  let normalized = normalize_text(title);
+  let words = normalized.split(' ');
+  let words: Vec<&str> = words
+    .map(|word| if word == "pt" { "part" } else { word })
+    .collect();
+  words.join(" ")
 }
 
 /// A track's ISRC in canonical form, with a blank one read as absent.
@@ -1347,6 +1357,17 @@ mod tests {
       let found = pick_candidate(&master, std::slice::from_ref(&plain));
       assert_eq!(found, Some(0), "{title}");
     }
+  }
+
+  #[test]
+  fn a_part_number_can_have_two_spellings() {
+    let master = track("m1", "Song (Pt. 2)", "Ann", 180_000);
+    let candidates = [
+      track("x1", "Song (Part 1)", "Ann", 180_000),
+      track("x2", "Song, Part 2", "Ann", 181_000),
+    ];
+    assert_eq!(pick_candidate(&master, &candidates), Some(1));
+    assert_eq!(pick_held(&master, &candidates, 2_000), Some(1));
   }
 
   fn by(artists: &[&str]) -> SyncTrack {

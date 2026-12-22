@@ -6,7 +6,7 @@ use tokio::sync::Mutex;
 
 use super::{PlaylistRead, SyncClient};
 use crate::core::app::App;
-use crate::core::playlist_sync::{normalize_text, strip_title_suffix, SyncTrack};
+use crate::core::playlist_sync::{normalize_text, normalize_title, strip_title_suffix, SyncTrack};
 use crate::infra::network::IoEvent;
 use crate::infra::youtube::playlists::{self, StoredTrack};
 use crate::infra::youtube::YouTubeSource;
@@ -159,13 +159,13 @@ const REUPLOAD_TOLERANCE_MS: u64 = 2_000;
 /// vetoes. Second choice: any channel, when the title matches and both
 /// durations are known and within [`REUPLOAD_TOLERANCE_MS`].
 fn pick_youtube(target: &SyncTrack, candidates: &[SyncTrack]) -> Option<usize> {
-  let title = normalize_text(&target.title);
+  let title = normalize_title(&target.title);
   if title.is_empty() {
     return None;
   }
-  let stripped = normalize_text(&strip_title_suffix(&target.title));
+  let stripped = normalize_title(&strip_title_suffix(&target.title));
   let title_ok = |candidate: &SyncTrack| {
-    let listed = normalize_text(&candidate.title);
+    let listed = normalize_title(&candidate.title);
     listed.contains(&title) || (!stripped.is_empty() && listed.contains(&stripped))
   };
   let own = candidates.iter().position(|candidate| {
@@ -255,6 +255,16 @@ mod tests {
         "{title}"
       );
     }
+  }
+
+  #[test]
+  fn a_video_can_spell_the_part_number_in_another_way() {
+    let target = track("m1", "Song (Pt. 2)", "Ann", Some(180_000));
+    let candidates = [
+      track("x1", "Ann - Song (Part 1)", "Ann", Some(180_000)),
+      track("x2", "Ann - Song (Part 2)", "Ann", Some(180_000)),
+    ];
+    assert_eq!(pick_youtube(&target, &candidates), Some(1));
   }
 
   #[test]
