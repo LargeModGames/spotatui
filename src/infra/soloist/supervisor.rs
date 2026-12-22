@@ -24,6 +24,7 @@ use super::protocol::{self, Command, Event, Status};
 use super::{prefs, Notice};
 use crate::core::app::App;
 use crate::core::user_config::{SoloistQuality, StartupBehavior};
+use crate::infra::spotify::{playback_settings, session};
 
 pub struct Config {
   pub generation: u64,
@@ -583,6 +584,16 @@ fn seed_new_accounts(data_dir: &Path, quality: u8, before: &BTreeSet<String>) ->
   Some(fresh.iter().any(|user| !before.contains(user)))
 }
 
+async fn store_device_settings(device_id: String, level: u8) {
+  let stored = match session::current().await {
+    Ok(session) => playback_settings::store_soloist_settings(&session, &device_id, level).await,
+    Err(unavailable) => Err(anyhow::anyhow!(unavailable.message())),
+  };
+  if let Err(error) = stored {
+    warn!("soloist: could not store the device settings: {error:#}");
+  }
+}
+
 fn confirms_login(event: &Event) -> bool {
   matches!(
     event,
@@ -911,6 +922,10 @@ async fn watch_connected(
             app.apply_soloist_event(link, &event);
             if logged_in && !seen.login_handled {
               seen.login_handled = true;
+              tokio::spawn(store_device_settings(
+                link.device_id().to_string(),
+                config.quality.server_level(),
+              ));
               offline_pending = false;
               seed_watch = true;
               if std::mem::take(first_login) {
