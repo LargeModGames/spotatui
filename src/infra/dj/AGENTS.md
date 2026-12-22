@@ -33,8 +33,9 @@ are capped at `WRITE_BATCH`, and `remove_from_playlist` is the one
   while `App::tools_search_youtube_music` allows it, then to yt-dlp. One write
   never mixes the tracks of two providers. Each provider has its own playlist
   index (`DjState::index_mut`); the YouTube Music crawl is
-  `YtMusic(DjIndexLibrary)` and runs in its own task, because its client allows
-  about one call per second and a tool call can time out before the crawl ends.
+  `YtMusic(DjIndexLibrary)` and runs in its own task, because its client sends
+  12 calls at once and then three per second, and a tool call can time out before
+  the crawl ends.
   A `queue_tracks(exclude_owned)` that finds this crawl running waits for it.
   `like_tracks` runs as `YtMusic(DjToolCall)` between the other changes of the
   account and sets the asked state (`ytmusic::set_like`): a toggle would take an
