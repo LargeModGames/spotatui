@@ -54,12 +54,30 @@ pub(super) fn only_good_plays(endpoint: &str, body: &Value) -> Answer {
   }
 }
 
+/// A service that is down.
+pub(crate) fn is_down(_: &str, _: &Value) -> Answer {
+  Err(503)
+}
+
+/// Waits until the open of a track failed, and gives the row and its start.
+pub(crate) async fn wait_for_failure(app: &Arc<Mutex<App>>) -> (usize, u64, bool) {
+  let mut state = None;
+  wait_for(app, |app| {
+    let session = app.progressive_playback.as_ref().expect("a session");
+    let start = session.restore_point();
+    state = Some((session.index, start.position_ms, start.paused));
+    session.fetch.is_none() && session.tempfile.is_none()
+  })
+  .await;
+  state.unwrap()
+}
+
 pub(crate) async fn session_app(tracks: &[&str]) -> SessionTest {
   session_app_with(tracks, |_, _| Err(SILENT)).await
 }
 
 /// An app whose session plays the first one of `tracks` from a whole file.
-pub(super) async fn session_app_with(
+pub(crate) async fn session_app_with(
   tracks: &[&str],
   answer: impl Fn(&str, &Value) -> Answer + Send + Sync + 'static,
 ) -> SessionTest {

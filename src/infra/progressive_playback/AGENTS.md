@@ -22,7 +22,13 @@
   moves the row that the session resumes after the native queue.
 - A track that its source calls unavailable is stepped over, five in a row at
   most. When no next row is there yet, the session waits for one (`wants_row`),
-  from the list or from the radio. Any other failure ends the session.
+  from the list or from the radio. After any other failure (`has_failed`) the
+  session keeps its list and waits: silent, paused where the track starts, and
+  with `advancing` set, so nothing goes on by itself. Play opens the track again,
+  and Next and Previous leave it.
+- A session with no `fetch` and no `tempfile` counts as failed, unless it waits
+  for a row or the native queue has the sink. Clear `fetch` only when one of
+  these is true, or when the open failed.
 - During a load the sink still has the track before. Read the pause and the
   position through `is_paused` and `restore_point`, never from `player`, and
   change the pause through `set_paused`.

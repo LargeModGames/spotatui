@@ -270,7 +270,9 @@ impl ProgressivePlayback {
 #[cfg(test)]
 mod tests {
   use super::super::ahead::tests::wait_behind;
-  use super::super::testing::{names, only_good_plays, session_app_with, track, wait_for};
+  use super::super::testing::{
+    is_down, names, only_good_plays, session_app_with, track, wait_for, wait_for_failure,
+  };
   use super::super::{on_tick, play_index, route_event};
   use super::*;
   use crate::infra::network::IoEvent;
@@ -396,6 +398,28 @@ mod tests {
     let session = guard.progressive_playback.as_ref().unwrap();
     assert!(is_live && session.fetch.is_some() && !session.wants_row);
     assert_eq!(session.current().unwrap().name, "good");
+  }
+
+  #[tokio::test]
+  async fn a_list_that_grows_does_not_start_a_failed_track() {
+    let test = session_app_with(&["b"], is_down).await;
+    let app = &test.mock.app;
+    test.play_out();
+    let list = {
+      let mut guard = app.lock().await;
+      let session = guard.progressive_playback.as_mut().unwrap();
+      session.growing = true;
+      session.list
+    };
+    play_index(app, 0, None).await;
+    wait_for_failure(app).await;
+    let rows = ["a", "b", "c"].map(track).to_vec();
+    let grow = |s: &mut ProgressivePlayback| {
+      assert!(s.put_into(rows).is_none());
+      s.growing = false;
+    };
+    assert!(change_rows(app, list, grow).await);
+    assert_eq!(wait_for_failure(app).await, (1, 0, true));
   }
 
   #[tokio::test]
