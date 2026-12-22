@@ -5,6 +5,8 @@
 //! keybinding, so native-streaming fast paths and throttling/coalescing are
 //! automatically honoured.
 
+#[cfg(feature = "progressive-playback")]
+use crate::core::app::PlaybackOwner;
 use crate::core::app::{ActiveBlock, App, RouteId};
 use crate::core::plugin_api;
 use crate::infra::network::IoEvent;
@@ -383,6 +385,13 @@ impl App {
 
 /// Returns `true` when the current playback state indicates active playback.
 fn effective_is_playing(app: &App) -> bool {
+  // A session that loads its track reports a stopped clock, but it still plans to play.
+  #[cfg(feature = "progressive-playback")]
+  if app.playback_owner() == PlaybackOwner::Decoded {
+    if let Some(session) = app.progressive_playback.as_ref() {
+      return !session.is_paused();
+    }
+  }
   plugin_api::playback_state(app)
     .map(|p| p.is_playing)
     .unwrap_or(false)

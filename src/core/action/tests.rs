@@ -4225,3 +4225,23 @@ fn a_failed_pin_action_rolls_back_and_reports_the_error() {
   assert!(app.api_error().contains("Failed to save state"));
   assert_eq!(app.get_current_route().id, RouteId::Error);
 }
+
+#[cfg(feature = "youtube-music")]
+#[tokio::test]
+async fn a_press_during_a_track_load_decides_how_the_track_starts() {
+  let test = crate::infra::progressive_playback::testing::session_app(&["Song"]).await;
+  let mut app = test.mock.app.lock().await;
+  let session = app.progressive_playback.as_mut().unwrap();
+  session.advancing = true;
+  session.tempfile = None;
+  session.fetch = Some(tokio::spawn(std::future::pending::<()>()).abort_handle());
+  for (press, paused) in [
+    (Action::Play, false),
+    (Action::Pause, true),
+    (Action::Play, false),
+  ] {
+    app.apply(press);
+    let session = app.progressive_playback.as_ref().unwrap();
+    assert_eq!(session.is_paused(), paused);
+  }
+}
