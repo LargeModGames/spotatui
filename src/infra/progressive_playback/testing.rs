@@ -8,12 +8,12 @@ use tokio::sync::Mutex;
 
 pub(super) use crate::infra::audio::tone;
 
-use super::{Ahead, ProgressivePlayback, Provider};
+use super::{play_index, Ahead, ProgressivePlayback, Provider};
 use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
 use crate::core::source::Source;
 use crate::infra::audio::LocalPlayer;
-use crate::infra::queue::snapshot_tracks;
+use crate::infra::queue::{snapshot_tracks, ResumePoint};
 use crate::infra::ytmusic::testing::{Answer, Mock, SILENT};
 
 pub(crate) struct SessionTest {
@@ -26,6 +26,16 @@ impl SessionTest {
   pub fn play_out(&self) {
     let mixer = self.mixer.lock().unwrap().take().unwrap();
     std::thread::spawn(move || mixer.take(44_100 * 3).count());
+  }
+
+  /// Plays the sink until the test ends, faster than a device.
+  pub fn play_on(&self) {
+    let mut mixer = self.mixer.lock().unwrap().take().unwrap();
+    std::thread::spawn(move || {
+      while mixer.by_ref().take(4_410).count() > 0 {
+        std::thread::sleep(Duration::from_millis(1));
+      }
+    });
   }
 }
 
@@ -55,12 +65,12 @@ pub(super) fn only_good_plays(endpoint: &str, body: &Value) -> Answer {
 }
 
 /// A service that is down.
-pub(crate) fn is_down(_: &str, _: &Value) -> Answer {
+pub(super) fn is_down(_: &str, _: &Value) -> Answer {
   Err(503)
 }
 
 /// Waits until the open of a track failed, and gives the row and its start.
-pub(crate) async fn wait_for_failure(app: &Arc<Mutex<App>>) -> (usize, u64, bool) {
+pub(super) async fn wait_for_failure(app: &Arc<Mutex<App>>) -> (usize, u64, bool) {
   let mut state = None;
   wait_for(app, |app| {
     let session = app.progressive_playback.as_ref().expect("a session");
@@ -72,12 +82,34 @@ pub(crate) async fn wait_for_failure(app: &Arc<Mutex<App>>) -> (usize, u64, bool
   state.unwrap()
 }
 
+/// A session with a silent sink whose second track did not open, at 90 seconds.
+pub(crate) async fn failed_session() -> SessionTest {
+  let test = session_app_with(&["a", "b", "c"], is_down).await;
+  test.play_on();
+  let start = ResumePoint {
+    position_ms: 90_000,
+    paused: false,
+  };
+  play_index(&test.mock.app, 1, Some(start)).await;
+  assert_eq!(wait_for_failure(&test.mock.app).await, (1, 90_000, true));
+  wait_for(&test.mock.app, |app| {
+    app
+      .progressive_playback
+      .as_ref()
+      .unwrap()
+      .player
+      .is_finished()
+  })
+  .await;
+  test
+}
+
 pub(crate) async fn session_app(tracks: &[&str]) -> SessionTest {
   session_app_with(tracks, |_, _| Err(SILENT)).await
 }
 
 /// An app whose session plays the first one of `tracks` from a whole file.
-pub(crate) async fn session_app_with(
+pub(super) async fn session_app_with(
   tracks: &[&str],
   answer: impl Fn(&str, &Value) -> Answer + Send + Sync + 'static,
 ) -> SessionTest {

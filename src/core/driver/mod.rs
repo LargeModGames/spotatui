@@ -801,7 +801,7 @@ impl Driver {
       }
     }
     #[cfg(feature = "progressive-playback")]
-    if !spotify_queue_slot {
+    if !app.queue_owns_playback() {
       if let Some(session) = app.progressive_playback.as_ref() {
         source_owns_playback = true;
         app.song_progress_ms = u128::from(session.restore_point().position_ms);
@@ -1202,39 +1202,26 @@ mod tests {
   #[cfg(feature = "youtube-music")]
   #[tokio::test]
   async fn a_track_that_failed_to_open_stays_saved_and_does_not_advance() {
-    use crate::infra::progressive_playback::{route_event, testing};
-    let test = testing::session_app_with(&["a", "b", "c"], testing::is_down).await;
-    let app = &test.mock.app;
-    assert!(route_event(app, &IoEvent::NextTrack).await);
-    testing::wait_for_failure(app).await;
-    test.play_out();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    let mut app = app.lock().await;
+    use crate::infra::audio::{tone, LocalPlayer};
+    use crate::infra::queue::{DecodedQueuePlayback, QueueNowPlaying};
+    let test = crate::infra::progressive_playback::testing::failed_session().await;
+    let mut app = test.mock.app.lock().await;
     app.user_config.behavior.keepawake_enabled = false;
-    app
-      .progressive_playback
-      .as_mut()
-      .unwrap()
-      .resume_at
-      .as_mut()
-      .unwrap()
-      .position_ms = 90_000;
     let now = Instant::now();
     let mut driver = Driver::new(None, None);
     // Suppress real last_session.yml persistence during the unit test.
     driver.last_session_save = Some(now);
+    let env = || TickEnv {
+      now,
+      #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
+      viz: None,
+      #[cfg(feature = "art-decode")]
+      cover_art_full_image_support: false,
+      #[cfg(feature = "youtube-video")]
+      video: None,
+    };
     for _ in 0..3 {
-      let env = TickEnv {
-        now,
-        #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
-        viz: None,
-        #[cfg(feature = "art-decode")]
-        cover_art_full_image_support: false,
-        #[cfg(feature = "youtube-video")]
-        video: None,
-      };
-      driver.tick(&mut app, Duration::from_millis(16), env);
+      driver.tick(&mut app, Duration::from_millis(16), env());
     }
     let is_playback = |event: &IoEvent| {
       matches!(
@@ -1249,6 +1236,26 @@ mod tests {
       plan::session_persist_action(app.has_persistable_session(), true, Some(now), now),
       plan::SessionPersist::None
     );
+
+    // A queued track plays over the failed one.
+    app.suspend_active_decoded_context_mid_track();
+    let (player, mixer) = LocalPlayer::on_mixer();
+    player.stage_prepared(tone(0.25, 44_100)).unwrap();
+    player.resume();
+    mixer.take(22_050).count();
+    let position_ms = player.position().as_millis();
+    assert!(position_ms > 0);
+    app.queue_now = Some(QueueNowPlaying::Decoded(DecodedQueuePlayback {
+      player: std::sync::Arc::new(player),
+      track: crate::core::test_helpers::queued_track("ytmusic:track:q", "Queued"),
+      advancing: false,
+      fetch_id: 0,
+      tempfile: None,
+      abort_handle: None,
+      quality: None,
+    }));
+    driver.tick(&mut app, Duration::from_millis(16), env());
+    assert_eq!(app.song_progress_ms, position_ms);
   }
 
   #[cfg(feature = "youtube-video")]
