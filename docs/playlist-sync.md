@@ -63,7 +63,7 @@ Nothing is ever copied back from a mirror onto the master.
 
 Before a run removes anything, it reads the master a second time. When the two
 reads differ, or when one fails, the run removes nothing, and the next run looks
-again. A list that a source did not give completely is a failed read. When the
+again. A YouTube Music list that did not arrive completely is a failed read. When the
 answer to a removal is lost, the next run counts the copies on the mirror first,
 so it does not take your own copy too.
 
