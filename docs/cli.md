@@ -31,7 +31,7 @@ In a build with YouTube Music, `play`, `list`, `search` and `playback` also work
 - A `ytmusic:` URI or a `music.youtube.com` link always goes to YouTube Music, and a `spotify:` URI to Spotify.
 - Without a URI, YouTube Music answers when it is the source that spotatui last showed, or when it is your only account. Spotify answers otherwise. `list` needs a library: it reads the Spotify one when you use YouTube Music without a sign-in.
 - The `--shows` and `--show` flags find nothing on YouTube Music.
-- Playback of YouTube Music needs a running spotatui with `behavior.mcp_enabled: true` (mcp-server builds), because the command itself has no player. `play` starts a list there with its first page of tracks. `playback` controls that spotatui when you have no Spotify login. Only `--device` and `--transfer` need Spotify.
+- Playback of YouTube Music needs a running spotatui with `behavior.mcp_enabled: true` (mcp-server builds), because the command itself has no player. `play` starts a whole list there, in place of the one that plays, and keeps your queue. `playback` controls that spotatui when you have no Spotify login. Only `--device` and `--transfer` need Spotify.
 
 ## `playback` (alias `pb`)
 

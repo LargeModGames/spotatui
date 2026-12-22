@@ -30,11 +30,6 @@ const NOT_YOUTUBE_MUSIC: &str = "the playing track is not from YouTube Music";
 /// Time for the running spotatui to change its track.
 const TRACK_CHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
-/// The most tracks that one `queue_tracks` call takes.
-#[cfg(feature = "mcp-server")]
-const QUEUE_BATCH: usize = crate::infra::dj::MAX_BATCH;
-#[cfg(not(feature = "mcp-server"))]
-const QUEUE_BATCH: usize = 1;
 
 /// A build with no control channel has no way to a player.
 #[cfg(not(feature = "mcp-server"))]
@@ -214,15 +209,7 @@ async fn seek(player: &RunningPlayer, seconds: &str) -> Result<()> {
   Ok(())
 }
 
-async fn queue(player: &RunningPlayer, uris: &[String]) -> Result<String> {
-  let tracks: Vec<Value> = uris.iter().map(|uri| json!({ "uri": uri })).collect();
-  let reply = player
-    .call("queue_tracks", json!({ "tracks": tracks }))
-    .await?;
-  Ok(reply.text)
-}
-
-/// The tracks that `play` starts for a track, album, playlist or artist: at most one page.
+/// The tracks that `play` can start with for a track, album, playlist or artist: at most one page.
 async fn tracks_of(client: &YtMusic, uri: &str) -> Result<Vec<TrackInfo>> {
   let tracks = if let Some(id) = map::video_id(uri) {
     client.tracks(&[id]).await?
@@ -443,20 +430,25 @@ impl CliApp {
     if let Some(offset) = random_offset(uris.len() as u32).filter(|_| random) {
       uris.drain(..offset);
     }
-    let Some((first, rest)) = uris.split_first() else {
+    let Some(first) = uris.first() else {
       bail!("YouTube Music has no track to play for {uri}");
     };
     if to_queue {
-      let reply = queue(player, std::slice::from_ref(first)).await?;
+      let tracks = json!({ "tracks": [{ "uri": first }] });
+      let reply = player.call("queue_tracks", tracks).await?.text;
       let status = self.player_status(player, format, None).await;
       return Ok(status.unwrap_or(reply));
     }
-    player.call("play_now", json!({ "uri": first })).await?;
+    if service::is_list(uri) {
+      let start = json!({ "context": uri, "track": first });
+      player
+        .control(json!({ "play_track_in_context": start }))
+        .await?;
+    } else {
+      player.call("play_now", json!({ "uri": first })).await?;
+    }
     if !wait_for(player, |now| now.uri() == Some(first)).await? {
       bail!("spotatui did not start the track. Its status line shows the reason");
-    }
-    for batch in rest.chunks(QUEUE_BATCH) {
-      queue(player, batch).await?;
     }
     self.player_status(player, format, None).await
   }
@@ -599,6 +591,10 @@ mod tests {
           *playing = Some(uri.clone());
           ToolOutcome::ok("asked")
         }
+        DjToolCall::Control(PlaybackControl::PlayTrackInContext { track, .. }) => {
+          *playing = Some(track.clone());
+          ToolOutcome::ok("asked")
+        }
         _ => ToolOutcome::ok("queued"),
       };
       if call != DjToolCall::GetNowPlaying {
@@ -709,7 +705,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn an_album_starts_with_its_first_song_and_queues_the_others() {
+  async fn an_album_starts_as_one_list_with_its_first_song() {
     let mock =
       Mock::guest(|_, _| Ok(test_answers::album("Album", "Ann", &[ONE, TWO, THREE]))).await;
     let (player, calls) = running_player().await;
@@ -726,13 +722,24 @@ mod tests {
       .unwrap();
     assert_eq!(output, "Now ytmusic:track:video-00001");
     let calls = calls.lock().unwrap();
-    let uri = "ytmusic:track:video-00001".to_string();
-    assert_eq!(calls[0], DjToolCall::PlayNow { uri });
-    assert_eq!(
-      queued(&calls[1]),
-      ["ytmusic:track:video-00002", "ytmusic:track:video-00003"]
-    );
-    assert_eq!(calls.len(), 2);
+    let start = PlaybackControl::PlayTrackInContext {
+      context: "ytmusic:album:MPREb_album00001".to_string(),
+      track: "ytmusic:track:video-00001".to_string(),
+    };
+    assert_eq!(*calls, [DjToolCall::Control(start)]);
+  }
+
+  #[tokio::test]
+  async fn a_single_song_plays_now() {
+    let mock = Mock::guest(|_, _| Ok(test_answers::queue(&[TWO]))).await;
+    let (player, calls) = running_player().await;
+    let mut cli = CliApp::new(Network::new(None, &mock.app), UserConfig::new());
+    let uri = "ytmusic:track:video-00002".to_string();
+    cli
+      .start_in_running_player(&player, &uri, false, false, "%t")
+      .await
+      .unwrap();
+    assert_eq!(*calls.lock().unwrap(), [DjToolCall::PlayNow { uri }]);
   }
 
   #[tokio::test]
@@ -791,6 +798,7 @@ mod tests {
           PlaybackControl::ForcePreviousTrack => *song -= 1,
           PlaybackControl::SeekTo(ms) => now["progress_ms"] = json!(ms),
           PlaybackControl::SetVolume(percent) => now["volume"] = json!(percent),
+          PlaybackControl::PlayTrackInContext { .. } => {}
         },
         _ => {}
       }

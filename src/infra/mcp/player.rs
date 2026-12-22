@@ -117,6 +117,17 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn an_older_spotatui_that_does_not_know_a_control_asks_for_a_restart() {
+    let player = RunningPlayer::fake(|_| ToolOutcome::ok("ran")).await;
+    let error = player.control(json!({ "a_new_control": {} })).await;
+    let error = error.err().unwrap().to_string();
+    assert!(
+      error.contains("a_new_control") && error.ends_with("Restart spotatui"),
+      "{error}"
+    );
+  }
+
+  #[tokio::test]
   async fn a_dead_control_channel_asks_for_a_restart() {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
       .await

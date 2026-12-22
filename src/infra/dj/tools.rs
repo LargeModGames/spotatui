@@ -409,6 +409,7 @@ pub enum PlaybackControl {
   SetVolume(u8),
   ToggleShuffle,
   CycleRepeat,
+  PlayTrackInContext { context: String, track: String },
 }
 
 impl From<&PlaybackControl> for Action {
@@ -420,6 +421,10 @@ impl From<&PlaybackControl> for Action {
       PlaybackControl::SetVolume(percent) => Self::SetVolume(*percent),
       PlaybackControl::ToggleShuffle => Self::ToggleShuffle,
       PlaybackControl::CycleRepeat => Self::CycleRepeat,
+      PlaybackControl::PlayTrackInContext { context, track } => Self::PlayTrackInContext {
+        context: context.clone(),
+        track: track.clone(),
+      },
     }
   }
 }
@@ -1864,6 +1869,20 @@ mod tests {
     let outcome = execute_app_only(&app, &volume, None).await.unwrap();
     assert_eq!(outcome.structured.unwrap()["volume"], 41);
     assert_eq!(app.lock().await.desired_volume(), 41);
+  }
+
+  #[tokio::test]
+  async fn a_list_control_starts_the_list_at_its_track() {
+    use crate::infra::network::IoEvent;
+    let (app, rx) = app_with_channel(false);
+    let (context, track) = ("ytmusic:album:MPREb_a", "ytmusic:track:a");
+    let control = json!({ "play_track_in_context": { "context": context, "track": track } });
+    let call = DjToolCall::Control(serde_json::from_value(control).unwrap());
+    execute_app_only(&app, &call, None).await.unwrap();
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::StartPlayback(Some(list), Some(tracks), Some(0))) if list == context && tracks == [track]
+    ));
   }
 
   #[tokio::test]
