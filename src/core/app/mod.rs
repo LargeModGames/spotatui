@@ -642,7 +642,7 @@ pub struct App {
   #[cfg(feature = "soloist")]
   soloist_offered: bool,
   /// Player-global repeat mode for the decoded (non-Spotify) sources
-  /// (Local / Subsonic / YouTube). Decoded sources have no Spotify
+  /// (all but Internet Radio). Decoded sources have no Spotify
   /// `current_playback_context`, so their repeat lives here instead of in
   /// `current_playback_context.repeat_state`. Consulted by the auto-advance /
   /// skip logic and rendered in the source playbar. Radio (an infinite stream)

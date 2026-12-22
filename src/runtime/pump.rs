@@ -377,8 +377,8 @@ pub(super) async fn start_tokio(
         && crate::infra::progressive_playback::route_event(&network.app, &io_event).await;
       #[cfg(not(feature = "progressive-playback"))]
       let handled_progressive = false;
-      // Internet radio is intercepted last before the Spotify network. A
-      // `radio:` URI falls through both earlier dispatches and is caught here
+      // Internet radio comes near the end of the source routers. A `radio:`
+      // URI falls through every earlier dispatch and is caught here
       // (see infra::radio::dispatch). Skipped when already consumed.
       #[cfg(feature = "internet-radio")]
       let handled_radio = !handled_before_sources
@@ -390,7 +390,7 @@ pub(super) async fn start_tokio(
       #[cfg(not(feature = "internet-radio"))]
       let handled_radio = false;
       // YouTube is intercepted last before the Spotify network. A `youtube:`
-      // URI falls through the three earlier dispatches and is caught here
+      // URI falls through every earlier dispatch and is caught here
       // (see infra::youtube::dispatch). Skipped when already consumed.
       #[cfg(feature = "youtube")]
       let handled_youtube = !handled_before_sources

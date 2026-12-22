@@ -67,8 +67,7 @@ ratatui-image = { version = "12.0.0", optional = true, default-features = false,
 image = { version = "0.25", optional = true }
 mlua = { version = "0.12", features = ["lua54", "vendored", "serde"], optional = true }
 md-5 = { version = "0.11", optional = true }
-# Subsonic, YouTube and Qobuz stream each track to a tempfile before playing it through the shared
-# rodio sink. Also a dev-dependency (used by tests across features).
+# Subsonic, YouTube, Qobuz and YouTube Music keep the playing track in a tempfile. Also a dev-dependency (used by tests across features).
 tempfile = { version = "3", optional = true }
 # Qobuz transport: the signed-request and key-derivation primitives plus the
 # bundle scrape. Same `cipher 0.4` line as librespot, so no graph fork.

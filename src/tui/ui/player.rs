@@ -1156,7 +1156,7 @@ fn render_local_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect, view: 
     Some((current, total)) => format!(" | {current}/{total}"),
     None => String::new(),
   };
-  // Decoded (Local / Subsonic / YouTube) shuffle + repeat, worded like the
+  // Decoded (all but Internet Radio) shuffle + repeat, worded like the
   // Spotify playbar (Off / Track / All). Each carries its own ` | Label: value`
   // prefix (values pre-padded to the `{:-3}` / `{:-5}` widths so the default
   // template reproduces today's output byte-for-byte); contexts without the

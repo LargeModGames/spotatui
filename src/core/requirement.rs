@@ -48,7 +48,8 @@ pub enum Requirement {
   None,
   /// A Spotify session, whatever the browse scope.
   SpotifySession,
-  /// The active source must have the capability; under Spotify a session too.
+  /// The active source must have the capability; under Spotify a session too, and
+  /// under YouTube Music a sign-in, except for `Search` and `Catalog`.
   Capability(Capability),
   /// The browse scope must be this source; for Spotify, with a session.
   Source(Source),

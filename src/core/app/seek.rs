@@ -236,7 +236,7 @@ impl App {
     }
   }
 
-  /// Queue a decoded-source (local/Subsonic/YouTube) seek with throttling
+  /// Queue a decoded-source (every one but radio) seek with throttling
   fn queue_source_seek(&mut self, position_ms: u32) {
     // Always update UI immediately
     self.song_progress_ms = position_ms as u128;

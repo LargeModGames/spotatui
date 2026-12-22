@@ -17,7 +17,7 @@ pub(crate) const SPOTIFY_NOT_CONNECTED_STATUS: &str =
 pub enum PlaybackOwner {
   /// The native queue slot (a decoded track or a queued Spotify track).
   Queue,
-  /// A decoded source's sink (Local, Subsonic, Qobuz, Radio, YouTube).
+  /// A decoded source's sink (Local, Subsonic, Qobuz, Radio, YouTube, YouTube Music).
   Decoded,
   /// Music.app plays the audio and publishes its own Now Playing entry;
   /// spotatui is its remote. There is no `LocalPlayer` behind it.
@@ -732,7 +732,7 @@ impl App {
     false
   }
 
-  /// Whether a *queueable* decoded source (Local / Subsonic / YouTube) — one with
+  /// Whether a *queueable* decoded source (all but Internet Radio), one with
   /// its own track queue — currently owns playback. Unlike
   /// [`active_decoded_source`](Self::active_decoded_source) this **excludes**
   /// internet radio (an infinite stream with no queue) and the native queue slot
