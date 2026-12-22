@@ -263,19 +263,17 @@ impl App {
     }
   }
 
-  /// A YouTube track change downloads: the playing track is about to go.
-  fn youtube_change_pending(&self) -> bool {
+  /// The current track is not in the sink: it still loads, or it did not open.
+  fn track_is_missing(&self) -> bool {
+    #[cfg(feature = "progressive-playback")]
+    if let Some(s) = &self.progressive_playback {
+      return s.tempfile.is_none();
+    }
     #[cfg(feature = "youtube")]
-    {
-      self
-        .youtube_playback
-        .as_ref()
-        .is_some_and(|s| !s.file_is_current())
+    if let Some(s) = &self.youtube_playback {
+      return !s.file_is_current();
     }
-    #[cfg(not(feature = "youtube"))]
-    {
-      false
-    }
+    false
   }
 
   pub fn previous_track(&mut self) {
@@ -314,7 +312,7 @@ impl App {
     // paused librespot. Preserve the ">= 3s restarts current, else previous"
     // semantics (radio no-ops both Seek and PreviousTrack).
     if self.active_decoded_source() {
-      if self.song_progress_ms >= 3_000 && !self.youtube_change_pending() {
+      if self.song_progress_ms >= 3_000 && !self.track_is_missing() {
         self.dispatch(IoEvent::Seek(0));
       } else {
         self.dispatch(IoEvent::PreviousTrack);

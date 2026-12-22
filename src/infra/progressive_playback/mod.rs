@@ -1183,6 +1183,31 @@ mod tests {
 
   #[cfg(feature = "youtube-music")]
   #[tokio::test]
+  async fn next_and_previous_leave_a_failed_track() {
+    let test = testing::session_app_with(&["a", "b", "c"], testing::is_down).await;
+    let app = &test.mock.app;
+    test.play_out();
+    play_index(app, 1, None).await;
+    testing::wait_for_failure(app).await;
+    {
+      let mut guard = app.lock().await;
+      guard.song_progress_ms = 60_000;
+      guard.previous_track();
+    }
+    let previous = test.mock.events.try_iter().next();
+    assert!(matches!(previous, Some(IoEvent::PreviousTrack)));
+    for (event, row) in [(IoEvent::PreviousTrack, 0), (IoEvent::NextTrack, 1)] {
+      assert!(route_event(app, &event).await);
+      let guard = app.lock().await;
+      let session = guard.progressive_playback.as_ref().unwrap();
+      assert_eq!((session.index, session.is_paused()), (row, false));
+      drop(guard);
+      assert_eq!(testing::wait_for_failure(app).await, (row, 0, true));
+    }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
   async fn a_failure_in_the_first_bytes_keeps_the_session() {
     let test = testing::session_app(&["a", "b"]).await;
     let app = &test.mock.app;
