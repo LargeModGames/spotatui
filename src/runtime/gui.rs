@@ -9,6 +9,7 @@ use crate::core::app::{App, PlaybackOwner};
 use crate::core::driver::{Driver, TickEnv};
 use crate::core::i18n::{system_language, Language};
 use crate::core::onboarding::Onboarding;
+use crate::core::source::Source;
 use crate::core::update::{UpdateAsk, UpdateRequest, UpdateStatus};
 use crate::core::user_config::{parse_update_delay_secs, BehaviorConfig};
 use crate::core::visualizer_look::LookFile;
@@ -18,6 +19,7 @@ use crate::gui::protocol::ClientMessage;
 pub use crate::gui::protocol::WindowMode;
 use crate::gui::server;
 use crate::gui::visualizer::{Feed, FRAME_EVERY};
+use crate::infra::network::IoEvent;
 #[cfg(feature = "youtube-music")]
 use anyhow::Context;
 use anyhow::Result;
@@ -378,7 +380,11 @@ async fn serve_until_quit(
     }
   };
   tokio::pin!(window_closed);
-  driver.dispatch_startup(&mut *app.lock().await);
+  {
+    let mut app = app.lock().await;
+    driver.dispatch_startup(&mut app);
+    ask_for_hidden_youtube_music_account(&mut app);
+  }
   let mut ticks = tokio::time::interval(tick_rate);
   ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
   let mut last_tick = Instant::now();
@@ -587,6 +593,15 @@ async fn serve_until_quit(
   }
 }
 
+/// The page shows the account of a signed-in YouTube Music under every source.
+fn ask_for_hidden_youtube_music_account(app: &mut App) {
+  if app.youtube_music_account().signed_in && app.active_source != Source::YouTubeMusic {
+    app.with_library(Source::YouTubeMusic, |app| {
+      app.dispatch_without_spinner(IoEvent::GetUser);
+    });
+  }
+}
+
 /// Whether this process makes the sound, so closing the last tab must not stop it.
 fn plays_here(app: &App) -> bool {
   owns_sound(app)
@@ -703,6 +718,7 @@ fn changed_check(last: Option<UpdateRequest>, behavior: &BehaviorConfig) -> Opti
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::core::app::YouTubeMusicAccount;
 
   #[test]
   fn the_first_page_uses_the_saved_language_before_app_boot() {
@@ -856,5 +872,34 @@ mod tests {
       media_action(MediaCommand::SeekTo(u64::MAX)),
       Action::SeekTo(u32::MAX)
     ));
+  }
+
+  #[test]
+  fn a_start_asks_for_the_youtube_music_account_that_no_source_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    for (signed_in, source, asks) in [
+      (true, Source::Spotify, true),
+      (true, Source::Radio, true),
+      (false, Source::Spotify, false),
+      (true, Source::YouTubeMusic, false),
+    ] {
+      let (tx, rx) = std::sync::mpsc::channel();
+      let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+      app.state_path = Some(dir.path().join("state.yml"));
+      app.set_active_source(source);
+      app.set_youtube_music_account(YouTubeMusicAccount {
+        signed_in,
+        ..Default::default()
+      });
+      while rx.try_recv().is_ok() {}
+
+      ask_for_hidden_youtube_music_account(&mut app);
+
+      let asked = rx.try_iter().any(
+        |event| matches!(event, IoEvent::YtMusic(event) if matches!(*event, IoEvent::GetUser)),
+      );
+      assert_eq!(asked, asks, "{source:?}, signed in: {signed_in}");
+      assert!(!app.is_loading);
+    }
   }
 }
