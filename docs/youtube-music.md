@@ -22,6 +22,7 @@ The rest of this page is about YouTube Music. For the other one, see [YouTube](c
 
 - **A build with YouTube Music.** The prebuilt binaries and the desktop app have it. With `cargo install`, add `--features youtube-music` (see [Which build has which features](installation.md#which-build-has-which-features)).
 - **For the sign-in on a computer:** Firefox, Chrome, Edge or Brave. On macOS and Linux, Chromium works too.
+- **For the mobile app:** the releases do not include it, so you [build it yourself](../mobile/app/README.md).
 
 ## Choose the source
 
