@@ -98,57 +98,69 @@ one. Remove a link that you no longer use, because its tracks count too.
 
 ## How tracks are matched
 
-For each master track the sync searches the mirror source and takes the first
-candidate that is the same recording:
+For each master track that has no pair yet, the sync searches the mirror source
+and takes the best candidate that is the same recording:
 
 1. **ISRC exact.** The recording code both tracks carry, compared with case and
    separators ignored. On Spotify the ISRC is searched first, so a match costs
    one call.
 2. **Title, artist and duration.** The two durations have to be within two seconds,
-   and a candidate that reports no duration matches on title and artist alone.
-   - *Titles* have to be equal once lowercased with punctuation collapsed. The
-     search and comparison can drop trailing parentheses, brackets or ` - …`
-     suffixes, including collaborator credits, `- Mono` and `(Bonus Track)`. A
-     suffix stays when it names another recording: when it contains a full word
-     such as `live`, `acoustic`, `demo`, `instrumental`, `remix` or `mix`, or when
-     it starts with `part` or `pt`, regardless of case. Collaborator credits are
-     still stripped when a name contains one of those words, and also when they
-     stand before such a suffix. A title can also start with the surname of its
-     artist: "Einaudi: Experience" is "Experience" by Ludovico Einaudi. The words
-     "Pt." and "Part" are equal.
-   - *Artists.* The candidate with the same first artist wins. Without one, the
-     first artist of one track has to be credited anywhere on the other. Names are
-     compared without spaces and without "and". A joined name such as "Ann & Bob"
-     or "Ann feat. Bob" counts when the other track credits every name in it. One
-     part of it is never enough, so "Fire" and "Wind & Fire" are not "Earth, Wind &
-     Fire". Qobuz and Subsonic give the sync only one artist per track.
-3. **Nothing else.** A live version or a cover carrying the same title is left
-   unmatched rather than silently substituted.
+   or within four when YouTube Music is on either side. When a duration is unknown,
+   title and artist decide alone, and the candidate can then have no suffix that
+   the master title does not have.
+   - *Titles* have to be equal once lowercased with punctuation collapsed. "&" and
+     "and" are equal, and so are "Pt." and "Part". The search and comparison can
+     drop trailing parentheses, brackets or ` - …` suffixes, including collaborator
+     credits, `- Mono`, `- 2011 Remaster` and `(Bonus Track)`. A suffix stays when
+     it names another recording: when it contains a full word such as `live`,
+     `acoustic`, `unplugged`, `demo`, `instrumental`, `karaoke`, `remix`, `mix`,
+     `sped` or `slowed`, when it starts with `part` or `pt`, or when it is a
+     re-recording such as `(Taylor's Version)`, regardless of case. Collaborator
+     credits are still stripped when a name contains one of those words, and also
+     when they stand before such a suffix. With both durations known, brackets with
+     a guest or a film, such as `(From "Film")`, do not count anywhere in the title.
+     A title can also start with the surname of its artist: "Einaudi: Experience"
+     is "Experience" by Ludovico Einaudi.
+   - *Artists.* The first artist has to be the same, or the first artist of one
+     track has to be credited anywhere on the other. Names are compared without
+     spaces and without "and". A joined name such as "Ann & Bob" or "Ann feat. Bob"
+     counts when the other track credits every name in it. One part of it is never
+     enough, so "Fire" and "Wind & Fire" are not "Earth, Wind & Fire". Qobuz and
+     Subsonic give the sync only one artist per track.
+   - *Several candidates.* The same first artist wins, then the same full title,
+     then a title that has a guest credit when the master has one, then the closest
+     duration.
+3. **Nothing else.** A cover by another artist is left unmatched rather than
+   silently substituted, and so is a live version when its title or its duration
+   shows it.
 
 Before it searches, the sync looks at the rows that the mirror already holds, and
 this check is stricter. A row counts as the song only with an equal ISRC, or when
-its full title is the master title, with or without the suffixes of the master.
-So "Song (Spanish Version)" on the mirror does not stand in for "Song".
+artist and duration match and its title is the master title, with or without the
+suffixes of the master. Brackets with a guest or a film do not count here either,
+but every other label does. So "Song (Spanish Version)" on the mirror does not
+stand in for "Song".
 
 YouTube Music carries no ISRC, so a song there always matches by title, artist and
-duration. The sync searches it with the whole title, and only when that finds
-nothing a second time with the title without its suffixes. YouTube Music tells
-whole seconds, and its files are often some seconds longer, so in a link with it on
-either side the two durations have to be within four seconds.
+duration. The sync searches its songs, not its videos, for the first artist and the
+whole title. When no result is the same recording, it searches a second time with
+the title without its suffixes.
 
 YouTube has a rule of its own. The video title has to contain
 the master title, with the same trailing suffixes optional. A video on the
-artist's own channel (spaces, case and symbols in the channel name ignored)
-wins when its known duration is within three
-seconds. Failing that, a video on any other channel is taken only when both
+artist's own channel (spaces, case and symbols in the channel name ignored) or on a
+` - Topic` channel wins when its duration is within three
+seconds or unknown. Failing that, a video on any other channel is taken only when both
 durations are known and within two seconds, which is what a re-upload of the
 same audio looks like.
 
 Every resolved pair is remembered per mirror. If an add fails, its search result
-is kept for retry. The pair follows the master once sync sees the track on the
-mirror or successfully adds it. On the first YouTube run, sync searches YouTube
-Music once per track it needs to place, and `yt-dlp` only when that search
-fails. The status line counts the progress.
+is kept for retry. A track that a YouTube Music playlist refuses is listed as
+unmatched instead, so a later run can find another version. The pair follows the
+master once sync sees the track on the mirror or successfully adds it. On the first
+run of a YouTube mirror, sync searches YouTube Music once per track it needs to
+place, and `yt-dlp` only when that search fails for another reason than a rate
+limit.
 
 An upgrade from version 1 of `playlist_sync.yml` treats saved matches as
 candidates. A cached pair can follow a later master removal after a sync sees
