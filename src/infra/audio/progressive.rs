@@ -24,6 +24,10 @@ use tempfile::NamedTempFile;
 /// and counts as an attempt.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The longest jump forward that reads the bytes on its way: from one fragment of
+/// ten seconds to the next, at 256 kbit/s. Many new requests are slower.
+const SHORT_JUMP: u64 = 256 * 1024;
+
 /// The reader the decoder pulls from; dropping it cancels the download.
 pub type TrackReader = StreamDownload<TempfileStorage>;
 
@@ -148,9 +152,84 @@ impl<R: Read + Seek> Seek for QuickOpen<R> {
       self.is_hidden = false;
     }
     if !self.is_hidden || target < self.audio {
-      self.inner.seek(SeekFrom::Start(target))?;
+      match target.checked_sub(self.at) {
+        Some(jump @ 1..=SHORT_JUMP) => {
+          io::copy(&mut self.inner.by_ref().take(jump), &mut io::sink())?;
+        }
+        _ => {
+          self.inner.seek(SeekFrom::Start(target))?;
+        }
+      }
     }
     self.at = target;
     Ok(target)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// A download that needs a new request for a jump past its loaded part.
+  struct Download {
+    file: io::Cursor<Vec<u8>>,
+    loaded: u64,
+    requests: usize,
+  }
+
+  impl Read for Download {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+      let count = self.file.read(buffer)?;
+      self.loaded = self.loaded.max(self.file.position());
+      Ok(count)
+    }
+  }
+
+  impl Seek for Download {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+      let target = self.file.seek(position)?;
+      if target > self.loaded {
+        self.requests += 1;
+        self.loaded = target;
+      }
+      Ok(target)
+    }
+  }
+
+  fn open_download(length: u32) -> QuickOpen<Download> {
+    let data = (0..length).map(|n| (n % 251) as u8).collect();
+    let download = Download {
+      file: io::Cursor::new(data),
+      loaded: 0,
+      requests: 1,
+    };
+    QuickOpen::new(download, u64::from(length), u64::from(length))
+  }
+
+  #[test]
+  fn a_walk_over_the_fragments_stays_in_one_request() {
+    let mut reader = open_download(6_400_000);
+    // Ten seconds at 256 kbit/s. The decoder reads 64 KiB of each fragment.
+    for fragment in 1..20u64 {
+      reader.read_exact(&mut [0; 65_536]).unwrap();
+      let at = reader.seek(SeekFrom::Current(320_000 - 65_536)).unwrap();
+      assert_eq!(at, fragment * 320_000);
+    }
+    let mut byte = [0];
+    reader.read_exact(&mut byte).unwrap();
+    assert_eq!(u64::from(byte[0]), 19 * 320_000 % 251);
+    assert_eq!(reader.inner.requests, 1);
+  }
+
+  #[test]
+  fn a_long_jump_does_not_load_what_it_passes() {
+    let mut reader = open_download(3_000_000);
+    reader.seek(SeekFrom::Start(2_000_000)).unwrap();
+    assert_eq!(reader.inner.requests, 2);
+    reader.seek(SeekFrom::Start(100)).unwrap();
+    assert_eq!(reader.inner.requests, 2);
+    let mut byte = [0];
+    reader.read_exact(&mut byte).unwrap();
+    assert_eq!(byte[0], 100);
   }
 }
