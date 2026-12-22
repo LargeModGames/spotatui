@@ -64,7 +64,7 @@ If your Google account has more than one YouTube channel, each channel has its o
 
 ## Copy your Spotify playlists
 
-Log in to Spotify and sign in to YouTube Music. Then, in the terminal app, make Spotify the source, highlight a playlist in the sidebar, press `M` and pick **YouTube Music**. spotatui creates a private playlist with the same name in your account, or uses the one you already have, and keeps it in sync from then on. The steps, the match rules and how to stop the sync are in [Playlist sync](playlist-sync.md).
+[Log in to Spotify](installation.md#connecting-to-spotify) and sign in to YouTube Music. Then, in the terminal app, make Spotify the source, highlight a playlist in the sidebar, press `M` and pick **YouTube Music**. spotatui creates a private playlist with the same name in your account, or uses the one you already have, and copies the songs. Every later start of spotatui copies the changes of the Spotify playlist too. Changes on YouTube Music are not copied back. The steps, the match rules and how to stop the sync are in [Playlist sync](playlist-sync.md).
 
 ## Good to know
 

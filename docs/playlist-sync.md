@@ -1,8 +1,8 @@
 # Playlist Sync
 
 Playlist sync keeps one playlist copied onto other sources. You pick a **master**
-playlist and one or more **mirrors**, and every run makes the mirrors hold the
-same tracks as the master.
+playlist and one or more **mirrors**, and every run adds the tracks that
+a mirror does not have yet and removes the ones that left the master.
 
 Spotify, Qobuz, Subsonic, YouTube and YouTube Music can each be a master or a
 mirror. Local Files, Internet Radio and Apple Music cannot be linked: a local
@@ -13,7 +13,8 @@ spotatui does not edit Apple Music playlists.
 
 The same steps work for every other pair of sources.
 
-1. Log in to Spotify, and [sign in to YouTube Music](youtube-music.md#sign-in).
+1. [Log in to Spotify](installation.md#connecting-to-spotify), and
+   [sign in to YouTube Music](youtube-music.md#sign-in).
 2. In the terminal app, press `d` and make Spotify the source.
 3. Highlight the playlist in the sidebar and press `M`.
 4. Pick **YouTube Music** and press Enter.
