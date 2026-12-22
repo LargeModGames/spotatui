@@ -517,7 +517,7 @@ impl LocalPlayer {
   }
 
   /// No stage started after `stage`.
-  #[cfg_attr(not(feature = "youtube"), allow(dead_code))]
+  #[cfg_attr(not(feature = "audio-decode-queue"), allow(dead_code))]
   pub(crate) fn stage_is_current(&self, stage: u64) -> bool {
     self.stage_generation.load(Ordering::SeqCst) == stage
   }
@@ -985,14 +985,18 @@ impl LocalPlayer {
   /// tells the target. A later seek replaces one that waits for its turn.
   #[cfg(feature = "audio-decode-queue")]
   pub fn seek_detached(self: std::sync::Arc<Self>, position: Duration) {
-    let target = Some((self.stage_generation.load(Ordering::SeqCst), position));
+    let stage = self.stage_generation.load(Ordering::SeqCst);
+    let target = Some((stage, position));
     *self.pending_seek.lock().unwrap() = target;
     tokio::task::spawn_blocking(move || {
       let _turn = self.seek_turn.lock().unwrap();
       if *self.pending_seek.lock().unwrap() != target {
         return;
       }
-      let _ = self.seek(position);
+      // A stage that started during the wait brings another track.
+      if self.stage_is_current(stage) {
+        let _ = self.seek(position);
+      }
       self
         .pending_seek
         .lock()
@@ -1243,6 +1247,24 @@ pub(super) mod tests {
     }
     output.by_ref().take(4_410).for_each(drop);
     assert_eq!(player.position().as_secs(), 10);
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_seek_that_still_waits_does_not_move_the_next_track() {
+    let (player, mut output) = LocalPlayer::on_mixer();
+    let player = Arc::new(player);
+    {
+      let _turn = player.seek_turn.lock().unwrap();
+      Arc::clone(&player).seek_detached(Duration::from_secs(10));
+      player.play_prepared(tone(0.25, 44_100 * 12)).unwrap();
+    }
+    while player.pending_seek.lock().unwrap().is_some() {
+      output.by_ref().take(441).for_each(drop);
+      tokio::task::yield_now().await;
+    }
+    output.by_ref().take(4_410).for_each(drop);
+    assert!(player.position() < Duration::from_secs(10));
   }
 
   /// Notes the end of the last byte range that a decoder read.
