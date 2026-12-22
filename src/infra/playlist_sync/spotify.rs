@@ -1,5 +1,5 @@
 use super::{PlaylistRead, SyncClient};
-use crate::core::playlist_sync::{normalize_isrc, pick_candidate, SyncTrack};
+use crate::core::playlist_sync::{normalize_isrc, pick_candidate_within, SyncTrack};
 use crate::infra::network::requests::spotify_api_request_json_for;
 use crate::infra::network::search::SPOTIFY_SEARCH_LIMIT;
 use anyhow::{anyhow, Result};
@@ -34,13 +34,13 @@ impl SpotifyClient {
   }
 
   /// The ISRC query's hit, with a failed or empty query reading as no hit.
-  async fn resolve_by_isrc(&self, target: &SyncTrack) -> Option<SyncTrack> {
+  async fn resolve_by_isrc(&self, target: &SyncTrack, tolerance_ms: u64) -> Option<SyncTrack> {
     let isrc = normalize_isrc(target.isrc.as_deref()?);
     if isrc.is_empty() {
       return None;
     }
     let found = self.search(&isrc_query(&isrc), 5).await.ok()?;
-    let index = pick_candidate(target, &found)?;
+    let index = pick_candidate_within(target, &found, tolerance_ms)?;
     Some(found[index].clone())
   }
 }
@@ -106,14 +106,14 @@ impl SyncClient for SpotifyClient {
     }
   }
 
-  async fn resolve(&self, target: &SyncTrack) -> Result<Option<SyncTrack>> {
-    if let Some(found) = self.resolve_by_isrc(target).await {
+  async fn resolve(&self, target: &SyncTrack, tolerance_ms: u64) -> Result<Option<SyncTrack>> {
+    if let Some(found) = self.resolve_by_isrc(target, tolerance_ms).await {
       return Ok(Some(found));
     }
     let found = self
       .search(&title_query(target), SPOTIFY_SEARCH_LIMIT)
       .await?;
-    Ok(pick_candidate(target, &found).map(|index| found[index].clone()))
+    Ok(pick_candidate_within(target, &found, tolerance_ms).map(|index| found[index].clone()))
   }
 
   async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>> {

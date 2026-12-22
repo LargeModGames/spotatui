@@ -91,8 +91,9 @@ pub(crate) trait SyncClient {
   /// Every track of `playlist_uri`, split into what can sync and what cannot.
   async fn read_playlist(&self, playlist_uri: &str) -> Result<PlaylistRead>;
 
-  /// The track on this source that is `target`, searched and picked here.
-  async fn resolve(&self, target: &SyncTrack) -> Result<Option<SyncTrack>>;
+  /// The track on this source that is `target`, searched and picked here. The two
+  /// lengths can differ by `tolerance_ms`.
+  async fn resolve(&self, target: &SyncTrack, tolerance_ms: u64) -> Result<Option<SyncTrack>>;
 
   /// Append `tracks` to `playlist_uri`, in the order given. Answers the keys
   /// that the source refused; every other track is on the playlist.
@@ -189,16 +190,16 @@ impl SyncClient for SourceClient {
     }
   }
 
-  async fn resolve(&self, target: &SyncTrack) -> Result<Option<SyncTrack>> {
+  async fn resolve(&self, target: &SyncTrack, tolerance_ms: u64) -> Result<Option<SyncTrack>> {
     match self {
-      SourceClient::Spotify(client) => client.resolve(target).await,
+      SourceClient::Spotify(client) => client.resolve(target, tolerance_ms).await,
       #[cfg(feature = "qobuz")]
       SourceClient::Qobuz(source) => {
         let found = source
           .sync_search(&catalog_query(target), CANDIDATE_LIMIT)
           .await?;
         Ok(
-          crate::core::playlist_sync::pick_candidate(target, &found)
+          crate::core::playlist_sync::pick_candidate_within(target, &found, tolerance_ms)
             .map(|index| found[index].clone()),
         )
       }
@@ -208,14 +209,14 @@ impl SyncClient for SourceClient {
           .sync_search(&catalog_query(target), CANDIDATE_LIMIT)
           .await?;
         Ok(
-          crate::core::playlist_sync::pick_candidate(target, &found)
+          crate::core::playlist_sync::pick_candidate_within(target, &found, tolerance_ms)
             .map(|index| found[index].clone()),
         )
       }
       #[cfg(feature = "youtube")]
-      SourceClient::YouTube(client) => client.resolve(target).await,
+      SourceClient::YouTube(client) => client.resolve(target, tolerance_ms).await,
       #[cfg(feature = "youtube-music")]
-      SourceClient::YouTubeMusic(client) => client.resolve(target).await,
+      SourceClient::YouTubeMusic(client) => client.resolve(target, tolerance_ms).await,
     }
   }
 

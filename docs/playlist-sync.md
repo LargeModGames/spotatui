@@ -104,7 +104,9 @@ its full title is the master title, with or without the suffixes of the master.
 So "Song (Spanish Version)" on the mirror does not stand in for "Song".
 
 YouTube Music carries no ISRC, so a song there always matches by title, first
-artist and duration.
+artist and duration. It tells whole seconds, and its files are often some seconds
+longer, so in a link with YouTube Music on either side the two durations have to
+be within four seconds.
 
 YouTube has a rule of its own. The video title has to contain
 the master title, with the same trailing suffixes optional. A video on the

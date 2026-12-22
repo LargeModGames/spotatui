@@ -79,7 +79,7 @@ impl SyncClient for YouTubeSyncClient {
     Ok(PlaylistRead::from(tracks))
   }
 
-  async fn resolve(&self, target: &SyncTrack) -> Result<Option<SyncTrack>> {
+  async fn resolve(&self, target: &SyncTrack, _tolerance_ms: u64) -> Result<Option<SyncTrack>> {
     let found = self
       .source
       .sync_search(&super::catalog_query(target))

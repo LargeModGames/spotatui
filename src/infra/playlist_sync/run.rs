@@ -646,7 +646,7 @@ async fn sync_mirror<C: SyncClient>(
 
   let total = to_resolve.len();
   for (done, track) in (1..).zip(to_resolve.iter()) {
-    match client.resolve(track).await {
+    match client.resolve(track, tolerance).await {
       Ok(Some(found)) => work.pair(&track.key, found),
       Ok(None) => work
         .unmatched
@@ -928,12 +928,16 @@ mod tests {
       })
     }
 
-    async fn resolve(&self, target: &SyncTrack) -> Result<Option<SyncTrack>> {
+    async fn resolve(&self, target: &SyncTrack, tolerance_ms: u64) -> Result<Option<SyncTrack>> {
       self.searched.lock().unwrap().push(target.key.clone());
       if let Some(text) = self.search_errors.get(&target.key) {
         return Err(anyhow!("{text}"));
       }
-      Ok(self.hits.get(&target.key).cloned())
+      let is_within = |hit: &&SyncTrack| {
+        let lengths = hit.duration_ms.zip(target.duration_ms);
+        lengths.is_none_or(|(hit, wanted)| hit.abs_diff(wanted) <= tolerance_ms)
+      };
+      Ok(self.hits.get(&target.key).filter(is_within).cloned())
     }
 
     async fn add(&self, _playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>> {
@@ -1933,6 +1937,36 @@ mod tests {
       assert_eq!(mirror.searched_keys(), ["m1"], "{wanted}");
       assert_eq!(mirror.added_keys(), vec![vec!["x2"]], "{wanted}");
       assert_eq!(saved_mirror(&path, 0, 0).matches["m1"], "x2");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_youtube_music_master_widens_the_search_on_the_mirror() {
+    for (source, added) in [(Source::YouTubeMusic, 1), (Source::Qobuz, 0)] {
+      let dir = tempfile::tempdir().unwrap();
+      let (app, _rx) = test_app();
+      let mut link = link_at("aaa", "Road Trip", QOBUZ, vec![mirror_at(SPOTIFY, &[])]);
+      link.master.source = source;
+      link.mirrors[0].endpoint.source = Source::Spotify;
+      let path = seeded_store(&dir, vec![link]);
+      let longer = SyncTrack {
+        duration_ms: Some(241_000),
+        ..track("m1", "Alpha")
+      };
+      let clients = fake_clients(vec![
+        (QOBUZ, fake(vec![longer])),
+        (
+          SPOTIFY,
+          FakeClient {
+            hits: hits(vec![("m1", track("x1", "Alpha"))]),
+            ..Default::default()
+          },
+        ),
+      ]);
+
+      let report = run_all(&clients, &app, &path, None, false, true).await;
+
+      assert_eq!((report.added(), report.unmatched()), (added, 1 - added));
     }
   }
 

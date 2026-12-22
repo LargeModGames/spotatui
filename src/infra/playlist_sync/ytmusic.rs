@@ -11,9 +11,7 @@ use ytmusic::{
 
 use super::{PlaylistRead, SyncClient};
 use crate::core::app::App;
-use crate::core::playlist_sync::{
-  duration_tolerance_ms, is_personal_list, pick_candidate_within, SyncReason, SyncTrack,
-};
+use crate::core::playlist_sync::{is_personal_list, pick_candidate_within, SyncReason, SyncTrack};
 use crate::core::source::Source;
 use crate::infra::ytmusic::{account, map, service, Request};
 
@@ -262,7 +260,7 @@ impl SyncClient for YouTubeMusicClient {
     }
   }
 
-  async fn resolve(&self, target: &SyncTrack) -> Result<Option<SyncTrack>> {
+  async fn resolve(&self, target: &SyncTrack, tolerance_ms: u64) -> Result<Option<SyncTrack>> {
     let query = super::catalog_query(target);
     // Hundreds of searches must not fill the search history of the account.
     let page = match self.catalog.search(&query, SearchFilter::Songs).await {
@@ -279,8 +277,7 @@ impl SyncClient for YouTubeMusicClient {
         _ => None,
       })
       .collect();
-    let tolerance = duration_tolerance_ms(Source::YouTubeMusic);
-    Ok(pick_candidate_within(target, &found, tolerance).map(|index| found.swap_remove(index)))
+    Ok(pick_candidate_within(target, &found, tolerance_ms).map(|index| found.swap_remove(index)))
   }
 
   async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>> {

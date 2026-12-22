@@ -1,5 +1,5 @@
 //! The pure playlist-sync engine: the link model, the per-mirror diff and the
-//! track matcher. `plan` and `pick_candidate` take scalars and return plain
+//! track matcher. `plan` and `pick_candidate_within` take scalars and return plain
 //! data, so every rule is unit tested without a network or a clock. The master
 //! wins: a matched track deleted on the mirror comes back, and a track the sync
 //! never added is never touched. `store` is the only part that touches the disk.
@@ -232,12 +232,8 @@ pub fn duration_tolerance_ms(source: Source) -> u64 {
   }
 }
 
-/// Index of the candidate that is the same recording as `target`, if any.
-pub fn pick_candidate(target: &SyncTrack, candidates: &[SyncTrack]) -> Option<usize> {
-  pick_candidate_within(target, candidates, DURATION_TOLERANCE_MS)
-}
-
-/// The same title wins over one that is the same without its suffix, and then
+/// Index of the candidate that is the same recording as `target`, if any. The same
+/// title wins over one that is the same without its suffix, and then
 /// the closest length wins.
 pub fn pick_candidate_within(
   target: &SyncTrack,
@@ -671,6 +667,10 @@ impl LinkOutcome {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  fn pick_candidate(target: &SyncTrack, candidates: &[SyncTrack]) -> Option<usize> {
+    pick_candidate_within(target, candidates, DURATION_TOLERANCE_MS)
+  }
 
   #[test]
   fn a_list_that_follows_the_account_is_no_endpoint() {
