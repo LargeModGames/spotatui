@@ -1047,14 +1047,14 @@ fn draw_progressive_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   let uri = track.and_then(|t| t.uri.as_deref());
   let view = LocalPlaybarView {
     source_label: crate::infra::progressive_playback::source_name(session.provider.source()),
-    name: if session.advancing {
+    name: if session.advancing && !session.has_failed() {
       app.strings().screens.loading_track(&name)
     } else {
       name_with_liked_icon(app, uri, name)
     },
     artists: track.map(|t| t.artists.join(", ")).unwrap_or_default(),
     is_playing: !session.is_paused(),
-    position_ms: session.player.position().as_millis(),
+    position_ms: session.restore_point().position_ms.into(),
     duration_ms: track.map(|t| t.duration_ms).unwrap_or(0),
     volume_percent: app.runtime_state.volume_percent,
     queue_position: (session.tracks.len() > 1).then(|| (session.index + 1, session.tracks.len())),
@@ -2825,6 +2825,21 @@ mod tests {
     let party = render_playbar_template(&app, false, &party_values);
     assert!(party.ends_with(" | HostNameXY"));
     assert!(!party.contains(['\n', '\r', '\t']));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_track_that_failed_to_open_shows_its_start_and_no_loading_text() {
+    use ratatui::{backend::TestBackend, Terminal};
+    let test = crate::infra::progressive_playback::testing::failed_session().await;
+    let app = test.mock.app.lock().await;
+    let mut terminal = Terminal::new(TestBackend::new(100, 6)).unwrap();
+    terminal
+      .draw(|frame| draw_progressive_playbar(frame, &app, frame.area()))
+      .unwrap();
+    let screen = format!("{}", terminal.backend());
+    assert!(screen.contains("1:30/3:00"), "{screen}");
+    assert!(!screen.contains("loading"), "{screen}");
   }
 
   #[test]

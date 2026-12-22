@@ -321,7 +321,7 @@ fn source_playback_snapshot(
       track.duration_ms as u32,
       track.uri.clone(),
       track.image_url.clone(),
-      session.player.position().as_millis(),
+      session.restore_point().position_ms.into(),
       // Until the new stream commits, the sink still holds the old track.
       !session.is_paused() && !session.advancing,
       app,
@@ -665,6 +665,15 @@ pub(crate) mod tests {
     for param in ["u=", "t=", "s="] {
       assert!(!url.contains(param), "{url}");
     }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_track_that_failed_to_open_is_paused_at_its_start() {
+    let test = crate::infra::progressive_playback::testing::failed_session().await;
+    let app = test.mock.app.lock().await;
+    let snapshot = current_playback_snapshot(&app).unwrap();
+    assert_eq!((snapshot.progress_ms, snapshot.is_playing), (90_000, false));
   }
 
   #[cfg(feature = "audio-decode")]
