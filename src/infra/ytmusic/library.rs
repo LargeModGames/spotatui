@@ -407,7 +407,10 @@ async fn load_liked_songs(request: &Request, generation: u64, offset: u32) -> Re
       .pages
       .first()
       .map(|page| page.total);
-    let page = rows.paged(total, |_, track| map::row(track));
+    let mut page = rows.paged(total, |_, track| map::row(track));
+    page.items = request
+      .service
+      .with_recent_changes(page.items, &[], |row| row.uri.as_deref());
     let total = page.total;
     let index = app.store_saved_tracks_page(page);
     // The first page tells the length of the list to the frontends.
@@ -1236,6 +1239,20 @@ mod tests {
       .saved_tracks
       .pages
       .is_empty());
+  }
+
+  #[tokio::test]
+  async fn an_unliked_song_that_the_server_still_lists_stays_unliked() {
+    let mock = Mock::signed_in(|_, body| liked_pages(body)).await;
+    mock.app.lock().await.reset_saved_tracks_view();
+    mock.service.remember_change("ytmusic:track:b", false);
+
+    liked_songs(&mock.request(), None).await.unwrap();
+
+    let app = mock.app.lock().await;
+    assert_eq!(table_ids(&app), ["a", "-", "c"]);
+    assert!(app.library().saved_tracks.is_complete());
+    assert!(!app.liked_song_ids_set().contains("ytmusic:track:b"));
   }
 
   #[tokio::test]
