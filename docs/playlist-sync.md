@@ -74,10 +74,10 @@ a mirror. In a mirror, the sync searches for another version of the song.
 ## Both directions
 
 To carry changes both ways, make two links: from the first playlist to the
-second one, and from the second one back. For the second link, press `M` on the
-second playlist and pick the source of the first one: the sync finds the first
-playlist also when the two names differ, as long as it is your own. Each link adds
-what its master has. A pair that one link knows also counts for the other, so no
+second one, and from the second one back. For the second link, press `d` and
+switch to the source of the second playlist, press `M` on that playlist and pick
+the source of the first one: the sync finds the first playlist also when the two
+names differ, as long as it is your own. Each link adds what its master has. A pair that one link knows also counts for the other, so no
 song is added a second time under another version.
 
 The links run in the order of the file, and the first one decides about
