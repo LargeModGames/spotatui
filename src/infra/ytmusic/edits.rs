@@ -112,7 +112,8 @@ pub async fn remove_playlist(request: &Request, uri: &str) -> Result<()> {
     .any(|playlist| playlist.uri == uri && playlist.owner_id.as_deref() == Some(OWNER));
   drop(app);
   let result = if own {
-    remove_own(request, &id).await
+    let is_new = request.service.recent_change(uri) == Some(true);
+    remove_own(request, &id, is_new).await
   } else {
     settle(|| request.client().save_playlist(&id, false)).await
   };
@@ -285,9 +286,17 @@ fn show_playlist(app: &mut App, playlist: PlaylistInfo) {
 }
 
 /// Delete the playlist when its page tells that it is own.
-async fn remove_own(request: &Request, id: &PlaylistId) -> ytmusic::Result<()> {
+async fn remove_own(request: &Request, id: &PlaylistId, is_new: bool) -> ytmusic::Result<()> {
   let client = request.client();
-  if !client.playlist(id).await?.owned {
+  let mut waits = NEW_PLAYLIST_WAITS.into_iter();
+  let page = loop {
+    match (client.playlist(id).await, waits.next()) {
+      // The server has no page of a new playlist yet.
+      (Err(Error::NotFound), Some(wait)) if is_new => tokio::time::sleep(wait).await,
+      (page, _) => break page?,
+    }
+  };
+  if !page.owned {
     return settle(|| client.save_playlist(id, false)).await;
   }
   match client.delete_playlist(id).await {
@@ -685,6 +694,40 @@ mod tests {
     show_lists(&mock).await;
     remove_playlist(&mock.request(), LIST).await.unwrap();
     assert_eq!(sidebar(&mock).await, ["Theirs"]);
+  }
+
+  #[tokio::test]
+  async fn a_new_playlist_is_deleted_when_the_server_is_ready() {
+    let reads = AtomicUsize::new(0);
+    let mock = Mock::signed_in(move |endpoint, _| match endpoint {
+      "account/account_menu" => Ok(account_menu("Ann")),
+      "playlist/create" => Ok(json!({ "playlistId": "PLnew", "status": "STATUS_SUCCEEDED" })),
+      "browse" if reads.fetch_add(1, Ordering::SeqCst) < 2 => Ok(json!({})),
+      "browse" => Ok(playlist_page(true, &[])),
+      _ => done(),
+    })
+    .await;
+    show_lists(&mock).await;
+    let request = mock.request();
+    create_playlist(&request, "Road", &[]).await.unwrap();
+    remove_playlist(&request, "ytmusic:playlist:PLnew")
+      .await
+      .unwrap();
+    assert_eq!(endpoints(&mock).pop().unwrap(), "playlist/delete");
+    assert_eq!(sidebar(&mock).await, ["Gym", "Theirs"]);
+  }
+
+  #[tokio::test]
+  async fn an_old_playlist_that_is_gone_is_read_one_time() {
+    let mock = Mock::signed_in(|endpoint, _| match endpoint {
+      "account/account_menu" => Ok(account_menu("Ann")),
+      _ => Ok(json!({})),
+    })
+    .await;
+    show_lists(&mock).await;
+    assert!(remove_playlist(&mock.request(), LIST).await.is_err());
+    let calls = endpoints(&mock);
+    assert_eq!(calls.iter().filter(|name| *name == "browse").count(), 1);
   }
 
   #[tokio::test]
