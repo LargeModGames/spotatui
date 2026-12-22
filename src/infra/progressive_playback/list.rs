@@ -11,9 +11,7 @@ use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
 use crate::core::queue::SuspendedContext;
 use crate::core::source::Source;
-use crate::infra::queue::{
-  dispatch::clear_queue_playback, extend_queue, resume_index_after_queue, RepeatMode, SuspendCause,
-};
+use crate::infra::queue::{dispatch::clear_queue_playback, extend_queue, RepeatMode, SuspendCause};
 use crate::infra::ytmusic::{self, Songs};
 
 /// Between two pages of a list, so a long one leaves room for other requests.
@@ -165,20 +163,15 @@ async fn change_rows(
   let Some(s) = session.filter(|s| s.list == list) else {
     return false;
   };
-  let (row, count) = (s.index, s.tracks.len());
+  let row = s.index;
   change(s);
-  let (new_row, new_count) = (s.index, s.tracks.len());
-  if let Some(SuspendedContext::Progressive {
-    resume_index,
-    resume_position_ms,
-  }) = &mut guard.queue_suspended
-  {
-    // A skip in a list of one row that repeats also has the row itself here.
-    let is_skip = count == 1 && repeat == RepeatMode::Context && *resume_position_ms == 0;
-    *resume_index = if *resume_index == Some(row) && !is_skip {
+  let new_row = s.index;
+  let next = s.row_after_queue(repeat, SuspendCause::ManualSkip);
+  if let Some(SuspendedContext::Progressive { resume_index, .. }) = &mut guard.queue_suspended {
+    *resume_index = if *resume_index == Some(row) {
       Some(new_row)
     } else {
-      resume_index_after_queue(new_row, new_count, repeat, SuspendCause::ManualSkip)
+      next
     };
   }
   go_on(app, &mut guard);
@@ -271,11 +264,13 @@ impl ProgressivePlayback {
 mod tests {
   use super::super::ahead::tests::wait_behind;
   use super::super::testing::{
-    is_down, names, only_good_plays, session_app_with, track, wait_for, wait_for_failure,
+    is_down, names, only_good_plays, session_app, session_app_with, track, wait_for,
+    wait_for_failure,
   };
   use super::super::{on_tick, play_index, route_event};
   use super::*;
   use crate::infra::network::IoEvent;
+  use crate::infra::queue::dispatch::route_queue_event;
   use crate::infra::ytmusic::testing::{next_playlist_page, playlist_page, watch_page, SILENT};
 
   const LIST: &str = "ytmusic:playlist:PLtest";
@@ -485,6 +480,55 @@ mod tests {
     drop(guard);
     change_rows(app, list, |s| assert!(s.put_into(rows()).is_none())).await;
     assert_eq!(resume(&*app.lock().await), Some(3));
+  }
+
+  #[tokio::test]
+  async fn a_list_that_grows_waits_for_its_next_row_after_the_queue() {
+    for (rows, next) in [(vec!["a", "b", "c"], "c"), (vec!["b"], "b")] {
+      let test = session_app(&["b"]).await;
+      let app = &test.mock.app;
+      test.play_out();
+      let list = suspend_a_growing_list(app).await;
+      assert!(route_queue_event(app, &IoEvent::AdvanceNativeQueue).await);
+      {
+        let guard = app.lock().await;
+        let session = guard.progressive_playback.as_ref().unwrap();
+        assert!(session.wants_row && session.fetch.is_none() && !session.suspended);
+      }
+      let rows = rows.into_iter().map(track).collect();
+      let grow = |s: &mut ProgressivePlayback| {
+        assert!(s.put_into(rows).is_none());
+        s.growing = false;
+      };
+      assert!(change_rows(app, list, grow).await);
+      let guard = app.lock().await;
+      let session = guard.progressive_playback.as_ref().unwrap();
+      assert!(session.fetch.is_some());
+      assert_eq!(session.current().unwrap().name, next);
+    }
+  }
+
+  #[tokio::test]
+  async fn a_page_under_the_queue_gives_the_row_after_the_skipped_one() {
+    let test = session_app(&["b"]).await;
+    let app = &test.mock.app;
+    let list = suspend_a_growing_list(app).await;
+    let rows = ["a", "b", "c"].map(track).to_vec();
+    assert!(change_rows(app, list, |s| assert!(s.put_into(rows).is_none())).await);
+    assert!(route_queue_event(app, &IoEvent::AdvanceNativeQueue).await);
+    let guard = app.lock().await;
+    assert_eq!(guard.progressive_playback.as_ref().unwrap().index, 2);
+  }
+
+  /// Next with a song in the native queue, in a list that repeats and has one row yet.
+  async fn suspend_a_growing_list(app: &Arc<Mutex<App>>) -> u64 {
+    let mut guard = app.lock().await;
+    guard.decoded_repeat = RepeatMode::Context;
+    let session = guard.progressive_playback.as_mut().unwrap();
+    session.growing = true;
+    let list = session.list;
+    guard.suspend_active_decoded_context_for_skip(SuspendCause::ManualSkip);
+    list
   }
 
   #[tokio::test]

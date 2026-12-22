@@ -48,8 +48,8 @@ use crate::infra::audio::progressive::{Completion, QuickOpen};
 use crate::infra::audio::{LocalPlayer, PreparedStream};
 use crate::infra::network::IoEvent;
 use crate::infra::queue::{
-  advance_index, apply_resolved, placeholder_uri, replay_file, snapshot_tracks, toggle_shuffle,
-  RepeatMode, ResumePoint, ShuffleBackup,
+  advance_index, apply_resolved, placeholder_uri, replay_file, resume_index_after_queue,
+  snapshot_tracks, toggle_shuffle, RepeatMode, ResumePoint, ShuffleBackup, SuspendCause,
 };
 
 /// The active session; the playbar reads position and pause live from `player`.
@@ -244,6 +244,14 @@ impl ProgressivePlayback {
       RepeatMode::Context if self.growing => RepeatMode::Off,
       _ => repeat,
     }
+  }
+
+  /// The row that plays after the native queue. For a list that still grows, it
+  /// can be the one after the last row (see [`begin_index`]).
+  pub(crate) fn row_after_queue(&self, repeat: RepeatMode, cause: SuspendCause) -> Option<usize> {
+    let count = self.tracks.len();
+    resume_index_after_queue(self.index, count, self.repeat_now(repeat), cause)
+      .or(self.growing.then_some(count))
   }
 
   /// Turn in-place shuffle on or off (see `infra::queue::toggle_shuffle`).
@@ -609,7 +617,9 @@ fn go_on(app: &Arc<Mutex<App>>, guard: &mut App) {
   };
   let repeat = s.repeat_now(repeat);
   let (row, count) = (s.index, s.tracks.len());
-  let step = |forward| advance_index(row, count, repeat, forward).filter(|&next| next != row);
+  let has_played = s.failures == 0;
+  let step =
+    |forward| advance_index(row, count, repeat, forward).filter(|&next| next != row || has_played);
   let mut next = None;
   if s.backward && s.failures <= MAX_FAILURES {
     next = step(false);
@@ -929,7 +939,8 @@ async fn abandon(app: &Arc<Mutex<App>>, source: Source) {
 }
 
 /// [`play_index`] under the lock that picked `target`, so a list that grows
-/// cannot move the row in between. Fails with the source of a bad URI.
+/// cannot move the row in between. A `target` after the last row is one that the
+/// list did not bring yet. Fails with the source of a bad URI.
 fn begin_index(
   app: &Arc<Mutex<App>>,
   guard: &mut App,
@@ -948,7 +959,11 @@ fn begin_index(
     return Ok(());
   };
   if target >= s.tracks.len() {
-    s.advancing = false;
+    s.wait_for_rows();
+    s.suspended = false;
+    s.resume_at = resume;
+    Arc::clone(&s.player).stop_detached();
+    go_on(app, guard);
     return Ok(());
   }
   let uri = playable_uri(&provider, s.tracks.get(target)).ok_or(provider.source())?;

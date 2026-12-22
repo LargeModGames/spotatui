@@ -35,7 +35,8 @@
   position through `is_paused` and `restore_point`, never from `player`, and
   change them through `set_paused` and `seek`.
 - A list that still grows does not repeat: give `advance_index` the mode from
-  `repeat_now`.
+  `repeat_now`. After the native queue, `row_after_queue` can give the row behind
+  the last one: `begin_index` then waits for it.
 - A list start loads before it takes the sink. `requested_start_is_current` says
   if the user asked for something else since; the end of a track is not such a
   request.

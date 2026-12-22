@@ -82,9 +82,8 @@ impl App {
     #[cfg(feature = "progressive-playback")]
     #[allow(clippy::needless_return)]
     if let Some(s) = self.progressive_playback.as_mut() {
-      let (index, _) = s.leave_sink();
-      let resume_index =
-        crate::infra::queue::resume_index_after_queue(index, s.tracks.len(), repeat, cause);
+      s.leave_sink();
+      let resume_index = s.row_after_queue(repeat, cause);
       self.queue_suspended = Some(crate::core::queue::SuspendedContext::Progressive {
         resume_index,
         resume_position_ms: 0,
