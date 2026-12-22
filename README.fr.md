@@ -3,7 +3,7 @@
 </h1>
 <p align="center">
   Un lecteur de musique rapide pour le terminal et le bureau, écrit en Rust.<br>
-  Spotify via son propre client intégré, plus les fichiers locaux, Subsonic/Navidrome, la radio internet, YouTube et Qobuz, et Apple Music sur macOS.
+  Spotify via son propre client intégré, plus les fichiers locaux, Subsonic/Navidrome, la radio internet, YouTube, YouTube Music et Qobuz, et Apple Music sur macOS.
 </p>
 <p align="center">
   <a href="https://spotatui.com/download"><strong>Télécharger</strong></a> · <a href="#installation">Installer</a> · <a href="docs/README.md">Docs</a> · <a href="CONTRIBUTING.md">Contribuer</a> · <a href="https://spotatui.com/discord">Discord</a>
@@ -46,11 +46,11 @@
 
 ## À propos
 
-spotatui est un lecteur de musique avec deux interfaces : une application de bureau et une application terminal. Elles partagent une seule connexion, une seule configuration et un seul historique d'écoute. Spotify est facultatif : c'est l'une des sept sources.
+spotatui est un lecteur de musique avec deux interfaces : une application de bureau et une application terminal. Elles partagent une seule connexion, une seule configuration et un seul historique d'écoute. Spotify est facultatif : c'est l'une des huit sources.
 
 - Paroles synchronisées et visualiseur audio en temps réel.
 - Une file de lecture qui mélange des pistes de différentes sources.
-- [Synchronisation de playlists](docs/playlist-sync.md) : reflète une playlist sur Spotify, Qobuz, Subsonic ou YouTube.
+- [Synchronisation de playlists](docs/playlist-sync.md) : reflète une playlist sur Spotify, Qobuz, Subsonic, YouTube ou YouTube Music.
 - [Plugins Lua](PLUGINS.md) pour les commandes, les touches, les popups et les thèmes.
 - Un [DJ IA](docs/ai-dj.md) intégré à l'application, ou votre agent de codage comme DJ via [MCP](docs/mcp-setup.md).
 - Un historique d'écoute local avec des statistiques et un récapitulatif partageable.
@@ -62,7 +62,7 @@ spotatui est né d'un fork de [spotify-tui](https://github.com/Rigellute/spotify
 
 ## Installation
 
-Spotify est facultatif : les fichiers locaux, la radio internet et YouTube fonctionnent sans compte, tandis que Subsonic/Navidrome et Qobuz demandent un compte.
+Spotify est facultatif : les fichiers locaux, la radio internet, YouTube et YouTube Music fonctionnent sans compte, tandis que Subsonic/Navidrome et Qobuz demandent un compte.
 
 **Application de bureau**
 
@@ -109,10 +109,11 @@ Ensuite :
 | **Subsonic / Navidrome** | Un compte serveur |
 | **Radio internet** | Rien (plus de 30 000 stations de [radio-browser.info](https://www.radio-browser.info)) |
 | **YouTube** | [yt-dlp](https://github.com/yt-dlp/yt-dlp) dans votre `PATH` |
+| **YouTube Music** | Rien (une connexion Google ajoute [votre bibliothèque](docs/youtube-music.md)) |
 | **Qobuz** | Un compte Qobuz payant |
 | **Apple Music** | macOS et l'app Musique |
 
-Les fichiers locaux, Subsonic, la radio internet, YouTube et Qobuz passent par le moteur audio propre de spotatui. Apple Music joue dans l'app Musique, et spotatui est sa télécommande. La configuration de chaque source est dans [Configuration](docs/configuration.md).
+Les fichiers locaux, Subsonic, la radio internet, YouTube, YouTube Music et Qobuz passent par le moteur audio propre de spotatui. Apple Music joue dans l'app Musique, et spotatui est sa télécommande. La configuration de chaque source est dans [Configuration](docs/configuration.md).
 
 Spotify joue dans spotatui lui-même, sur n'importe quel appareil Spotify Connect, ou sur des enceintes Cast et Connect de votre réseau. Voir [Où Spotify joue](docs/native-streaming.md#where-spotify-plays). Pour l'audio sans perte, ou un compte que le streaming natif ne peut pas jouer, spotatui peut lancer le propre lecteur de Spotify : voir [Soloist](docs/soloist.md).
 
