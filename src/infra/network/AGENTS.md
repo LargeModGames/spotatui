@@ -1,4 +1,4 @@
-### The IoEvent pump: source routing, three lanes, an auth gate
+### The IoEvent pump: account provider, source routing, three lanes, an auth gate
 
 `runtime/pump.rs::start_tokio` drains IoEvents serially. The structural gates, all
 worth knowing before adding an event:
