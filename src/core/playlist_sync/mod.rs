@@ -275,6 +275,7 @@ fn pick(
   let (stripped, credited) = base_title(target);
   // The short form with the surname that `stripped` does not have.
   let short = normalize_title(&split_title_suffix(&target.title).0);
+  let plain = title_without_credits(&target.title);
   let artist = compact_name(&target.artist);
   let rank = |candidate: &SyncTrack| {
     let distance = match (target.duration_ms, candidate.duration_ms) {
@@ -296,7 +297,11 @@ fn pick(
     let (base, has_credit) = base_title(candidate);
     // Without its length, a longer title can be another edition.
     let can_strip = !whole_titles && distance != u64::MAX;
-    let is_same = listed == stripped || listed == short || (can_strip && base == stripped);
+    let uncredited = title_without_credits(&candidate.title);
+    let is_same = listed == stripped
+      || listed == short
+      || (can_strip && base == stripped)
+      || (distance != u64::MAX && [&plain, &stripped, &short].contains(&&uncredited));
     let title_rank = 1 + u8::from(credited != has_credit);
     (is_same && !stripped.is_empty()).then_some((has_other_lead, title_rank, distance))
   };
@@ -319,6 +324,26 @@ fn base_title(track: &SyncTrack) -> (String, bool) {
   let piece = title.split_once(": ").filter(|(name, _)| is_surname(name));
   let title = piece.map_or(title.as_str(), |(_, piece)| piece);
   (normalize_title(title), credited)
+}
+
+/// The normalized title without the brackets that name a guest or a film. Every other
+/// label stays, because it can name another recording.
+fn title_without_credits(title: &str) -> String {
+  let mut kept = String::new();
+  let mut rest = title;
+  while let Some((before, bracket)) = rest.split_once(['(', '[']) {
+    let Some((text, after)) = bracket.split_once([')', ']']) else {
+      break;
+    };
+    let label = normalize_text(text);
+    let is_film = label.starts_with("from ") && !names_another_recording(&label);
+    kept.push_str(before);
+    if !is_film && !is_collaborator_credit(&label) {
+      kept.push_str(&format!(" {text} "));
+    }
+    rest = after;
+  }
+  normalize_title(&(kept + rest))
 }
 
 /// Whether `track` credits this artist, or every artist of a joined name such as
@@ -1373,6 +1398,33 @@ mod tests {
     ];
     assert_eq!(pick_candidate(&master, &candidates), Some(1));
     assert_eq!(pick_held(&master, &candidates, 2_000), Some(1));
+  }
+
+  #[test]
+  fn a_credit_can_stand_on_either_side_of_a_named_part() {
+    let master = track("m1", "Song (feat. Bob) - Part 1 - Home", "Ann", 180_000);
+    let rows = [
+      track("x1", "Song (Part 2 - Away) (feat. Bob)", "Ann", 180_000),
+      track("x2", "Song (Part 1 - Home) (feat. Bob)", "Ann", 180_000),
+    ];
+    assert_eq!(pick_candidate(&master, &rows), Some(1));
+    assert_eq!(pick_held(&master, &rows, 2_000), Some(1));
+  }
+
+  #[test]
+  fn a_held_row_can_have_other_credits_but_no_other_label() {
+    let held = |wanted: &str, title: &str| {
+      let row = track("x1", title, "Ann", 181_000);
+      pick_held(&track("m1", wanted, "Ann", 180_000), &[row], 2_000).is_some()
+    };
+    assert!(held("Song [3m25]", "Song (From The Film Music)"));
+    assert!(held(
+      "Song (feat. Bob)",
+      "Song [From Film: Score] (feat. Cid)"
+    ));
+    assert!(!held("Song", "Song (Spanish Version)"));
+    assert!(!held("Song", "Song (From The Live Session)"));
+    assert!(!held("Song", "Song (Remix) (feat. Bob)"));
   }
 
   fn by(artists: &[&str]) -> SyncTrack {
