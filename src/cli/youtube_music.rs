@@ -323,15 +323,11 @@ impl CliApp {
       Some(("sign-in", _)) => {
         eprintln!("{SIGN_IN_NOTICE}");
         self.want_sign_in().await;
-        let app = self.net.app.clone();
-        let interrupt = tokio::spawn(async move {
-          if tokio::signal::ctrl_c().await.is_ok() {
-            service::account::stop_sign_in(&app).await;
-          }
-        });
-        let message = self.change_account(YouTubeMusicRequest::SignIn).await;
-        interrupt.abort();
-        let message = message?;
+        // The dropped sign-in closes the browser and removes its profile.
+        let message = tokio::select! {
+          message = self.change_account(YouTubeMusicRequest::SignIn) => message?,
+          _ = tokio::signal::ctrl_c() => bail!("the sign-in was stopped"),
+        };
         self
           .require_sign_in()
           .await
