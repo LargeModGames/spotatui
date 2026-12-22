@@ -3,7 +3,7 @@ import type { TrackInfo } from "./TrackInfo";
 
 export type NowPlaying = { title: string, artists: Array<string>, album: string, image_url: string | null, duration_ms: number, uri: string | null, is_playing: boolean, is_live: boolean, shuffle: boolean, repeat: string, 
 /**
- * The Spotify play context (album, playlist or artist); `null` for a raw list, a queue slot or another source.
+ * The Spotify or YouTube Music play context (album, playlist or artist); `null` for a raw list, a queue slot or another source.
  */
 context_uri: string | null, 
 /**
@@ -11,7 +11,7 @@ context_uri: string | null,
  */
 context_name: string | null, 
 /**
- * The delivered Qobuz stream quality, such as `FLAC 24/96`; `null` for every other source.
+ * The delivered stream quality of Qobuz, YouTube Music or Soloist, such as `FLAC 24/96`; `null` for every other source.
  */
 quality: string | null, 
 /**

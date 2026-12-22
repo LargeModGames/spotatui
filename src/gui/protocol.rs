@@ -463,11 +463,11 @@ pub(crate) struct NowPlaying {
   is_live: bool,
   shuffle: bool,
   repeat: String,
-  /// The Spotify play context (album, playlist or artist); `null` for a raw list, a queue slot or another source.
+  /// The Spotify or YouTube Music play context (album, playlist or artist); `null` for a raw list, a queue slot or another source.
   context_uri: Option<String>,
   /// The play context's name for "Playing from": Spotify's own, else the library playlist, the album, Liked Songs or the context's artist; `null` when unknown or when `context_uri` is `null`.
   context_name: Option<String>,
-  /// The delivered Qobuz stream quality, such as `FLAC 24/96`; `null` for every other source.
+  /// The delivered stream quality of Qobuz, YouTube Music or Soloist, such as `FLAC 24/96`; `null` for every other source.
   quality: Option<String>,
   /// The entry of a YouTube Music song, with the ids of its album and its artists.
   #[serde(skip_serializing_if = "Option::is_none")]
