@@ -272,8 +272,7 @@ fn pick(
   if title.is_empty() {
     return None;
   }
-  let (stripped, credited) = split_title_suffix(&target.title);
-  let stripped = normalize_text(&stripped);
+  let (stripped, credited) = base_title(target);
   let artist = compact_name(&target.artist);
   let rank = |candidate: &SyncTrack| {
     let distance = match (target.duration_ms, candidate.duration_ms) {
@@ -292,10 +291,10 @@ fn pick(
     if listed == title {
       return Some((has_other_lead, 0, distance));
     }
-    let (base, has_credit) = split_title_suffix(&candidate.title);
+    let (base, has_credit) = base_title(candidate);
     // Without its length, a longer title can be another edition.
     let can_strip = !whole_titles && distance != u64::MAX;
-    let is_same = listed == stripped || (can_strip && normalize_text(&base) == stripped);
+    let is_same = listed == stripped || (can_strip && base == stripped);
     let title_rank = 1 + u8::from(credited != has_credit);
     (is_same && !stripped.is_empty()).then_some((has_other_lead, title_rank, distance))
   };
@@ -304,6 +303,20 @@ fn pick(
     .filter_map(|(index, candidate)| Some((rank(candidate)?, index)))
     .min()
     .map(|(_, index)| index)
+}
+
+/// The normalized title without its ignorable parts, and whether a collaborator
+/// credit was among them. "Einaudi: Experience" is "Experience" for Ludovico Einaudi.
+fn base_title(track: &SyncTrack) -> (String, bool) {
+  let (title, credited) = split_title_suffix(&track.title);
+  let is_surname = |name: &str| {
+    let name = normalize_text(name);
+    let mut artists = iter::once(&track.artist).chain(&track.other_artists);
+    artists.any(|artist| normalize_text(artist).split(' ').next_back() == Some(&name))
+  };
+  let piece = title.split_once(": ").filter(|(name, _)| is_surname(name));
+  let title = piece.map_or(title.as_str(), |(_, piece)| piece);
+  (normalize_text(title), credited)
 }
 
 /// Whether `track` credits this artist, or every artist of a joined name such as
@@ -1409,6 +1422,15 @@ mod tests {
       strip_title_suffix("Song (Mono) - Bob Remix"),
       "Song (Mono) - Bob Remix"
     );
+  }
+
+  #[test]
+  fn a_title_can_start_with_the_surname_of_its_artist() {
+    let plain = track("m1", "Experience", "Ludovico Einaudi", 315_000);
+    let named = track("x1", "Einaudi: Experience", "Ludovico Einaudi", 315_000);
+    let other = track("x2", "Remix: Experience", "Ludovico Einaudi", 315_000);
+    assert_eq!(pick_candidate(&plain, &[other, named.clone()]), Some(1));
+    assert_eq!(pick_candidate(&named, &[plain]), Some(0));
   }
 
   #[test]
