@@ -260,12 +260,16 @@ Each track plays while it downloads: the encrypted stream is decrypted and rebui
 
 ## YouTube Music
 
+Search and playback need no account and no `yt-dlp`. How to sign in for your library, and what the source can do, is in [YouTube Music](youtube-music.md). The session is in `ytmusic_credentials.yml` next to `config.yml`.
+
 When you are signed in and a song counts as played (half of it, or four minutes), spotatui adds it to the listening history of the account, which the recommendations use. To keep the plays out of that history:
 
 ```yaml
 behavior:
   ytmusic_history: false
 ```
+
+The `youtube-music` cargo feature is required. It is included in the release binaries.
 
 ## Apple Music
 
