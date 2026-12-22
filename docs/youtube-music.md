@@ -35,12 +35,12 @@ Without a sign-in you can search, play, use Discover, open albums, artists and p
 
 ## Sign in
 
-**Do not sign in on a computer that you share with people you do not trust.** For some seconds during the sign-in, a program of another user account on that computer can read your session. This does not apply to the mobile app.
+**Do not sign in on a computer that you share with people you do not trust.** For some seconds during the sign-in, a program of another user account on that computer can read the login of the sign-in window and use your account. This does not apply to the mobile app.
 
 - **Terminal:** press `d`, pick **YouTube Music** and choose **Sign in**.
-- **Browser page and desktop app:** click **Sign in** in Your Library, or in **Settings > Sources**.
+- **Browser page and desktop app:** pick **YouTube Music** in the source menu of Your Library, then click **Sign in** there or in **Settings > Sources**.
 - **Command line:** run `spotatui youtube-music sign-in`. A spotatui that is already running uses the new sign-in after its next start.
-- **Mobile app:** tap **Sign in with Google** in the YouTube Music card of the Library tab. Google's page opens inside the app.
+- **Mobile app:** open **Settings > Music source** and tap **Sign in with Google** in the YouTube Music card. Google's page opens inside the app.
 
 On a computer, a separate browser window opens with the Google sign-in. spotatui uses Firefox when it is installed, and one of the other browsers otherwise. The window has a new, empty profile, so you sign in there even if your normal browser is signed in already. spotatui never opens your normal profile.
 
@@ -59,7 +59,7 @@ If your Google account has more than one YouTube channel, each channel has its o
 
 ## Sign out
 
-**Sign out** is in the same places, and the command is `spotatui youtube-music sign-out`. spotatui then forgets the session and empties the library on screen. It does not end the session at Google.
+**Sign out** is next to the channels: in the terminal, press `d` and pick **YouTube Music** again while it is the source; on the page and in the desktop app, open **Settings > Sources**; in the mobile app, open **Settings > Music source**. The command is `spotatui youtube-music sign-out`. spotatui then forgets the session and empties the library on screen. It does not end the session at Google.
 
 ## Copy your Spotify playlists
 
