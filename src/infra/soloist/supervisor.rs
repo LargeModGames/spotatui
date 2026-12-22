@@ -458,6 +458,11 @@ struct Seen {
 }
 
 impl Seen {
+  /// The event begins a login: this child's first one, or one after a logout.
+  fn starts_login(&self, logged_in: bool) -> bool {
+    logged_in && !self.logged_in
+  }
+
   /// The login state an event reports; after a logout the pairing prompt may show again.
   fn auth(&mut self, logged_in: bool) -> Option<Notice> {
     if logged_in {
@@ -864,6 +869,8 @@ async fn watch_connected(
   let mut seed_watch = false;
   let offline_at = tokio::time::Instant::now() + OFFLINE_AFTER;
   let mut offline_pending = !users_before.is_empty();
+  // Aborted with this child, so its write cannot land after the next child's.
+  let mut settings_writes = tokio::task::JoinSet::new();
   loop {
     tokio::select! {
       event = log_rx.recv(), if log_open => {
@@ -904,6 +911,7 @@ async fn watch_connected(
             debug!("soloist: command refused: {message}");
           }
           let logged_in = confirms_login(&event);
+          let login_starts = seen.starts_login(logged_in);
           if logged_in || matches!(event, Event::Auth { logged_in: false, .. }) {
             if let Some(notice) = seen.auth(logged_in) {
               notify_link(app, config, shared, link, notice).await;
@@ -920,12 +928,14 @@ async fn watch_connected(
               continue;
             };
             app.apply_soloist_event(link, &event);
-            if logged_in && !seen.login_handled {
-              seen.login_handled = true;
-              tokio::spawn(store_device_settings(
+            if login_starts {
+              settings_writes.spawn(store_device_settings(
                 link.device_id().to_string(),
                 config.quality.server_level(),
               ));
+            }
+            if logged_in && !seen.login_handled {
+              seen.login_handled = true;
               offline_pending = false;
               seed_watch = true;
               if std::mem::take(first_login) {
@@ -1701,6 +1711,17 @@ mod tests {
       }
       assert_eq!(seen.note(&LogEvent::LoginFailed), None);
     }
+  }
+
+  #[test]
+  fn only_the_first_event_of_each_login_starts_one() {
+    let mut seen = Seen::default();
+    let starts = [true, true, false, true].map(|logged_in| {
+      let starts = seen.starts_login(logged_in);
+      seen.auth(logged_in);
+      starts
+    });
+    assert_eq!(starts, [true, false, false, true]);
   }
 
   #[test]
