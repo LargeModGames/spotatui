@@ -12,9 +12,10 @@ cargo run
 # Slim build - no librespot/audio/scripting; fastest iteration, one of CI's ten legs
 cargo run --no-default-features --features telemetry,tui
 
-# With the alternative sources (Local/Subsonic/Radio/YouTube/Qobuz). These are NOT
-# in `default`, so a plain `cargo run` is Spotify-only; use the `all-sources` alias
-# (or list them individually) to exercise the first-run source picker and playback.
+# With the alternative sources (Local/Subsonic/Radio/YouTube/Qobuz/YouTube
+# Music). These are NOT in `default`, so a plain `cargo run` is Spotify-only; use
+# the `all-sources` alias (or list them individually) to exercise the first-run
+# source picker and playback.
 cargo run --features all-sources
 ```
 
@@ -65,10 +66,11 @@ the slim build, check the `N filtered out` count actually says your test ran.
 ## Architecture
 
 One cargo package: a `[lib]` (`src/lib.rs`, private modules, public API =
-`run_cli`, plus `run_gui`, `run_gui_hosted` and `GuiHost` under `gui`) plus two
-`[[bin]]` shims in `src/bin/` - `spotatui` (console) and `spotatui-gui`, the
-browser frontend behind the off-by-default `gui` feature, which also owns the
-crate-root `windows_subsystem` attribute. Outside that package, `desktop/` is the
+`run_cli`, plus `run_gui`, `run_gui_hosted` and `GuiHost` under `gui`, and the
+YouTube Music sign-in for the phone apps) plus two `[[bin]]` shims in `src/bin/` -
+`spotatui` (console) and `spotatui-gui`, the browser frontend behind the
+off-by-default `gui` feature, which also owns the crate-root `windows_subsystem`
+attribute. Outside that package, `desktop/` is the
 Tauri desktop app: a standalone crate (not a workspace member, `publish = false`,
 its own `Cargo.lock`) that depends on the root crate by path with `gui` and shows
 the same loopback page in a native window through `run_gui_hosted`. Tauri never
@@ -77,11 +79,11 @@ enters the root package, its lock, crates.io or Nix. Six top-level units under `
 | Unit | Role |
 |------|------|
 | `core/` | Centralized state (`App`), the frontend-neutral tick scheduler (`driver/`), the shared action vocabulary (`action/`), config/state persistence, and the rspotify-free domain types (`plugin_api`, `pagination`, `source`) |
-| `infra/` | Spotify: Web API shapes (`network/`) answered from Spotify's internal API (`spotify/`, feature `spotify-session`), native librespot streaming (`player/`), alternative sources (`local/`, `subsonic/`, `qobuz/`, `radio/`, `youtube/`, `queue/`), audio viz (`audio/`), Lua scripting (`scripting/`), AI DJ + MCP (`dj/`, `mcp/`), OS integrations (Discord RPC, MPRIS, macOS/Windows media) |
+| `infra/` | Spotify: Web API shapes (`network/`) answered from Spotify's internal API (`spotify/`, feature `spotify-session`), native librespot streaming (`player/`), alternative sources (`local/`, `subsonic/`, `qobuz/`, `radio/`, `youtube/`, `ytmusic/`, `queue/`, and `progressive_playback/`, the player session of Qobuz and YouTube Music), audio viz (`audio/`), Lua scripting (`scripting/`), AI DJ + MCP (`dj/`, `mcp/`), OS integrations (Discord RPC, MPRIS, macOS/Windows media) |
 | `tui/` | Terminal UI: the event/render loop (`runner.rs`), key plumbing (`event/`), per-block input handlers (`handlers/`), immutable draw fns (`ui/`) |
 | `gui/` | Browser frontend (feature `gui`): the loopback page server with its Host/Origin/launch-code checks and a token-checked `/cover` with the playing item's art (`server.rs`), the JSON push protocol over the display revisions (`protocol.rs`), the socket bridge to the tick loop (`bridge.rs`), and the first-launch questions over the socket (`onboarding.rs`, a blocking `Onboarding` that waits for the page); `build.rs` embeds `gui/dist`. The `desktop/` shell shows the same page, served unchanged, through `run_gui_hosted` |
-| `cli/` | clap subcommands: playback control, listening history, self-update, MCP relay, plugin management |
-| `runtime/` | `mod.rs::run_cli` (entry point + CLI dispatch), `bootstrap.rs::boot` (frontend-neutral config/auth/`App` construction, `run_cli` and `run_gui` its callers, plus the boot login rule `spotify_auth_mode`: the device login only when the first-run picker chose Spotify or on `--reconfigure-auth`, a subcommand needs a cached login with a live session, a UI launch tolerates no session), `cli.rs` (clap assembly + self-update), `pump.rs::start_tokio` (the IoEvent pump), `streaming/` (native-streaming startup every frontend shares: the pure saved-device decision in `mod.rs`, the librespot bring-up in `launch.rs`, gated on `streaming`), `startup.rs` (the UI-launch half, gated on `tui` or `gui`), `gui.rs::run_gui` (the browser frontend: the loopback server first, boot with the first-launch questions answered in the page, then a tick loop with no terminal; `run_gui_hosted` is the same run with a desktop shell's window, a `GuiHost`, in place of the system browser), `instance.rs` (the single-instance lock a UI launch takes before boot; `restart_after_update` releases it before the re-exec) |
+| `cli/` | clap subcommands: playback control, playlist sync, the YouTube Music sign-in, listening history, self-update, MCP relay, plugin management |
+| `runtime/` | `mod.rs::run_cli` (entry point + CLI dispatch), `bootstrap.rs::boot` (frontend-neutral config/auth/`App` construction, `run_cli` and `run_gui` its callers, plus the boot login rule `spotify_auth_mode`: the device login only when the first-run picker chose Spotify or on `--reconfigure-auth`, a subcommand needs a cached login with a live session unless it is `sync` or YouTube Music answers it, a UI launch tolerates no session), `cli.rs` (clap assembly + self-update), `pump.rs::start_tokio` (the IoEvent pump), `streaming/` (native-streaming startup every frontend shares: the pure saved-device decision in `mod.rs`, the librespot bring-up in `launch.rs`, gated on `streaming`), `startup.rs` (the UI-launch half, gated on `tui` or `gui`), `gui.rs::run_gui` (the browser frontend: the loopback server first, boot with the first-launch questions answered in the page, then a tick loop with no terminal; `run_gui_hosted` is the same run with a desktop shell's window, a `GuiHost`, in place of the system browser), `instance.rs` (the single-instance lock a UI launch takes before boot; `restart_after_update` releases it before the re-exec) |
 
 ### Data flow
 
@@ -237,7 +239,7 @@ hand-clear the fields. Popping the nav stack is a separate step.
 - `default` = `telemetry, tui, streaming, audio-viz-cpal, macos-media,
   windows-media, mpris, discord-rpc, self-update, scripting`. Notably **not**
   in default: `cover-art` (so a plain `cargo run` has no album art, though
-  every shipped binary enables it), the five sources, and the DJ features.
+  every shipped binary enables it), the six sources, and the DJ features.
 - `spotify-session` gates the Spotify login and the internal-API client
   (`infra/spotify/`); `streaming` pulls it in. A build without it has no
   Spotify at all: the slim, headless, mcp-only and ai-dj-only legs.
@@ -259,7 +261,7 @@ hand-clear the fields. Popping the nav stack is a separate step.
   the non-default picks avoid librespot's `pipe` sink writing raw audio to stdout
   and destroying the TUI.
 - `audio-decode` (rodio) is the shared engine pulled in by the sources;
-  `all-sources` = `local-files, subsonic, internet-radio, youtube, youtube-music, qobuz`.
+  `all-sources` = `local-files, subsonic, internet-radio, youtube, youtube-music, qobuz, soloist`.
 - `dj-core` is a shared implementation feature pulled in by `mcp-server` and
   `ai-dj`; none of the three are in `default`, and neither front door may assume
   the other (or `streaming`) is present.
@@ -301,17 +303,21 @@ reads a file in that directory. Other agents must open it.
 | Decoded repeat/shuffle | `src/infra/queue/AGENTS.md` |
 | Radio tune-in | `src/infra/radio/AGENTS.md` |
 | Qobuz streaming | `src/infra/qobuz/AGENTS.md` |
+| The YouTube Music account, catalog and sign-in | `src/infra/ytmusic/AGENTS.md` |
+| The player session of Qobuz and YouTube Music | `src/infra/progressive_playback/AGENTS.md` |
 | The Soloist engine | `src/infra/soloist/AGENTS.md` |
 
-### Alternative sources (Local / Subsonic / Radio / YouTube / Qobuz)
+### Alternative sources (Local / Subsonic / Radio / YouTube / Qobuz / YouTube Music)
 
-All five decode through **one** shared rodio sink, `LocalPlayer`
+All six decode through **one** shared rodio sink, `LocalPlayer`
 (`src/infra/audio/player.rs`). `App.active_source` (`core/source.rs`) is
 **browse scope only** - it never changes playback routing, so switching sources
-must not interrupt playback.
+must not interrupt playback. It also picks the account library on screen: YouTube
+Music has its own, every other source shows the one of Spotify.
 
 Details: `src/infra/audio/AGENTS.md` (`LocalPlayer`, output-device loss),
-`src/infra/queue/AGENTS.md`, `src/infra/radio/AGENTS.md`, `src/infra/qobuz/AGENTS.md`.
+`src/infra/queue/AGENTS.md`, `src/infra/radio/AGENTS.md`, `src/infra/qobuz/AGENTS.md`,
+`src/infra/ytmusic/AGENTS.md`, `src/infra/progressive_playback/AGENTS.md`.
 
 ### Testing conventions
 
