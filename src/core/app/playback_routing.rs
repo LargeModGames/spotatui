@@ -978,7 +978,7 @@ impl App {
     }
     #[cfg(feature = "progressive-playback")]
     if let Some(session) = &self.progressive_playback {
-      return Some(session.player.position().as_millis());
+      return Some(session.restore_point().position_ms.into());
     }
     #[cfg(feature = "youtube")]
     if let Some(youtube) = &self.youtube_playback {

@@ -209,6 +209,19 @@ impl ProgressivePlayback {
     }
   }
 
+  /// Seek, or move the start of a track that is not in the sink yet.
+  fn seek(&mut self, position_ms: u64) {
+    // The last row is over, and the next one starts at its top.
+    if self.wants_row {
+      return;
+    }
+    if self.is_loading() || self.resume_at.is_some() {
+      self.resume_at.get_or_insert_default().position_ms = position_ms;
+    } else {
+      Arc::clone(&self.player).seek_detached(Duration::from_millis(position_ms));
+    }
+  }
+
   /// Silent and paused at the start of a track that did not open (see [`Self::has_failed`]).
   fn wait_for_play(&mut self) {
     self.fetch = None;
@@ -296,9 +309,9 @@ pub async fn route_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
       false
     }
     IoEvent::PausePlayback => set_paused(app, true).await,
-    IoEvent::Seek(position_ms) => match player(app).await {
-      Some(p) => {
-        p.seek_detached(Duration::from_millis(*position_ms as u64));
+    IoEvent::Seek(position_ms) => match app.lock().await.progressive_playback.as_mut() {
+      Some(s) => {
+        s.seek(u64::from(*position_ms));
         true
       }
       None => false,
@@ -659,7 +672,12 @@ async fn commit_fetch(app: &Arc<Mutex<App>>, fetch_id: u64, track: ReadyTrack) {
     guard.dispatch_decoded_followup(IoEvent::ReplayCurrentTrack);
     return;
   }
-  if !s.resume_at.take().is_some_and(|start| start.paused) {
+  let start = s.resume_at.take().unwrap_or_default();
+  // The user can seek while the track is staged.
+  if start.position_ms != position_ms {
+    s.seek(start.position_ms);
+  }
+  if !start.paused {
     s.player.resume();
   }
   s.advancing = false;
@@ -1163,7 +1181,6 @@ mod tests {
     let app = &test.mock.app;
     let failed = (1, 90_000, true);
     for event in [
-      IoEvent::Seek(5_000),
       IoEvent::PausePlayback,
       IoEvent::ReplayCurrentTrack,
       IoEvent::PrepareNextTrack,
@@ -1214,6 +1231,77 @@ mod tests {
       drop(guard);
       assert_eq!(testing::wait_for_failure(app).await, (row, 0, true));
     }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  fn long_track() -> ReadyTrack {
+    ReadyTrack {
+      file: NamedTempFile::new().unwrap(),
+      complete: Arc::new(true.into()),
+      quality: None,
+      stream: testing::tone(0.25, 44_100 * 120),
+    }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_seek_during_a_load_moves_the_start_of_the_track() {
+    let test = testing::session_app(&["a", "b"]).await;
+    let app = &test.mock.app;
+    play_index(app, 1, None).await;
+    let fetch_id = {
+      let guard = app.lock().await;
+      guard.progressive_playback.as_ref().unwrap().fetch_id
+    };
+    assert!(route_event(app, &IoEvent::Seek(30_000)).await);
+    let target = {
+      let mut guard = app.lock().await;
+      let session = guard.progressive_playback.as_ref().unwrap();
+      assert!(session.player.position() < Duration::from_secs(30));
+      assert_eq!(session.restore_point().position_ms, 30_000);
+      guard.seek_forwards();
+      30_000 + guard.user_config.behavior.seek_milliseconds
+    };
+    let is_target = |event: IoEvent| matches!(event, IoEvent::Seek(ms) if ms == target);
+    assert!(test.mock.events.try_iter().any(is_target));
+
+    // The stage waits for the mixer, and a seek during that wait counts too.
+    let commit = tokio::spawn({
+      let app = Arc::clone(app);
+      async move { commit_fetch(&app, fetch_id, long_track()).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(route_event(app, &IoEvent::Seek(60_000)).await);
+    test.play_on();
+    commit.await.unwrap();
+    for _ in 0..20 {
+      let guard = app.lock().await;
+      let session = guard.progressive_playback.as_ref().unwrap();
+      assert!(!session.advancing && !session.is_paused());
+      let position = session.player.position();
+      assert!(position >= Duration::from_secs(60), "{position:?}");
+      drop(guard);
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_seek_moves_the_start_of_a_failed_track_but_not_of_the_next_row() {
+    let test = testing::failed_session().await;
+    let app = &test.mock.app;
+    assert!(route_event(app, &IoEvent::Seek(5_000)).await);
+    assert_eq!(testing::wait_for_failure(app).await, (1, 5_000, true));
+
+    let start = |app: &App| app.progressive_playback.as_ref().unwrap().restore_point();
+    {
+      let mut guard = app.lock().await;
+      let session = guard.progressive_playback.as_mut().unwrap();
+      session.resume_at = None;
+      session.wait_for_rows();
+    }
+    assert!(route_event(app, &IoEvent::Seek(5_000)).await);
+    assert_eq!(start(&*app.lock().await).position_ms, 0);
   }
 
   #[cfg(feature = "youtube-music")]

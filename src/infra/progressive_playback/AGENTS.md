@@ -32,7 +32,7 @@
   `fetch` under the same lock.
 - During a load the sink still has the track before. Read the pause and the
   position through `is_paused` and `restore_point`, never from `player`, and
-  change the pause through `set_paused`.
+  change them through `set_paused` and `seek`.
 - A list start loads before it takes the sink. `requested_start_is_current` says
   if the user asked for something else since; the end of a track is not such a
   request.
