@@ -958,7 +958,7 @@ impl App {
   /// **excluded** — a live stream is not seekable — so radio returns `None` here
   /// and seek keys become correct no-ops for radio. In a build with all seekable
   /// source features off this reduces to `None`.
-  pub(super) fn active_source_position_ms(&self) -> Option<u128> {
+  pub(crate) fn active_source_position_ms(&self) -> Option<u128> {
     #[cfg(feature = "audio-decode-queue")]
     if let Some(p) = self.queue_now_decoded_player() {
       return Some(p.position().as_millis());

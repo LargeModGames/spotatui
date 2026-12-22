@@ -1419,7 +1419,10 @@ async fn route_decoded_mpris_event(
     return !matches!(event, MprisEvent::SetVolume(_)) && app_lock.active_decoded_source();
   };
   let is_paused = app_lock.decoded_player_paused(player);
-  let position_ms = player.position().as_millis() as i64;
+  // Radio has no position to seek from.
+  let position_ms = app_lock
+    .active_source_position_ms()
+    .unwrap_or_else(|| player.position().as_millis()) as i64;
 
   match event {
     MprisEvent::PlayPause => {
