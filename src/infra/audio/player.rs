@@ -95,6 +95,7 @@ pub struct LocalPlayer {
   /// The stage and the target of a detached seek that is not done.
   pending_seek: Mutex<Option<(u64, Duration)>>,
   /// Held during a detached seek, so the seeks land one after the other.
+  #[cfg_attr(not(feature = "audio-decode-queue"), allow(dead_code))]
   seek_turn: Mutex<()>,
   #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
   stop_calls: AtomicU64,
