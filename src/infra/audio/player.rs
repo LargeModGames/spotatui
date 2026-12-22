@@ -1409,6 +1409,12 @@ pub(super) mod tests {
     assert_eq!(with_start(3_300).len(), 110);
   }
 
+  /// The samples as a device plays them: silence while the mixer has no source.
+  #[cfg(feature = "youtube-music")]
+  fn device(mut mixer: rodio::mixer::MixerSource) -> impl Iterator<Item = f32> {
+    std::iter::from_fn(move || Some(mixer.next().unwrap_or(0.0)))
+  }
+
   /// A source that waits for the network until its cancel runs.
   #[cfg(feature = "youtube-music")]
   fn stalled() -> PreparedStream {
@@ -1452,8 +1458,8 @@ pub(super) mod tests {
       player.resume();
       let device = std::thread::spawn(move || {
         let started = Instant::now();
-        let mut heard =
-          mixer.skip_while(|sample| *sample != 0.5 && started.elapsed() < AUDIO_THREAD_POLL);
+        let mut heard = device(mixer)
+          .skip_while(|sample| *sample != 0.5 && started.elapsed() < AUDIO_THREAD_POLL);
         heard
           .by_ref()
           .take(88_200)
@@ -1464,7 +1470,7 @@ pub(super) mod tests {
       let seeking = Arc::clone(&player);
       let seek = std::thread::spawn(move || seeking.seek(Duration::from_secs(1)));
       let stalled = player.player();
-      while Arc::strong_count(&stalled) < 4 {
+      while Arc::strong_count(&stalled) < 4 && !seek.is_finished() {
         std::thread::yield_now();
       }
       drop(stalled);
@@ -1483,19 +1489,17 @@ pub(super) mod tests {
     let (player, mixer) = LocalPlayer::on_mixer();
     player.stage_prepared(stalled()).unwrap();
     player.resume();
-    let (heard, device) = mpsc::channel();
+    let (heard, first) = mpsc::channel();
     std::thread::spawn(move || {
-      for sample in mixer {
-        if sample == 0.5 && heard.send(()).is_err() {
-          return;
-        }
+      if device(mixer).any(|sample| sample == 0.5) {
+        let _ = heard.send(());
       }
     });
     std::thread::sleep(Duration::from_millis(50));
     let started = Instant::now();
     player.stage_prepared(tone(0.5, 100)).unwrap();
     player.resume();
-    device.recv_timeout(AUDIO_THREAD_POLL).unwrap();
+    first.recv_timeout(AUDIO_THREAD_POLL).unwrap();
     assert!(started.elapsed() < AUDIO_THREAD_POLL);
   }
 
