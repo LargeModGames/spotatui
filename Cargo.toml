@@ -86,8 +86,9 @@ bytes = { version = "1", optional = true }
 # can decode while the download runs. Internet radio uses it on an infinite HTTP
 # (ICY) stream, without seeking; Qobuz uses it on its segment transport, with
 # seeking. icy-metadata parses in-band StreamTitle now-playing metadata and is
-# only compiled under the opt-in `internet-radio` feature.
-stream-download = { version = "0.25", optional = true, default-features = false, features = ["reqwest-rustls"] }
+# only compiled under the opt-in `internet-radio` feature, as is the HTTP client
+# of stream-download.
+stream-download = { version = "0.25", optional = true, default-features = false }
 # YouTube Music (`youtube-music`). It uses the TLS backend of the `reqwest` line above.
 # The sign-in through an installed browser is for desktops: see the target entries below.
 ytmusic = { version = "0.1", path = "../ytmusic", optional = true, default-features = false }
@@ -267,7 +268,7 @@ progressive-playback = ["queue-download", "queue", "reqwest/stream", "dep:stream
 all-sources = ["local-files", "subsonic", "internet-radio", "youtube", "youtube-music", "qobuz", "soloist"]
 local-files = ["audio-decode-queue", "queue", "dep:lofty"]
 subsonic = ["dep:md-5", "audio-decode-queue", "queue", "queue-download", "dep:tempfile", "reqwest/stream"]
-internet-radio = ["audio-decode", "dep:stream-download", "dep:icy-metadata", "dep:encoding_rs"]
+internet-radio = ["audio-decode", "dep:stream-download", "stream-download/reqwest-rustls", "dep:icy-metadata", "dep:encoding_rs"]
 # YouTube (no new crates): search YouTube Music's web API through reqwest, with
 # `yt-dlp --flat-playlist --dump-json` as the fallback; an external `yt-dlp`
 # binary downloads the AAC/M4A audio (format 140, which
