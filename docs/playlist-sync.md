@@ -5,8 +5,26 @@ playlist and one or more **mirrors**, and every run makes the mirrors hold the
 same tracks as the master.
 
 Spotify, Qobuz, Subsonic, YouTube and YouTube Music can each be a master or a
-mirror. Local Files and Internet Radio cannot be linked: a local playlist is a
-directory on disk, and radio has stations rather than playlists.
+mirror. Local Files, Internet Radio and Apple Music cannot be linked: a local
+playlist is a directory on disk, radio has stations rather than playlists, and
+spotatui does not edit Apple Music playlists.
+
+## Copy a Spotify playlist to YouTube Music
+
+The same steps work for every other pair of sources.
+
+1. Log in to Spotify, and [sign in to YouTube Music](youtube-music.md#sign-in).
+2. In the terminal app, press `d` and make Spotify the source.
+3. Highlight the playlist in the sidebar and press `M`.
+4. Pick **YouTube Music** and press Enter.
+
+spotatui creates a private playlist with the same name in your YouTube Music
+account, or uses the one you already have, and adds the songs. The Playlist sync
+screen opens and shows the first songs that have no match.
+
+The two playlists stay linked, and every start of spotatui syncs them again. If
+you want a single copy, press `D` on the Playlist sync screen when the run is
+done: the link goes and the playlist stays.
 
 ## What a link is
 
