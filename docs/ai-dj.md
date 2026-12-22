@@ -51,7 +51,7 @@ queue immediately.
 > driven through the public API (issue #196), and Spotify
 > [restricted `/recommendations`](https://developer.spotify.com/blog/2024-11-27-changes-to-the-web-api)
 > to apps that already held extended quota on 2024-11-27. The model is the
-> recommender here; Spotify and YouTube are only catalogue and player.
+> recommender here; Spotify, YouTube Music and YouTube are only catalogue and player.
 
 ---
 
@@ -114,6 +114,9 @@ to you. The panel title shows the mode.
 
 * anything in your **Liked Songs**, and
 * anything in a playlist **you own or collaborate on**.
+
+With a YouTube Music sign-in, this also covers the songs you like and the playlists you
+own there.
 
 Playlists you merely follow do not count. Discover Weekly, Release Radar and the
 large editorial playlists hold thousands of tracks between them, and treating
@@ -443,7 +446,7 @@ batch rather than per track is what keeps latency and quota sane.
 | "no API key for the Anthropic DJ backend" | `export SPOTATUI_DJ_API_KEY=…`. |
 | "the model declined this request" | A safety refusal. Rephrase, or switch backend. |
 | "model hit the … token limit before producing a reply" / "model reply was cut off at the … token limit" | Reasoning models can exhaust the default 8192-token budget before emitting complete JSON. Raise `behavior.dj_max_tokens` (up to `131072`, or the model's output limit if lower) in `config.yml`. Conversely, lower it (e.g. to `2048`) if a small-context server rejects `prompt + max_tokens`, noting that HTTP API requests share a 120 s timeout. |
-| Everything is "not found" | Usually no Spotify session — log in from the UI. The catalogue lookup needs it. |
+| Everything is "not found" | Usually no catalogue can answer. Log in to Spotify from the UI, or press <kbd>d</kbd> and pick YouTube Music, which needs no sign-in for the lookup. |
 | "Very little listening history so far" | The brief needs a handful of qualifying plays. Play some music, or just tell the DJ what you want. |
 
 Tracks shorter than 30 seconds and internet-radio streams never enter the history
