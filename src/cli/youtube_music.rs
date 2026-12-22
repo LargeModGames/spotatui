@@ -450,6 +450,8 @@ impl CliApp {
     if !wait_for(player, |now| now.uri() == Some(first)).await? {
       bail!("spotatui did not start the track. Its status line shows the reason");
     }
+    // The title is the URI until the player knows the track.
+    wait_for(player, |now| now.text("title") != *first).await?;
     self.player_status(player, format, None).await
   }
 
@@ -577,24 +579,31 @@ mod tests {
     handle_matches(&matches, name, net, UserConfig::new()).await
   }
 
-  /// A running spotatui that starts what it is told, and the calls it got.
+  /// A running spotatui that starts what it is told, and the calls it got. The first
+  /// two looks at a new track have its URI in place of the title.
   async fn running_player() -> (RunningPlayer, Arc<Mutex<Vec<DjToolCall>>>) {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&calls);
-    let playing = Mutex::new(None::<String>);
+    let playing = Mutex::new((None::<String>, 0));
     let player = RunningPlayer::fake(move |call| {
-      let mut playing = playing.lock().unwrap();
+      let (playing, looks) = &mut *playing.lock().unwrap();
       let outcome = match &call {
-        DjToolCall::GetNowPlaying => ToolOutcome::with_data(
-          "now",
-          json!({ "title": "Now", "artist": "Ann", "uri": *playing, "is_playing": true }),
-        ),
+        DjToolCall::GetNowPlaying => {
+          *looks += 1;
+          let title = playing.as_deref().filter(|_| *looks <= 2).unwrap_or("Now");
+          ToolOutcome::with_data(
+            "now",
+            json!({ "title": title, "artist": "Ann", "uri": playing, "is_playing": true }),
+          )
+        }
         DjToolCall::PlayNow { uri } => {
           *playing = Some(uri.clone());
+          *looks = 0;
           ToolOutcome::ok("asked")
         }
         DjToolCall::Control(PlaybackControl::PlayTrackInContext { track, .. }) => {
           *playing = Some(track.clone());
+          *looks = 0;
           ToolOutcome::ok("asked")
         }
         _ => ToolOutcome::ok("queued"),
