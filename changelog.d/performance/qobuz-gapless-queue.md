@@ -1,0 +1,1 @@
+- **Qobuz lists play with no gap, and a queued track starts sooner**: spotatui opens the next track of a list 30 seconds before the current one ends, so the two play with no silence between them when they have the same sample rate and number of channels. A Qobuz track from the queue now starts while it downloads. Before, spotatui downloaded the whole track first.
