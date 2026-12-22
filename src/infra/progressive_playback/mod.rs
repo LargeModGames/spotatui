@@ -483,6 +483,11 @@ fn spawn_fetch(app: &Arc<Mutex<App>>, session: &mut ProgressivePlayback, uri: St
     // The user can have a newer login than the one that the session started with.
     let renewed = Provider::new(&app, provider.source()).await;
     let provider = renewed.map_or(provider, Arc::new);
+    if let Some(s) = app.lock().await.progressive_playback.as_mut() {
+      if s.fetch_id == fetch_id {
+        s.provider = Arc::clone(&provider);
+      }
+    }
     match prepare_track(&provider, &uri, quality).await {
       Ok(track) => commit_fetch(&app, fetch_id, track).await,
       Err(e) => fail_fetch(&app, fetch_id, &provider, e).await,
@@ -1105,6 +1110,11 @@ mod tests {
     tokio::time::sleep(Duration::from_millis(50)).await;
     test.play_out();
     testing::wait_for(app, |_| player.is_finished()).await;
+
+    let asked = player_requests(&test);
+    assert!(route_event(app, &IoEvent::StartPlayback(None, None, None)).await);
+    assert_eq!(testing::wait_for_failure(app).await, (1, 0, true));
+    assert!(player_requests(&test) > asked);
   }
 
   #[cfg(feature = "youtube-music")]
@@ -1149,16 +1159,9 @@ mod tests {
   #[cfg(feature = "youtube-music")]
   #[tokio::test]
   async fn a_failed_track_keeps_its_start_until_play() {
-    let test = testing::session_app_with(&["a", "b", "c"], testing::is_down).await;
+    let test = testing::failed_session().await;
     let app = &test.mock.app;
-    test.play_out();
-    let start = ResumePoint {
-      position_ms: 90_000,
-      paused: false,
-    };
-    play_index(app, 1, Some(start)).await;
     let failed = (1, 90_000, true);
-    assert_eq!(testing::wait_for_failure(app).await, failed);
     for event in [
       IoEvent::Seek(5_000),
       IoEvent::PausePlayback,
@@ -1180,6 +1183,10 @@ mod tests {
       panic!("the queue does not know where to go on");
     };
     drop(guard);
+    let start = ResumePoint {
+      position_ms: 90_000,
+      paused: false,
+    };
     play_index(app, 1, Some(start)).await;
     assert_eq!(testing::wait_for_failure(app).await, failed);
   }
@@ -1232,17 +1239,35 @@ mod tests {
 
   #[cfg(feature = "youtube-music")]
   #[tokio::test]
-  async fn play_uses_the_login_of_now() {
-    let test = testing::session_app_with(&["a"], testing::is_down).await;
+  async fn a_failed_track_plays_with_the_login_of_now_and_so_does_the_next_one() {
+    let test = testing::failed_session().await;
     let app = &test.mock.app;
-    test.play_out();
-    play_index(app, 0, None).await;
-    testing::wait_for_failure(app).await;
     let later = testing::session_app(&[]).await;
     let service = Arc::clone(&later.mock.service);
     app.lock().await.set_youtube_music(service);
     assert!(route_event(app, &IoEvent::StartPlayback(None, None, None)).await);
     testing::wait_for(app, |_| player_requests(&later) == 1).await;
+
+    let fetch_id = {
+      let guard = app.lock().await;
+      guard.progressive_playback.as_ref().unwrap().fetch_id
+    };
+    let track = ReadyTrack {
+      file: NamedTempFile::new().unwrap(),
+      complete: Arc::new(true.into()),
+      quality: None,
+      stream: testing::tone(0.25, 44_100 * 120),
+    };
+    commit_fetch(app, fetch_id, track).await;
+    {
+      let mut guard = app.lock().await;
+      let session = guard.progressive_playback.as_mut().unwrap();
+      assert!(!session.advancing && !session.is_paused());
+      assert!(session.player.position() >= Duration::from_secs(90));
+      session.ahead = Ahead::Asked;
+    }
+    assert!(route_event(app, &IoEvent::PrepareNextTrack).await);
+    testing::wait_for(app, |_| player_requests(&later) == 2).await;
   }
 
   #[test]
