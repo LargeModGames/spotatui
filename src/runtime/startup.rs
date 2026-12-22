@@ -240,6 +240,12 @@ pub(super) async fn prepare_frontend(boot: Boot) -> FrontendHandles {
 
   let history_collector = crate::infra::history::spawn_history_collector(Arc::clone(&app));
 
+  #[cfg(all(
+    feature = "youtube-music",
+    not(any(target_os = "android", target_os = "ios"))
+  ))]
+  tokio::spawn(crate::infra::ytmusic::account::remove_leftover_profile());
+
   app.lock().await.dispatch(IoEvent::RunPlaylistSync {
     retry_unmatched: false,
   });
@@ -855,6 +861,9 @@ pub(super) async fn shutdown_frontend(
   // Restore the frontend before the exit network calls: there is no reason to
   // hold the alternate screen and raw mode while waiting on HTTP.
   restore_frontend(driver);
+
+  #[cfg(feature = "youtube-music")]
+  crate::infra::ytmusic::account::stop_sign_in(app).await;
 
   // Sync history to cloud on exit
   let sync_token_opt = {
