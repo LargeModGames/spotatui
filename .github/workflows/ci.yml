@@ -73,7 +73,7 @@ jobs:
           # The browser frontend without `tui`: the Linux feature set a
           # spotatui-gui build carries (cover-art needs `tui`, ai-dj is the
           # terminal DJ screen). The first leg that builds scripting, Discord,
-          # MPRIS, self-update, MCP and the five sources without the terminal
+          # MPRIS, self-update, MCP and the six sources without the terminal
           # frontend.
           - name: gui
             args: "--locked --no-default-features --features telemetry,gui,streaming,discord-rpc,self-update,scripting,mcp-server,mpris,local-files,subsonic,internet-radio,youtube,youtube-music,qobuz,audio-viz,audio-viz-cpal"
@@ -255,7 +255,7 @@ jobs:
         env:
           ARGS: ${{ matrix.args }}
 
-  # macOS is the one platform the eight Linux legs above cannot speak for: it
+  # macOS is the one platform the ten Linux legs above cannot speak for: it
   # picks a different playback backend (portaudio, not alsa/rodio), a different
   # OS integration (`macos-media`, not `mpris`), a different visualizer capture
   # (`audio-viz-cpal`, not the PipeWire `audio-viz`), and it is the only place

@@ -6,13 +6,13 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `check`, `test`, and `clippy` o
 | Leg | Features |
 |-----|----------|
 | `default` | a plain `cargo test`: streaming + audio-viz-cpal + scripting + self-update + OS integrations |
-| `all-sources` | the **Linux** release feature set from `cd.yml` (adds cover-art, mcp-server, ai-dj, audio-viz with the audio-viz-cpal fallback, all five sources, soloist) |
+| `all-sources` | the **Linux** release feature set from `cd.yml` (adds cover-art, mcp-server, ai-dj, audio-viz with the audio-viz-cpal fallback, all six sources, soloist) |
 | `mcp-only` | `telemetry,tui,mcp-server` |
 | `ai-dj-only` | `telemetry,tui,ai-dj` |
 | `slim` | `telemetry,tui` |
 | `headless` | `telemetry` - one of three legs without `tui`. `mod tui` is feature-gated, so this leg turns any `crate::tui` import from core/infra/cli into a compile error - what keeps a second frontend from silently re-coupling to the terminal one |
 | `headless-streaming` | `telemetry,streaming` - `check` + `clippy` only, no `test` job. Proves native-streaming startup (`runtime/streaming/`) and the player-event wiring type-check and pass clippy with no terminal frontend in scope. Its entry points carry `allow(dead_code)` there, so the leg does not prove they are live |
-| `gui` | `telemetry,gui,streaming,discord-rpc,self-update,scripting,mcp-server,mpris,local-files,subsonic,internet-radio,youtube,youtube-music,qobuz,audio-viz,audio-viz-cpal` - the third leg without `tui`: the Linux feature set a `spotatui-gui` build carries, the five sources and the player bar's visualizer included. `check`, `clippy` and `test` |
+| `gui` | `telemetry,gui,streaming,discord-rpc,self-update,scripting,mcp-server,mpris,local-files,subsonic,internet-radio,youtube,youtube-music,qobuz,audio-viz,audio-viz-cpal` - the third leg without `tui`: the Linux feature set a `spotatui-gui` build carries, the six sources and the player bar's visualizer included. `check`, `clippy` and `test` |
 | `soloist` | the `gui` leg's list plus `tui,soloist`: the Soloist engine with both frontends (the GUI `owns_sound` arm, the TUI badge). `check`, `clippy` and `test` |
 | `milkdrop` | `telemetry,tui,milkdrop,cover-art` - `check` + `clippy` only, no `test` job. The only leg that compiles the MilkDrop view (`tui/ui/milkdrop.rs`) and the tidewarp engine: no release row carries `milkdrop` |
 
@@ -47,11 +47,11 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `check`, `test`, and `clippy` o
   front door has to build without the other.
 - Reproducing legs locally: `cargo test` reproduces `default`. For `all-sources`,
   copy the exact `--no-default-features --features …` string out of `ci.yml` -
-  `cargo test --features all-sources` is **not** it (the alias only adds the five
-  sources on top of default), and the leg includes `audio-viz` (PipeWire), so it
-  only compiles on Linux.
+  `cargo test --features all-sources` is **not** it (the alias only adds the six
+  sources and `soloist` on top of default), and the leg includes `audio-viz`
+  (PipeWire), so it only compiles on Linux.
 - The `all-sources` leg must stay in sync with `cd.yml`'s Linux release row
-  (macOS releases ship the same five sources but a different
+  (macOS releases ship the same six sources but a different
   backend/OS-integration set).
 
 ## Desktop app
