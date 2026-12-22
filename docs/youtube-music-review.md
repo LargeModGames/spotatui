@@ -5,7 +5,7 @@ This review compares the Spotify and YouTube Music paths on `feat/youtube-music`
 ## Findings and fixes
 
 1. **A channel change could mix account data.** The open playlist lived outside the parked library. A finished listen picked its recipient only when the background task ran. Switching channels now clears the old table and its pending requests, invalidates sidebar previews and drops a report if its original recipient changed.
-2. **A fresh checkout required a sibling directory.** All three Cargo dependency declarations pointed at a local copy. The app, desktop shell and mobile core now lock the published version. The standalone changes need a local override until released.
+2. **A fresh checkout required a sibling directory.** All three Cargo dependency declarations pointed at a local copy. The app, desktop shell and mobile core now use [ytmusic 0.1.1](https://crates.io/crates/ytmusic/0.1.1) from crates.io.
 3. **A late playlist page could clear the wrong loading marker.** Page offsets are shared across lists. The request now checks the playlist ID and generation before fetching and before touching the marker. Rejected page tokens force a fresh read. Repeated tokens cannot authorize edits on a partial list.
 4. **Long playlists repeated work.** Browsing, reopening and starting playback fetched overlapping pages. The table also rebuilt all visible rows on each page. The shared cache and table measurements below cover these separately.
 5. **Working service features were missing from the app.** Search dropped podcasts, Up next relied on Spotify's queue and party sync assumed Spotify. The table below describes the resulting behavior and remaining differences.
@@ -61,20 +61,20 @@ To repeat the local measurement in PowerShell, use the same release profile over
 $env:CARGO_PROFILE_RELEASE_LTO = "false"
 $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
 $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = "3"
-cargo test --locked --release --no-default-features --features telemetry,tui,youtube-music --config 'paths=["../ytmusic"]' --lib measure_youtube_music_playlist_table -- --ignored --nocapture --test-threads=1
+cargo test --locked --release --no-default-features --features telemetry,tui,youtube-music --lib measure_youtube_music_playlist_table -- --ignored --nocapture --test-threads=1
 ```
 
 ## Verification
 
-Run the following from the spotatui root with the standalone crate checked out beside it.
+Run the app tests from the spotatui root. The final command tests the standalone crate if you have a checkout beside spotatui.
 
 ```sh
 cargo test --locked --no-default-features --features telemetry,tui,youtube-music --lib infra::ytmusic
-cargo test --locked --features youtube-music,gui,ai-dj,mcp-server --config 'paths=["../ytmusic"]'
+cargo test --locked --features youtube-music,gui,ai-dj,mcp-server
 cargo test --locked --manifest-path ../ytmusic/Cargo.toml --features browser-login
 ```
 
-The normal lockfiles resolve the published package. The `paths` override exercises local crate changes before their release. After a release, update the root, desktop and mobile core lockfiles together.
+To test local changes to the crate, append `--config 'paths=["../ytmusic"]'` to the app test command. After a release, update the root, desktop and mobile core lockfiles together.
 
 The loopback tests check request counts, row order, missing and duplicate entries, account changes, rejected tokens and retry behavior. A 1,400-row test uses 14 pages on first open, restores 1,200 rows synchronously and makes two requests to finish reopening. A concurrent table and player read uses one request per retained page.
 

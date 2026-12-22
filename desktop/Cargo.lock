@@ -8959,9 +8959,9 @@ dependencies = [
 
 [[package]]
 name = "ytmusic"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7312531b7214ddb7b44fb875b092e3af046ef596aa00cb23a46bfee6b804ade"
+checksum = "adb9d26c7f70566932ede31b4552dff3c52d61a886a8a769223357af17526c3e"
 dependencies = [
  "bytes",
  "futures-core",
