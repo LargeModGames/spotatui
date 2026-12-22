@@ -65,7 +65,7 @@ pub fn uri_of(text: &str) -> Option<String> {
     Link::Album(id) => Some(album_uri(&id)),
     Link::Artist(id) => Some(artist_uri(&id)),
     Link::Playlist(id) => Some(playlist_uri(&id)),
-    Link::Podcast(_) => None,
+    _ => None,
   }
 }
 
@@ -176,10 +176,10 @@ pub fn album(album: &model::Album) -> AlbumInfo {
     artists: artist_refs(&album.artists),
     album_type: Some(
       match album.kind {
-        AlbumKind::Album => "album",
         AlbumKind::Single => "single",
         AlbumKind::Ep => "ep",
         AlbumKind::Audiobook => "audiobook",
+        _ => "album",
       }
       .to_string(),
     ),
@@ -252,7 +252,7 @@ pub fn playlist_card(item: &Item) -> Option<DiscoverPlaylist> {
       names(&track.artists),
       &track.thumbnails,
     ),
-    Item::Track(_) | Item::Artist(_) | Item::Podcast(_) => return None,
+    _ => return None,
   };
   Some(DiscoverPlaylist {
     uri: playlist_uri(&id),
@@ -351,47 +351,40 @@ mod tests {
 
   #[test]
   fn a_song_card_opens_the_radio_that_starts_with_it() {
-    let song = Track {
-      video_id: Some(VideoId::new("video-00001").unwrap()),
-      title: "Song".to_string(),
-      artists: ["One", "Two"]
-        .map(|name| model::ArtistRef {
-          name: name.to_string(),
-          id: None,
-        })
-        .to_vec(),
-      available: true,
-      ..Track::default()
-    };
+    let mut song = Track::default();
+    song.video_id = Some(VideoId::new("video-00001").unwrap());
+    song.title = "Song".to_string();
+    song.artists = ["One", "Two"]
+      .map(|name| model::ArtistRef {
+        name: name.to_string(),
+        id: None,
+      })
+      .to_vec();
+    song.available = true;
     let card = playlist_card(&Item::Track(song.clone())).unwrap();
     assert_eq!(card.uri, "ytmusic:playlist:RDAMVMvideo-00001");
     assert_eq!(card.description.as_deref(), Some("One, Two"));
 
-    let episode = Track {
-      kind: TrackKind::Episode,
-      ..song
-    };
-    assert_eq!(playlist_card(&Item::Track(episode)), None);
+    song.kind = TrackKind::Episode;
+    assert_eq!(playlist_card(&Item::Track(song)), None);
   }
 
   #[test]
   fn a_track_keeps_its_ids_as_uris() {
-    let info = track(&Track {
-      video_id: Some(VideoId::new("dQw4w9WgXcQ").unwrap()),
-      title: "Song".to_string(),
-      artists: vec![model::ArtistRef {
-        name: "Band".to_string(),
-        id: Some(ytmusic::ChannelId::new("UCabc").unwrap()),
-      }],
-      album: Some(model::AlbumRef {
-        title: "Record".to_string(),
-        id: Some(ytmusic::AlbumId::new("MPREb_abc").unwrap()),
-      }),
-      duration: Some(std::time::Duration::from_secs(61)),
-      available: true,
-      ..Track::default()
-    })
-    .unwrap();
+    let mut song = Track::default();
+    song.video_id = Some(VideoId::new("dQw4w9WgXcQ").unwrap());
+    song.title = "Song".to_string();
+    song.artists = vec![model::ArtistRef {
+      name: "Band".to_string(),
+      id: Some(ytmusic::ChannelId::new("UCabc").unwrap()),
+    }];
+    song.album = Some(model::AlbumRef {
+      title: "Record".to_string(),
+      id: Some(ytmusic::AlbumId::new("MPREb_abc").unwrap()),
+    });
+    song.duration = Some(std::time::Duration::from_secs(61));
+    song.available = true;
+    let info = track(&song).unwrap();
     assert_eq!(info.uri.as_deref(), Some("ytmusic:track:dQw4w9WgXcQ"));
     assert_eq!(info.id, info.uri);
     assert_eq!(info.album_id.as_deref(), Some("ytmusic:album:MPREb_abc"));

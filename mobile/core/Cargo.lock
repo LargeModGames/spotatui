@@ -5677,7 +5677,6 @@ dependencies = [
  "futures-core",
  "futures-util",
  "log",
- "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",

@@ -412,11 +412,10 @@ mod tests {
   use ytmusic::VideoId;
 
   fn track(id: &str, like: Option<LikeStatus>) -> Track {
-    Track {
-      video_id: Some(VideoId::new(id).unwrap()),
-      like,
-      ..Default::default()
-    }
+    let mut track = Track::default();
+    track.video_id = Some(VideoId::new(id).unwrap());
+    track.like = like;
+    track
   }
 
   #[tokio::test]

@@ -30,7 +30,7 @@ pub async fn open_track(client: &YtMusic, uri: &str) -> anyhow::Result<OpenTrack
   let format = playback
     .best_aac(None)
     .ok_or_else(|| ytmusic::Error::Unplayable {
-      reason: "it has no AAC audio".to_string(),
+      reason: ytmusic::UnplayableReason::NoOpenFile,
     })?;
   let file = NamedTempFile::new().context("creating temp file for the YouTube Music stream")?;
   let audio = client.stream(&id, format);
@@ -220,14 +220,14 @@ mod tests {
   async fn a_failed_stream_keeps_its_cause_and_stops() {
     let mut stream = FileStream::new(100, |_| {
       let failed = ytmusic::Error::Unplayable {
-        reason: "gone".to_string(),
+        reason: ytmusic::UnplayableReason::Private,
       };
       Box::pin(futures::stream::iter([Err(failed)]))
     });
     let failure = stream.failure();
     assert!(stream.next().await.unwrap().is_err());
     assert!(stream.next().await.is_none());
-    assert!(failure.get().unwrap().contains("gone"));
+    assert!(failure.get().unwrap().contains("private"));
     assert!(stream.reconnect(0).await.is_err());
   }
 }

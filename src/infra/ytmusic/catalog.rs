@@ -154,7 +154,6 @@ impl Found {
       match item {
         // The app has no screen for a podcast.
         Item::Track(track) if track.kind == TrackKind::Episode => {}
-        Item::Podcast(_) => {}
         Item::Track(track) => push(&mut self.tracks, track, |track| track.video_id.clone()),
         Item::Album(album) => push(&mut self.albums, map::album(&album), |album| {
           album.uri.clone()
@@ -165,6 +164,7 @@ impl Found {
         Item::Playlist(list) => push(&mut self.playlists, map::playlist(&list), |list| {
           list.uri.clone()
         }),
+        _ => {}
       }
     }
   }
@@ -313,15 +313,10 @@ async fn linked_playlist(client: &YtMusic, list: PlaylistId) -> Result<Playlist>
   }
   let queue = client.watch(&super::radio::mix(list.clone())).await?;
   let first = queue.tracks.items.into_iter().next().ok_or(error)?;
-  Ok(Playlist {
-    id: list,
-    title: first.title,
-    author: first.artists.into_iter().next(),
-    description: None,
-    track_count: None,
-    thumbnails: first.thumbnails,
-    owned: None,
-  })
+  let mut playlist = Playlist::new(list, first.title);
+  playlist.author = first.artists.into_iter().next();
+  playlist.thumbnails = first.thumbnails;
+  Ok(playlist)
 }
 
 /// The value of a part that the page can do without.
@@ -998,15 +993,14 @@ mod tests {
   #[test]
   fn a_video_comes_after_its_songs_only_when_the_song_is_there() {
     let row = |kind, title: &str, artist: &str| {
-      Item::Track(Track {
-        kind,
-        title: title.to_string(),
-        artists: vec![ytmusic::model::ArtistRef {
-          name: artist.to_string(),
-          id: None,
-        }],
-        ..Track::default()
-      })
+      let mut track = Track::default();
+      track.kind = kind;
+      track.title = title.to_string();
+      track.artists = vec![ytmusic::model::ArtistRef {
+        name: artist.to_string(),
+        id: None,
+      }];
+      Item::Track(track)
     };
     let songs = [row(TrackKind::Song, "One More Time", "Daft Punk")];
     let is_behind = |top: Item| is_video_of(&top, &songs);

@@ -938,10 +938,11 @@ mod tests {
 
   /// The table shows `rows` as the whole playlist.
   async fn show_rows(mock: &Mock, rows: &[(&str, &str)]) {
-    let row = |&(video, row): &(&str, &str)| Track {
-      video_id: Some(VideoId::new(video).unwrap()),
-      set_video_id: Some(SetVideoId::new(row).unwrap()),
-      ..Default::default()
+    let row = |&(video, row): &(&str, &str)| {
+      let mut track = Track::default();
+      track.video_id = Some(VideoId::new(video).unwrap());
+      track.set_video_id = Some(SetVideoId::new(row).unwrap());
+      track
     };
     let rows: Vec<_> = rows.iter().map(row).collect();
     let mut app = mock.app.lock().await;
@@ -1083,10 +1084,9 @@ mod tests {
       let mut app = mock.app.lock().await;
       app.reset_playlist_tracks_view(LIST.to_string(), TrackTableContext::MyPlaylists);
       app.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
-      app.track_table.tracks = map::tracks(&[Track {
-        video_id: map::video_id(SONG),
-        ..Default::default()
-      }]);
+      let mut track = Track::default();
+      track.video_id = map::video_id(SONG);
+      app.track_table.tracks = map::tracks(&[track]);
     }
     let request = mock.request();
     assert!(remove_from_playlist(&request, LIST, SONG, 0).await.is_err());
