@@ -69,7 +69,7 @@ If your Google account has more than one YouTube channel, each channel has its o
 ## Good to know
 
 - **Links:** paste a `music.youtube.com`, `youtube.com` or `youtu.be` link into the search to get that song, album, artist or playlist.
-- **Radio:** press `r` on a song in the terminal, or use **Go to song radio** in its menu on the page. When the last song of a list ends and repeat is off, a radio of similar songs goes on. Set `streaming_autoplay: false` under `behavior:` in `config.yml` to stop there.
+- **Radio:** press `r` on a song in the terminal, or use **Go to song radio** in its menu on the page. When the last song of a list ends and repeat is off, a radio of similar songs goes on. Turn off **Autoplay** in the Settings to stop there.
 - **Listening history:** with a sign-in, the songs you hear go into the history of your account. [One setting](configuration.md#youtube-music) turns that off.
 - **New playlists are private.** Change that in YouTube Music.
 - **Everywhere else:** the [command line](cli.md#spotify-and-youtube-music), the [MCP server](mcp-setup.md), the [AI DJ](ai-dj.md) and [Lua plugins](scripting.md) work with YouTube Music too.

@@ -111,13 +111,13 @@ pub(crate) fn setting_requirement(id: &str) -> Requirement {
     | "behavior.streaming_bitrate"
     | "behavior.streaming_audio_cache"
     | "behavior.streaming_audio_cache_limit"
-    | "behavior.streaming_autoplay"
     | "behavior.playback_engine"
     | "behavior.soloist_path"
     | "behavior.soloist_api_key"
     | "behavior.soloist_audio_quality"
     | "keys.listening_party" => Requirement::SpotifySession,
-    "keys.jump_to_album"
+    "behavior.streaming_autoplay"
+    | "keys.jump_to_album"
     | "keys.jump_to_artist_album"
     | "keys.jump_to_context"
     | "keys.copy_song_url"
@@ -1732,6 +1732,17 @@ mod tests {
     assert_eq!(setting_requirement("keys.jump_to_end"), Requirement::None);
     app.spotify_connected = true;
     assert!(app.availability(requirement).is_available());
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn autoplay_shows_under_youtube_music_with_no_spotify_session() {
+    let mut app = App::default();
+    app.load_settings_for_category();
+    app.active_source = Source::Spotify;
+    assert!(!offered(&app, "behavior.streaming_autoplay"));
+    app.active_source = Source::YouTubeMusic;
+    assert!(offered(&app, "behavior.streaming_autoplay"));
   }
 
   #[test]
