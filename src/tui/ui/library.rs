@@ -376,10 +376,7 @@ mod tests {
     let (mut app, _rx) = app_on_youtube_music(false);
 
     let content = rendered(&app, area);
-    assert!(
-      content.contains("(`d`: sign in to YouTube Music)"),
-      "{content}"
-    );
+    assert!(content.contains("(`d`: sign in)"), "{content}");
     assert!(content.contains("Playlists · YouTube Music"), "{content}");
     assert!(!content.contains("Spotify"), "{content}");
     assert!(!content.contains("Liked Songs"), "{content}");
@@ -392,7 +389,7 @@ mod tests {
       content.contains("Waiting for the sign-in in the browser"),
       "{content}"
     );
-    assert!(!content.contains("sign in to YouTube Music"), "{content}");
+    assert!(!content.contains("(`d`: sign in)"), "{content}");
 
     let (mut app, _rx) = app_on_youtube_music(true);
     *app.all_playlists_mut() = vec![PlaylistInfo {

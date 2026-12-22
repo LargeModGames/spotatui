@@ -16,6 +16,7 @@ use crate::core::app::{
   SelectedFullAlbum,
 };
 use crate::core::pagination::Paged;
+use crate::core::playlist_sync::normalize_text;
 use crate::core::plugin_api::{AlbumInfo, ArtistInfo, ArtistRef, PlaylistInfo};
 use crate::core::source::Source;
 use crate::infra::network::metadata::MetadataTtlCache;
@@ -233,8 +234,18 @@ impl Search<'_> {
       (overview, songs) => (logged(overview), logged(songs)),
     };
     let overview = overview.unwrap_or_default();
-    found.add(overview.top);
-    found.add(songs.unwrap_or_default().items);
+    let songs = songs.unwrap_or_default().items;
+    if overview
+      .top
+      .as_ref()
+      .is_some_and(|top| is_video_of(top, &songs))
+    {
+      found.add(songs);
+      found.add(overview.top);
+    } else {
+      found.add(overview.top);
+      found.add(songs);
+    }
     found.add(overview.shelves.into_iter().flat_map(|shelf| shelf.items));
     if !self.publish(&found).await {
       return Ok(());
@@ -257,6 +268,20 @@ impl Search<'_> {
     self.publish(&found).await;
     Ok(())
   }
+}
+
+/// True for the music video of one of the `songs`.
+fn is_video_of(item: &Item, songs: &[Item]) -> bool {
+  let Item::Track(video) = item else {
+    return false;
+  };
+  let is_same = |song: &Track| {
+    let artists = song.artists.first().zip(video.artists.first());
+    song.kind == TrackKind::Song
+      && normalize_text(&song.title) == normalize_text(&video.title)
+      && artists.is_some_and(|(left, right)| left.name == right.name)
+  };
+  video.kind == TrackKind::Video && tracks_of(songs).iter().any(is_same)
 }
 
 async fn linked_item(client: &YtMusic, uri: &str) -> Result<Option<Item>> {
@@ -968,6 +993,43 @@ mod tests {
     let mut liked: Vec<_> = app.liked_song_ids_set().iter().cloned().collect();
     liked.sort();
     assert_eq!(liked, ["ytmusic:track:song-2", "ytmusic:track:video-1"]);
+  }
+
+  #[test]
+  fn a_video_comes_after_its_songs_only_when_the_song_is_there() {
+    let row = |kind, title: &str, artist: &str| {
+      Item::Track(Track {
+        kind,
+        title: title.to_string(),
+        artists: vec![ytmusic::model::ArtistRef {
+          name: artist.to_string(),
+          id: None,
+        }],
+        ..Track::default()
+      })
+    };
+    let songs = [row(TrackKind::Song, "One More Time", "Daft Punk")];
+    let is_behind = |top: Item| is_video_of(&top, &songs);
+    assert!(is_behind(row(
+      TrackKind::Video,
+      "One more time!",
+      "Daft Punk"
+    )));
+    assert!(!is_behind(row(
+      TrackKind::Song,
+      "One More Time",
+      "Daft Punk"
+    )));
+    assert!(!is_behind(row(
+      TrackKind::Video,
+      "One More Time",
+      "Another"
+    )));
+    assert!(!is_behind(row(
+      TrackKind::Video,
+      "Daft Punk live",
+      "Daft Punk"
+    )));
   }
 
   #[tokio::test]
