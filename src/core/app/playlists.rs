@@ -160,7 +160,7 @@ impl App {
   /// The signed-in user of the provider that has the playlist.
   fn playlist_user(&self, playlist: &PlaylistInfo) -> Option<&UserInfo> {
     let id = playlist.id.as_deref().unwrap_or(&playlist.uri);
-    self.playlist_shelf(provider_of(id)).user
+    self.user_of(provider_of(id))
   }
 
   pub(crate) fn playlist_is_own(&self, playlist: &PlaylistInfo) -> bool {
@@ -364,7 +364,7 @@ impl App {
 
   /// Take a playlist out of the library of its provider.
   pub(crate) fn unfollow_playlist(&mut self, playlist: String) {
-    let user = self.playlist_shelf(provider_of(&playlist)).user;
+    let user = self.user_of(provider_of(&playlist));
     match user.map(|user| user.id.clone()) {
       Some(user) => self.dispatch(IoEvent::UserUnfollowPlaylist(user, playlist)),
       None => {
@@ -419,8 +419,8 @@ impl App {
         let name = track.name.clone();
         self.begin_add_track_to_playlist_flow(track_id, name);
       }
-      PlayingItem::NotSpotify => match self.playing_youtube_music_song() {
-        Some((uri, name)) => self.begin_add_track_to_playlist_flow(Some(uri), name),
+      PlayingItem::NotSpotify => match self.playing_youtube_music_track().cloned() {
+        Some(track) => self.begin_add_track_to_playlist_flow(track.uri, track.name),
         None => self.set_status_message(self.strings().status.app.track_cannot_add, 4),
       },
       PlayingItem::Nothing => {

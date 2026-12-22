@@ -534,11 +534,6 @@ fn copy_url(app: &mut App, copy: Action) {
     return;
   }
   match app.playback_owner() {
-    PlaybackOwner::Queue | PlaybackOwner::Decoded
-      if crate::tui::ui::util::playing_youtube_music_uri(app).is_some() =>
-    {
-      app.apply(copy);
-    }
     PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify => {
       let has_item = app
         .current_playback_context

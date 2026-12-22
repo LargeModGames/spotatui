@@ -22,13 +22,6 @@ pub fn main_highlight_state(app: &App, highlight_state: (bool, bool)) -> (bool, 
   }
 }
 
-/// The URI of the YouTube Music track that plays now.
-pub fn playing_youtube_music_uri(app: &App) -> Option<String> {
-  crate::infra::media_metadata::tracking_playback_snapshot(app)?
-    .item_uri
-    .filter(|uri| uri.starts_with("ytmusic:track:"))
-}
-
 /// The rows of the YouTube Music account dialog: the channels, then the sign-out.
 pub fn youtube_music_account_rows(app: &App) -> Vec<YouTubeMusicRequest> {
   let channels = app.youtube_music_account().channels.iter();
@@ -42,8 +35,8 @@ pub fn youtube_music_account_rows(app: &App) -> Vec<YouTubeMusicRequest> {
 
 /// The id of the item that plays now, as the rows of an account provider have it.
 pub fn playing_row_id(app: &App) -> Option<String> {
-  if let Some(uri) = playing_youtube_music_uri(app) {
-    return Some(uri);
+  if let Some(track) = app.playing_youtube_music_track() {
+    return track.uri.clone();
   }
   match app.current_playback_context.as_ref()?.item.as_ref()? {
     PlayableItem::Track(track) => track.id.as_ref().map(|id| id.id().to_string()),

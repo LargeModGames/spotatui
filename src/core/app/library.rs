@@ -1384,8 +1384,8 @@ impl App {
       PlayingItem::Spotify(PlayableItem::Episode(episode)) => Ok(Some(episode.id.uri())),
       PlayingItem::Spotify(_) | PlayingItem::Nothing => Ok(None),
       PlayingItem::QueuedSpotify(track) => track.uri.clone().ok_or(refused).map(Some),
-      PlayingItem::NotSpotify => match self.playing_youtube_music_song() {
-        Some((uri, _)) => Ok(Some(uri)),
+      PlayingItem::NotSpotify => match self.playing_youtube_music_track() {
+        Some(track) => Ok(track.uri.clone()),
         None => Err(refused),
       },
     };

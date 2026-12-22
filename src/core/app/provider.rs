@@ -188,13 +188,8 @@ impl App {
   }
 
   /// The signed-in user of one account provider, also when the other library is live.
-  #[cfg_attr(not(feature = "tui"), allow(dead_code))]
   pub(crate) fn user_of(&self, source: Source) -> Option<&UserInfo> {
-    if source == self.library_source {
-      self.user.as_ref()
-    } else {
-      self.parked_library.user.as_ref()
-    }
+    self.playlist_shelf(source).user
   }
 
   #[cfg(feature = "youtube-music")]

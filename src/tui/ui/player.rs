@@ -412,7 +412,7 @@ fn playbar_supported_controls(app: &App) -> Vec<PlaybarControl> {
     // Music keeps Prev/Next: `App::next_track` and `previous_track` step through
     // the list a track was started from. Shuffle and repeat stay Music's own.
     &[PlaybarControl::Prev, PlaybarControl::Next]
-  } else if super::util::playing_youtube_music_uri(app).is_some() {
+  } else if app.playing_youtube_music_track().is_some() {
     &[PlaybarControl::Like]
   } else {
     return controls;
