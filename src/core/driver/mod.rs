@@ -519,11 +519,11 @@ impl Driver {
           use crate::infra::audio::Reopen;
           // Read before the reopen: it swaps in a fresh sink that is paused,
           // empty, and reports no removal. A change already in flight stages a
-          // different track, so its position is the top.
+          // different track, so its position is where that one starts.
           let (position_ms, paused) = $app.$playback.as_ref().map_or((0, false), |s| {
             (
               if s.advancing {
-                0
+                s.resume_at.map_or(0, |start| start.position_ms)
               } else {
                 s.player.position().as_millis() as u64
               },
@@ -804,7 +804,7 @@ impl Driver {
     if !spotify_queue_slot {
       if let Some(session) = app.progressive_playback.as_ref() {
         source_owns_playback = true;
-        app.song_progress_ms = session.player.position().as_millis();
+        app.song_progress_ms = u128::from(session.restore_point().position_ms);
       }
     }
     #[cfg(feature = "internet-radio")]
@@ -1197,6 +1197,58 @@ mod tests {
     assert!(rx
       .try_iter()
       .any(|event| matches!(event, IoEvent::GetMadeForYou)));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_track_that_failed_to_open_stays_saved_and_does_not_advance() {
+    use crate::infra::progressive_playback::{route_event, testing};
+    let test = testing::session_app_with(&["a", "b", "c"], testing::is_down).await;
+    let app = &test.mock.app;
+    assert!(route_event(app, &IoEvent::NextTrack).await);
+    testing::wait_for_failure(app).await;
+    test.play_out();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let mut app = app.lock().await;
+    app.user_config.behavior.keepawake_enabled = false;
+    app
+      .progressive_playback
+      .as_mut()
+      .unwrap()
+      .resume_at
+      .as_mut()
+      .unwrap()
+      .position_ms = 90_000;
+    let now = Instant::now();
+    let mut driver = Driver::new(None, None);
+    // Suppress real last_session.yml persistence during the unit test.
+    driver.last_session_save = Some(now);
+    for _ in 0..3 {
+      let env = TickEnv {
+        now,
+        #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
+        viz: None,
+        #[cfg(feature = "art-decode")]
+        cover_art_full_image_support: false,
+        #[cfg(feature = "youtube-video")]
+        video: None,
+      };
+      driver.tick(&mut app, Duration::from_millis(16), env);
+    }
+    let is_playback = |event: &IoEvent| {
+      matches!(
+        event,
+        IoEvent::DecodedFollowup(..) | IoEvent::PrepareNextTrack
+      )
+    };
+    assert!(!test.mock.events.try_iter().any(|event| is_playback(&event)));
+    assert_eq!(app.progressive_playback.as_ref().unwrap().index, 1);
+    assert_eq!(app.song_progress_ms, 90_000);
+    assert_eq!(
+      plan::session_persist_action(app.has_persistable_session(), true, Some(now), now),
+      plan::SessionPersist::None
+    );
   }
 
   #[cfg(feature = "youtube-video")]
