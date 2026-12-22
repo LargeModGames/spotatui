@@ -1478,8 +1478,9 @@ impl Network {
         break;
       }
       drop(app);
-      // The YouTube Music crawl runs beside the tool calls, so a call waits for it.
-      if !inline || tokio::time::Instant::now() >= give_up {
+      // Only the YouTube Music crawl runs beside the tool calls.
+      let waits = inline && provider == Source::YouTubeMusic;
+      if !waits || tokio::time::Instant::now() >= give_up {
         anyhow::bail!(
           "the {} playlist index is still being built",
           provider.label()
