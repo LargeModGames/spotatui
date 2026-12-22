@@ -9,7 +9,7 @@ use ytmusic::auth::browser::{Browser, SignIn};
 use ytmusic::auth::{Identity, Session};
 
 use super::credentials;
-use super::service::{Request, Service};
+use super::service::Request;
 use crate::core::app::{App, UserInfo, YouTubeMusicAccount, YouTubeMusicChannel};
 use crate::core::source::Source;
 
@@ -106,6 +106,7 @@ where
     drop(cancelled);
     Ok(None)
   };
+  let _account_turn = request.service.turn().await;
   let mut app = request.app.lock().await;
   let mut account = app.youtube_music_account().clone();
   let finished = slot.finish();
@@ -120,8 +121,11 @@ where
   app.set_youtube_music_account(account);
   match result {
     Ok(Some(session)) if wanted => {
+      let request = Request::new(&request.app, &request.service);
       drop(app);
-      if let Err(e) = adopt(&request.app, &request.service, session).await {
+      let result = switch_to(&request, session).await;
+      // A sign-out in the meantime has shown its own message.
+      if let Some(e) = result.err().filter(|_| request.is_current()) {
         show_sign_in_error(&mut *request.app.lock().await, &e);
       }
     }
@@ -202,63 +206,52 @@ pub async fn sign_in_with_cookies(
     .open()
     .context("a sign-in is already open")?;
   let _turn = service.turn().await;
-  let account = try_session(&service, session, stopped).await?;
-  let request = take_over(app, &service, &account).await;
+  let request = Request::new(app, &service);
+  let (request, account) = take_over(&request, session, stopped).await?;
   // The page of the phone closes now, and the channels can take a while.
   tokio::spawn(async move { load_account(&request, &account).await });
   Ok(())
 }
 
-/// Uses `session` after the server accepted it, and stores it.
-pub async fn adopt(app: &Arc<Mutex<App>>, service: &Arc<Service>, session: Session) -> Result<()> {
-  let _turn = service.turn().await;
-  switch_to(app, service, session).await
-}
-
-/// The work of [`adopt`], for a caller that has the turn.
-async fn switch_to(app: &Arc<Mutex<App>>, service: &Arc<Service>, session: Session) -> Result<()> {
-  let account = try_session(service, session, std::future::pending::<()>()).await?;
-  let request = take_over(app, service, &account).await;
+/// Uses `session` after the server accepted it, and stores it. The caller has the turn.
+async fn switch_to(request: &Request, session: Session) -> Result<()> {
+  let (request, account) = take_over(request, session, std::future::pending::<()>()).await?;
   load_account(&request, &account).await;
   Ok(())
 }
 
-/// Asks the server whose `session` this is. The client keeps its old session
-/// when the server refuses, or when `stopped` comes first.
-async fn try_session(
-  service: &Service,
+/// Asks the server whose `session` this is, and starts an empty library for it.
+/// The client and the file keep their old session when the server refuses, or when
+/// `stopped` or an account change after `request` comes first.
+async fn take_over(
+  request: &Request,
   session: Session,
   stopped: impl std::future::Future,
-) -> Result<ytmusic::Account> {
-  let previous = service.client().session();
-  service.client().set_session(Some(session));
+) -> Result<(Request, ytmusic::Account)> {
+  let trial = request.client().guest();
+  trial.set_session(Some(session));
   let account = tokio::select! {
-    account = service.client().account() => account.map_err(anyhow::Error::from),
-    _ = stopped => Err(anyhow::anyhow!("the sign-in was stopped")),
+    biased;
+    _ = stopped => anyhow::bail!("the sign-in was stopped"),
+    account = trial.account() => account?,
   };
-  if account.is_err() {
-    service.client().set_session(previous);
+  let service = &request.service;
+  let mut app = request.app.lock().await;
+  if !request.is_current() {
+    anyhow::bail!("the account changed in the meantime");
   }
-  account
-}
-
-/// Stores the accepted session and starts an empty library for it. It makes no call.
-async fn take_over(
-  app: &Arc<Mutex<App>>,
-  service: &Arc<Service>,
-  account: &ytmusic::Account,
-) -> Request {
+  service.client().set_session(trial.session());
   service.new_account();
-  service.store_session().await;
-  let request = Request::new(app, service);
-  let mut app = app.lock().await;
+  let request = Request::new(&request.app, service);
   app.clear_youtube_music_library();
   let mut state = app.youtube_music_account().clone();
   state.signed_in = true;
   app.set_youtube_music_account(state);
   let message = app.strings().status.infra.ytmusic_signed_in(&account.name);
   app.set_status_message(message, 6);
-  request
+  drop(app);
+  service.store_session().await;
+  Ok((request, account))
 }
 
 async fn load_account(request: &Request, account: &ytmusic::Account) {
@@ -281,6 +274,7 @@ pub async fn sign_out(request: &Request) -> Result<()> {
 pub async fn use_channel(request: &Request, id: Option<String>) -> Result<()> {
   // A running change can still get new cookies.
   let _turn = request.service.turn().await;
+  let request = Request::new(&request.app, &request.service);
   let session = request.client().session().context("no session")?;
   let identity = Identity {
     auth_user: session.identity().auth_user,
@@ -289,12 +283,7 @@ pub async fn use_channel(request: &Request, id: Option<String>) -> Result<()> {
   if *session.identity() == identity {
     return Ok(());
   }
-  switch_to(
-    &request.app,
-    &request.service,
-    session.with_identity(identity),
-  )
-  .await
+  switch_to(&request, session.with_identity(identity)).await
 }
 
 /// The account of the library: its name, and its channels for the switch.
@@ -347,6 +336,8 @@ async fn load_channels(request: &Request) {
 /// The server refused the session. One more call decides, because a single
 /// refused change does not prove a sign-out. The file stays for the next start.
 pub async fn check_session(request: &Request) {
+  // A running sign-in replaces the session that this request used.
+  let _turn = request.service.turn().await;
   if !request.is_current() || !request.client().is_signed_in() {
     return;
   }
@@ -361,10 +352,11 @@ pub async fn check_session(request: &Request) {
   }
 }
 
+/// It holds the app from the first step on, so that no sign-in ends in between.
 async fn forget_session(request: &Request) {
+  let mut app = request.app.lock().await;
   request.client().set_session(None);
   request.service.new_account();
-  let mut app = request.app.lock().await;
   app.clear_youtube_music_library();
   let signing_in = app.youtube_music_account().signing_in;
   app.set_youtube_music_account(YouTubeMusicAccount {
@@ -438,7 +430,7 @@ mod tests {
   #[tokio::test]
   async fn a_new_session_shows_the_account_and_its_channels() {
     let mock = Mock::guest(service).await;
-    adopt(&mock.app, &mock.service, session()).await.unwrap();
+    switch_to(&mock.request(), session()).await.unwrap();
     let app = mock.app.lock().await;
     assert_eq!(status(&app), "YouTube Music: signed in as Ann");
     let user = app.user().as_ref().unwrap();
@@ -568,11 +560,13 @@ mod tests {
       while mock.requests().is_empty() {
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
       }
+      assert!(mock.stored_session().await.is_none());
       cancel_sign_in(&mock.request());
     };
     let (result, ()) = tokio::join!(sign_in, stop);
     assert!(result.expect("the stop ends the call").is_err());
     assert!(!mock.service.client().is_signed_in());
+    assert!(mock.stored_session().await.is_none());
     assert!(!mock.app.lock().await.youtube_music_account().signed_in);
   }
 
@@ -590,8 +584,9 @@ mod tests {
   async fn a_session_that_the_server_refuses_keeps_the_old_one() {
     let mock = Mock::signed_in(|_, _| Err(401)).await;
     let other = session().with_user_agent("other");
-    assert!(adopt(&mock.app, &mock.service, other).await.is_err());
+    assert!(switch_to(&mock.request(), other).await.is_err());
     assert!(mock.service.client().session() == Some(session()));
+    assert!(mock.stored_session().await == Some(session()));
     assert!(mock.app.lock().await.youtube_music_account().signed_in);
   }
 
@@ -636,6 +631,76 @@ mod tests {
     assert_eq!(status(&app), "YouTube Music: signed out");
   }
 
+  /// Runs `change` until it asked the server. It has no answer yet.
+  async fn until_asked(mock: &Mock, change: &mut (impl std::future::Future + Unpin)) {
+    let asked = async {
+      while mock.requests().is_empty() {
+        tokio::task::yield_now().await;
+      }
+    };
+    tokio::select! {
+      biased;
+      () = asked => {}
+      _ = change => panic!("the change made no call"),
+    }
+  }
+
+  async fn assert_signed_out(mock: &Mock) {
+    assert!(mock.stored_session().await.is_none());
+    assert!(!mock.service.client().is_signed_in());
+    let app = mock.app.lock().await;
+    assert_eq!(*app.youtube_music_account(), Default::default());
+    assert_eq!(status(&app), "YouTube Music: signed out");
+  }
+
+  #[tokio::test]
+  async fn a_sign_out_during_a_channel_switch_wins() {
+    for answer in [Err(401), Ok(account_menu("Ann"))] {
+      let mock = Mock::signed_in(move |_, _| answer.clone()).await;
+      let request = mock.request();
+      let mut switch = Box::pin(use_channel(&request, Some("1001".to_string())));
+      until_asked(&mock, &mut switch).await;
+      sign_out(&mock.request()).await.unwrap();
+      let _ = switch.await;
+      assert_signed_out(&mock).await;
+    }
+  }
+
+  #[tokio::test]
+  async fn a_sign_out_during_a_sign_in_wins() {
+    for answer in [Err(401), Ok(account_menu("Ann"))] {
+      let mock = Mock::guest(move |_, _| answer.clone()).await;
+      ask(&mock, YouTubeMusicRequest::SignIn).await;
+      let request = mock.request();
+      let window = |_| async { Ok(Some(session())) };
+      let mut sign_in = Box::pin(sign_in_through(&request, window));
+      until_asked(&mock, &mut sign_in).await;
+      ask(&mock, YouTubeMusicRequest::SignOut).await;
+      sign_out(&mock.request()).await.unwrap();
+      sign_in.await.unwrap();
+      assert_signed_out(&mock).await;
+    }
+  }
+
+  #[tokio::test]
+  async fn a_new_session_keeps_the_cookies_that_the_server_rotated() {
+    let mock = Mock::guest(|endpoint, _| match endpoint {
+      "account/account_menu" => {
+        let mut answer = account_menu("Ann");
+        answer["setCookie"] = json!("SIDCC=rotated; Domain=.youtube.com; Path=/");
+        Ok(answer)
+      }
+      _ => Err(400),
+    })
+    .await;
+    sign_in_with_cookies(&mock.app, COOKIES, None)
+      .await
+      .unwrap();
+    let live = mock.service.client().session().unwrap();
+    assert!(serde_json::to_string(&live).unwrap().contains("rotated"));
+    assert!(mock.stored_session().await == Some(live));
+  }
+
   #[tokio::test]
   async fn a_dead_session_ends_after_a_second_refusal() {
     let mock = Mock::signed_in(|_, _| Err(401)).await;
@@ -659,6 +724,27 @@ mod tests {
     let app = mock.app.lock().await;
     assert!(!app.youtube_music_account().signed_in);
     assert!(app.youtube_music_account().signing_in);
+  }
+
+  #[tokio::test]
+  async fn the_end_of_the_old_session_does_not_drop_a_new_sign_in() {
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let mock = Mock::signed_in(move |_, _| match calls.fetch_add(1, Ordering::SeqCst) {
+      0 => Ok(account_menu("Ann")),
+      _ => Err(401),
+    })
+    .await;
+    ask(&mock, YouTubeMusicRequest::SignIn).await;
+    let request = mock.request();
+    let window = |_| async { Ok(Some(session().with_user_agent("new"))) };
+    let mut sign_in = Box::pin(sign_in_through(&request, window));
+    until_asked(&mock, &mut sign_in).await;
+    let check = check_session(&request);
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(100), check).await;
+    sign_in.await.unwrap();
+    let new = session().with_user_agent("new");
+    assert!(mock.service.client().session() == Some(new));
+    assert!(mock.app.lock().await.youtube_music_account().signed_in);
   }
 
   #[tokio::test]

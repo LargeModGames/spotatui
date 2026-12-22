@@ -30,7 +30,7 @@ struct ListState {
 
 pub struct Service {
   client: YtMusic,
-  /// `None` stores nothing, for tests.
+  /// `None` without a config folder. It stores nothing then.
   credentials: Option<SessionFile>,
   /// Rises with each sign-in, sign-out and channel switch.
   account: AtomicU64,
@@ -68,16 +68,22 @@ impl Service {
     service
   }
 
-  /// A client that talks to a mock server and stores nothing.
+  /// A client that talks to a mock server and keeps its session in `file`.
   #[cfg(test)]
-  pub(crate) fn mock(base_url: &str, session: Option<ytmusic::auth::Session>) -> Arc<Self> {
+  pub(crate) fn mock(
+    base_url: &str,
+    session: Option<ytmusic::auth::Session>,
+    file: &std::path::Path,
+  ) -> Arc<Self> {
     let client = YtMusic::builder()
       .base_url(base_url)
       .visitor_id(Some("visitor".to_string()))
       .session(session)
       .build()
       .unwrap();
-    Self::start(client, None)
+    let (file, _) = SessionFile::open(file.to_path_buf());
+    file.store_account(&client).unwrap();
+    Self::start(client, Some(file))
   }
 
   pub fn client(&self) -> &YtMusic {

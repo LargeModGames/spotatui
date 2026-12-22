@@ -1,5 +1,6 @@
 //! A mock of the YouTube Music service, with an `App` that uses it.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex as SyncMutex};
 use std::time::SystemTime;
 
@@ -15,7 +16,8 @@ use crate::core::source::Source;
 use crate::core::user_config::UserConfig;
 use crate::infra::network::IoEvent;
 
-/// The body of an answer, or the HTTP status of a failure.
+/// The body of an answer, or the HTTP status of a failure. The text `setCookie` in
+/// the body also goes out as a header.
 pub type Answer = Result<Value, u16>;
 /// The status of a call that gets no answer.
 pub const SILENT: u16 = 0;
@@ -26,6 +28,7 @@ pub struct Mock {
   pub app: Arc<Mutex<App>>,
   pub service: Arc<Service>,
   pub events: std::sync::mpsc::Receiver<IoEvent>,
+  pub session_file: PathBuf,
   requests: Requests,
   _dir: tempfile::TempDir,
 }
@@ -55,12 +58,14 @@ impl Mock {
     account.signed_in = session.is_some();
     app.set_youtube_music_account(account);
     let app = Arc::new(Mutex::new(app));
-    let service = Service::mock(&url, session);
+    let session_file = dir.path().join("ytmusic_credentials.yml");
+    let service = Service::mock(&url, session, &session_file);
     app.lock().await.set_youtube_music(Arc::clone(&service));
     Self {
       app,
       service,
       events,
+      session_file,
       requests,
       _dir: dir,
     }
@@ -83,6 +88,12 @@ impl Mock {
     };
     let result = tokio::time::timeout(std::time::Duration::from_secs(20), done).await;
     result.expect("the changes did not end");
+  }
+
+  /// The session that the next start would use, after the background writes are over.
+  pub async fn stored_session(&self) -> Option<Session> {
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    super::credentials::read(&self.session_file).session
   }
 
   /// The endpoint and the body of each call until now.
@@ -209,14 +220,18 @@ async fn reply(
   let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
   let result = answer(endpoint, &body);
   requests.lock().unwrap().push((endpoint.to_string(), body));
-  let (status, text) = match result {
+  let (status, body) = match result {
     Err(SILENT) => std::future::pending().await,
-    Ok(value) => (200, value.to_string()),
-    Err(status) => (status, "{}".to_string()),
+    Ok(value) => (200, value),
+    Err(status) => (status, json!({})),
   };
+  let cookie = body["setCookie"].as_str();
+  let cookie = cookie.map(|cookie| format!("Set-Cookie: {cookie}\r\n"));
+  let text = body.to_string();
   let head = format!(
-    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-    text.len()
+    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
+    text.len(),
+    cookie.unwrap_or_default()
   );
   stream.write_all((head + &text).as_bytes()).await?;
   stream.shutdown().await
