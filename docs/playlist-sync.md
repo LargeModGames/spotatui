@@ -327,7 +327,8 @@ the file with the older one, remove those links first.
 - **A YouTube mirror is local only.** It is the `youtube_playlists.yml` file on
   this machine, not a playlist in a YouTube account, so your phone never sees it.
   A YouTube Music mirror is a playlist in your account. It is private when the sync
-  created it.
+  created it. It belongs to the channel that was in use when you made the link, and
+  the sync can change it only while you use that channel.
 - **Lists of the account are no playlists.** The liked songs, the saved episodes
   and the mixes of YouTube Music cannot be linked: they show other songs after a
   switch of the channel, and a run would replace the whole mirror.
