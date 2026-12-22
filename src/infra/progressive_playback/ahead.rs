@@ -98,7 +98,8 @@ pub fn on_tick(app: &mut App) {
   if s.advancing {
     return;
   }
-  let next = advance_index(s.index, s.tracks.len(), repeat, true).filter(|_| is_alone);
+  let next =
+    advance_index(s.index, s.tracks.len(), s.repeat_now(repeat), true).filter(|_| is_alone);
   if is_alone && next.is_none() && s.growing && s.player.is_finished() {
     s.wait_for_rows();
     return;
@@ -144,7 +145,7 @@ pub(super) async fn prepare(app: &Arc<Mutex<App>>) {
     return;
   }
   let app = Arc::clone(app);
-  let Some(index) = advance_index(s.index, s.tracks.len(), repeat, true) else {
+  let Some(index) = advance_index(s.index, s.tracks.len(), s.repeat_now(repeat), true) else {
     #[cfg(feature = "youtube-music")]
     super::list::spawn_radio(&app, s);
     return;

@@ -238,6 +238,14 @@ impl ProgressivePlayback {
     self.wants_row = true;
   }
 
+  /// A list that still grows does not repeat yet: its last row is not there.
+  fn repeat_now(&self, repeat: RepeatMode) -> RepeatMode {
+    match repeat {
+      RepeatMode::Context if self.growing => RepeatMode::Off,
+      _ => repeat,
+    }
+  }
+
   /// Turn in-place shuffle on or off (see `infra::queue::toggle_shuffle`).
   pub fn set_shuffle(&mut self, on: bool) {
     self.take_started();
@@ -599,8 +607,7 @@ fn go_on(app: &Arc<Mutex<App>>, guard: &mut App) {
   let Some(s) = guard.progressive_playback.as_mut().filter(|s| s.wants_row) else {
     return;
   };
-  // A list that still grows does not repeat yet.
-  let repeat = if s.growing { RepeatMode::Off } else { repeat };
+  let repeat = s.repeat_now(repeat);
   let (row, count) = (s.index, s.tracks.len());
   let step = |forward| advance_index(row, count, repeat, forward).filter(|&next| next != row);
   let mut next = step(!s.backward);
@@ -834,7 +841,7 @@ async fn skip(app: &Arc<Mutex<App>>, direction: Direction) -> bool {
   };
   s.take_started();
   let forward = matches!(direction, Direction::Next);
-  match advance_index(s.index, s.tracks.len(), mode, forward) {
+  match advance_index(s.index, s.tracks.len(), s.repeat_now(mode), forward) {
     Some(target) => {
       s.backward = !forward;
       if let Err(source) = begin_index(app, &mut guard, target, None) {
@@ -1337,6 +1344,43 @@ mod tests {
       let guard = app.lock().await;
       assert_eq!(guard.progressive_playback.as_ref().unwrap().index, row);
     }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_list_does_not_repeat_before_it_is_complete() {
+    let test = testing::session_app(&["a", "b"]).await;
+    let app = &test.mock.app;
+    let row = |app: &App| app.progressive_playback.as_ref().unwrap().index;
+    {
+      let mut guard = app.lock().await;
+      guard.decoded_repeat = RepeatMode::Context;
+      guard.progressive_playback.as_mut().unwrap().growing = true;
+    }
+    assert!(route_event(app, &IoEvent::PreviousTrack).await);
+    assert_eq!(row(&*app.lock().await), 0);
+    {
+      let mut guard = app.lock().await;
+      let session = guard.progressive_playback.as_mut().unwrap();
+      session.index = 1;
+      session.tracks[1].duration_ms = 1_000;
+      on_tick(&mut guard);
+    }
+    let is_ahead = |event: IoEvent| matches!(event, IoEvent::PrepareNextTrack);
+    assert!(!test.mock.events.try_iter().any(is_ahead));
+    assert!(route_event(app, &IoEvent::NextTrack).await);
+    assert_eq!(row(&*app.lock().await), 1);
+
+    test.play_out();
+    testing::wait_for(app, |app| {
+      on_tick(app);
+      app.progressive_playback.as_ref().unwrap().wants_row
+    })
+    .await;
+    let mut guard = app.lock().await;
+    guard.progressive_playback.as_mut().unwrap().growing = false;
+    go_on(app, &mut guard);
+    assert_eq!(row(&guard), 0);
   }
 
   #[cfg(feature = "youtube-music")]
