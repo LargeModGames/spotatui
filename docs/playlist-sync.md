@@ -90,11 +90,11 @@ candidate that is the same recording:
    once lowercased with punctuation collapsed, and the two durations have to be
    within two seconds. The search and comparison can drop trailing parentheses,
    brackets or ` - …` suffixes from the master title, including collaborator
-   credits, `- Mono` and `(Bonus Track)`. A suffix stays when it contains one
-   of the full words `live`, `acoustic`, `demo`, `instrumental`, `remix` or
-   `mix`, regardless of case. Collaborator credits are still stripped when a
-   name contains one of those words. A candidate that reports no duration
-   matches on title and artist alone.
+   credits, `- Mono` and `(Bonus Track)`. A suffix stays when it names another
+   recording: when it contains a full word such as `live`, `acoustic`, `demo`,
+   `instrumental`, `remix`, `mix` or `part`, regardless of case. Collaborator
+   credits are still stripped when a name contains one of those words. A
+   candidate that reports no duration matches on title and artist alone.
 3. **Nothing else.** A live version or a cover carrying the same title is left
    unmatched rather than silently substituted.
 

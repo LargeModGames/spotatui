@@ -347,6 +347,7 @@ fn names_another_recording(suffix: &str) -> bool {
           | "instrumental"
           | "karaoke"
           | "acapella"
+          | "acappella"
           | "cappella"
           | "remix"
           | "mix"
@@ -354,6 +355,9 @@ fn names_another_recording(suffix: &str) -> bool {
           | "commentary"
           | "sped"
           | "slowed"
+          | "part"
+          | "parts"
+          | "pt"
       )
     })
 }
@@ -1220,10 +1224,25 @@ mod tests {
     assert_eq!(pick_candidate(&new, std::slice::from_ref(&old)), None);
     for title in [
       "Creep (Karaoke Version)",
+      "Creep (Acappella Version)",
       "Creep (Reprise)",
       "Creep - Sped Up",
     ] {
       assert_eq!(strip_title_suffix(title), title);
+    }
+  }
+
+  #[test]
+  fn a_numbered_part_is_a_different_recording() {
+    for (one, two) in [
+      ("Song (Part 1)", "Song (Part 2)"),
+      ("Song - Pt. 1", "Song (Pt. 2)"),
+      ("Song [Parts I-III]", "Song"),
+    ] {
+      let one = track("m1", one, "Ann", 180_000);
+      let two = track("x1", two, "Ann", 181_000);
+      assert_eq!(pick_candidate(&one, std::slice::from_ref(&two)), None);
+      assert_eq!(pick_candidate(&two, std::slice::from_ref(&one)), None);
     }
   }
 
