@@ -56,8 +56,10 @@ full-screen terminal app and needs a real terminal. Ask the user to start it.
 | `like_tracks` | Add tracks to Liked Songs, or remove them with `liked: false` |
 | `follow_artist` | Follow an artist, or unfollow with `follow: false` |
 
-The library, playlist and device tools are Spotify-only and take at most 20 tracks
-per call. That is the whole surface. Do not promise the user control beyond it; in
+The device tools are Spotify-only. The library and playlist tools work on Spotify and,
+when the user is signed in there, on YouTube Music: a `ytmusic:` URI always goes to
+YouTube Music, and one write never mixes tracks of the two. A write takes at most 20
+tracks per call. That is the whole surface. Do not promise the user control beyond it; in
 particular there is no tool to toggle continuous auto-queue. Change the user's
 library or playlists only when they asked for it.
 
@@ -78,8 +80,9 @@ of plays.
 When you are not certain a track exists in the catalogue, call `search_tracks`
 first (`query` required, `limit` 1-20, default 10) and queue the URIs it returns.
 
-Every result is marked **`owned`** (in their Liked Songs, or in a playlist they own
-or collaborate on) or **`new`**.
+Every Spotify result is marked **`owned`** (in their Liked Songs, or in a playlist they
+own or collaborate on) or **`new`**, and so is every YouTube Music result while the user
+is signed in there. Results from YouTube carry no mark for the user's library.
 
 * They asked for something they do not already have: prefer results marked `new`.
   `new` means "not in their library", not "never heard" — nothing here reads their
@@ -132,6 +135,7 @@ and top up with `queue_tracks` before it runs dry.
 * The first `search_tracks` after spotatui starts may note that the playlist index
   is still building. For that one search, `owned` reflects Liked Songs only; the
   crawl finishes in the background, so search again if ownership matters.
-* A tool reporting "spotatui has no Spotify session" means the catalogue tools need
-  a login. Ask the user to log in from the spotatui UI.
+* A tool reporting "spotatui has no Spotify session" means a Spotify item needs a
+  login, and "YouTube Music: sign in to use this" means the same for YouTube Music.
+  Ask the user to log in from the spotatui UI.
 * Every change you make is announced in the user's TUI. They can see what you did.
