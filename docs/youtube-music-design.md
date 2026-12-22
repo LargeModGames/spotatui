@@ -67,7 +67,7 @@ Windows 11, a wired connection, no sign-in, December 2026.
 - **A very short silence can stay at the end of a song.** The file does not name the padding of the encoder. The silent start is cut (at most 1600 frames), and the padding at the end is at most 23 ms.
 - **No loudness normalization.** spotatui has no such setting for any source.
 - **256 kbps for Premium accounts.** Only web clients with signature solving return these formats.
-- **Uploaded files.** Their playback needs a signed-in player call, so spotatui does not show them.
+- **Uploaded files.** Their playback needs a signed-in player call, so spotatui does not load the lists of uploads.
 - **Age-restricted videos.** They need a signed-in player call.
 - **Approximately 300 song lookups an hour.** The server permits no more without an account, and audio calls never carry one. The crate sends up to 30 at once and then one each 13 seconds.
 - **A mix cannot be linked for playlist sync.** Each account sees other songs in it.
