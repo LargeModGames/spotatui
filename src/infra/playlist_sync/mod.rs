@@ -289,13 +289,18 @@ fn listed_playlist(
   feature = "youtube-music"
 ))]
 fn catalog_query(target: &SyncTrack) -> String {
-  format!(
-    "{} {}",
-    target.artist,
-    crate::core::playlist_sync::strip_title_suffix(&target.title)
-  )
-  .trim()
-  .to_string()
+  let title = crate::core::playlist_sync::strip_title_suffix(&target.title);
+  song_query(target, &title)
+}
+
+#[cfg(any(
+  feature = "qobuz",
+  feature = "subsonic",
+  feature = "youtube",
+  feature = "youtube-music"
+))]
+fn song_query(target: &SyncTrack, title: &str) -> String {
+  format!("{} {title}", target.artist).trim().to_string()
 }
 
 /// The source-native ids of `tracks`, which is what both playlist writers take.

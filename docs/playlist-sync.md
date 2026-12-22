@@ -114,7 +114,8 @@ its full title is the master title, with or without the suffixes of the master.
 So "Song (Spanish Version)" on the mirror does not stand in for "Song".
 
 YouTube Music carries no ISRC, so a song there always matches by title,
-artist and duration. It tells whole seconds, and its files are often some seconds
+artist and duration. The sync searches it with the whole title, and only when that
+finds nothing a second time with the title without its suffixes. It tells whole seconds, and its files are often some seconds
 longer, so in a link with YouTube Music on either side the two durations have to
 be within four seconds.
 

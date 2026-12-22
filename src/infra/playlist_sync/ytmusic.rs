@@ -78,6 +78,30 @@ impl YouTubeMusicClient {
     Err(Error::Shape("playlist without an end"))
   }
 
+  async fn search(
+    &self,
+    query: &str,
+    target: &SyncTrack,
+    tolerance_ms: u64,
+  ) -> Result<Option<SyncTrack>> {
+    // Hundreds of searches must not fill the search history of the account.
+    let page = match self.catalog.search(query, SearchFilter::Songs).await {
+      Ok(page) => page,
+      Err(e) => return Err(self.explain(e).await),
+    };
+    let mut found: Vec<SyncTrack> = page
+      .items
+      .iter()
+      .filter_map(|item| match item {
+        Item::Track(song) if song.available => {
+          Some(sync_track(song, song.video_id.as_ref()?.to_string()))
+        }
+        _ => None,
+      })
+      .collect();
+    Ok(pick_candidate_within(target, &found, tolerance_ms).map(|index| found.swap_remove(index)))
+  }
+
   /// The failure as the report shows it. An ended session also signs the app out.
   async fn explain(&self, error: Error) -> anyhow::Error {
     if error.needs_sign_in() {
@@ -261,23 +285,13 @@ impl SyncClient for YouTubeMusicClient {
   }
 
   async fn resolve(&self, target: &SyncTrack, tolerance_ms: u64) -> Result<Option<SyncTrack>> {
-    let query = super::catalog_query(target);
-    // Hundreds of searches must not fill the search history of the account.
-    let page = match self.catalog.search(&query, SearchFilter::Songs).await {
-      Ok(page) => page,
-      Err(e) => return Err(self.explain(e).await),
-    };
-    let mut found: Vec<SyncTrack> = page
-      .items
-      .iter()
-      .filter_map(|item| match item {
-        Item::Track(song) if song.available => {
-          Some(sync_track(song, song.video_id.as_ref()?.to_string()))
-        }
-        _ => None,
-      })
-      .collect();
-    Ok(pick_candidate_within(target, &found, tolerance_ms).map(|index| found.swap_remove(index)))
+    let full = super::song_query(target, &target.title);
+    let short = super::catalog_query(target);
+    let found = self.search(&full, target, tolerance_ms).await?;
+    if found.is_some() || short == full {
+      return Ok(found);
+    }
+    self.search(&short, target, tolerance_ms).await
   }
 
   async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>> {
@@ -430,6 +444,8 @@ mod tests {
     hidden_reads: usize,
     ended: bool,
     ends_at_search: bool,
+    /// The only title that the catalog finds.
+    only_song: Option<&'static str>,
     entries: usize,
   }
 
@@ -475,7 +491,12 @@ mod tests {
       match endpoint {
         "account/account_menu" => Ok(account_menu("Ann")),
         "browse" => self.browse(body),
-        "search" => Ok(found(body["query"].as_str().unwrap())),
+        "search" => {
+          let query = body["query"].as_str().unwrap();
+          let is_known = |title| query == format!("Ann {title}");
+          let known = self.only_song.is_none_or(is_known);
+          Ok(found(if known { query } else { "Another" }))
+        }
         "playlist/create" => self.change(|account| {
           let title = body["title"].as_str().unwrap();
           let id = format!("PLnew{}", account.playlists.len());
@@ -617,9 +638,10 @@ mod tests {
   /// The one song with the title "Song x" for the query "Ann Song x".
   fn found(query: &str) -> Value {
     let title = query.trim_start_matches("Ann ");
+    let id = title.trim_start_matches("Song ").split(' ').next();
     let row = Row {
       entry: String::new(),
-      video: Some(title.trim_start_matches("Song ").to_string()),
+      video: id.map(str::to_string),
       title: title.to_string(),
       kind: "MUSIC_VIDEO_TYPE_ATV",
     };
@@ -834,6 +856,32 @@ mod tests {
       LinkOutcome::Failed(SyncReason::YouTubeMusicSignInEnded)
     );
     assert_eq!((calls_of(&mock, "search"), calls_of(&mock, EDIT)), (1, 0));
+  }
+
+  #[tokio::test]
+  async fn a_search_uses_the_full_title_and_then_the_short_one() {
+    for (title, only_song, searches) in [
+      ("Song a - Radio Edit", "Song a - Radio Edit", 1),
+      ("Song a - Radio Edit", "Song a", 2),
+      ("Song a", "Song b", 1),
+    ] {
+      let account = Account {
+        only_song: Some(only_song),
+        ..Account::default()
+      };
+      let (mock, _) = server(account).await;
+      let client = YouTubeMusicClient::open(&mock.app).await.unwrap();
+      let wanted = SyncTrack {
+        title: title.to_string(),
+        ..target("a")
+      };
+
+      let hit = client.resolve(&wanted, 4_000).await.unwrap();
+
+      let expected = title.starts_with(only_song).then_some(only_song);
+      assert_eq!(hit.as_ref().map(|hit| hit.title.as_str()), expected);
+      assert_eq!(calls_of(&mock, "search"), searches, "{title}");
+    }
   }
 
   #[tokio::test]
