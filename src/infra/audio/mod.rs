@@ -47,6 +47,7 @@ pub use winamp::{scope, WinampSpectrum};
 /// The gain for a volume percent: librespot's `VolumeCtrl::Log` mapping over
 /// a 60 dB range (`1000^(p/100 - 1)`), which the native player uses by default.
 /// 0% is silence, 100% is the file level, and 80% is about -12 dB.
+/// A phone always plays at the file level: its volume buttons are the control.
 #[cfg(any(
   feature = "audio-decode",
   all(
@@ -57,6 +58,7 @@ pub use winamp::{scope, WinampSpectrum};
 pub fn volume_gain(percent: u8) -> f32 {
   const DB_RATIO: f64 = 1000.0;
   match percent {
+    _ if crate::core::user_config::IS_PHONE => 1.0,
     0 => 0.0,
     p if p >= 100 => 1.0,
     p => ((f64::from(p) / 100.0 - 1.0) * DB_RATIO.ln()).exp() as f32,

@@ -3,6 +3,7 @@
 //! Handles authentication, session management, and audio playback with Spotify Connect.
 
 use crate::core::i18n::Strings;
+use crate::core::user_config::IS_PHONE;
 use crate::infra::spotify::credentials::{
   clear_cached_streaming_credentials, get_default_cache_path, streaming_proxy_from_env,
   SPOTIFY_PLAYER_CLIENT_ID,
@@ -25,7 +26,7 @@ use librespot_playback::{
   config::{AudioFormat, PlayerConfig},
   convert::Converter,
   decoder::AudioPacket,
-  mixer::{softmixer::SoftMixer, Mixer, MixerConfig},
+  mixer::{softmixer::SoftMixer, Mixer, MixerConfig, NoOpVolume, VolumeGetter},
   player::{Player, PlayerEventChannel},
 };
 use librespot_protocol::{keyexchange::ErrorCode, login5::LoginError};
@@ -978,6 +979,12 @@ impl StreamingPlayer {
     // Convert volume from 0-100 to 0-65535
     let volume_u16 = (f64::from(config.initial_volume.min(100)) / 100.0 * 65535.0).round() as u16;
     mixer.set_volume(volume_u16);
+    // The volume buttons of a phone are its volume control.
+    let soft_volume: Box<dyn VolumeGetter + Send> = if IS_PHONE {
+      Box::new(NoOpVolume)
+    } else {
+      mixer.get_soft_volume()
+    };
 
     let requested_backend = std::env::var("SPOTATUI_STREAMING_AUDIO_BACKEND").ok();
     let requested_device = std::env::var("SPOTATUI_STREAMING_AUDIO_DEVICE").ok();
@@ -1000,17 +1007,12 @@ impl StreamingPlayer {
     // Create player
     let audio_backend_error = Arc::new(std::sync::Mutex::new(None));
     let sink_error = Arc::clone(&audio_backend_error);
-    let player = Player::new(
-      player_config,
-      session.clone(),
-      mixer.get_soft_volume(),
-      move || {
-        Box::new(RecoveringSink::new(
-          move || backend(requested_device.clone(), AudioFormat::default()),
-          Arc::clone(&sink_error),
-        ))
-      },
-    );
+    let player = Player::new(player_config, session.clone(), soft_volume, move || {
+      Box::new(RecoveringSink::new(
+        move || backend(requested_device.clone(), AudioFormat::default()),
+        Arc::clone(&sink_error),
+      ))
+    });
 
     // Create Connect configuration
     let connect_config = ConnectConfig {
@@ -1022,7 +1024,7 @@ impl StreamingPlayer {
       },
       initial_volume: volume_u16,
       is_group: false,
-      disable_volume: false,
+      disable_volume: IS_PHONE,
       volume_steps: 64,
       emit_set_queue_events: false,
     };
