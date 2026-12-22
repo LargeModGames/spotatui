@@ -40,7 +40,9 @@ impl SessionFile {
   /// Stores the account that the user chose in this process.
   pub fn store_account(&self, client: &YtMusic) -> Result<()> {
     let _lock = self.lock()?;
-    let account = read(&self.path).account + 1;
+    // A plain count starts again after the file was removed.
+    let now = chrono::Utc::now().timestamp_micros() as u64;
+    let account = now.max(read(&self.path).account + 1);
     self.write(client, account)?;
     self.account.store(account, Ordering::SeqCst);
     Ok(())
@@ -177,6 +179,22 @@ mod tests {
     running.store_account(&new_cookies("running")).unwrap();
     command.store_cookies(&new_cookies("other")).unwrap();
     assert!(stored() == new_cookies("running").session());
+  }
+
+  #[test]
+  fn new_cookies_do_not_replace_a_sign_in_after_the_file_was_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ytmusic_credentials.yml");
+    let other = client(Some(session().with_user_agent("other")));
+
+    let (running, _) = SessionFile::open(path.clone());
+    running.store_account(&client(Some(session()))).unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    let (command, _) = SessionFile::open(path.clone());
+    command.store_account(&other).unwrap();
+    running.store_cookies(&client(Some(session()))).unwrap();
+    assert!(read(&path).session == other.session());
   }
 
   #[test]
