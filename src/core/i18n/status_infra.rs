@@ -112,6 +112,7 @@ pub struct InfraStatusStrings {
   pub ytmusic_sign_in_failed: &'static str,
   pub ytmusic_sign_in_cancelled: &'static str,
   pub ytmusic_signed_out: &'static str,
+  pub ytmusic_sign_out_failed: &'static str,
   pub ytmusic_session_ended: &'static str,
   pub ytmusic_needs_sign_in: &'static str,
   pub ytmusic_playlist_changed: &'static str,
@@ -551,6 +552,9 @@ impl InfraStatusStrings {
   }
   pub fn ytmusic_sign_in_failed(&self, error: &str) -> String {
     super::format_template(self.ytmusic_sign_in_failed, &[("error", error)])
+  }
+  pub fn ytmusic_sign_out_failed(&self, error: &str) -> String {
+    super::format_template(self.ytmusic_sign_out_failed, &[("error", error)])
   }
   pub fn subsonic_playlists_failed(&self, error: &str) -> String {
     super::format_template(self.subsonic_playlists_failed, &[("error", error)])
@@ -1098,6 +1102,7 @@ pub const EN: InfraStatusStrings = InfraStatusStrings {
   ytmusic_sign_in_failed: "YouTube Music sign-in failed: {error}",
   ytmusic_sign_in_cancelled: "YouTube Music: the sign-in was stopped",
   ytmusic_signed_out: "YouTube Music: signed out",
+  ytmusic_sign_out_failed: "YouTube Music: the sign-in is still in a file. Delete it: {error}",
   ytmusic_session_ended: "YouTube Music: the sign-in ended. Sign in again",
   ytmusic_needs_sign_in: "YouTube Music: sign in to use this",
   ytmusic_playlist_changed: "The playlist changed in the meantime, so nothing was removed. Try again",
@@ -1454,6 +1459,7 @@ pub const ZH_HANS: InfraStatusStrings = InfraStatusStrings {
   ytmusic_sign_in_failed: "YouTube Music 登录失败：{error}",
   ytmusic_sign_in_cancelled: "YouTube Music：登录已取消",
   ytmusic_signed_out: "YouTube Music：已退出登录",
+  ytmusic_sign_out_failed: "YouTube Music：登录信息仍保存在文件中，请删除该文件：{error}",
   ytmusic_session_ended: "YouTube Music：登录已失效，请重新登录",
   ytmusic_needs_sign_in: "YouTube Music：请先登录",
   ytmusic_playlist_changed: "播放列表已被更改，因此未移除任何歌曲。请重试",
@@ -1811,6 +1817,7 @@ pub const ZH_HANT: InfraStatusStrings = InfraStatusStrings {
   ytmusic_sign_in_failed: "YouTube Music 登入失敗：{error}",
   ytmusic_sign_in_cancelled: "YouTube Music：登入已取消",
   ytmusic_signed_out: "YouTube Music：已登出",
+  ytmusic_sign_out_failed: "YouTube Music：登入資訊仍保存在檔案中，請刪除該檔案：{error}",
   ytmusic_session_ended: "YouTube Music：登入已失效，請重新登入",
   ytmusic_needs_sign_in: "YouTube Music：請先登入",
   ytmusic_playlist_changed: "播放清單已被更改，因此未移除任何歌曲。請再試一次",

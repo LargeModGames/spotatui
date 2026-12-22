@@ -1,6 +1,7 @@
 //! The private file with the YouTube Music session. Its content never reaches a log.
 
 use std::fs::{File, OpenOptions};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -43,6 +44,20 @@ impl SessionFile {
     self.write(client, account)?;
     self.account.store(account, Ordering::SeqCst);
     Ok(())
+  }
+
+  /// Stores a sign-out. A file that cannot be written is removed.
+  pub fn store_sign_out(&self, client: &YtMusic) -> Result<()> {
+    let Err(e) = self.store_account(client) else {
+      return Ok(());
+    };
+    log::warn!("[ytmusic] removing the session file, because it cannot be written: {e:#}");
+    match std::fs::remove_file(crate::core::auth::resolve_file_target(&self.path)?) {
+      Err(e) if e.kind() != ErrorKind::NotFound => {
+        Err(e).with_context(|| self.path.display().to_string())
+      }
+      _ => Ok(()),
+    }
   }
 
   /// Stores the new cookies of the account. It never ends a sign-in, and it

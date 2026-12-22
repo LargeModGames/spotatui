@@ -99,26 +99,28 @@ impl Service {
         let Some(service) = service.upgrade() else {
           return;
         };
-        service.store(SessionFile::store_cookies).await;
+        log_failure(service.store(SessionFile::store_cookies).await);
       }
     });
   }
 
-  /// Stores the account that the user chose: after a sign-in, a sign-out or a switch.
+  /// Stores the account that the user chose: after a sign-in or a switch.
   pub(super) async fn store_session(self: &Arc<Self>) {
-    self.store(SessionFile::store_account).await;
+    log_failure(self.store(SessionFile::store_account).await);
   }
 
-  async fn store(self: &Arc<Self>, write: fn(&SessionFile, &YtMusic) -> Result<()>) {
+  /// The error names the file that still has the session.
+  pub(super) async fn store_sign_out(self: &Arc<Self>) -> Result<()> {
+    self.store(SessionFile::store_sign_out).await
+  }
+
+  async fn store(self: &Arc<Self>, write: fn(&SessionFile, &YtMusic) -> Result<()>) -> Result<()> {
     let service = Arc::clone(self);
-    let result = tokio::task::spawn_blocking(move || match &service.credentials {
+    tokio::task::spawn_blocking(move || match &service.credentials {
       Some(file) => write(file, &service.client),
       None => Ok(()),
     })
-    .await;
-    if let Ok(Err(e)) = result {
-      log::warn!("[ytmusic] cannot store the session: {e:#}");
-    }
+    .await?
   }
 
   /// Starts a new account state: the answers of the old one land nowhere.
@@ -265,6 +267,12 @@ impl Service {
 
   pub(crate) async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
     self.turn.lock().await
+  }
+}
+
+fn log_failure(stored: Result<()>) {
+  if let Err(e) = stored {
+    log::warn!("[ytmusic] cannot store the session: {e:#}");
   }
 }
 

@@ -263,10 +263,20 @@ async fn load_account(request: &Request, account: &ytmusic::Account) {
 pub async fn sign_out(request: &Request) -> Result<()> {
   request.service.sign_in.cancel();
   forget_session(request).await;
-  request.service.store_session().await;
+  let stored = request.service.store_sign_out().await;
   let mut app = request.app.lock().await;
-  let message = app.strings().status.infra.ytmusic_signed_out;
-  app.set_status_message(message, 6);
+  let strings = &app.strings().status.infra;
+  match stored {
+    Ok(()) => {
+      let message = strings.ytmusic_signed_out;
+      app.set_status_message(message, 6);
+    }
+    Err(e) => {
+      log::warn!("[ytmusic] sign-out: {e:#}");
+      let message = strings.ytmusic_sign_out_failed(&format!("{e:#}"));
+      app.set_error_status_message(message, 10);
+    }
+  }
   Ok(())
 }
 
@@ -699,6 +709,18 @@ mod tests {
     let live = mock.service.client().session().unwrap();
     assert!(serde_json::to_string(&live).unwrap().contains("rotated"));
     assert!(mock.stored_session().await == Some(live));
+  }
+
+  #[tokio::test]
+  async fn a_sign_out_removes_a_session_file_that_it_cannot_write() {
+    let mock = Mock::signed_in(service).await;
+    let lock = mock.session_file.with_extension("lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    assert!(mock.stored_session().await.is_some());
+    sign_out(&mock.request()).await.unwrap();
+    assert_signed_out(&mock).await;
+    assert!(!mock.session_file.exists());
   }
 
   #[tokio::test]

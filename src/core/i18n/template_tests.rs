@@ -1177,6 +1177,14 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
       ["SENTINEL_ERROR_中"]
     );
     check!(
+      "status_infra.ytmusic_sign_out_failed",
+      strings
+        .status
+        .infra
+        .ytmusic_sign_out_failed("SENTINEL_ERROR_中"),
+      ["SENTINEL_ERROR_中"]
+    );
+    check!(
       "status_infra.subsonic_playlists_failed",
       strings
         .status

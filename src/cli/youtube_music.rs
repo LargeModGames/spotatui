@@ -649,6 +649,17 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_sign_out_that_leaves_the_session_file_fails_with_its_name() {
+    let mock = Mock::signed_in(|_, _| Err(400)).await;
+    std::fs::remove_file(&mock.session_file).unwrap();
+    std::fs::create_dir(&mock.session_file).unwrap();
+    let result = run(&mock, youtube_music_subcommand(), &["sign-out"]).await;
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("ytmusic_credentials.yml"), "{error}");
+    assert!(!error.contains("invented"), "{error}");
+  }
+
+  #[tokio::test]
   async fn the_tracks_of_a_playlist_are_listed_over_all_pages_up_to_the_limit() {
     let mock = Mock::guest(|_, body| {
       Ok(match body.get("continuation") {
