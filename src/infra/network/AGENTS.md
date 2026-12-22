@@ -3,12 +3,23 @@
 `runtime/pump.rs::start_tokio` drains IoEvents serially. The structural gates, all
 worth knowing before adding an event:
 
+- **Account provider**: `App::dispatch` wraps an account or catalog event for
+  YouTube Music as `IoEvent::YtMusic`, which leaves the pump before every gate
+  below (`ytmusic::dispatch::route`). `IoEvent::is_for_youtube_music` decides it
+  by the `ytmusic:` prefix of the id, or, for an event with no id, by the library
+  that the app holds. It ends in `_ => false`: an event with no entry goes to
+  Spotify, and the compiler does not tell you. An event with an entry also needs
+  an arm in `run` of `infra/ytmusic/dispatch.rs`, and one in `is_change` there
+  when its order against other changes matters. The DJ sends `DjIndexLibrary`
+  and `DjToolCall` wrapped by hand.
 - **Source routing**: non-Spotify playback is routed by URI scheme *before* the
   Spotify handler, in this order: the Apple Music router (`applemusic:`; while
   Music owns playback it also takes the transports) → `route_queue_event` → `route_local_event`
   (`file:`) → `route_subsonic_event` (`subsonic:`) →
-  `progressive_playback::route_event` (`qobuz:` and `ytmusic:`) → `route_radio_event` (`radio:`) → `route_youtube_event`
-  (`youtube:`) → `Network::handle_network_event`.
+  `route_qobuz_event` (its lists, search and login) →
+  `progressive_playback::route_event` (playback of `qobuz:` and `ytmusic:`) →
+  `route_radio_event` (`radio:`) → `route_youtube_event` (`youtube:`) →
+  `Network::handle_network_event`.
   This is what keeps `infra/network/` Spotify-only.
   With a decoded player or Spotify queue slot active, explicit local file and
   radio starts go directly to their destination after Apple Music. The
@@ -30,7 +41,8 @@ worth knowing before adding an event:
   `requests::spotify_api_request_json_for`, which applies the shared rate window
   and the deadline, and falls back when that call fails.
   The pump also uses the service lane for a read-only `search_tracks` that
-  resolves through YouTube because its current Spotify session is absent.
+  resolves through YouTube Music or yt-dlp because its current Spotify session
+  is absent.
 - **Spotify lane**: `IoEvent::runs_on_spotify_lane` lists slow Spotify work (the
   DJ crawl, the DJ tool calls, the sidebar and browse reads) that runs in order
   on one worker beside the pump, without the spinner (`App::dispatch` skips it),
@@ -50,9 +62,9 @@ worth knowing before adding an event:
   the sink. One held back by a rate-limit window is stamped with the
   `PlaybackOwner` at deferral time, dropped at the flush when the owner changed,
   and otherwise re-sent on the pump's channel so the routers see it.
-  A new IoEvent must be classified against all four lists. One exception skips
-  the hold: while the Soloist engine is the target, the transports it serves over
-  its loopback WebSocket (`soloist_ws_transport`) go through at once.
+  A new IoEvent must be classified against all four lists and
+  `is_for_youtube_music`. One exception skips the hold: while the
+  Soloist engine is the target, the transports it serves over its loopback WebSocket (`soloist_ws_transport`) go through at once.
 
 ### Listening Party / sync
 
