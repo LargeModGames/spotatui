@@ -20,14 +20,14 @@ irm https://spotatui.com/install.ps1 | iex
 
 ### Which build has which features
 
-The prebuilt terminal binaries (the installer, GitHub Releases, Homebrew, `spotatui-bin`, winget) include every source (Local Files, Subsonic, Internet Radio, YouTube, Qobuz, and Apple Music on macOS), the MCP server, the AI DJ and the [Soloist](soloist.md) engine. The Nix flake builds the same set. A plain `cargo install` builds the smaller default set: Spotify only, without album art. `cargo binstall` gets the full build only when a release artifact matches your platform; otherwise it falls back to `cargo install` and you get the default set. Add the sources and album art with:
+The prebuilt terminal binaries (the installer, GitHub Releases, Homebrew, `spotatui-bin`, winget) include every source (Local Files, Subsonic, Internet Radio, YouTube, YouTube Music, Qobuz, and Apple Music on macOS), the MCP server, the AI DJ and the [Soloist](soloist.md) engine. The Nix flake builds the same set. A plain `cargo install` builds the smaller default set: Spotify only, without album art. `cargo binstall` gets the full build only when a release artifact matches your platform; otherwise it falls back to `cargo install` and you get the default set. Add the sources and album art with:
 
 ```bash
 cargo install --locked spotatui --features local-files,subsonic,internet-radio,youtube,youtube-music,qobuz,soloist,cover-art,mcp-server,ai-dj
 # macOS: also add apple-music
 ```
 
-YouTube needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) on your `PATH` (ffmpeg recommended).
+The YouTube source needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) on your `PATH` (ffmpeg recommended). [YouTube Music](youtube-music.md) needs neither.
 
 ### Cargo
 
@@ -286,6 +286,12 @@ spotatui talks to Spotify the way the official app does. It needs no Spotify dev
 To log in, pick Spotify on the first run, or press `d` and pick Spotify later. spotatui shows a short code and opens Spotify's pairing page in your browser. Confirm the code there; the login is cached, so this happens once. Run `spotatui --reconfigure-auth` to forget the login and log in again, for example with another account.
 
 A `client.yml` from an older version stays on disk and is no longer used for the login. spotatui copies its native-streaming settings and saved device into `config.yml` and `state.yml` once.
+
+---
+
+## Connecting to YouTube Music
+
+Search and playback need no account. To get your library, press `d`, pick YouTube Music and choose **Sign in**. The other ways to sign in, and what to know before you do, are in [YouTube Music](youtube-music.md#sign-in).
 
 ---
 
