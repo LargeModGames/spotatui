@@ -98,6 +98,11 @@ candidate that is the same recording:
 3. **Nothing else.** A live version or a cover carrying the same title is left
    unmatched rather than silently substituted.
 
+Before it searches, the sync looks at the rows that the mirror already holds, and
+this check is stricter. A row counts as the song only with an equal ISRC, or when
+its full title is the master title, with or without the suffixes of the master.
+So "Song (Spanish Version)" on the mirror does not stand in for "Song".
+
 YouTube Music carries no ISRC, so a song there always matches by title, first
 artist and duration.
 

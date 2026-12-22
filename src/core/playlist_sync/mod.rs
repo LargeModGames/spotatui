@@ -244,6 +244,21 @@ pub fn pick_candidate_within(
   candidates: &[SyncTrack],
   tolerance_ms: u64,
 ) -> Option<usize> {
+  pick(target, candidates, tolerance_ms, false)
+}
+
+/// Index of the playlist row that already is `target`. A row with a suffix that
+/// `target` does not have can be another song, so only a search can accept it.
+pub fn pick_held(target: &SyncTrack, rows: &[SyncTrack], tolerance_ms: u64) -> Option<usize> {
+  pick(target, rows, tolerance_ms, true)
+}
+
+fn pick(
+  target: &SyncTrack,
+  candidates: &[SyncTrack],
+  tolerance_ms: u64,
+  whole_titles: bool,
+) -> Option<usize> {
   let wanted_isrc = normalized_isrc_of(target);
   let isrc_hit = wanted_isrc.as_deref().and_then(|isrc| {
     candidates
@@ -276,7 +291,8 @@ pub fn pick_candidate_within(
     }
     let (base, has_credit) = split_title_suffix(&candidate.title);
     // Without its length, a longer title can be another edition.
-    let is_same = listed == stripped || (distance != u64::MAX && normalize_text(&base) == stripped);
+    let can_strip = !whole_titles && distance != u64::MAX;
+    let is_same = listed == stripped || (can_strip && normalize_text(&base) == stripped);
     (is_same && !stripped.is_empty()).then_some((1 + u8::from(credited != has_credit), distance))
   };
   let ranked = candidates.iter().enumerate();
