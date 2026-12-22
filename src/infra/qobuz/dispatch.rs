@@ -78,6 +78,19 @@ async fn constants(app: &Arc<Mutex<App>>) -> Result<QobuzBundleCache> {
   Ok(resolved)
 }
 
+/// [`constants`], or the saved ones when Qobuz does not answer: the call that
+/// needs them reports the lost network itself.
+async fn constants_or_saved(
+  app: &Arc<Mutex<App>>,
+  resolved: Result<QobuzBundleCache>,
+) -> Result<QobuzBundleCache> {
+  let Err(e) = resolved else {
+    return resolved;
+  };
+  log::warn!("[qobuz] web player constants: {e:#}");
+  cached_bundle(app).await.ok_or(e)
+}
+
 /// What to do when no token is available.
 #[derive(Clone, Copy)]
 enum WhenLoggedOut {
@@ -139,7 +152,7 @@ async fn build_source(
     }
     return None;
   };
-  match constants(app).await {
+  match constants_or_saved(app, constants(app).await).await {
     Ok(c) => Some(QobuzSource::new(c.app_id, c.app_secret, token)),
     Err(e) => {
       let mut app = app.lock().await;
@@ -495,6 +508,27 @@ mod tests {
     fn drop(&mut self) {
       LOGIN_IN_PROGRESS.store(false, Ordering::SeqCst);
     }
+  }
+
+  #[tokio::test]
+  async fn the_saved_constants_do_when_qobuz_does_not_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.yml");
+    let mut app = App::default();
+    app.state_path = Some(path.clone());
+    let app = Arc::new(Mutex::new(app));
+    let offline = || Err(anyhow!("login page request"));
+    assert!(constants_or_saved(&app, offline()).await.is_err());
+
+    let saved = QobuzBundleCache {
+      bundle_version: "1.0.0".to_string(),
+      app_id: "1".to_string(),
+      app_secret: "s".to_string(),
+      oauth_key: "k".to_string(),
+    };
+    let state = PersistedRuntimeState::qobuz_bundle_cache(saved.clone());
+    crate::core::state::save(&path, &state).unwrap();
+    assert_eq!(constants_or_saved(&app, offline()).await.unwrap(), saved);
   }
 
   #[test]
