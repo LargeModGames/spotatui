@@ -287,12 +287,19 @@ pub fn pick_candidate_within(
 }
 
 /// The title without trailing annotations, except labels for a different recording.
+#[cfg(any(
+  test,
+  feature = "qobuz",
+  feature = "subsonic",
+  feature = "youtube",
+  feature = "youtube-music"
+))]
 pub fn strip_title_suffix(title: &str) -> String {
   split_title_suffix(title).0
 }
 
-/// The title as [`strip_title_suffix`] gives it, and whether a collaborator
-/// credit was among the removed annotations.
+/// The title without its ignorable annotations, and whether a collaborator credit
+/// was among them.
 fn split_title_suffix(title: &str) -> (String, bool) {
   let mut out = title.trim();
   let mut credited = false;
