@@ -1,10 +1,9 @@
 ### The `core/app/` module folder
 
-`App` was one 10,920-line file; it is now 37 files. The struct stays **flat** - all
-171 fields declared once in `src/core/app/mod.rs` (27 of them feature-gated), plus
-the 81 presentation fields grouped in `App.view` - and its ~270 methods are split
-across 36 sibling modules by concern, each with its own `impl App` block. The
-boundaries are organizational, not architectural.
+The `App` struct stays **flat** - all fields declared once in
+`src/core/app/mod.rs`, plus the presentation fields grouped in `App.view` - and its
+methods are split across sibling modules by concern, each with its own `impl App`
+block. The boundaries are organizational, not architectural.
 
 Rules when working in here:
 
@@ -34,6 +33,17 @@ Rules when working in here:
 Tests are colocated (`#[cfg(test)] mod tests`) in most - not all - modules. Shared
 fixtures are `pub(super) fn`s in `test_support.rs`, imported as
 `use crate::core::app::test_support::*;`.
+
+### Two account libraries (`provider.rs`)
+
+- The library fields of `App` (playlists, liked songs, albums, artists, Recently
+  Played, Discover) hold one provider at a time, `App::library_source`. The other
+  one waits in `ParkedLibrary`, and a change of the browse source swaps them.
+- A background task takes `lock_library(Source::…)`, never a plain `app.lock()`,
+  before it reads or writes these fields: the other provider can be live. With
+  the lock held, use `App::with_library`.
+- A new field that belongs to one account goes into `ParkedLibrary` and into
+  `exchange_library`. Without both, the two accounts share it.
 
 ### Playback ownership
 
@@ -73,7 +83,8 @@ fixtures are `pub(super) fn`s in `test_support.rs`, imported as
 - The decoded *queue* path claims the sink as well (`release_librespot`).
   `resume_or_finish` releases that claim only where no decoded context resumes
   (nothing suspended, a Spotify context, a lost device). A resumed decoded
-  context keeps it: only `start_*_queue` sets the claim, `play_index` does not.
+  context keeps it: only `start_*_queue` (`publish` of the progressive
+  session) sets the claim, `play_index` does not.
 - A native entry point asks one of two predicates before it drives librespot.
   `App::native_should_drive()` is false under an Apple Music or decoded owner
   and true under a Spotify queue slot, whose track librespot plays.
