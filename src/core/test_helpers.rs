@@ -6,6 +6,7 @@ use crate::core::app::{DiscoverPlaylist, DiscoverShelf, UserInfo};
 use crate::core::plugin_api::PlaylistInfo;
 #[cfg(any(
   feature = "streaming",
+  feature = "youtube-music",
   all(feature = "local-files", feature = "internet-radio")
 ))]
 use crate::core::plugin_api::TrackInfo;
@@ -60,6 +61,7 @@ pub fn in_isolated_process(test_name: &str, config_home: &str) -> bool {
 /// A queue-slot [`TrackInfo`] with only its `uri` and `name` set.
 #[cfg(any(
   feature = "streaming",
+  feature = "youtube-music",
   all(feature = "local-files", feature = "internet-radio")
 ))]
 pub fn queued_track(uri: &str, name: &str) -> TrackInfo {
