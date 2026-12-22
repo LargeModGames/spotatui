@@ -297,6 +297,7 @@ impl App {
       self.set_track_table(Vec::new(), TrackTableContext::MyPlaylists);
       self.track_table.context = None;
     }
+    self.view.album_list_index = 0;
     self.display_revisions.bump(DisplayDomain::Route);
   }
 
@@ -561,5 +562,18 @@ mod tests {
     assert_ne!(app.liked_state_epoch, epoch);
     app.set_active_source(Source::YouTubeMusic);
     assert!(names(&app).is_empty());
+  }
+
+  #[test]
+  fn the_albums_of_the_other_provider_open_at_the_first_row() {
+    let (mut app, _rx, _dir) = app();
+    app.view.album_list_index = 45;
+    app.set_active_source(Source::Radio);
+    assert_eq!(app.view.album_list_index, 45);
+    app.set_active_source(Source::YouTubeMusic);
+    assert_eq!(app.view.album_list_index, 0);
+    app.view.album_list_index = 7;
+    app.clear_youtube_music_library();
+    assert_eq!(app.view.album_list_index, 0);
   }
 }
