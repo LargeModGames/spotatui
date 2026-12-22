@@ -343,7 +343,7 @@ fn split_names(field: &str) -> Vec<String> {
   let words: Vec<&str> = spaced.split_whitespace().collect();
   let names = words.split(|word| {
     let word = word.trim_end_matches('.').to_lowercase();
-    matches!(word.as_str(), "&" | "feat" | "ft" | "x" | "vs")
+    matches!(word.as_str(), "&" | "feat" | "ft" | "x" | "vs" | "\u{3bb}")
   });
   names
     .map(|name| compact_name(&name.join(" ")))
@@ -1376,6 +1376,7 @@ mod tests {
       "Ann | Bob | Cy",
       "Ann/Bob/Cy",
       "Ann x Bob vs. Cy",
+      "Ann \u{39b} Bob /\\ Cy",
     ] {
       assert!(is_same(&[joined], &["Ann", "Bob", "Cy"]), "{joined}");
       assert!(is_same(&[joined], &["Cy & Ann, Bob"]), "{joined}");
