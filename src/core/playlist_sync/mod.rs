@@ -420,6 +420,8 @@ fn is_collaborator_credit(suffix: &str) -> bool {
 
 fn names_another_recording(suffix: &str) -> bool {
   matches!(suffix, "feat" | "ft" | "featuring" | "with")
+    // Only at the start: in "From Film Part 1" the number belongs to the film.
+    || matches!(suffix.split(' ').next(), Some("part" | "parts" | "pt"))
     // "Taylor's Version"
     || suffix.ends_with(" s version")
     || suffix.split_whitespace().any(|word| {
@@ -440,9 +442,6 @@ fn names_another_recording(suffix: &str) -> bool {
           | "commentary"
           | "sped"
           | "slowed"
-          | "part"
-          | "parts"
-          | "pt"
       )
     })
 }
@@ -1333,6 +1332,20 @@ mod tests {
       let two = track("x1", two, "Ann", 181_000);
       assert_eq!(pick_candidate(&one, std::slice::from_ref(&two)), None);
       assert_eq!(pick_candidate(&two, std::slice::from_ref(&one)), None);
+    }
+  }
+
+  #[test]
+  fn a_film_with_a_part_number_is_dropped_like_any_film() {
+    let plain = track("x1", "Song", "Ann", 180_000);
+    for title in [
+      "Song (From \"Film Part - 01\")",
+      "Song - From The Film: Sequel, Pt. 2",
+    ] {
+      assert_eq!(strip_title_suffix(title), "Song");
+      let master = track("m1", title, "Ann", 180_000);
+      let found = pick_candidate(&master, std::slice::from_ref(&plain));
+      assert_eq!(found, Some(0), "{title}");
     }
   }
 

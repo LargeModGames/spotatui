@@ -92,11 +92,11 @@ candidate that is the same recording:
      search and comparison can drop trailing parentheses, brackets or ` - …`
      suffixes, including collaborator credits, `- Mono` and `(Bonus Track)`. A
      suffix stays when it names another recording: when it contains a full word
-     such as `live`, `acoustic`, `demo`, `instrumental`, `remix`, `mix` or `part`,
-     regardless of case. Collaborator credits are still stripped when a name
-     contains one of those words, and also when they stand before such a suffix. A
-     title can also start with the surname of its artist: "Einaudi: Experience" is
-     "Experience" by Ludovico Einaudi.
+     such as `live`, `acoustic`, `demo`, `instrumental`, `remix` or `mix`, or when
+     it starts with `part` or `pt`, regardless of case. Collaborator credits are
+     still stripped when a name contains one of those words, and also when they
+     stand before such a suffix. A title can also start with the surname of its
+     artist: "Einaudi: Experience" is "Experience" by Ludovico Einaudi.
    - *Artists.* The candidate with the same first artist wins. Without one, the
      first artist of one track has to be credited anywhere on the other. Names are
      compared without spaces and without "and". A joined name such as "Ann & Bob"
