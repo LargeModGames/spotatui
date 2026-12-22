@@ -81,7 +81,9 @@ export default function PlaylistScreen() {
       ],
     });
   const owner = mine ? 'Your playlist' : info?.owner;
-  const meta = hasMore || tracks.length === 0 ? (total ? songCount(total) : 'Loading…') : lengthLine(tracks);
+  const loaded = liked ? !!likedSongs?.loaded : table?.uri === uri;
+  const whole = tracks.length > 0 ? lengthLine(tracks) : songCount(0);
+  const meta = loaded && !hasMore ? whole : total ? songCount(total) : 'Loading…';
   const noMatch = query.trim() !== '' && rows.length === 0 && !hasMore;
   const field = (
     <SearchField
