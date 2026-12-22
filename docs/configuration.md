@@ -77,7 +77,7 @@ behavior:
 
 ## Native streaming
 
-Builds with the `streaming` feature play Spotify themselves as a Connect device. These fields also appear in Settings; a change takes effect after a restart, except `playback_engine`, which switches at once while `enable_streaming` is on.
+Builds with the `streaming` feature play Spotify themselves as a Connect device. These fields also appear in Settings; a change takes effect after a restart, except `playback_engine`, which switches at once while `enable_streaming` is on, and `streaming_autoplay` for YouTube Music.
 
 ```yaml
 behavior:
@@ -86,7 +86,7 @@ behavior:
   streaming_bitrate: 320           # 96, 160, or 320 kbps
   streaming_audio_cache: false     # keep played audio in the streaming cache
   streaming_audio_cache_limit: 1G  # cap the audio cache; empty or 0 = unlimited
-  streaming_autoplay: true         # enable Spotify's related-songs autoplay
+  streaming_autoplay: true         # play related songs when a list ends (Spotify and YouTube Music)
   playback_engine: librespot       # or soloist: Spotify's own player (feature `soloist`)
   soloist_path: /path/to/soloist   # the Soloist program; Settings can download it
   soloist_audio_quality: lossless  # normal, high, very_high or lossless
@@ -126,7 +126,8 @@ The color override can also be a named theme color such as `LightBlue`. It survi
 Unknown values fall back to `home` with a warning. Without a Spotify session
 the Settings screen offers only `home` and `stats`, unless `config.yml` already
 names a Spotify screen, which then stays selectable. A Spotify screen still
-opens without a session, but empty.
+opens without a session, but empty. This is also true when YouTube Music is your
+source.
 
 ## Default sorting
 
@@ -181,6 +182,8 @@ The `subsonic` cargo feature is required. It is included in the release binaries
 
 ## YouTube
 
+This is the YouTube source, without an account. [YouTube Music](#youtube-music) is another source.
+
 The `youtube` feature runs `yt-dlp` for playback. By default it invokes the bare command `yt-dlp`, found through `PATH`. Set `ytdlp_path` when the binary must be invoked by another name or path:
 
 ```yaml
@@ -192,7 +195,7 @@ yt-dlp downloads and the fallback search use `--ignore-config` and `--no-downloa
 This prevents personal download settings from skipping a video or changing its audio output.
 
 Set `SPOTATUI_YTDLP_ARGS` to pass required yt-dlp options such as cookies, a proxy, a JS runtime or an ffmpeg path.
-These options do not apply to YouTube search, which asks YouTube Music directly. For a proxy there, set `HTTPS_PROXY`.
+These options do not apply to YouTube search, which asks YouTube Music directly, without an account. For a proxy there, set `HTTPS_PROXY`.
 Use a JSON array with each option and value as a separate string. On macOS or Linux, run
 
 ```sh
@@ -218,7 +221,7 @@ The `youtube` cargo feature is required. It is included in the release binaries.
 
 ### YouTube video in the TUI
 
-Builds with the `youtube-video` cargo feature (included in the release binaries) can render the playing YouTube track's video inside the main pane. Press `Y` to open the video view (or start the highlighted YouTube row and open it), `f` to toggle fullscreen, and `Esc` to leave fullscreen and close the view while audio continues.
+Builds with the `youtube-video` cargo feature (included in the release binaries) can render the playing YouTube track's video inside the main pane. Press `Y` to open the video view (or start the highlighted YouTube row and open it), `f` to toggle fullscreen, and `Esc` to leave fullscreen and close the view while audio continues. Songs of the YouTube Music source have no video view.
 
 A YouTube search shows two lists, Songs and Videos. A song is an audio track, and its video is only a still cover. A row in Videos plays the video with its own audio, so the picture and the sound stay in sync.
 
@@ -295,7 +298,7 @@ behavior:
 
 `SPOTATUI_DISCORD_APP_ID` also overrides the app id. Turn it off in Settings or with `enable_discord_rpc: false`.
 
-For Spotify tracks and episodes and YouTube videos, the title, artist line and first button open the current item. For other sources, the text links open the spotatui repository. The **spotatui on GitHub** button is always available to other users. Discord hides buttons on your own profile, so check from another account.
+For Spotify tracks and episodes and videos of the YouTube source, the title, artist line and first button open the current item. For other sources, YouTube Music included, the text links open the spotatui repository. The **spotatui on GitHub** button is always available to other users. Discord hides buttons on your own profile, so check from another account.
 
 ## Global song counter
 
@@ -447,7 +450,7 @@ These keys also go under `behavior:`. Defaults below are the built-in values whe
 | `disable_mouse_inputs` | `false` | Disable mouse inputs for keyboard-only navigation. |
 | `enable_announcements` | `true` | Show one-time announcements from a remote JSON feed. |
 | `announcement_feed_url` | Unset | Override the remote JSON feed URL (HTTPS). |
-| `enable_lyrics` | `true` | Look up lyrics for each track. Spotify tracks try Spotify first, then fall back to LRCLIB if lyrics are unavailable or the request fails; LRCLIB receives the title, artist and length. |
+| `enable_lyrics` | `true` | Look up lyrics for each track. Spotify tracks try Spotify first and YouTube Music tracks try YouTube Music first, then both fall back to LRCLIB if lyrics are unavailable or the request fails; LRCLIB receives the title, artist and length. |
 | `enable_monthly_recap_prompt` | `true` | Show a popup once a month when your listening recap is ready, and once in December for the recap of the year. |
 | `now_playing_panel_on_startup` | `false` | Open the terminal app's now playing panel (cover, details and up next beside the content, the panel `Enter` on the playbar toggles) when spotatui starts. It still hides while searching and when the content is narrower than 90 columns. |
 | `pin_community_playlist` | `true` | Pin the spotatui community playlist to the top of your Spotify playlists. |
@@ -527,7 +530,7 @@ format:
 
 The defaults above reproduce the built-in output exactly.
 
-### `playbar_status` (Spotify playback) and `playbar_status_source` (local/Subsonic/Qobuz/Radio/YouTube playback)
+### `playbar_status` (Spotify playback) and `playbar_status_source` (local/Subsonic/Qobuz/Radio/YouTube/YouTube Music playback)
 
 Both templates accept the same keys; keys that don't apply to the current mode render empty.
 
@@ -591,7 +594,7 @@ Valid ids and default order per table:
 | `podcasts` | Podcasts | `title, publisher` | — |
 | `episodes` | a podcast's episodes | `played, date, title, duration` | — |
 
-`year` is the release year of the track's album, 4 cells wide. No table shows it by default; add `- { id: year }` to a table to see it. Spotify and Subsonic tracks carry the year, and local files do when their tags have a date or year; Qobuz, YouTube, Internet Radio and Apple Music tracks leave the cell empty, as does a track whose date Spotify does not know.
+`year` is the release year of the track's album, 4 cells wide. No table shows it by default; add `- { id: year }` to a table to see it. Spotify and Subsonic tracks carry the year, and local files do when their tags have a date or year; YouTube Music tracks carry it only on an album page; Qobuz, YouTube, Internet Radio and Apple Music tracks leave the cell empty, as does a track whose date Spotify does not know.
 
 The ▶ now-playing marker attaches to the `title` column, or to the first column if you remove `title`. Sort keyboard shortcuts are unaffected by column layout.
 
