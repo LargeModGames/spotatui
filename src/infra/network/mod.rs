@@ -1730,9 +1730,11 @@ impl Network {
       if app.active_source == crate::core::source::Source::Spotify {
         app.persist_active_source();
       }
-      app.dispatch(IoEvent::GetUser);
-      app.dispatch(IoEvent::GetPlaylists);
-      app.fetch_mobile_home();
+      app.with_library(crate::core::source::Source::Spotify, |app| {
+        app.dispatch(IoEvent::GetUser);
+        app.dispatch(IoEvent::GetPlaylists);
+        app.fetch_mobile_home();
+      });
       app.dispatch(IoEvent::GetCurrentPlayback);
       // An open Discover skipped its fetch without a session.
       if app.get_current_route().id == crate::core::app::RouteId::Discover {
@@ -2539,6 +2541,29 @@ mod tests {
         .any(|event| matches!(event, IoEvent::GetHomeRecentlyPlayed)),
       mobile
     );
+  }
+
+  #[tokio::test]
+  async fn a_login_that_finishes_beside_youtube_music_loads_the_spotify_library() {
+    let (app, io_rx) = app_with_a_session_and_channel();
+    let dir = tempfile::tempdir().unwrap();
+    {
+      let mut app = app.lock().await;
+      app.state_path = Some(dir.path().join("state.yml"));
+      app.set_active_source(crate::core::source::Source::YouTubeMusic);
+    }
+    while io_rx.try_recv().is_ok() {}
+
+    Network::new(None, &app)
+      .handle_network_event(IoEvent::CompleteSpotifyLogin)
+      .await;
+
+    let loaded: Vec<IoEvent> = io_rx.try_iter().collect();
+    assert!(loaded.iter().any(|event| matches!(event, IoEvent::GetUser)));
+    assert!(loaded
+      .iter()
+      .any(|event| matches!(event, IoEvent::GetPlaylists)));
+    assert!(app.lock().await.library_is_shown());
   }
 
   #[tokio::test]
