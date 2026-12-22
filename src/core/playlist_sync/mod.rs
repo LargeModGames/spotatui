@@ -273,6 +273,8 @@ fn pick(
     return None;
   }
   let (stripped, credited) = base_title(target);
+  // The short form with the surname that `stripped` does not have.
+  let short = normalize_title(&split_title_suffix(&target.title).0);
   let artist = compact_name(&target.artist);
   let rank = |candidate: &SyncTrack| {
     let distance = match (target.duration_ms, candidate.duration_ms) {
@@ -294,7 +296,7 @@ fn pick(
     let (base, has_credit) = base_title(candidate);
     // Without its length, a longer title can be another edition.
     let can_strip = !whole_titles && distance != u64::MAX;
-    let is_same = listed == stripped || (can_strip && base == stripped);
+    let is_same = listed == stripped || listed == short || (can_strip && base == stripped);
     let title_rank = 1 + u8::from(credited != has_credit);
     (is_same && !stripped.is_empty()).then_some((has_other_lead, title_rank, distance))
   };
@@ -1478,6 +1480,14 @@ mod tests {
     let other = track("x2", "Remix: Experience", "Ludovico Einaudi", 315_000);
     assert_eq!(pick_candidate(&plain, &[other, named.clone()]), Some(1));
     assert_eq!(pick_candidate(&named, &[plain]), Some(0));
+  }
+
+  #[test]
+  fn a_held_row_can_keep_the_surname_of_the_master_title() {
+    let title = "Einaudi: Experience (Remastered)";
+    let master = track("m1", title, "Ludovico Einaudi", 315_000);
+    let held = track("x1", "Einaudi: Experience", "Ludovico Einaudi", 315_000);
+    assert_eq!(pick_held(&master, &[held], 2_000), Some(0));
   }
 
   #[test]
