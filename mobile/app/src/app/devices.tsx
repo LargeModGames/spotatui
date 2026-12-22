@@ -27,7 +27,10 @@ export default function DevicesSheet() {
   const others = devices.filter((device) => device !== active);
   const volume = playback?.volume ?? active?.volume_percent ?? 0;
   const currentName = active?.name ?? current ?? 'None';
-  const slider = <Volume value={volume} onChange={(percent) => send({ SetVolume: percent })} />;
+  // The volume buttons of the phone are the control for what the phone itself plays.
+  const slider = !playback?.phone_volume && (current || active) && (
+    <Volume value={volume} onChange={(percent) => send({ SetVolume: percent })} />
+  );
   const rows = others.map(({ id, name, kind }, index) => {
     const key = id ?? `${index}-${name}`;
     const transfer = id ? () => send({ TransferPlayback: { device_id: id, persist: false } }) : undefined;

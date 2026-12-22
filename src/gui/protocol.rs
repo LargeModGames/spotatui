@@ -7,7 +7,7 @@ pub(crate) mod mobile_home;
 use crate::core::action::Action;
 use crate::core::app::{
   AnnouncementLevel, App, BrowseCategory, BrowsePage, DiscoverShelf, DisplayDomain,
-  DisplayRevisions, SessionPlay, YouTubeMusicAccount,
+  DisplayRevisions, PlaybackOwner, SessionPlay, YouTubeMusicAccount,
 };
 use crate::core::first_run::compiled_in_sources;
 use crate::core::gui_layout::GuiLayout;
@@ -442,6 +442,10 @@ pub(crate) struct PlaybackPayload {
   #[cfg_attr(all(test, feature = "gui"), ts(optional))]
   preview: Option<mobile_home::TrackPreview>,
   volume: u32,
+  /// This phone makes the sound, so its own volume buttons are the control.
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional, as = "Option<bool>"))]
+  phone_volume: bool,
   device: Option<String>,
   liked: bool,
 }
@@ -1937,9 +1941,15 @@ fn playback(app: &App) -> PlaybackPayload {
       song: app.playing_youtube_music_track().cloned(),
     }),
     volume: *volume,
+    phone_volume: phone_volume(app, IS_PHONE),
     device: device.clone(),
     liked: *liked,
   }
+}
+
+/// Whether the sound comes from this `phone`, or will when its parked player resumes.
+fn phone_volume(app: &App, phone: bool) -> bool {
+  phone && (app.playback_owner() != PlaybackOwner::Spotify || app.native_parked_here())
 }
 
 /// A phone needs concrete RGB values even for roles left to the terminal.
@@ -2839,6 +2849,17 @@ mod tests {
       track: crate::core::test_helpers::queued_track("spotify:track:q", "Queued"),
     });
     assert_eq!(app.playing_youtube_music_track(), None);
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn only_a_phone_that_makes_the_sound_has_no_volume_of_its_own() {
+    let (remote, _rx) = app();
+    assert!(!phone_volume(&remote, true));
+    let test = crate::infra::progressive_playback::testing::session_app(&["Song"]).await;
+    let here = test.mock.app.lock().await;
+    assert!(phone_volume(&here, true));
+    assert!(!phone_volume(&here, false));
   }
 
   #[test]
