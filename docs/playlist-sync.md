@@ -1,8 +1,8 @@
 # Playlist Sync
 
 Playlist sync keeps one playlist copied onto other sources. You pick a **master**
-playlist and one or more **mirrors**, and every run adds the tracks that
-a mirror does not have yet and removes the ones that left the master.
+playlist and one or more **mirrors**, and every run adds the tracks that a
+mirror does not have yet and removes the ones that left the master.
 
 Spotify, Qobuz, Subsonic, YouTube and YouTube Music can each be a master or a
 mirror. Local Files, Internet Radio and Apple Music cannot be linked: a local
@@ -77,8 +77,9 @@ To carry changes both ways, make two links: from the first playlist to the
 second one, and from the second one back. For the second link, press `d` and
 switch to the source of the second playlist, press `M` on that playlist and pick
 the source of the first one: the sync finds the first playlist also when the two
-names differ, as long as it is your own. Each link adds what its master has. A pair that one link knows also counts for the other, so no
-song is added a second time under another version.
+names differ, as long as it is your own. Each link adds what its master has. A
+pair that one link knows also counts for the other, so no song is added a second
+time under another version.
 
 The links run in the order of the file, and the first one decides about
 removals:
