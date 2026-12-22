@@ -480,6 +480,9 @@ fn spawn_fetch(app: &Arc<Mutex<App>>, session: &mut ProgressivePlayback, uri: St
   let provider = Arc::clone(&session.provider);
   let fetch_id = session.fetch_id;
   let task = tokio::spawn(async move {
+    // The user can have a newer login than the one that the session started with.
+    let renewed = Provider::new(&app, provider.source()).await;
+    let provider = renewed.map_or(provider, Arc::new);
     match prepare_track(&provider, &uri, quality).await {
       Ok(track) => commit_fetch(&app, fetch_id, track).await,
       Err(e) => fail_fetch(&app, fetch_id, &provider, e).await,
@@ -1225,6 +1228,21 @@ mod tests {
     let error = stream_cause(&failure, anyhow!("format not recognized"));
     fail_fetch(app, fetch_id, &provider, error).await;
     assert_eq!(testing::wait_for_failure(app).await, (1, 0, true));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn play_uses_the_login_of_now() {
+    let test = testing::session_app_with(&["a"], testing::is_down).await;
+    let app = &test.mock.app;
+    test.play_out();
+    play_index(app, 0, None).await;
+    testing::wait_for_failure(app).await;
+    let later = testing::session_app(&[]).await;
+    let service = Arc::clone(&later.mock.service);
+    app.lock().await.set_youtube_music(service);
+    assert!(route_event(app, &IoEvent::StartPlayback(None, None, None)).await);
+    testing::wait_for(app, |_| player_requests(&later) == 1).await;
   }
 
   #[test]
