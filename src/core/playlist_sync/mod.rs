@@ -365,27 +365,38 @@ fn split_title_suffix(title: &str) -> (String, bool) {
   let mut out = title.trim();
   let mut credited = false;
   loop {
-    let bracket = out
-      .ends_with([')', ']'])
-      .then(|| out.rfind(['(', '[']).filter(|open| *open > 0))
-      .flatten()
-      .map(|open| (open, &out[open + 1..out.len() - 1]));
     let dash = || {
       let dash = out.rfind(" - ").filter(|dash| *dash > 0)?;
       Some((dash, &out[dash + 3..]))
     };
-    let Some((end, suffix)) = bracket.or_else(dash) else {
+    let Some((end, suffix)) = trailing_bracket(out).or_else(dash) else {
       break;
     };
     let suffix = normalize_text(suffix);
     let is_credit = is_collaborator_credit(&suffix);
     if !is_credit && names_another_recording(&suffix) {
+      // "Song (feat. Ann) - Bob Remix"
+      let (song, label) = out.split_at(end);
+      let credit =
+        trailing_bracket(song).filter(|(_, text)| is_collaborator_credit(&normalize_text(text)));
+      if let Some((open, _)) = credit {
+        let song = song[..open].trim_end();
+        return (format!("{song} {}", label.trim_start()), true);
+      }
       break;
     }
     credited |= is_credit;
     out = out[..end].trim_end();
   }
   (out.to_string(), credited)
+}
+
+/// The start and the text of the brackets that end this title.
+fn trailing_bracket(title: &str) -> Option<(usize, &str)> {
+  let title = title.trim_end();
+  let inside = title.strip_suffix([')', ']'])?;
+  let open = inside.rfind(['(', '[']).filter(|open| *open > 0)?;
+  Some((open, &inside[open + 1..]))
 }
 
 /// A credit names people, so a word like "Live" inside it is a name, not a version marker.
@@ -1382,6 +1393,22 @@ mod tests {
     remaster.title = "Song (Remastered)".to_string();
     let candidates = [by(&["Bob", "Ann"]), remaster];
     assert_eq!(pick_candidate(&by(&["Ann", "Bob"]), &candidates), Some(1));
+  }
+
+  #[test]
+  fn a_credit_before_a_remix_label_is_dropped() {
+    let master = track("m1", "Kygo Jo (feat. Lyng) - Kygo Remix", "Kygo", 153_000);
+    let remix = track("x1", "Kygo Jo (Kygo Remix) (feat. Lyng)", "Kygo", 154_000);
+    let original = track("x2", "Kygo Jo (feat. Lyng)", "Kygo", 153_000);
+    assert_eq!(pick_candidate(&master, &[original, remix]), Some(1));
+    assert_eq!(
+      strip_title_suffix("Song (feat. Ann) (Bob Remix) [Remastered]"),
+      "Song (Bob Remix)"
+    );
+    assert_eq!(
+      strip_title_suffix("Song (Mono) - Bob Remix"),
+      "Song (Mono) - Bob Remix"
+    );
   }
 
   #[test]

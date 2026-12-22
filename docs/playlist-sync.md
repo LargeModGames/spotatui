@@ -100,8 +100,9 @@ candidate that is the same recording:
    credits, `- Mono` and `(Bonus Track)`. A suffix stays when it names another
    recording: when it contains a full word such as `live`, `acoustic`, `demo`,
    `instrumental`, `remix`, `mix` or `part`, regardless of case. Collaborator
-   credits are still stripped when a name contains one of those words. A
-   candidate that reports no duration matches on title and artist alone.
+   credits are still stripped when a name contains one of those words, and also
+   when they stand before such a suffix. A candidate that reports no duration matches on title
+   and artist alone.
 3. **Nothing else.** A live version or a cover carrying the same title is left
    unmatched rather than silently substituted.
 
