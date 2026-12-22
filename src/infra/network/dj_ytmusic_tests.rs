@@ -523,3 +523,21 @@ async fn a_tool_call_that_gives_up_leaves_the_crawl_running() {
     .expect("the crawl ends without its caller");
   assert!(!mock.app.lock().await.dj.youtube_music_indexing);
 }
+
+#[tokio::test]
+async fn the_playlist_list_reads_the_playlists_on_demand() {
+  let mock = Mock::signed_in(service).await;
+  let (tx, _rx) = mpsc::channel();
+  let tools = AppExecutor::new(Arc::clone(&mock.app), tx);
+  let outcome = tools.call(DjToolCall::ListPlaylists).await;
+  let data = outcome.structured.unwrap();
+  assert_eq!(data["lookup_errors"], json!([]), "{}", outcome.text);
+  assert!(
+    outcome.text.contains("Mine") && outcome.text.contains("Saved"),
+    "{}",
+    outcome.text
+  );
+  let calls = mock.requests().len();
+  tools.call(DjToolCall::ListPlaylists).await;
+  assert_eq!(mock.requests().len(), calls);
+}
