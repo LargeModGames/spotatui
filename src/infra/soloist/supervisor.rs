@@ -23,7 +23,7 @@ use super::process::{self, Exit, SpawnFailure, SpawnPlan};
 use super::protocol::{self, Command, Event, Status};
 use super::{prefs, Notice};
 use crate::core::app::App;
-use crate::core::user_config::StartupBehavior;
+use crate::core::user_config::{SoloistQuality, StartupBehavior};
 
 pub struct Config {
   pub generation: u64,
@@ -32,7 +32,7 @@ pub struct Config {
   pub key: ApiKey,
   pub data_dir: PathBuf,
   pub cache_dir: PathBuf,
-  pub quality: u8,
+  pub quality: SoloistQuality,
   pub initial_volume: u8,
   pub startup_behavior: Option<StartupBehavior>,
   pub startup_shuffle: bool,
@@ -665,7 +665,7 @@ async fn run_once(
   }
   clear_orphan(config).await;
   remove_stale(&config.data_dir);
-  match prefs::write_quality(&config.data_dir, config.quality) {
+  match prefs::write_quality(&config.data_dir, config.quality.enumeration()) {
     Ok(0) => {}
     Ok(written) => {
       info!("soloist: set the quality and normalization keys in {written} prefs file(s)")
@@ -919,7 +919,7 @@ async fn watch_connected(
             }
           }
           if seed_watch {
-            if let Some(restart) = seed_new_accounts(&config.data_dir, config.quality, users_before) {
+            if let Some(restart) = seed_new_accounts(&config.data_dir, config.quality.enumeration(), users_before) {
               seed_watch = false;
               seed_restart = restart;
             }
@@ -1155,7 +1155,7 @@ mod tests {
       key: super::super::auth::key_with(Some("test-key".to_string()), None).unwrap(),
       data_dir: dir.join("data"),
       cache_dir: dir.join("cache"),
-      quality: 5,
+      quality: SoloistQuality::Lossless,
       initial_volume: 50,
       startup_behavior: None,
       startup_shuffle: false,
