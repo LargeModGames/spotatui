@@ -76,10 +76,12 @@ pub fn restore(app: &mut App) {
 
 /// Opens the sign-in page in a separate browser window and takes over the session.
 pub async fn sign_in(request: &Request) -> Result<()> {
-  sign_in_through(request, |cancelled| {
-    browser_session(&request.app, cancelled)
-  })
-  .await
+  #[cfg(not(test))]
+  let window = |cancelled| browser_session(&request.app, cancelled);
+  // No test opens a browser.
+  #[cfg(test)]
+  let window = |_| async { Ok(Some(super::testing::session())) };
+  sign_in_through(request, window).await
 }
 
 /// `signing_in` of the account is what the user wants now: it falls with the key
@@ -153,6 +155,7 @@ async fn browser_session(
 
 /// `None` when the user stopped the sign-in in the app.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg_attr(test, allow(dead_code))]
 async fn browser_session(
   app: &Arc<Mutex<App>>,
   cancelled: oneshot::Receiver<()>,

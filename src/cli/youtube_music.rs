@@ -322,6 +322,7 @@ impl CliApp {
     match matches.subcommand() {
       Some(("sign-in", _)) => {
         eprintln!("{SIGN_IN_NOTICE}");
+        self.want_sign_in().await;
         let message = self.change_account(YouTubeMusicRequest::SignIn).await?;
         self
           .require_sign_in()
@@ -357,6 +358,14 @@ impl CliApp {
       // Enforced by clap
       _ => unreachable!(),
     }
+  }
+
+  /// The browser opens only while the account shows this wish.
+  async fn want_sign_in(&self) {
+    let mut app = self.net.app.lock().await;
+    let mut account = app.youtube_music_account().clone();
+    account.signing_in = true;
+    app.set_youtube_music_account(account);
   }
 
   async fn require_sign_in(&self) -> Result<()> {
@@ -554,7 +563,7 @@ mod tests {
   use crate::infra::dj::tools::{DjToolCall, PlaybackControl, QueueItem, ToolOutcome};
   use crate::infra::network::Network;
   use crate::infra::ytmusic::test_answers::{self, Song};
-  use crate::infra::ytmusic::testing::Mock;
+  use crate::infra::ytmusic::testing::{account_menu, Mock};
   use std::sync::{Arc, Mutex};
 
   const ONE: Song = ("video-00001", "One", "Ann", true);
@@ -646,6 +655,19 @@ mod tests {
       assert!(error.unwrap_err().to_string().starts_with("not signed in"));
     }
     assert!(mock.requests().is_empty());
+  }
+
+  #[tokio::test]
+  async fn a_sign_in_takes_the_session_of_the_browser_window() {
+    let mock = Mock::guest(|endpoint, _| match endpoint {
+      "account/account_menu" => Ok(account_menu("Ann")),
+      _ => Err(400),
+    })
+    .await;
+    let output = run(&mock, youtube_music_subcommand(), &["sign-in"]).await;
+    assert_eq!(output.unwrap(), "YouTube Music: signed in as Ann");
+    assert!(mock.stored_session().await.is_some());
+    assert!(!mock.app.lock().await.youtube_music_account().signing_in);
   }
 
   #[tokio::test]
