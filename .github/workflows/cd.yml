@@ -250,7 +250,7 @@ jobs:
 
             </details>
 
-            Both apps play Spotify (Premium), Local Files, Subsonic, Internet Radio, YouTube and Qobuz, plus Apple Music on macOS. YouTube needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) (ffmpeg recommended).
+            Both apps play Spotify (Premium), Local Files, Subsonic, Internet Radio, YouTube, YouTube Music and Qobuz, plus Apple Music on macOS. YouTube (not YouTube Music) needs [yt-dlp](https://github.com/yt-dlp/yt-dlp) (ffmpeg recommended).
 
             **Verify a download:** [checksums.txt](${{ env.BASE }}/checksums.txt) has the SHA-256 of every file: `sha256sum -c --ignore-missing checksums.txt`.
 
@@ -825,7 +825,7 @@ jobs:
           # Manual changes will be overwritten.
 
           class Spotatui < Formula
-            desc "Terminal music player for Spotify, local files, Subsonic, radio, YouTube, Qobuz"
+            desc "Terminal music player for Spotify, local files, Subsonic, radio, YouTube, YouTube Music, Qobuz"
             homepage "https://spotatui.com"
             version "${{ steps.version.outputs.version }}"
             license "MIT"
