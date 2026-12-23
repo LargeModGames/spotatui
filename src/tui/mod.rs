@@ -5,6 +5,8 @@ pub mod event;
 pub mod first_run;
 pub mod fuzzy;
 pub mod handlers;
+#[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
+pub mod image_layer;
 pub mod keymap;
 pub mod layout;
 pub mod onboarding;

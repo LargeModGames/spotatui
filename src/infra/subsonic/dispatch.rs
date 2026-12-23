@@ -1024,7 +1024,7 @@ mod tests {
   #[tokio::test]
   async fn subsonic_boundary_releases_only_the_auto_advance_guard() {
     let tempfile = NamedTempFile::new().unwrap();
-    let player = Arc::new(LocalPlayer::without_audio_device(false));
+    let player = Arc::new(LocalPlayer::without_audio_device());
     let mut state = App::default();
     state.subsonic_playback = Some(SubsonicPlaybackState {
       player: Arc::clone(&player),

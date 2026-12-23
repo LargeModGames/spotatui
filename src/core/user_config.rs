@@ -18,6 +18,9 @@ use std::{
 };
 
 const FILE_NAME: &str = "config.yml";
+pub(crate) const IS_PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+const DEFAULT_MOBILE_LOOK: &str = "glass";
+pub(crate) const MOBILE_LOOKS: &[&str] = &[DEFAULT_MOBILE_LOOK, "terminal"];
 
 /// The Connect name of a fresh install; on Android with the phone's model, so a
 /// phone and a desktop spotatui on one account have different names.
@@ -27,6 +30,15 @@ fn default_device_name() -> String {
     return format!("spotatui ({model})");
   }
   "spotatui".to_string()
+}
+
+/// The preset of a fresh install: Amber on a phone, where the Terminal look draws with it.
+fn default_preset(phone: bool) -> ThemePreset {
+  if phone {
+    ThemePreset::Amber
+  } else {
+    ThemePreset::Default
+  }
 }
 
 #[cfg(target_os = "android")]
@@ -462,6 +474,16 @@ impl SoloistQuality {
       SoloistQuality::Lossless => 5,
     }
   }
+
+  /// The level in the device's server settings; lossless is what the mobile app stores there.
+  pub fn server_level(self) -> u8 {
+    match self {
+      SoloistQuality::Normal => 2,
+      SoloistQuality::High => 3,
+      SoloistQuality::VeryHigh => 4,
+      SoloistQuality::Lossless => 6,
+    }
+  }
 }
 
 fn parse_key(key: String) -> Result<Key> {
@@ -680,6 +702,8 @@ pub struct KeyBindingsString {
   audio_analysis: Option<String>,
   #[cfg(feature = "milkdrop")]
   milkdrop: Option<String>,
+  #[cfg(feature = "youtube-video")]
+  video_view: Option<String>,
   #[serde(alias = "basic_view")]
   lyrics_view: Option<String>,
   miniplayer_view: Option<String>,
@@ -760,6 +784,8 @@ pub struct KeyBindings {
   pub audio_analysis: Key,
   #[cfg(feature = "milkdrop")]
   pub milkdrop: Key,
+  #[cfg(feature = "youtube-video")]
+  pub video_view: Key,
   pub lyrics_view: Key,
   pub miniplayer_view: Key,
   pub cover_art_view: Key,
@@ -820,6 +846,7 @@ pub struct BehaviorConfigString {
   pub paused_icon: Option<String>,
   pub set_window_title: Option<bool>,
   pub visualizer_style: Option<VisualizerStyle>,
+  pub minimal_visualizer: Option<bool>,
   pub player_bar_visualizer: Option<PlayerBarVisualizer>,
   pub relay_server_url: Option<String>,
   pub stop_after_current_track: Option<bool>,
@@ -911,6 +938,8 @@ pub struct BehaviorConfigString {
   pub sidebar_position: Option<String>,
   pub playbar_position: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
+  pub mobile_look: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
   pub sidebar_width_percent: Option<u8>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub playbar_height_rows: Option<u16>,
@@ -960,6 +989,7 @@ pub struct BehaviorConfig {
   pub paused_icon: String,
   pub set_window_title: bool,
   pub visualizer_style: VisualizerStyle,
+  pub minimal_visualizer: bool,
   pub player_bar_visualizer: PlayerBarVisualizer,
   pub relay_server_url: String,
   pub stop_after_current_track: bool,
@@ -1133,6 +1163,8 @@ pub struct BehaviorConfig {
   // --- Phase 6: layout arrangement ---
   pub sidebar_position: String,
   pub playbar_position: String,
+  /// The look of the phone app: `glass` or `terminal`.
+  pub mobile_look: String,
   /// User-configured initial pane-size defaults. They seed `state.yml` only
   /// when runtime state has no saved sizes yet; later runtime resize changes
   /// stay authoritative.
@@ -1410,9 +1442,11 @@ impl UserConfig {
     #[cfg(not(target_os = "macos"))]
     let is_macos = false;
 
+    let preset = default_preset(IS_PHONE);
+
     UserConfig {
-      theme: Default::default(),
-      current_preset: ThemePreset::Default,
+      theme: preset.to_theme(),
+      current_preset: preset,
       custom_theme: Default::default(),
       #[cfg(feature = "cover-art")]
       cover_art_dither_color: None,
@@ -1467,6 +1501,8 @@ impl UserConfig {
         audio_analysis: Key::Char('v'),
         #[cfg(feature = "milkdrop")]
         milkdrop: Key::Char('m'),
+        #[cfg(feature = "youtube-video")]
+        video_view: Key::Char('Y'),
         lyrics_view: Key::Char('B'),
         miniplayer_view: Key::Char('T'),
         cover_art_view: Key::Char('G'),
@@ -1532,6 +1568,7 @@ impl UserConfig {
         paused_icon: "⏸".to_string(),
         set_window_title: true,
         visualizer_style: VisualizerStyle::default(),
+        minimal_visualizer: false,
         player_bar_visualizer: PlayerBarVisualizer::default(),
         relay_server_url: "wss://spotatui-party.spotatui.workers.dev/ws".to_string(),
         stop_after_current_track: false,
@@ -1625,6 +1662,7 @@ impl UserConfig {
         // --- Phase 6: layout arrangement ---
         sidebar_position: "left".to_string(),
         playbar_position: "bottom".to_string(),
+        mobile_look: DEFAULT_MOBILE_LOOK.to_string(),
         sidebar_width_percent: None,
         playbar_height_rows: None,
         library_height_percent: None,
@@ -1724,6 +1762,8 @@ impl UserConfig {
     to_keys!(audio_analysis);
     #[cfg(feature = "milkdrop")]
     to_keys!(milkdrop);
+    #[cfg(feature = "youtube-video")]
+    to_keys!(video_view);
     to_keys!(lyrics_view);
     to_keys!(miniplayer_view);
     to_keys!(cover_art_view);
@@ -2027,6 +2067,10 @@ impl UserConfig {
       self.behavior.visualizer_style = visualizer_style;
     }
 
+    if let Some(minimal_visualizer) = behavior_config.minimal_visualizer {
+      self.behavior.minimal_visualizer = minimal_visualizer;
+    }
+
     if let Some(relay_server_url) = behavior_config.relay_server_url {
       let trimmed = relay_server_url.trim();
       if !trimmed.is_empty() {
@@ -2214,8 +2258,7 @@ impl UserConfig {
     }
     if let Some(enable_streaming) = behavior_config.enable_streaming {
       // A phone always runs the player and has no row to turn it back on.
-      self.behavior.enable_streaming =
-        enable_streaming || cfg!(any(target_os = "android", target_os = "ios"));
+      self.behavior.enable_streaming = enable_streaming || IS_PHONE;
     }
     if let Some(name) = behavior_config.streaming_device_name {
       let name = name.trim();
@@ -2488,6 +2531,13 @@ impl UserConfig {
         ),
       }
     }
+    if let Some(look) = behavior_config.mobile_look.as_deref().map(str::trim) {
+      if MOBILE_LOOKS.contains(&look) {
+        self.behavior.mobile_look = look.to_string();
+      } else {
+        log::warn!("[config] invalid mobile_look '{look}'; keeping the default");
+      }
+    }
     if let Some(w) = behavior_config.small_terminal_width {
       self.behavior.small_terminal_width = w.max(1);
     }
@@ -2561,6 +2611,8 @@ impl UserConfig {
       k.audio_analysis,
       #[cfg(feature = "milkdrop")]
       k.milkdrop,
+      #[cfg(feature = "youtube-video")]
+      k.video_view,
       k.lyrics_view,
       k.miniplayer_view,
       k.cover_art_view,
@@ -2809,6 +2861,7 @@ impl UserConfig {
       paused_icon: Some(self.behavior.paused_icon.clone()),
       set_window_title: Some(self.behavior.set_window_title),
       visualizer_style: Some(self.behavior.visualizer_style),
+      minimal_visualizer: Some(self.behavior.minimal_visualizer),
       relay_server_url: Some(self.behavior.relay_server_url.clone()),
       sync_token: self.behavior.sync_token.clone(),
       local_music_path: self.behavior.local_music_path.clone(),
@@ -2910,6 +2963,8 @@ impl UserConfig {
       default_sort_recently_played: Some(self.behavior.default_sort_recently_played.clone()),
       sidebar_position: Some(self.behavior.sidebar_position.clone()),
       playbar_position: Some(self.behavior.playbar_position.clone()),
+      mobile_look: (self.behavior.mobile_look != DEFAULT_MOBILE_LOOK)
+        .then(|| self.behavior.mobile_look.clone()),
       sidebar_width_percent: self.behavior.sidebar_width_percent,
       playbar_height_rows: self.behavior.playbar_height_rows,
       library_height_percent: self.behavior.library_height_percent,
@@ -2966,6 +3021,8 @@ impl UserConfig {
       audio_analysis: Some(key_to_config_string(self.keys.audio_analysis)),
       #[cfg(feature = "milkdrop")]
       milkdrop: Some(key_to_config_string(self.keys.milkdrop)),
+      #[cfg(feature = "youtube-video")]
+      video_view: Some(key_to_config_string(self.keys.video_view)),
       lyrics_view: Some(key_to_config_string(self.keys.lyrics_view)),
       miniplayer_view: Some(key_to_config_string(self.keys.miniplayer_view)),
       cover_art_view: Some(key_to_config_string(self.keys.cover_art_view)),
@@ -3309,6 +3366,45 @@ mod tests {
       serde_yaml::from_str(&std::fs::read_to_string(dir.path().join("config.yml")).unwrap())
         .unwrap();
     assert_eq!(saved["keybindings"]["pin_playlist"].as_str(), Some("u"));
+  }
+
+  #[test]
+  fn minimal_visualizer_defaults_to_false_and_round_trips_config() {
+    use super::{UserConfig, UserConfigPaths, UserConfigString};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+
+    let mut config = UserConfig::new();
+
+    assert!(!config.behavior.minimal_visualizer);
+
+    config
+      .load_behaviorconfig(serde_yaml::from_str("{}").unwrap())
+      .unwrap();
+
+    assert!(!config.behavior.minimal_visualizer);
+
+    config.path_to_config = Some(UserConfigPaths {
+      config_file_path: path.clone(),
+    });
+
+    for enabled in [true, false] {
+      config
+        .load_behaviorconfig(
+          serde_yaml::from_str(&format!("minimal_visualizer: {enabled}")).unwrap(),
+        )
+        .unwrap();
+
+      assert_eq!(config.behavior.minimal_visualizer, enabled);
+
+      config.save_config().unwrap();
+
+      let saved: UserConfigString =
+        serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+
+      assert_eq!(saved.behavior.unwrap().minimal_visualizer, Some(enabled),);
+    }
   }
 
   #[test]
@@ -4645,6 +4741,29 @@ dj_api_key: null
   }
 
   #[test]
+  fn mobile_look_loads_a_known_look_and_keeps_glass_for_another() {
+    use super::{BehaviorConfigString, UserConfig};
+
+    let behavior: BehaviorConfigString = serde_yaml::from_str("mobile_look: terminal\n").unwrap();
+    let mut config = UserConfig::new();
+    config.load_behaviorconfig(behavior).unwrap();
+    assert_eq!(config.behavior.mobile_look, "terminal");
+
+    let behavior: BehaviorConfigString = serde_yaml::from_str("mobile_look: paper\n").unwrap();
+    let mut config = UserConfig::new();
+    config.load_behaviorconfig(behavior).unwrap();
+    assert_eq!(config.behavior.mobile_look, "glass");
+  }
+
+  #[test]
+  fn a_phone_starts_with_the_amber_preset_and_a_desktop_with_the_default() {
+    use super::{default_preset, ThemePreset};
+
+    assert_eq!(default_preset(true), ThemePreset::Amber);
+    assert_eq!(default_preset(false), ThemePreset::Default);
+  }
+
+  #[test]
   fn discord_rpc_client_id_trims_and_treats_blank_as_unset() {
     use super::{BehaviorConfigString, UserConfig};
 
@@ -4983,5 +5102,35 @@ mod language_tests {
         serde_yaml::from_str(&format!("language: {value}")).unwrap();
       assert_eq!(config.language, Some(expected), "{value}");
     }
+  }
+
+  #[cfg(feature = "youtube-video")]
+  #[test]
+  fn the_video_view_binding_round_trips_and_is_reserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    let mut config = UserConfig::new();
+    config.path_to_config = Some(UserConfigPaths {
+      config_file_path: path.clone(),
+    });
+    assert_eq!(config.keys.video_view, Key::Char('Y'));
+    assert!(config.named_action_keys().contains(&Key::Char('Y')));
+
+    config
+      .load_keybindings(KeyBindingsString {
+        video_view: Some("ctrl-y".into()),
+        ..Default::default()
+      })
+      .unwrap();
+    assert_eq!(config.keys.video_view, Key::Ctrl('y'));
+    assert!(config.named_action_keys().contains(&Key::Ctrl('y')));
+
+    config.save_config().unwrap();
+    let saved: UserConfigString =
+      serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+      saved.keybindings.unwrap().video_view.as_deref(),
+      Some("ctrl-y")
+    );
   }
 }

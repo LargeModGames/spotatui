@@ -1711,7 +1711,7 @@ mod tests {
         track("spotify:track:following", "Following"),
       ]);
     }
-    let player = Arc::new(LocalPlayer::without_audio_device(false));
+    let player = Arc::new(LocalPlayer::without_audio_device());
     let failed = track("youtube:video:failed", "Failed");
     let fetch_id = publish_pending_decoded(&app, &player, &failed, None).await;
     (app, rx, fetch_id)
@@ -1759,7 +1759,7 @@ mod tests {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     let (app, rx) = test_app_with_rx();
-    let player = Arc::new(LocalPlayer::without_audio_device(false));
+    let player = Arc::new(LocalPlayer::without_audio_device());
     publish_pending_decoded(&app, &player, &track("youtube:seed", "Seed"), None).await;
     {
       let mut guard = app.lock().await;
@@ -2283,7 +2283,7 @@ mod tests {
     );
     state.claim_decoded_sink(Source::Local);
     let app = Arc::new(Mutex::new(state));
-    let player = Arc::new(LocalPlayer::without_audio_device(false));
+    let player = Arc::new(LocalPlayer::without_audio_device());
     publish_pending_decoded(&app, &player, &browsed, None).await;
     app.lock().await.dispatch(IoEvent::StartPlayback(
       Some("file:///music/new.flac".into()),
@@ -2383,7 +2383,7 @@ mod tests {
     });
     state.queue_slot_desired_playing = false;
     let app = Arc::new(Mutex::new(state));
-    let player = Arc::new(LocalPlayer::without_audio_device(false));
+    let player = Arc::new(LocalPlayer::without_audio_device());
     let mut queued = station.clone();
     queued.uri = Some("file:///music/queued.flac".into());
     publish_pending_decoded(&app, &player, &queued, None).await;
@@ -2445,7 +2445,7 @@ mod tests {
     let (tx, rx) = channel();
     let app = Arc::new(Mutex::new(App::new(tx, UserConfig::new(), None)));
     let queued = track("file:///music/queued.flac", "Queued track");
-    let player = Arc::new(LocalPlayer::without_audio_device(false));
+    let player = Arc::new(LocalPlayer::without_audio_device());
     publish_pending_decoded(&app, &player, &queued, None).await;
 
     app.lock().await.next_track();
@@ -2463,7 +2463,7 @@ mod tests {
     use crate::infra::queue::QueueNowPlaying;
     let (tx, rx) = channel();
     let app = Arc::new(Mutex::new(App::new(tx, UserConfig::new(), None)));
-    let player = Arc::new(LocalPlayer::without_audio_device(false));
+    let player = Arc::new(LocalPlayer::without_audio_device());
     let first = track("file:///music/first.flac", "First");
     let successor = track("file:///music/next.flac", "Successor");
     let first_id = publish_pending_decoded(&app, &player, &first, None).await;
@@ -2490,7 +2490,7 @@ mod tests {
   async fn finishing_local_staging_keeps_the_same_decoded_item_id() {
     use crate::infra::queue::QueueNowPlaying;
     let app = test_app();
-    let player = Arc::new(LocalPlayer::without_audio_device(false));
+    let player = Arc::new(LocalPlayer::without_audio_device());
     let item = track("file:///music/queued.flac", "Queued");
     let id = publish_pending_decoded(&app, &player, &item, None).await;
 
@@ -2521,7 +2521,7 @@ mod tests {
     use crate::infra::local::LocalPlaybackState;
 
     let app = test_app();
-    let player = Arc::new(LocalPlayer::without_audio_device(true));
+    let player = Arc::new(LocalPlayer::with_removed_audio_device_for_test());
     let queued = track("file:///music/queued.flac", "Queued track");
     publish_pending_decoded(&app, &player, &queued, None).await;
     {

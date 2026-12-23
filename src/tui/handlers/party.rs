@@ -8,8 +8,16 @@ const PARTY_NAME_MAX_LEN: usize = 32;
 
 pub fn handler(key: Key, app: &mut App) {
   match app.party_status() {
-    PartyStatus::Disconnected | PartyStatus::Connecting => {
+    PartyStatus::Disconnected => {
       handle_disconnected_menu(key, app);
+    }
+    PartyStatus::Connecting => {
+      if key == Key::Esc {
+        handle_code_input(key, app);
+      } else if key == app.user_config.keys.back {
+        handle_code_input(Key::Esc, app);
+        app.pop_navigation_stack();
+      }
     }
     PartyStatus::Hosting => {
       handle_hosting_menu(key, app);
@@ -21,10 +29,7 @@ pub fn handler(key: Key, app: &mut App) {
 }
 
 fn handle_disconnected_menu(key: Key, app: &mut App) {
-  if app.view.party_input.is_empty()
-    && app.view.party_join_name.is_empty()
-    && !app.party_status().eq(&PartyStatus::Connecting)
-  {
+  if app.view.party_input.is_empty() && app.view.party_join_name.is_empty() {
     match key {
       Key::Esc => {
         app.pop_navigation_stack();
@@ -197,5 +202,19 @@ mod tests {
     assert_eq!(app.view.party_input_idx, 0);
     assert!(app.view.party_join_name.is_empty());
     assert_eq!(app.get_current_route().id, RouteId::Party);
+  }
+
+  #[test]
+  fn esc_while_connecting_clears_entry_opened_before_the_transition() {
+    let mut app = App::default();
+    handler(Key::Char('2'), &mut app);
+    handler(Key::Char('a'), &mut app);
+    app.set_party_status(PartyStatus::Connecting);
+
+    handler(Key::Esc, &mut app);
+
+    assert!(app.view.party_input.is_empty());
+    assert_eq!(app.view.party_input_idx, 0);
+    assert!(app.view.party_join_name.is_empty());
   }
 }

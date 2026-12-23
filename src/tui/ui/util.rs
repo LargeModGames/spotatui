@@ -12,15 +12,27 @@ use rspotify::model::artist::SimplifiedArtist;
 use std::cell::Cell;
 use std::time::Duration;
 
+/// Main's active/hovered highlight steps aside while a detached pane has the keys.
+pub fn main_highlight_state(app: &App, highlight_state: (bool, bool)) -> (bool, bool) {
+  if crate::tui::layout::focused_detached_pane(app).is_some() {
+    (false, false)
+  } else {
+    highlight_state
+  }
+}
+
 pub fn get_search_results_highlight_state(
   app: &App,
   block_to_match: SearchResultBlock,
 ) -> (bool, bool) {
   let current_route = app.get_current_route();
-  (
-    app.view.search_selected_block == block_to_match,
-    current_route.hovered_block == ActiveBlock::SearchResultBlock
-      && app.view.search_hovered_block == block_to_match,
+  main_highlight_state(
+    app,
+    (
+      app.view.search_selected_block == block_to_match,
+      current_route.hovered_block == ActiveBlock::SearchResultBlock
+        && app.view.search_hovered_block == block_to_match,
+    ),
   )
 }
 
@@ -30,7 +42,7 @@ pub fn get_artist_highlight_state(app: &App, block_to_match: ArtistBlock) -> (bo
     let is_hovered = artist.artist_selected_block == block_to_match;
     let is_selected = current_route.hovered_block == ActiveBlock::ArtistBlock
       && artist.artist_hovered_block == block_to_match;
-    (is_hovered, is_selected)
+    main_highlight_state(app, (is_hovered, is_selected))
   } else {
     (false, false)
   }
@@ -80,6 +92,7 @@ pub fn draw_selectable_list<S>(
 ) where
   S: std::convert::AsRef<str>,
 {
+  let highlight_state = main_highlight_state(app, highlight_state);
   let mut state = ListState::default();
 
   let visible_rows = layout_chunk.height.saturating_sub(2) as usize; // inner area without borders

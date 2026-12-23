@@ -184,7 +184,7 @@ pub fn full_image_support() -> bool {
 
 /// The protocol and the cell size in pixels (width, height) for animated frames, when
 /// the probed terminal draws Kitty or Sixel images.
-#[cfg(feature = "milkdrop")]
+#[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
 pub fn frame_protocol() -> Option<(tidewarp_term::Protocol, (u32, u32))> {
   let picker = &RENDERER.get()?.picker;
   let protocol = animated_protocol(picker.protocol_type(), picker.tmux_detected())?;
@@ -194,7 +194,7 @@ pub fn frame_protocol() -> Option<(tidewarp_term::Protocol, (u32, u32))> {
 
 /// The protocol for animated frames. tmux passes a Kitty image on only in its
 /// passthrough wrapper, which the frames do not have, so Kitty inside tmux gives `None`.
-#[cfg(feature = "milkdrop")]
+#[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
 fn animated_protocol(protocol: ProtocolType, tmux: bool) -> Option<tidewarp_term::Protocol> {
   match protocol {
     ProtocolType::Kitty if !tmux => Some(tidewarp_term::Protocol::Kitty),
@@ -764,7 +764,7 @@ mod tests {
   use image::{DynamicImage, Rgb, RgbImage};
   use ratatui::{backend::TestBackend, Terminal};
 
-  #[cfg(feature = "milkdrop")]
+  #[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
   #[test]
   fn animated_frames_use_kitty_only_outside_tmux() {
     use tidewarp_term::Protocol;

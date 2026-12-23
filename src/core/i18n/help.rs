@@ -44,6 +44,10 @@ pub struct HelpStrings {
   pub milkdrop_preset: &'static str,
   #[cfg(feature = "milkdrop")]
   pub milkdrop_open: &'static str,
+  #[cfg(feature = "youtube-video")]
+  pub video_view: &'static str,
+  #[cfg(feature = "youtube-video")]
+  pub video_fullscreen: &'static str,
   pub lyrics_view: &'static str,
   pub lyrics_scroll: &'static str,
   pub lyrics_follow: &'static str,
@@ -164,6 +168,8 @@ pub struct HelpStrings {
   pub context_sidebar_playlists: &'static str,
   pub context_sortable_lists: &'static str,
   pub context_ai_dj: &'static str,
+  #[cfg(feature = "youtube-video")]
+  pub context_youtube: &'static str,
   pub library_sidebar: &'static str,
   pub title: &'static str,
   pub column_description: &'static str,
@@ -221,6 +227,10 @@ pub const EN: HelpStrings = HelpStrings {
   milkdrop_preset: "Previous / next MilkDrop preset (in MilkDrop)",
   #[cfg(feature = "milkdrop")]
   milkdrop_open: "Show MilkDrop visuals",
+  #[cfg(feature = "youtube-video")]
+  video_view: "Show YouTube video in the main pane",
+  #[cfg(feature = "youtube-video")]
+  video_fullscreen: "Toggle fullscreen in the video view",
   lyrics_view: "Go to lyrics view",
   lyrics_scroll: "Scroll lyrics (pauses auto-follow)",
   lyrics_follow: "Resume following the current lyric line",
@@ -342,6 +352,8 @@ pub const EN: HelpStrings = HelpStrings {
   context_sidebar_playlists: "Spotify playlists sidebar",
   context_sortable_lists: "Track/Album/Artist list",
   context_ai_dj: "AI DJ",
+  #[cfg(feature = "youtube-video")]
+  context_youtube: "YouTube",
   library_sidebar: "Library sidebar",
   title: "Help",
   column_description: "Description",
@@ -402,6 +414,10 @@ pub const ZH_HANS: HelpStrings = HelpStrings {
   lyrics_seek: "跳转到所选歌词行",
   miniplayer: "切换迷你播放器",
   cover_art: "打开封面界面",
+  #[cfg(feature = "youtube-video")]
+  video_view: "在主窗格显示 YouTube 视频",
+  #[cfg(feature = "youtube-video")]
+  video_fullscreen: "切换视频全屏",
   back: "返回；无处可返回时退出",
   source_device: "切换音源或选择播放设备",
   reconnect_streaming: "重新连接内置播放",
@@ -513,6 +529,8 @@ pub const ZH_HANS: HelpStrings = HelpStrings {
   context_playlist_sync: "播放列表同步",
   context_sidebar_playlists: "Spotify 播放列表侧栏",
   context_sortable_lists: "歌曲／专辑／艺人列表",
+  #[cfg(feature = "youtube-video")]
+  context_youtube: "YouTube",
   library_sidebar: "音乐库侧栏",
   title: "帮助",
   column_description: "说明",
@@ -574,6 +592,10 @@ pub const ZH_HANT: HelpStrings = HelpStrings {
   lyrics_seek: "跳轉到所選歌詞行",
   miniplayer: "切換迷你播放器",
   cover_art: "開啟封面畫面",
+  #[cfg(feature = "youtube-video")]
+  video_view: "在主窗格顯示 YouTube 影片",
+  #[cfg(feature = "youtube-video")]
+  video_fullscreen: "切換影片全螢幕",
   back: "返回；無處可返回時離開",
   source_device: "切換來源或選擇播放裝置",
   reconnect_streaming: "重新連線內建串流",
@@ -685,6 +707,8 @@ pub const ZH_HANT: HelpStrings = HelpStrings {
   context_playlist_sync: "播放清單同步",
   context_sidebar_playlists: "Spotify 播放清單側邊欄",
   context_sortable_lists: "歌曲／專輯／藝人清單",
+  #[cfg(feature = "youtube-video")]
+  context_youtube: "YouTube",
   library_sidebar: "音樂庫側邊欄",
   title: "說明",
   column_description: "說明",

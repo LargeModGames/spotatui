@@ -143,6 +143,17 @@ fn previous_track_routes_through_the_transport_method() {
 }
 
 #[test]
+fn previous_after_three_seconds_lets_spotify_restart_the_track() {
+  let (mut app, rx) = app_with_channel();
+  app.song_progress_ms = 20_000;
+
+  app.apply(Action::PreviousTrack);
+
+  assert!(matches!(rx.try_recv(), Ok(IoEvent::PreviousTrack)));
+  assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn seek_to_with_a_track_context_dispatches_seek() {
   let (mut app, rx) = app_with_channel();
   app.current_playback_context = Some(playback_context_with_track(true));

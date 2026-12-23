@@ -45,6 +45,20 @@ impl App {
     }
   }
 
+  /// Close `pane`; when it had focus, move the focus to its adjacent surviving pane.
+  pub fn close_pane(&mut self, pane: Pane) -> bool {
+    let was_focused = self.view.focused_pane == pane;
+    let adjacent = self.runtime_state.pane_layout.adjacent_after_close(pane);
+    let changed = self.change_pane_layout(|tree| tree.close(pane));
+    if changed && was_focused {
+      if let Some(adjacent) = adjacent.filter(|pane| self.runtime_state.pane_layout.contains(*pane))
+      {
+        self.view.focused_pane = adjacent;
+      }
+    }
+    changed
+  }
+
   /// Run `change` on the pane layout and save it when it reports a change.
   pub fn change_pane_layout(&mut self, change: impl FnOnce(&mut PaneNode) -> bool) -> bool {
     if !change(&mut self.runtime_state.pane_layout) {

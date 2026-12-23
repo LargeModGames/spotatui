@@ -1,0 +1,1 @@
+- **Minimal terminal visualizer**: Set `behavior.minimal_visualizer` to `true` to hide the status panel, FPS counter, key hints and borders while keeping the existing visualizer styles and controls ([#1315](https://github.com/LargeModGames/spotatui/issues/1315)).

@@ -21,6 +21,7 @@ spotatui comes with several built-in theme presets. Access them via `Alt-,` (`Ct
 | Catppuccin Mocha | Popular pastel dark theme                   |
 | Tokyo Night      | The [Tokyo Night](https://github.com/folke/tokyonight.nvim) palette |
 | Kanagawa         | The [Kanagawa](https://github.com/rebelot/kanagawa.nvim) Wave palette, ink blues inspired by Hokusai |
+| Amber            | spotatui's own amber on warm ink, the default of the Terminal look in the mobile app |
 
 ## Custom Themes
 
@@ -58,6 +59,9 @@ colors by hand.
 Preset names must match the names in the table above exactly, case and
 parentheses included (`"Default (Cyan)"`, `"Tokyo Night"`). Any other value is
 treated as `Custom`.
+
+Versions released before Amber read it as `Custom`. If you save settings in
+one of those versions, select Amber again after upgrading.
 
 ### Color Values
 

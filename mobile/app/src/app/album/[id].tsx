@@ -1,25 +1,28 @@
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Fragment, useCallback } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { albumKind, albumPlay, lengthLine, releaseLine, yearOf } from '@gui/pagesModel';
 
-import { Cover } from '@/components/Cover';
+import { openCollection, type CollectionParams } from '@/collections';
+import { Collection } from '@/components/Collection';
 import { Icon } from '@/components/Icon';
-import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
-import { TrackRow } from '@/components/TrackRow';
+import { SongRow } from '@/components/TrackRow';
 import { useChannel, useSend } from '@/core-context';
 import { usePlayback } from '@/playback';
-import { colors, fonts, TOUCH, type } from '@/theme';
+import { Key, T } from '@/terminal/kit';
+import { useTerminal } from '@/terminal/term';
+import { colors, fonts, iconButton, type } from '@/theme';
+import { useTrackMenu } from '@/trackMenu';
 
-/** An album by its Spotify id, laid out as in Spotify's app; `name` and `image` show while it loads. */
+/** An album by its Spotify id. */
 export default function AlbumScreen() {
-  const { id, name, image } = useLocalSearchParams<{ id: string; name?: string; image?: string }>();
+  const term = useTerminal();
+  const { id, name, image } = useLocalSearchParams<CollectionParams>();
   const send = useSend();
   const { item } = usePlayback();
-  const insets = useSafeAreaInsets();
   const payload = useChannel('album');
+  const { isLiked, open } = useTrackMenu();
   const album = payload?.album?.id === id ? payload.album : null;
   // The core keeps one album, so a screen under a newer album asks again when it shows.
   useFocusEffect(
@@ -30,114 +33,70 @@ export default function AlbumScreen() {
   const tracks = album?.tracks ?? [];
   const saved = !!payload?.saved && !!album;
   const playsHere = !!album?.uri && item?.context_uri === album.uri;
-  const playing = playsHere && !!item?.is_playing;
-  const year = yearOf(album?.release_date ?? null);
-  const released = releaseLine(album?.release_date ?? null);
   const play = (index: number) => {
     const action = album && albumPlay(album, index);
     if (action) send(action);
   };
+  const released = releaseLine(album?.release_date ?? null);
+  const toggleSaved = () => send(saved ? { UnsaveAlbum: id } : { SaveAlbum: id });
+  const artists = album?.artists.map((artist, index) => (
+    <Fragment key={`${index}-${artist.name}`}>
+      {index > 0 && ', '}
+      <Text onPress={() => openCollection('artist', artist.id, artist.name)}>{artist.name}</Text>
+    </Fragment>
+  ));
+  const saveLabel = saved ? 'Remove from Your Library' : 'Save to Your Library';
   return (
-    <View style={styles.screen}>
-      <FlatList
-        data={tracks}
-        keyExtractor={(track, index) => `${index}-${track.uri}`}
-        contentContainerStyle={{ paddingBottom: MINI_PLAYER_SPACE + insets.bottom }}
-        ListHeaderComponent={
-          <SafeAreaView edges={['top']} style={styles.header}>
-            <Pressable style={styles.back} onPress={() => router.back()} accessibilityLabel="Back">
-              <Icon name="back" size={24} />
-            </Pressable>
-            <Cover uri={album?.image_url ?? (image || null)} size={240} style={styles.cover} />
-            <View style={styles.words}>
-              <Text style={styles.name}>{album?.name ?? name ?? 'Loading…'}</Text>
-              {album && (
-                <Text style={styles.artists} numberOfLines={2}>
-                  {album.artists.map((artist, index) => (
-                    <Fragment key={`${index}-${artist.name}`}>
-                      {index > 0 && ', '}
-                      <Text
-                        onPress={() =>
-                          artist.id &&
-                          router.push({ pathname: '/artist/[id]', params: { id: artist.id, name: artist.name } })
-                        }>
-                        {artist.name}
-                      </Text>
-                    </Fragment>
-                  ))}
-                </Text>
-              )}
-              {album && <Text style={type.small}>{[albumKind(album.album_type), year].filter(Boolean).join(' · ')}</Text>}
-            </View>
-            {album && (
-              <View style={styles.actions}>
-                <Pressable
-                  style={styles.icon}
-                  onPress={() => send(saved ? { UnsaveAlbum: id } : { SaveAlbum: id })}
-                  accessibilityLabel={saved ? 'Remove from Your Library' : 'Save to Your Library'}
-                  accessibilityState={{ selected: saved }}>
-                  <Icon name={saved ? 'saved' : 'addCircle'} size={26} color={saved ? colors.accent : colors.muted} />
-                </Pressable>
-                <View style={styles.spacer} />
-                <Pressable
-                  style={styles.icon}
-                  onPress={() => send({ SetShuffle: !item?.shuffle })}
-                  accessibilityLabel="Shuffle"
-                  accessibilityState={{ selected: !!item?.shuffle }}>
-                  <Icon name="shuffle" size={24} color={item?.shuffle ? colors.accent : colors.muted} />
-                </Pressable>
-                <Pressable
-                  style={styles.play}
-                  disabled={tracks.length === 0}
-                  onPress={() => (playsHere ? send('TogglePlayback') : play(0))}
-                  accessibilityLabel={playing ? `Pause ${album.name}` : `Play ${album.name}`}>
-                  <Icon name={playing ? 'pause' : 'play'} size={28} color={colors.onAccent} />
-                </Pressable>
-              </View>
-            )}
-          </SafeAreaView>
-        }
-        renderItem={({ item: track, index }) => (
-          <TrackRow
-            image={null}
-            cover={false}
-            title={track.name}
-            subtitle={track.artists.join(', ')}
-            playing={!!track.uri && track.uri === item?.uri}
-            onPress={() => play(index)}
-          />
-        )}
-        ListFooterComponent={
-          album ? (
-            <View style={styles.footer}>
-              {released && <Text style={styles.released}>{released}</Text>}
-              <Text style={type.small}>{lengthLine(tracks)}</Text>
-            </View>
-          ) : null
-        }
-      />
-      <MiniPlayer edge />
-    </View>
+    <Collection
+      ranked
+      image={album?.image_url ?? (image || null)}
+      title={album?.name ?? name ?? 'Loading…'}
+      byline={album && (term ? <T color={term.T.active} lines={2}>{artists}</T> : <Text style={styles.artists} numberOfLines={2}>{artists}</Text>)}
+      meta={album ? [albumKind(album.album_type), yearOf(album.release_date), lengthLine(tracks)].filter(Boolean).join(' · ') : undefined}
+      action={
+        album && (term ? (
+          <Key label={saved ? 'Saved' : 'Save'} on={saved} onPress={toggleSaved} hint={saveLabel} />
+        ) : (
+          <Pressable
+            style={styles.icon}
+            onPress={toggleSaved}
+            accessibilityLabel={saveLabel}
+            accessibilityState={{ selected: saved }}>
+            <Icon name={saved ? 'saved' : 'addCircle'} size={26} color={saved ? colors.accent : colors.text} />
+          </Pressable>
+        ))
+      }
+      playing={playsHere && !!item?.is_playing}
+      canPlay={tracks.length > 0}
+      onPlay={() => (playsHere ? send('TogglePlayback') : play(0))}
+      data={tracks}
+      keyExtractor={(track, index) => `${index}-${track.uri}`}
+      renderItem={({ item: track, index }) => (
+        <SongRow
+          track={track}
+          cover={false}
+          rank={index + 1}
+          inset={30}
+          liked={isLiked(track)}
+          onPress={() => play(index)}
+          onMore={() => open(track)}
+        />
+      )}
+      footer={
+        !album || !released ? null : term ? (
+          <T lines={0} color={term.T.dim} style={{ paddingTop: term.row }}>Released {released}</T>
+        ) : (
+          <View style={styles.footer}>
+            <Text style={type.small}>{released}</Text>
+          </View>
+        )
+      }
+    />
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
-  header: {
-    gap: 16,
-    paddingHorizontal: 16,
-    paddingBottom: 8,
-    experimental_backgroundImage: `linear-gradient(#2a3140, ${colors.background} 380px)`,
-  },
-  back: { width: TOUCH, height: TOUCH, marginLeft: -12, alignItems: 'center', justifyContent: 'center' },
-  cover: { alignSelf: 'center', boxShadow: '0 12px 32px rgba(0,0,0,0.5)' },
-  words: { gap: 8 },
-  name: { fontFamily: fonts.extrabold, fontSize: 24, letterSpacing: -0.5, color: colors.text },
-  artists: { fontFamily: fonts.bold, fontSize: 13, color: colors.text },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  spacer: { flex: 1 },
-  icon: { width: TOUCH, height: TOUCH, alignItems: 'center', justifyContent: 'center' },
-  play: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent },
-  footer: { gap: 4, paddingHorizontal: 16, paddingTop: 16 },
-  released: { fontFamily: fonts.medium, fontSize: 13, color: colors.text },
+  artists: { fontFamily: fonts.semibold, fontSize: 14, color: 'rgba(255,255,255,0.86)' },
+  icon: { ...iconButton, marginTop: -8, marginRight: -10 },
+  footer: { paddingHorizontal: 30, paddingTop: 16 },
 });

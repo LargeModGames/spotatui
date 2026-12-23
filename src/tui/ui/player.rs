@@ -28,6 +28,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::util::{
   create_artist_string, display_track_progress, get_color, get_track_progress_percentage,
+  main_highlight_state,
 };
 
 const PLAYBAR_CONTROLS: [PlaybarControl; 8] = [
@@ -1126,14 +1127,17 @@ fn render_local_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect, view: 
   };
 
   let current_route = app.get_current_route();
-  let highlight_state = (
-    matches!(
-      current_route.active_block,
-      ActiveBlock::PlayBar | ActiveBlock::MiniPlayer
-    ),
-    matches!(
-      current_route.hovered_block,
-      ActiveBlock::PlayBar | ActiveBlock::MiniPlayer
+  let highlight_state = main_highlight_state(
+    app,
+    (
+      matches!(
+        current_route.active_block,
+        ActiveBlock::PlayBar | ActiveBlock::MiniPlayer
+      ),
+      matches!(
+        current_route.hovered_block,
+        ActiveBlock::PlayBar | ActiveBlock::MiniPlayer
+      ),
     ),
   );
 
@@ -1503,14 +1507,17 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
       );
 
       let current_route = app.get_current_route();
-      let highlight_state = (
-        matches!(
-          current_route.active_block,
-          ActiveBlock::PlayBar | ActiveBlock::MiniPlayer
-        ),
-        matches!(
-          current_route.hovered_block,
-          ActiveBlock::PlayBar | ActiveBlock::MiniPlayer
+      let highlight_state = main_highlight_state(
+        app,
+        (
+          matches!(
+            current_route.active_block,
+            ActiveBlock::PlayBar | ActiveBlock::MiniPlayer
+          ),
+          matches!(
+            current_route.hovered_block,
+            ActiveBlock::PlayBar | ActiveBlock::MiniPlayer
+          ),
         ),
       );
 
@@ -1710,14 +1717,17 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
         &format!("{:-2}", app.desired_volume()),
       );
       let current_route = app.get_current_route();
-      let highlight_state = (
-        matches!(
-          current_route.active_block,
-          ActiveBlock::PlayBar | ActiveBlock::MiniPlayer
-        ),
-        matches!(
-          current_route.hovered_block,
-          ActiveBlock::PlayBar | ActiveBlock::MiniPlayer
+      let highlight_state = main_highlight_state(
+        app,
+        (
+          matches!(
+            current_route.active_block,
+            ActiveBlock::PlayBar | ActiveBlock::MiniPlayer
+          ),
+          matches!(
+            current_route.hovered_block,
+            ActiveBlock::PlayBar | ActiveBlock::MiniPlayer
+          ),
         ),
       );
       let mut title_spans = vec![Span::styled(

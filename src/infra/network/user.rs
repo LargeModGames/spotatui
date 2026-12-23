@@ -253,6 +253,7 @@ impl UserNetwork for Network {
 
   async fn get_recently_played(&mut self, navigate: bool) {
     let limit = self.large_search_limit;
+    let read = self.app.lock().await.begin_recently_played_read();
     match self
       .spotify_get_typed::<CursorBasedPage<PlayHistory>>(
         "me/player/recently-played",
@@ -263,6 +264,13 @@ impl UserNetwork for Network {
       Ok(recently_played) => {
         let domain_page = map_cursor_page(&recently_played, |ph| TrackInfo::from(&ph.track));
         let mut app = self.app.lock().await;
+        // A newer read already wrote the history; an opened page still opens.
+        if !app.land_recently_played_read(read) {
+          if navigate {
+            app.push_navigation_stack(RouteId::RecentlyPlayed, ActiveBlock::RecentlyPlayed);
+          }
+          return;
+        }
         // Check if these tracks are liked.
         let track_check =
           ids::track_check_ids(recently_played.items.iter().map(|ph| ph.track.id.as_ref()));
@@ -270,6 +278,20 @@ impl UserNetwork for Network {
           app.dispatch(IoEvent::CurrentUserSavedTracksContains(track_check));
         }
         app.recently_played = Some(domain_page);
+        app.set_last_played_context(
+          recently_played
+            .items
+            .first()
+            .and_then(|played| played.context.as_ref())
+            .map(|context| context.uri.clone()),
+        );
+        app.set_last_played_album(
+          recently_played
+            .items
+            .first()
+            .and_then(|played| played.track.album.id.as_ref())
+            .map(|id| id.uri()),
+        );
         app.sort_recently_played_items();
         app.bump_display(crate::core::app::DisplayDomain::RecentlyPlayed);
         app
@@ -280,7 +302,10 @@ impl UserNetwork for Network {
         }
       }
       Err(e) => {
-        self.handle_error(anyhow!(e)).await;
+        let mut app = self.app.lock().await;
+        if !app.recently_played_read_is_stale(read) {
+          self.handle_error_with_app(&mut app, anyhow!(e));
+        }
       }
     }
   }

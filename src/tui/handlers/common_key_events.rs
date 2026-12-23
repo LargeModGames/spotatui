@@ -104,6 +104,7 @@ pub fn content_active_block_for_route(route_id: &RouteId) -> Option<ActiveBlock>
     RouteId::RecentlyPlayed => Some(ActiveBlock::RecentlyPlayed),
     RouteId::Search => Some(ActiveBlock::SearchResultBlock),
     RouteId::Artist => Some(ActiveBlock::ArtistBlock),
+    RouteId::Video => Some(ActiveBlock::Video),
     RouteId::Home => Some(ActiveBlock::Home),
     _ => None,
   }

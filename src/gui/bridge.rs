@@ -4,6 +4,7 @@ use crate::core::app::{App, DisplayRevisions};
 use crate::core::i18n::Language;
 use crate::gui::covers::{CoverLinks, COVER_PREFIX};
 use crate::gui::onboarding::BrowserOnboarding;
+use crate::gui::protocol::mobile_home::{self, Home, Startup, TrackWriter};
 use crate::gui::protocol::{self, ClientMessage, ServerMessage};
 use futures::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,6 +27,7 @@ pub(crate) type SharedApp = watch::Receiver<Option<Arc<Mutex<App>>>>;
 #[derive(Clone)]
 pub(crate) struct Link {
   app: SharedApp,
+  startup: Option<Arc<Startup>>,
   onboarding: Arc<BrowserOnboarding>,
   pushes: broadcast::Sender<String>,
   inbox: mpsc::UnboundedSender<ClientMessage>,
@@ -82,6 +84,9 @@ pub(crate) enum CoverSource {
 
 /// The tick loop's side of the bridge.
 pub(crate) struct Publisher {
+  startup: Option<Arc<Startup>>,
+  save_home: bool,
+  track_writer: TrackWriter,
   pushes: broadcast::Sender<String>,
   sent: DisplayRevisions,
   language: Language,
@@ -132,7 +137,11 @@ pub(crate) fn channel(
   let screen_bars = Arc::new(AtomicUsize::new(0));
   let now = Instant::now();
   let covers = Arc::new(CoverLinks::default());
+  let startup = Startup::load().map(Arc::new);
   let publisher = Publisher {
+    startup: startup.clone(),
+    track_writer: TrackWriter::default(),
+    save_home: mobile_home::enabled(),
     pushes: pushes.clone(),
     sent: DisplayRevisions::default(),
     language: onboarding.language(),
@@ -149,6 +158,7 @@ pub(crate) fn channel(
   (
     Link {
       app,
+      startup,
       onboarding,
       pushes,
       inbox,
@@ -168,7 +178,23 @@ pub(crate) fn channel(
 impl Publisher {
   /// Broadcast every channel that changed since the last call.
   pub(crate) fn publish(&mut self, app: &App) {
-    for message in protocol::diff(&self.sent, app, self.language) {
+    if self.save_home {
+      if let Some(snapshot) = Home::capture(app) {
+        self.save_home = false;
+        tokio::task::spawn_blocking(move || snapshot.save());
+      }
+    }
+    self.track_writer.update(app);
+    let expired = self
+      .startup
+      .as_ref()
+      .and_then(|cache| cache.expire(app, Instant::now()));
+    let mut messages = protocol::diff(&self.sent, app, self.language);
+    messages.extend(expired);
+    for mut message in messages {
+      if let Some(cache) = &self.startup {
+        cache.fill(app, &mut message);
+      }
       let _ = self.pushes.send(protocol::encode(&message, &self.covers));
     }
     self.sent = app.display_revisions();
@@ -228,10 +254,21 @@ impl Publisher {
   }
 }
 
-async fn resync(app: &SharedApp, language: Option<Language>) -> Vec<ServerMessage> {
+async fn resync(
+  app: &SharedApp,
+  startup: Option<&Startup>,
+  language: Option<Language>,
+) -> Vec<ServerMessage> {
   let app = app.borrow().clone();
   match app {
-    Some(app) => protocol::resync(&*app.lock().await, language),
+    Some(app) => {
+      let app = app.lock().await;
+      let mut messages = protocol::resync(&app, language);
+      if let Some(cache) = startup {
+        cache.fill_resync(&app, &mut messages);
+      }
+      messages
+    }
     None => Vec::new(),
   }
 }
@@ -263,7 +300,7 @@ where
     protocol::hello(revisions, token, link.window, language),
     protocol::onboarding(views.borrow_and_update().clone()),
   ];
-  outgoing.extend(resync(&apps, Some(language)).await);
+  outgoing.extend(resync(&apps, link.startup.as_deref(), Some(language)).await);
   loop {
     for message in outgoing.drain(..) {
       if sink
@@ -284,7 +321,7 @@ where
         Err(RecvError::Lagged(_)) => {
           // Stale ticks carry no revision; drop the backlog and start over.
           pushes = pushes.resubscribe();
-          outgoing = resync(&apps, None).await;
+          outgoing = resync(&apps, link.startup.as_deref(), None).await;
         }
         Err(RecvError::Closed) => return,
       },
@@ -293,7 +330,7 @@ where
       }
       Ok(()) = apps.changed() => {
         apps.borrow_and_update();
-        outgoing = resync(&apps, Some(language)).await;
+        outgoing = resync(&apps, link.startup.as_deref(), Some(language)).await;
       }
       Ok(()) = frames.changed(), if watching.is_some() => {
         let frame = frames.borrow_and_update().clone();
@@ -455,6 +492,157 @@ pub(crate) mod tests {
     tokio::spawn(run_socket(server, link, None));
     client.next().await.unwrap().unwrap();
     client
+  }
+
+  #[cfg(feature = "streaming")]
+  async fn next_json(client: &mut Client) -> serde_json::Value {
+    let frame = client.next().await.unwrap().unwrap();
+    serde_json::from_str(frame.to_text().unwrap()).unwrap()
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn a_mobile_socket_shows_the_last_track_before_live_playback_without_faking_play_state() {
+    let app = shared_app();
+    let (mut link, mut publisher, _inbox) = booted(Arc::clone(&app));
+    let dir = tempfile::tempdir().unwrap();
+    let mut previous = App::default();
+    previous.spotify_connected = true;
+    *previous.user_mut() = Some(crate::core::test_helpers::user_info("listener"));
+    previous.is_streaming_active = true;
+    previous.last_track_id = Some("0000000000000000000001".into());
+    previous.native_track_info = Some(crate::core::app::NativeTrackInfo {
+      name: "Previous".into(),
+      artists: vec!["Singer".into()],
+      image_url: Some("https://i.scdn.co/image/cover".into()),
+      ..Default::default()
+    });
+    previous.note_display_changes();
+    mobile_home::SavedTrack::capture(&previous)
+      .unwrap()
+      .save(dir.path());
+    let saved = mobile_home::Startup::read(dir.path(), "listener");
+    link.startup = Some(Arc::new(saved));
+    publisher.startup = link.startup.clone();
+    let mut socket = connected(link).await;
+    let playback = async |socket: &mut Client| loop {
+      let message = next_json(socket).await;
+      if message["kind"] == "playback" {
+        break message["payload"].clone();
+      }
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+      let initial = playback(&mut socket).await;
+      assert!(initial["item"].is_null());
+      assert_eq!(initial["preview"]["title"], "Previous");
+      assert_eq!(initial["preview"]["artists"][0], "Singer");
+      assert_eq!(
+        initial["preview"]["image_url"],
+        "https://i.scdn.co/image/cover"
+      );
+      let mut app = app.lock().await;
+      assert!(app.playback_view().0.is_none());
+      app.is_streaming_active = true;
+      app.last_track_id = Some("0000000000000000000002".into());
+      app.native_track_info = Some(crate::core::app::NativeTrackInfo {
+        name: "Live".into(),
+        ..Default::default()
+      });
+      app.note_display_changes();
+      publisher.publish(&app);
+      let live = playback(&mut socket).await;
+      assert_eq!(live["item"]["title"], "Live");
+      assert!(live.get("preview").is_none());
+      app.native_track_info = None;
+      app.note_display_changes();
+      publisher.publish(&app);
+      let stopped = playback(&mut socket).await;
+      assert!(stopped["item"].is_null());
+      assert!(stopped.get("preview").is_none());
+    })
+    .await
+    .unwrap();
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn a_mobile_socket_shows_cached_shelves_before_network_results_and_then_replaces_them() {
+    use crate::core::test_helpers::{discover_shelves, playlist_info, queued_track, user_info};
+    let mut previous = App::default();
+    previous.spotify_connected = true;
+    *previous.user_mut() = Some(user_info("listener"));
+    *previous.playlists_mut() = Some(Default::default());
+    let mut playlist = playlist_info("id", "Home", "listener", false);
+    playlist.image_url = Some("https://i.scdn.co/image/cover".into());
+    previous.all_playlists_mut().push(playlist);
+    previous.recently_played = Some(crate::core::pagination::CursorPaged {
+      items: vec![queued_track("spotify:track:song", "Song")],
+      ..Default::default()
+    });
+    previous.end_discover_fetch(Some(discover_shelves()));
+    previous.note_display_changes();
+    let app = shared_app();
+    let (mut link, mut publisher, _inbox) = booted(Arc::clone(&app));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+      dir.path().join(mobile_home::HOME_FILE),
+      serde_json::to_vec(&Home::capture(&previous).unwrap()).unwrap(),
+    )
+    .unwrap();
+    link.startup = Some(Arc::new(Startup::read(dir.path(), "listener")));
+    publisher.startup = link.startup.clone();
+    {
+      let mut app = app.lock().await;
+      app.fetch_discover();
+      app.note_display_changes();
+    }
+    let mut socket = connected(link).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+      let mut initial = serde_json::json!({});
+      loop {
+        let message = next_json(&mut socket).await;
+        let kind = message["kind"].as_str().unwrap();
+        if kind == "welcome" {
+          break;
+        }
+        initial[kind] = message["payload"].clone();
+      }
+      assert_eq!(
+        initial["library"]["spotify"][0]["image_url"],
+        "https://i.scdn.co/image/cover"
+      );
+      assert_eq!(initial["library"]["editable"], serde_json::json!([]));
+      assert_eq!(initial["discover"]["shelves"][0]["title"], "Daily");
+      assert_eq!(initial["recently_played"]["tracks"][0]["name"], "Song");
+      {
+        let mut app = app.lock().await;
+        assert!(app.playlists().is_none());
+        *app.playlists_mut() = Some(Default::default());
+        publisher.publish(&app);
+      }
+      loop {
+        let message = next_json(&mut socket).await;
+        if message["kind"] == "library" {
+          assert_eq!(message["payload"]["spotify"], serde_json::json!([]));
+          break;
+        }
+      }
+      {
+        let mut app = app.lock().await;
+        app.end_discover_fetch(None);
+        app.note_display_changes();
+        publisher.publish(&app);
+      }
+      loop {
+        let message = next_json(&mut socket).await;
+        if message["kind"] == "discover" && message["payload"]["loading"] == false {
+          assert!(message["payload"]["shelves"].is_null());
+          break;
+        }
+      }
+    })
+    .await
+    .unwrap();
   }
 
   /// Sends `ask` and waits until `taken` says the socket handled it.

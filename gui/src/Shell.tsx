@@ -482,7 +482,7 @@ export function Shell({
     recent: (
       <RecentlyPlayed
         s={s}
-        recent={channels.recently_played?.payload ?? null}
+        recent={channels.recently_played?.payload.tracks ?? null}
         available={spotify}
         playingUri={playingUri}
         active={page === "recent"}
@@ -995,6 +995,7 @@ export function Shell({
         sync={channels.playlist_sync?.payload ?? null}
         loggedOut={channels.liked?.payload.available === false}
         errorRev={statusError ? statusRev : null}
+        playingContext={item?.context_uri ?? null}
         view={view}
         open={open}
         send={send}
