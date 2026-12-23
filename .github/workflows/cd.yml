@@ -273,15 +273,19 @@ jobs:
   # the .deb, winget and Homebrew lookups never pick one up.
   # The updater bundles (.AppImage, -setup.exe, .app.tar.gz) are signed with the
   # TAURI_SIGNING_PRIVATE_KEY secret; only this job turns them on.
+  # SignPath signs the Windows app and its installer. A release candidate uses the
+  # test certificate; a stable tag stays unsigned until SIGNPATH_RELEASE_POLICY is set.
   desktop:
     name: Desktop ${{ matrix.os }}
     needs: release
     if: ${{ startsWith(github.ref, 'refs/tags/') }}
     runs-on: ${{ matrix.os }}
     permissions:
+      actions: read # SignPath reads the unsigned artifacts
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      SIGNPATH_POLICY: ${{ contains(github.ref_name, '-') && 'test-signing' || vars.SIGNPATH_RELEASE_POLICY }}
     defaults:
       run:
         shell: bash
@@ -344,11 +348,93 @@ jobs:
       # The prebuilt CLI from npm: `cargo install tauri-cli` compiled for up to 19 minutes per row.
       # The updater bundles are on here only, so local and PR builds need no key.
       - name: Build the desktop bundles
+        if: runner.os != 'Windows'
         working-directory: desktop
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx --yes @tauri-apps/cli@2.12.2 build --ci --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
+
+      - name: Build the Windows app
+        id: windows
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        run: |
+          echo "version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+          npx --yes @tauri-apps/cli@2.12.2 build --ci --no-bundle
+
+      - name: Upload the unsigned Windows app
+        id: unsigned-exe
+        if: runner.os == 'Windows' && env.SIGNPATH_POLICY != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-desktop-exe
+          path: desktop/target/release/spotatui-desktop.exe
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Sign the Windows app
+        if: runner.os == 'Windows' && env.SIGNPATH_POLICY != ''
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: spotatui
+          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
+          artifact-configuration-slug: desktop-exe
+          github-artifact-id: ${{ steps.unsigned-exe.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.windows.outputs.version) }}
+          wait-for-completion-timeout-in-seconds: 7200 # a release waits for a manual approval
+          output-artifact-directory: signed/exe
+
+      # Tauri writes the bundle type into the app by default, which breaks its signature.
+      - name: Build the Windows installer
+        if: runner.os == 'Windows'
+        run: |
+          if [ -n "$SIGNPATH_POLICY" ]; then
+            cp signed/exe/spotatui-desktop.exe desktop/target/release/
+          fi
+          cd desktop
+          npx --yes @tauri-apps/cli@2.12.2 bundle --ci --bundles ${{ matrix.bundles }} --no-binary-patching
+
+      - name: Upload the unsigned Windows installer
+        id: unsigned-installer
+        if: runner.os == 'Windows' && env.SIGNPATH_POLICY != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-desktop-installer
+          path: desktop/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Sign the Windows installer
+        if: runner.os == 'Windows' && env.SIGNPATH_POLICY != ''
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: spotatui
+          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
+          artifact-configuration-slug: desktop-installer
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.windows.outputs.version) }}
+          wait-for-completion-timeout-in-seconds: 7200 # a release waits for a manual approval
+          output-artifact-directory: signed/installer
+
+      # The update signature covers the final bytes, so it comes after SignPath.
+      - name: Sign the Windows update
+        if: runner.os == 'Windows'
+        working-directory: desktop/target/release/bundle/nsis
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$SIGNPATH_POLICY" ]; then
+            cp "$GITHUB_WORKSPACE"/signed/installer/*-setup.exe .
+          fi
+          npx --yes @tauri-apps/cli@2.12.2 signer sign --app-version "${{ steps.windows.outputs.version }}" *-setup.exe
 
       - name: Warn when desktop/Cargo.lock is stale
         run: git diff --quiet -- desktop/Cargo.lock || echo "::warning file=desktop/Cargo.lock::desktop/Cargo.lock was stale for this release; refresh it in the next release commit."
