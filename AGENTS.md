@@ -316,6 +316,8 @@ recognized extraction or download errors, such as a YouTube video with no
 available formats or a media HTTP 403, and when yt-dlp exits successfully
 without writing audio. If both attempts fail, spotatui reports the first
 error, including the external downloader's diagnostic when available.
+Video downloads still retry once after any error within the shared deadline,
+unless cancelled.
 
 Details: `src/infra/audio/AGENTS.md` (`LocalPlayer`, output-device loss),
 `src/infra/queue/AGENTS.md`, `src/infra/radio/AGENTS.md`, `src/infra/qobuz/AGENTS.md`.

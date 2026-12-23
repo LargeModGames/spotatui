@@ -19,6 +19,7 @@
 //! charset-validated before being passed to `yt-dlp` (defense against argument
 //! injection; they are embedded in a full watch URL, never passed bare).
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
@@ -477,6 +478,9 @@ impl YouTubeSource {
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command
+      // Gettext downloaders use LANGUAGE for English diagnostics even with
+      // LC_ALL set. Unlike changing the locale, this preserves the encoding.
+      .env("LANGUAGE", "en")
       .arg("--ignore-config")
       .args(extra_args)
       .arg("--no-download-archive")
@@ -647,6 +651,7 @@ impl std::fmt::Display for YtdlpExitError {
 impl std::error::Error for YtdlpExitError {}
 
 fn ytdlp_exit_detail(stderr: &str, stdout: &str) -> (String, bool) {
+  let stderr = strip_sgr(stderr);
   // Progress or debug lines can follow the final yt-dlp error.
   let mut lines = stderr.lines().rev();
   let Some(error) = lines.find_map(ytdlp_error_message) else {
@@ -669,7 +674,7 @@ fn ytdlp_exit_detail(stderr: &str, stdout: &str) -> (String, bool) {
   // in that block. An earlier yt-dlp error belongs to a separate failure.
   let mut diagnostics = lines
     .take_while(|line| ytdlp_error_message(line).is_none())
-    .map(|line| strip_color_prefix(line.trim()))
+    .map(str::trim)
     .filter(|line| {
       !line.is_empty()
         && !["WARNING:", "[debug]", "[download]", "[info]", "[youtube]"]
@@ -678,7 +683,7 @@ fn ytdlp_exit_detail(stderr: &str, stdout: &str) -> (String, bool) {
     });
   let last_line = diagnostics.next();
   // aria2c normally logs to stdout, alongside yt-dlp's JSON metadata.
-  let aria2c_stdout = if downloader == "aria2c" { stdout } else { "" };
+  let aria2c_stdout = strip_sgr(if downloader == "aria2c" { stdout } else { "" });
   let aria2c_lines = aria2c_stdout
     .lines()
     .rev()
@@ -691,10 +696,9 @@ fn ytdlp_exit_detail(stderr: &str, stdout: &str) -> (String, bool) {
     .chain(aria2c_lines.clone().filter(|line| !line.starts_with('{')))
     .find_map(|line| external_http_status(downloader, line).map(|status| (line, status)));
   let diagnostic = response
-    .map(|(line, _)| line)
-    .or(last_line)
-    .map(str::to_owned)
-    .or_else(|| aria2c_error_record(aria2c_lines));
+    .map(|(line, _)| line.to_owned())
+    .or_else(|| aria2c_error_record(aria2c_lines))
+    .or_else(|| last_line.map(str::to_owned));
   let detail = match diagnostic {
     Some(diagnostic) => format!("{diagnostic} | {summary}"),
     None => summary,
@@ -724,16 +728,29 @@ fn aria2c_error_record<'a>(newest_first: impl Iterator<Item = &'a str>) -> Optio
 }
 
 fn ytdlp_error_message(line: &str) -> Option<&str> {
-  // With forced colors, yt-dlp styles the ERROR prefix and resets before the message.
-  let message = strip_color_prefix(line.trim_start()).strip_prefix("ERROR:")?;
-  Some(strip_color_prefix(message).trim())
+  line.trim_start().strip_prefix("ERROR:").map(str::trim)
 }
 
-fn strip_color_prefix(line: &str) -> &str {
-  line
-    .strip_prefix("\x1b[")
-    .and_then(|style| style.split_once('m'))
-    .map_or(line, |(_, text)| text)
+/// Remove SGR styling, including the inline color in aria2c's `[ERROR]` tag.
+fn strip_sgr(text: &str) -> Cow<'_, str> {
+  const CSI: &str = "\x1b[";
+  let Some((prefix, tail)) = text.split_once(CSI) else {
+    return Cow::Borrowed(text);
+  };
+  let mut plain = String::with_capacity(text.len());
+  plain.push_str(prefix);
+  for span in tail.split(CSI) {
+    if let Some(uncolored) = span
+      .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ';' | ':'))
+      .strip_prefix('m')
+    {
+      plain.push_str(uncolored);
+    } else {
+      plain.push_str(CSI);
+      plain.push_str(span);
+    }
+  }
+  Cow::Owned(plain)
 }
 
 fn external_downloader_exit(error: &str) -> Option<&str> {
@@ -1662,6 +1679,108 @@ done
 printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
 "#;
 
+    // Console records captured from aria2c 1.37.0 against a loopback server.
+    const ARIA2C_FORBIDDEN: &str = concat!(
+      "12/23 18:23:56 [\x1b[1;31mERROR\x1b[0m] CUID#7 - Download aborted. URI=http://127.0.0.1:57698/403\n",
+      "Exception: [AbstractCommand.cc:351] errorCode=22 URI=http://127.0.0.1:57698/403\n",
+      "  -> [HttpSkipResponseCommand.cc:240] errorCode=22 The response status is not successful. status=403",
+    );
+    const ARIA2C_MISSING: &str = concat!(
+      "12/23 18:23:56 [\x1b[1;31mERROR\x1b[0m] CUID#7 - Download aborted. URI=http://127.0.0.1:57698/404\n",
+      "Exception: [AbstractCommand.cc:351] errorCode=3 URI=http://127.0.0.1:57698/404\n",
+      "  -> [HttpSkipResponseCommand.cc:219] errorCode=3 Resource not found",
+    );
+    const ARIA2C_REFUSED: &str = concat!(
+      "12/23 18:24:16 [\x1b[1;31mERROR\x1b[0m] CUID#7 - Download aborted. URI=http://127.0.0.1:57701/refused\n",
+      "Exception: [AbstractCommand.cc:856] errorCode=1 Failed to establish connection, cause: Connection refused",
+    );
+
+    #[test]
+    fn aria2c_colored_404_displays_the_missing_resource() {
+      let (detail, retry) = ytdlp_exit_detail("ERROR: aria2c exited with code 3", ARIA2C_MISSING);
+      assert!(detail.contains("Resource not found"), "{detail}");
+      assert!(!detail.contains('\x1b'), "{detail:?}");
+      assert!(!retry);
+    }
+
+    #[test]
+    fn aria2c_colored_connection_error_displays_the_root_cause() {
+      let alternate = ARIA2C_REFUSED
+        .replace("\x1b[1;31m", "\x1b[38:5:9m")
+        .replace("\x1b[0m", "\x1b[m");
+      for record in [ARIA2C_REFUSED, &alternate] {
+        let (detail, retry) = ytdlp_exit_detail("ERROR: aria2c exited with code 1", record);
+        assert!(detail.contains("Connection refused"), "{detail}");
+        assert!(detail.contains("[ERROR]"), "{detail}");
+        assert!(!detail.contains('\x1b'), "{detail:?}");
+        assert!(!retry);
+      }
+    }
+
+    #[tokio::test]
+    async fn downloads_request_english_diagnostics_without_changing_lc_all() {
+      const TEST_LOCALE: &str = "SPOTATUI_TEST_YTDLP_EXPECTED_LC_ALL";
+      if let Ok(lc_all) = std::env::var(TEST_LOCALE) {
+        let (dir, source) = fake_ytdlp(
+          r#"printf 'ERROR: LANGUAGE=%s LC_ALL=%s\n' "${LANGUAGE-unset}" "${LC_ALL-unset}" >&2; exit 1"#,
+        );
+        let audio_error = source
+          .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
+          .await
+          .unwrap_err()
+          .to_string();
+        let expected = format!("LANGUAGE=en LC_ALL={lc_all}");
+
+        #[cfg(feature = "youtube-video")]
+        {
+          use crate::core::video::{VideoClass, VideoFailure, VideoFetchOutcome};
+          let (_keep_alive, cancel) = tokio::sync::watch::channel(());
+          let video = video::download_video(
+            &source,
+            "youtube:5NV6Rdv1a3I",
+            1000,
+            VideoClass::Cells,
+            cancel,
+          )
+          .await;
+          let Some(VideoFetchOutcome::Failed(VideoFailure::YtdlpFailed(video_error))) = video
+          else {
+            panic!("expected a video downloader diagnostic, got {video:?}");
+          };
+          assert!(
+            video_error.contains(&expected),
+            "video: {video_error}\naudio: {audio_error}"
+          );
+        }
+        assert!(audio_error.contains(&expected), "audio: {audio_error}");
+        return;
+      }
+
+      let test = concat!(
+        module_path!(),
+        "::downloads_request_english_diagnostics_without_changing_lc_all"
+      );
+      let (_, test) = test.split_once("::").unwrap();
+      for lc_all in [None, Some("zh_CN.UTF-8")] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+          .args(["--exact", test, "--nocapture"])
+          .env("LANGUAGE", "zh_CN")
+          .env(TEST_LOCALE, lc_all.unwrap_or("unset"))
+          .env_remove("LC_ALL");
+        if let Some(lc_all) = lc_all {
+          child.env("LC_ALL", lc_all);
+        }
+        let output = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+          output.status.success() && stdout.contains("1 passed"),
+          "{stdout}\n{}",
+          String::from_utf8_lossy(&output.stderr)
+        );
+      }
+    }
+
     #[test]
     fn aria2c_non_http_errors_keep_the_latest_stdout_diagnostic() {
       let error =
@@ -1691,7 +1810,7 @@ printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
     async fn aria2c_download_uses_stdout_for_its_latest_http_status() {
       let response = "The response status is not successful. status=";
       for (diagnostics, latest) in [
-        (format!("{response}403"), Some(403)),
+        (ARIA2C_FORBIDDEN.to_owned(), Some(403)),
         (format!("{response}403\n{response}503"), Some(503)),
         (format!("{response}403\r{response}503"), Some(503)),
         (String::new(), None),
