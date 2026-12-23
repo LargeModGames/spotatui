@@ -2,6 +2,7 @@ import type { DiscoverPayload } from '@gui/bindings/DiscoverPayload';
 import type { DiscoverPlaylist } from '@gui/bindings/DiscoverPlaylist';
 import type { PlaylistInfo } from '@gui/bindings/PlaylistInfo';
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
+import { songCount } from '@gui/libraryModel';
 
 /** One row of cards, as Spotify's Home shows it. */
 export const SHELF_MAX = 8;
@@ -62,4 +63,24 @@ export function madeForYou(discover: DiscoverPayload | null): DiscoverPlaylist[]
   return (discover?.shelves ?? [])
     .flatMap((shelf) => shelf.playlists)
     .filter((playlist) => !seen.has(playlist.uri) && seen.add(playlist.uri));
+}
+
+/** Home and Library both lead with Liked Songs, followed by the user's playlists. */
+export function playlistRows(playlists: PlaylistInfo[], context?: string | null, likedTotal?: number) {
+  return [
+    {
+      id: 'liked',
+      image: null,
+      title: 'Liked Songs',
+      subtitle: likedTotal ? `Playlist · ${songCount(likedTotal)}` : 'Playlist',
+      playing: !!context?.includes(':collection'),
+    },
+    ...playlists.map((playlist) => ({
+      id: playlist.uri,
+      image: playlist.image_url,
+      title: playlist.name,
+      subtitle: `Playlist · ${playlist.track_count ? songCount(playlist.track_count) : playlist.owner}`,
+      playing: context === playlist.uri,
+    })),
+  ];
 }

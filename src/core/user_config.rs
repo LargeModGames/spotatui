@@ -18,6 +18,9 @@ use std::{
 };
 
 const FILE_NAME: &str = "config.yml";
+pub(crate) const IS_PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+const DEFAULT_MOBILE_LOOK: &str = "glass";
+pub(crate) const MOBILE_LOOKS: &[&str] = &[DEFAULT_MOBILE_LOOK, "terminal"];
 
 /// The Connect name of a fresh install; on Android with the phone's model, so a
 /// phone and a desktop spotatui on one account have different names.
@@ -27,6 +30,15 @@ fn default_device_name() -> String {
     return format!("spotatui ({model})");
   }
   "spotatui".to_string()
+}
+
+/// The preset of a fresh install: Amber on a phone, where the Terminal look draws with it.
+fn default_preset(phone: bool) -> ThemePreset {
+  if phone {
+    ThemePreset::Amber
+  } else {
+    ThemePreset::Default
+  }
 }
 
 #[cfg(target_os = "android")]
@@ -460,6 +472,16 @@ impl SoloistQuality {
       SoloistQuality::High => 3,
       SoloistQuality::VeryHigh => 4,
       SoloistQuality::Lossless => 5,
+    }
+  }
+
+  /// The level in the device's server settings; lossless is what the mobile app stores there.
+  pub fn server_level(self) -> u8 {
+    match self {
+      SoloistQuality::Normal => 2,
+      SoloistQuality::High => 3,
+      SoloistQuality::VeryHigh => 4,
+      SoloistQuality::Lossless => 6,
     }
   }
 }
@@ -916,6 +938,8 @@ pub struct BehaviorConfigString {
   pub sidebar_position: Option<String>,
   pub playbar_position: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
+  pub mobile_look: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
   pub sidebar_width_percent: Option<u8>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub playbar_height_rows: Option<u16>,
@@ -1139,6 +1163,8 @@ pub struct BehaviorConfig {
   // --- Phase 6: layout arrangement ---
   pub sidebar_position: String,
   pub playbar_position: String,
+  /// The look of the phone app: `glass` or `terminal`.
+  pub mobile_look: String,
   /// User-configured initial pane-size defaults. They seed `state.yml` only
   /// when runtime state has no saved sizes yet; later runtime resize changes
   /// stay authoritative.
@@ -1416,9 +1442,11 @@ impl UserConfig {
     #[cfg(not(target_os = "macos"))]
     let is_macos = false;
 
+    let preset = default_preset(IS_PHONE);
+
     UserConfig {
-      theme: Default::default(),
-      current_preset: ThemePreset::Default,
+      theme: preset.to_theme(),
+      current_preset: preset,
       custom_theme: Default::default(),
       #[cfg(feature = "cover-art")]
       cover_art_dither_color: None,
@@ -1634,6 +1662,7 @@ impl UserConfig {
         // --- Phase 6: layout arrangement ---
         sidebar_position: "left".to_string(),
         playbar_position: "bottom".to_string(),
+        mobile_look: DEFAULT_MOBILE_LOOK.to_string(),
         sidebar_width_percent: None,
         playbar_height_rows: None,
         library_height_percent: None,
@@ -2229,8 +2258,7 @@ impl UserConfig {
     }
     if let Some(enable_streaming) = behavior_config.enable_streaming {
       // A phone always runs the player and has no row to turn it back on.
-      self.behavior.enable_streaming =
-        enable_streaming || cfg!(any(target_os = "android", target_os = "ios"));
+      self.behavior.enable_streaming = enable_streaming || IS_PHONE;
     }
     if let Some(name) = behavior_config.streaming_device_name {
       let name = name.trim();
@@ -2501,6 +2529,13 @@ impl UserConfig {
         _ => log::warn!(
           "[config] playbar_position '{pos}' is invalid (expected bottom|top); using bottom"
         ),
+      }
+    }
+    if let Some(look) = behavior_config.mobile_look.as_deref().map(str::trim) {
+      if MOBILE_LOOKS.contains(&look) {
+        self.behavior.mobile_look = look.to_string();
+      } else {
+        log::warn!("[config] invalid mobile_look '{look}'; keeping the default");
       }
     }
     if let Some(w) = behavior_config.small_terminal_width {
@@ -2928,6 +2963,8 @@ impl UserConfig {
       default_sort_recently_played: Some(self.behavior.default_sort_recently_played.clone()),
       sidebar_position: Some(self.behavior.sidebar_position.clone()),
       playbar_position: Some(self.behavior.playbar_position.clone()),
+      mobile_look: (self.behavior.mobile_look != DEFAULT_MOBILE_LOOK)
+        .then(|| self.behavior.mobile_look.clone()),
       sidebar_width_percent: self.behavior.sidebar_width_percent,
       playbar_height_rows: self.behavior.playbar_height_rows,
       library_height_percent: self.behavior.library_height_percent,
@@ -4701,6 +4738,29 @@ dj_api_key: null
     let behavior: BehaviorConfigString = serde_yaml::from_str("sync_token: '   '\n").unwrap();
     config.load_behaviorconfig(behavior).unwrap();
     assert_eq!(config.behavior.sync_token, None);
+  }
+
+  #[test]
+  fn mobile_look_loads_a_known_look_and_keeps_glass_for_another() {
+    use super::{BehaviorConfigString, UserConfig};
+
+    let behavior: BehaviorConfigString = serde_yaml::from_str("mobile_look: terminal\n").unwrap();
+    let mut config = UserConfig::new();
+    config.load_behaviorconfig(behavior).unwrap();
+    assert_eq!(config.behavior.mobile_look, "terminal");
+
+    let behavior: BehaviorConfigString = serde_yaml::from_str("mobile_look: paper\n").unwrap();
+    let mut config = UserConfig::new();
+    config.load_behaviorconfig(behavior).unwrap();
+    assert_eq!(config.behavior.mobile_look, "glass");
+  }
+
+  #[test]
+  fn a_phone_starts_with_the_amber_preset_and_a_desktop_with_the_default() {
+    use super::{default_preset, ThemePreset};
+
+    assert_eq!(default_preset(true), ThemePreset::Amber);
+    assert_eq!(default_preset(false), ThemePreset::Default);
   }
 
   #[test]

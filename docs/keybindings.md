@@ -95,8 +95,10 @@ The playbar leaves out its own cover thumbnail while the panel shows.
 
 ### Pane keys
 
-These keys arrange the views you detach beside the main layout. `Alt` with an
-arrow key also moves the focus, and `Alt-Shift` with an arrow key swaps panes. See
+These keys arrange the views you detach beside the main layout. Plain arrow keys
+also move focus between adjacent panes when the arrow has no in-view action (a
+focused lyrics pane keeps all four arrows); `Alt` with an arrow key always moves
+the focus, and `Alt-Shift` with an arrow key swaps panes. See
 [Detached panes](configuration.md#detached-panes).
 
 | Action | Default | Config key |

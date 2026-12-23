@@ -1,12 +1,18 @@
 import type { ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import type { DiscoverPlaylist } from '@gui/bindings/DiscoverPlaylist';
+
+import { openCollection } from '@/collections';
 import { Cover } from '@/components/Cover';
 import type { IconName } from '@/components/Icon';
+import { Block, Item } from '@/terminal/kit';
+import { useTerminal } from '@/terminal/term';
 import { colors, fonts, type } from '@/theme';
 
 /** A titled row of cards that scrolls sideways. */
 export function Shelf({ title, children }: { title: string; children: ReactNode }) {
+  if (useTerminal()) return <Block round title={title}>{children}</Block>;
   return (
     <View style={styles.shelf}>
       <Text style={[type.heading, styles.title]}>{title}</Text>
@@ -14,6 +20,24 @@ export function Shelf({ title, children }: { title: string; children: ReactNode 
         {children}
       </ScrollView>
     </View>
+  );
+}
+
+/** A playlist outside the library needs its name and cover while tracks load. */
+export function DiscoverShelf({ title, playlists }: { title: string; playlists: DiscoverPlaylist[] }) {
+  const terminal = useTerminal();
+  return (
+    <Shelf title={title}>
+      {playlists.map((playlist) => (
+        <Card
+          key={playlist.uri}
+          image={playlist.image_url}
+          title={playlist.name}
+          subtitle={playlist.description ?? (terminal ? 'Playlist · Spotify' : 'By Spotify')}
+          onPress={() => openCollection('playlist', playlist.uri, playlist.name, playlist.image_url)}
+        />
+      ))}
+    </Shelf>
   );
 }
 
@@ -32,6 +56,7 @@ export function Card({
   fallback?: IconName;
   onPress: () => void;
 }) {
+  if (useTerminal()) return <Item name={title} meta={subtitle} onPress={onPress} />;
   return (
     <Pressable style={styles.card} onPress={onPress} accessibilityRole="button" accessibilityLabel={title}>
       <Cover uri={image} size={CARD} radius={round ? CARD / 2 : 14} fallback={fallback} />

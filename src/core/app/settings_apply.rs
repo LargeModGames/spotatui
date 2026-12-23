@@ -41,11 +41,21 @@ impl App {
     }
   }
 
-  /// Set one Behavior row and write `config.yml`, past the Settings screen's staged rows.
+  /// Commit a single setting without disturbing the Settings screen's staged rows.
   pub(crate) fn set_setting(&mut self, id: &str, input: crate::core::action::SettingInput) -> bool {
+    self.set_setting_for(id, input, crate::core::user_config::IS_PHONE)
+  }
+
+  fn set_setting_for(
+    &mut self,
+    id: &str,
+    input: crate::core::action::SettingInput,
+    phone: bool,
+  ) -> bool {
     use crate::core::action::SettingInput;
+    use crate::core::user_config::ThemePreset;
     let Some(mut item) = self
-      .behavior_setting_items()
+      .direct_setting_items(phone)
       .into_iter()
       .find(|item| item.id == id && self.setting_offered(item))
     else {
@@ -68,15 +78,41 @@ impl App {
         SettingValue::Cycle(v, options)
       }
       (SettingValue::Secret(_), SettingInput::Text(v)) => SettingValue::Secret(v),
+      (SettingValue::Preset(_), SettingInput::Text(v))
+        if ThemePreset::standalone().any(|preset| preset.name() == v) =>
+      {
+        SettingValue::Preset(v)
+      }
       _ => return false,
     };
+    // The phone picker skips the selected value. Restore the previous choice
+    // and colors on a failed write so the user can retry the same selection.
+    let appearance = matches!(id, "behavior.mobile_look" | "theme.preset").then(|| {
+      let config = &self.user_config;
+      (
+        config.behavior.mobile_look.clone(),
+        config.current_preset,
+        config.theme,
+      )
+    });
+    #[cfg(feature = "art-decode")]
+    let album_theme = (self.cover_theme_state, self.theme_transition);
     let staged = std::mem::replace(&mut self.settings_items, vec![item]);
     let staged_saved = std::mem::take(&mut self.settings_saved_items);
     let saved = self.save_settings_from_items();
+    if let (false, Some((look, preset, theme))) = (saved, appearance) {
+      self.user_config.behavior.mobile_look = look;
+      self.user_config.current_preset = preset;
+      self.user_config.theme = theme;
+      #[cfg(feature = "art-decode")]
+      {
+        (self.cover_theme_state, self.theme_transition) = album_theme;
+      }
+    }
     self.settings_items = staged;
     self.settings_saved_items = staged_saved;
     self.refresh_settings_labels();
-    // Also after a failed write: the live value changed all the same.
+    // Publish the effective value even after a failed write.
     self.display_revisions.bump(DisplayDomain::Settings);
     saved
   }
@@ -129,6 +165,7 @@ impl App {
     // What is actually on screen right now, put back by the reconciliation at
     // the end so an adaptive-theme fade continues from it.
     let theme_before = self.user_config.theme;
+    let preset_before = self.user_config.current_preset;
     #[cfg(feature = "art-decode")]
     let cover_art_theme_before = self.user_config.behavior.cover_art_theme;
     // Run the arms against the user's own colors rather than the live blend:
@@ -294,6 +331,11 @@ impl App {
         "behavior.playbar_position" => {
           if let SettingValue::Cycle(v, _) = &setting.value {
             self.user_config.behavior.playbar_position = v.clone();
+          }
+        }
+        "behavior.mobile_look" => {
+          if let SettingValue::Cycle(v, _) = &setting.value {
+            self.user_config.behavior.mobile_look = v.clone();
           }
         }
         "behavior.small_terminal_width" => {
@@ -1033,7 +1075,8 @@ impl App {
     self.refresh_settings_labels();
     #[cfg(feature = "art-decode")]
     self.reconcile_cover_theme_after_settings(theme_before, cover_art_theme_before);
-    if self.user_config.theme != theme_before {
+    // On phones the preset supplies background colors left at Color::Reset.
+    if self.user_config.theme != theme_before || self.user_config.current_preset != preset_before {
       self.display_revisions.bump(DisplayDomain::Theme);
     }
     if let Some(message) = settings_error {
@@ -1197,6 +1240,8 @@ mod tests {
   #[test]
   fn saving_a_theme_preset_bumps_the_theme_revision_and_an_unrelated_save_does_not() {
     let mut app = make_app_simple();
+    // A runtime color override can already match the next preset.
+    app.user_config.theme = crate::core::user_config::ThemePreset::Dracula.to_theme();
     app.settings_items = vec![setting(
       "theme.preset",
       SettingValue::Preset("Dracula".into()),
@@ -1212,6 +1257,58 @@ mod tests {
     )];
     app.apply_settings_changes();
     assert_eq!(app.display_revisions().get(DisplayDomain::Theme), rev + 1);
+  }
+
+  #[test]
+  fn phone_appearance_choices_are_validated_and_can_be_retried_after_a_failed_save() {
+    use crate::core::action::SettingInput;
+    use crate::core::user_config::{ThemePreset, UserConfigPaths};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    let mut app = make_app_simple();
+    app.user_config.path_to_config = Some(UserConfigPaths {
+      config_file_path: path.clone(),
+    });
+    let text = |value: &str| SettingInput::Text(value.to_string());
+
+    assert!(!app.set_setting_for("behavior.mobile_look", text("terminal"), false));
+    assert!(!app.set_setting_for("theme.preset", text("Dracula"), false));
+    assert!(!app.set_setting_for("behavior.mobile_look", text("paper"), true));
+    assert!(!app.set_setting_for("theme.preset", text("Terminal (ANSI)"), true));
+    assert!(!app.set_setting_for("theme.preset", text("Custom"), true));
+    assert!(app.api_error().is_empty());
+
+    // A directory in place of config.yml makes the save fail on any platform.
+    std::fs::create_dir(&path).unwrap();
+    let original = (app.user_config.current_preset, app.user_config.theme);
+    assert!(!app.set_setting_for("behavior.mobile_look", text("terminal"), true));
+    assert!(!app.set_setting_for("theme.preset", text("Dracula"), true));
+    assert!(!app.api_error().is_empty());
+    assert_eq!(app.user_config.behavior.mobile_look, "glass");
+    assert_eq!(
+      (app.user_config.current_preset, app.user_config.theme),
+      original
+    );
+
+    std::fs::remove_dir(&path).unwrap();
+    app.clear_api_error();
+    assert!(app.set_setting_for("behavior.mobile_look", text("terminal"), true));
+    assert_eq!(app.user_config.behavior.mobile_look, "terminal");
+    let rev = app.display_revisions().get(DisplayDomain::Theme);
+    assert!(app.set_setting_for("theme.preset", text("Dracula"), true));
+    assert_eq!(app.user_config.current_preset, ThemePreset::Dracula);
+    assert_eq!(app.display_revisions().get(DisplayDomain::Theme), rev + 1);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("mobile_look: terminal"));
+    assert!(saved.contains("preset: Dracula"));
+
+    assert!(app.set_setting_for("theme.preset", text("Amber"), true));
+    assert!(app.set_setting_for("behavior.mobile_look", text("glass"), true));
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("mobile_look"));
+    assert!(saved.contains("preset: Amber"));
+    assert_eq!(app.user_config.theme, ThemePreset::Amber.to_theme());
   }
 
   #[test]

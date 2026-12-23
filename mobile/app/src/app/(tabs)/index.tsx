@@ -1,37 +1,36 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { useEffect, useRef } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
 import { asksDiscover } from '@gui/pagesModel';
 
-import { Backdrop } from '@/components/Backdrop';
-import { BottomShade } from '@/components/BottomShade';
-import { Cover } from '@/components/Cover';
+import { openCollection } from '@/collections';
 import { Glyph } from '@/components/Glyph';
 import { Icon } from '@/components/Icon';
-import { MiniPlayer, TAB_SCREEN_SPACE } from '@/components/MiniPlayer';
-import { Card, Shelf } from '@/components/Shelf';
-import { StatusScrim } from '@/components/StatusScrim';
+import { Card, DiscoverShelf, Shelf } from '@/components/Shelf';
+import { TabPage, Tile } from '@/components/TabPage';
 import { useChannel, useCoreSelect, useSend } from '@/core-context';
-import { type Feature, featureOf, greeting, madeForYou, recentAlbums, SHELF_MAX } from '@/homeModel';
-import { usePlayback } from '@/playback';
-import { colors, fonts, gridTileWidth, TOUCH, type } from '@/theme';
+import { featureOf, greeting, madeForYou, playlistRows, recentAlbums, SHELF_MAX } from '@/homeModel';
+import { usePlayback, usePlayContext } from '@/playback';
+import { Banner, Block, Item, Key, Line, T } from '@/terminal/kit';
+import { useTerminal } from '@/terminal/term';
+import { colors, fonts, iconButton, type } from '@/theme';
 
 /** Liked Songs plus five playlists fill the 2x3 grid. */
 const GRID_PLAYLISTS = 5;
 
 export default function HomeScreen() {
-  const discoverPayload = useChannel('discover');
+  const term = useTerminal();
+  const [expanded, setExpanded] = useState(false);
+  const play = usePlayContext();
+  const discover = useChannel('discover') ?? null;
   const library = useChannel('library');
   const recentlyPlayed = useChannel('recently_played');
   const connected = useCoreSelect((state) => state.connected);
   const send = useSend();
   const { item, shown } = usePlayback();
-  const insets = useSafeAreaInsets();
-  const discover = discoverPayload ?? null;
   // Made For You is asked for once; a reconnect may ask again, as on the browser's Home.
   const askedDiscover = useRef(false);
   useEffect(() => {
@@ -40,130 +39,102 @@ export default function HomeScreen() {
     askedDiscover.current = true;
     send({ OpenLibrary: 'Discover' });
   }, [connected, discover, send]);
-  const playlists = (library?.spotify ?? []).slice(0, GRID_PLAYLISTS);
-  const albums = recentAlbums(recentlyPlayed?.tracks ?? []);
+  const playlists = playlistRows((library?.spotify ?? []).slice(0, GRID_PLAYLISTS), item?.context_uri);
+  const recentTracks = recentAlbums(recentlyPlayed?.tracks ?? []);
   const made = madeForYou(discover);
   const forYou = made.slice(0, SHELF_MAX);
-  const feature = featureOf(
-    recentlyPlayed?.last_context ?? null,
-    recentlyPlayed?.newest_album ?? null,
-    albums,
-    library?.spotify ?? [],
-    made,
-  );
+  const feature = featureOf(recentlyPlayed?.last_context ?? null, recentlyPlayed?.newest_album ?? null, recentTracks, library?.spotify ?? [], made);
   // The shelf leaves out the album that the large card shows.
-  const recent = albums.filter((album) => album.album_id !== feature?.track?.album_id).slice(0, SHELF_MAX);
+  const recent = recentTracks.filter((album) => album.album_id !== feature?.track?.album_id).slice(0, SHELF_MAX);
   const featureHere = !!feature && item?.context_uri === feature.uri;
   const featurePlaying = featureHere && !!item?.is_playing;
-  const openAlbum = (track: TrackInfo) =>
-    router.push({ pathname: '/album/[id]', params: { id: track.album_id!, name: track.album, image: track.image_url ?? '' } });
-  const openFeature = (target: Feature) =>
-    target.track
-      ? openAlbum(target.track)
-      : router.push({ pathname: '/playlist/[id]', params: { id: target.uri, name: target.name, image: target.image ?? '' } });
-  return (
-    <View style={styles.screen}>
-      <Backdrop uri={shown?.image_url ?? feature?.image} dark />
-      {/* iOS adds the space of its bars. Native tabs do that only for a scroll view that is the first child, and the backdrop is first here. */}
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={{ paddingTop: (Platform.OS === 'ios' ? 0 : insets.top) + 6, paddingBottom: TAB_SCREEN_SPACE + 24 }}>
-        <View style={styles.head}>
-          <Text style={type.title}>{greeting(new Date().getHours())}</Text>
-          <Pressable style={styles.icon} onPress={() => router.push('/settings')} accessibilityRole="button" accessibilityLabel="Settings">
-            <Icon name="settings" size={24} />
-          </Pressable>
+  const openAlbum = (track: TrackInfo) => openCollection('album', track.album_id, track.album, track.image_url);
+  const openFeature = () => {
+    if (!feature) return;
+    if (feature.track) openAlbum(feature.track);
+    else openCollection('playlist', feature.uri, feature.name, feature.image);
+  };
+  const playFeature = () => feature && play(feature.uri, featureHere);
+  const hello = greeting(new Date().getHours());
+  const settings = () => router.push('/settings');
+  const playLabel = `${featurePlaying ? 'Pause' : 'Play'} ${feature?.name}`;
+  const featured = feature && (term ? (
+    <Item name={feature.name} meta={feature.byline} playing={featureHere} onPress={openFeature} hint={`Open ${feature.name}`}>
+      <Key label={featurePlaying ? 'Pause' : 'Play'} hint={playLabel} onPress={playFeature} />
+    </Item>
+  ) : (
+    <Pressable style={styles.feature} onPress={openFeature} accessibilityRole="button" accessibilityLabel={`Open ${feature.name}`}>
+      <Image cachePolicy="memory-disk" source={{ uri: feature.image ?? undefined }} style={StyleSheet.absoluteFill} contentFit="cover" transition={100} />
+      <View style={styles.strip}>
+        <View style={styles.words}>
+          <Text style={styles.featureName} numberOfLines={1}>
+            {feature.name}
+          </Text>
+          <Text style={styles.featureBy} numberOfLines={1}>
+            {feature.byline}
+          </Text>
         </View>
-        {feature && (
-          <Pressable style={styles.feature} onPress={() => openFeature(feature)} accessibilityRole="button" accessibilityLabel={`Open ${feature.name}`}>
-            <Image cachePolicy="memory-disk" source={{ uri: feature.image ?? undefined }} style={StyleSheet.absoluteFill} contentFit="cover" transition={100} />
-            <View style={styles.strip}>
-              <View style={styles.words}>
-                <Text style={styles.featureName} numberOfLines={1}>
-                  {feature.name}
-                </Text>
-                <Text style={styles.featureBy} numberOfLines={1}>
-                  {feature.byline}
-                </Text>
-              </View>
-              <Pressable
-                style={styles.icon}
-                onPress={() => send(featureHere ? 'TogglePlayback' : { PlayContext: { uri: feature.uri, offset: null } })}
-                accessibilityLabel={`${featurePlaying ? 'Pause' : 'Play'} ${feature.name}`}>
-                <Glyph name={featurePlaying ? 'pause' : 'play'} size={30} />
-              </Pressable>
-            </View>
-          </Pressable>
-        )}
-        <View style={styles.grid}>
-          <Tile
-            title="Liked Songs"
-            playing={!!item?.context_uri?.includes(':collection')}
-            onPress={() => router.push({ pathname: '/playlist/[id]', params: { id: 'liked' } })}>
-            <View style={styles.blank}>
-              <Icon name="heart" size={22} />
-            </View>
-          </Tile>
-          {playlists.map((playlist) => (
-            <Tile
-              key={playlist.uri}
-              title={playlist.name}
-              playing={item?.context_uri === playlist.uri}
-              onPress={() => router.push({ pathname: '/playlist/[id]', params: { id: playlist.uri } })}>
-              <Cover uri={playlist.image_url} size={56} radius={0} />
-            </Tile>
-          ))}
-        </View>
-        {recent.length > 0 && (
-          <Shelf title="Recently played">
-            {recent.map((track) => (
-              <Card key={track.album_id} image={track.image_url} title={track.album} subtitle={track.artists.join(', ')} onPress={() => openAlbum(track)} />
-            ))}
-          </Shelf>
-        )}
-        {forYou.length > 0 && (
-          <Shelf title="Made For You">
-            {forYou.map((playlist) => (
-              <Card
-                key={playlist.uri}
-                image={playlist.image_url}
-                title={playlist.name}
-                subtitle={playlist.description ?? 'By Spotify'}
-                onPress={() =>
-                  router.push({
-                    pathname: '/playlist/[id]',
-                    params: { id: playlist.uri, name: playlist.name, image: playlist.image_url ?? '' },
-                  })
-                }
-              />
-            ))}
-          </Shelf>
-        )}
-      </ScrollView>
-      <StatusScrim />
-      <BottomShade />
-      <MiniPlayer />
-    </View>
-  );
-}
-
-function Tile({ title, playing, onPress, children }: { title: string; playing: boolean; onPress: () => void; children: React.ReactNode }) {
-  const { width } = useWindowDimensions();
-  return (
-    <Pressable style={[styles.tile, { width: gridTileWidth(width) }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={title}>
-      {children}
-      <Text style={[styles.tileTitle, playing && styles.on]} numberOfLines={2} android_hyphenationFrequency="normal">
-        {title}
-      </Text>
-      {playing && <Icon name="playing" size={14} color={colors.accent} />}
+        <Pressable style={iconButton} onPress={playFeature} accessibilityLabel={playLabel}>
+          <Glyph name={featurePlaying ? 'pause' : 'play'} size={30} />
+        </Pressable>
+      </View>
     </Pressable>
+  ));
+  const tiles = playlists.map(({ id, ...row }) => (
+    <Tile key={id} {...row} liked={id === 'liked'} onPress={() => openCollection('playlist', id)} />
+  ));
+  const albums = recent.map((track) => (
+    <Card key={track.album_id} image={track.image_url} title={track.album}
+      subtitle={`${term ? 'Album · ' : ''}${track.artists.join(', ')}`} onPress={() => openAlbum(track)} />
+  ));
+  const discoverShelf = forYou.length > 0 && <DiscoverShelf title={term ? 'Discover' : 'Made For You'} playlists={forYou} />;
+  const cover = shown?.image_url ?? feature?.image;
+  if (term) {
+    // Leave room for Discover while keeping every recent album accessible.
+    const limit = feature ? 3 : 4;
+    return (
+      <TabPage>
+        <Block round title="Welcome!">
+          <Banner />
+          <Line h={2}>
+            <T grow>{hello}</T>
+            <Key label="Settings" onPress={settings} />
+          </Line>
+        </Block>
+        {(feature || albums.length > 0) && (
+          <Block round title="Recently Played">
+            {featured}
+            {expanded ? albums : albums.slice(0, limit)}
+            {albums.length > limit && (
+              <Line h={2}>
+                <Key label={expanded ? 'Show less' : 'Show all'} onPress={() => setExpanded(!expanded)} />
+              </Line>
+            )}
+          </Block>
+        )}
+        {discoverShelf}
+        <Block round title="Playlists">{tiles}</Block>
+      </TabPage>
+    );
+  }
+  return (
+    <TabPage cover={cover}>
+      <View style={styles.head}>
+        <Text style={type.title}>{hello}</Text>
+        <Pressable style={iconButton} onPress={settings} accessibilityRole="button" accessibilityLabel="Settings">
+          <Icon name="settings" size={24} />
+        </Pressable>
+      </View>
+      {featured}
+      <View style={styles.grid}>{tiles}</View>
+      {albums.length > 0 && <Shelf title="Recently played">{albums}</Shelf>}
+      {discoverShelf}
+    </TabPage>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 20, paddingRight: 8 },
-  icon: { width: TOUCH, height: TOUCH, alignItems: 'center', justifyContent: 'center' },
   feature: {
     height: 198,
     marginTop: 12,
@@ -190,19 +161,4 @@ const styles = StyleSheet.create({
   featureName: { fontFamily: fonts.bold, fontSize: 15, color: colors.text },
   featureBy: { fontFamily: fonts.medium, fontSize: 12.5, color: 'rgba(255,255,255,0.78)' },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 16, paddingHorizontal: 20 },
-  tile: {
-    height: 56,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 11,
-    paddingRight: 10,
-    borderRadius: 14,
-    overflow: 'hidden',
-    backgroundColor: colors.tile,
-    borderWidth: 1,
-    borderColor: colors.tileBorder,
-  },
-  blank: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.1)' },
-  tileTitle: { flex: 1, fontFamily: fonts.semibold, fontSize: 13.5, color: colors.text },
-  on: { color: colors.accent },
 });

@@ -1,0 +1,1 @@
+- **Amber theme preset**: a new built-in preset, spotatui's own amber on warm ink. Pick it in Settings > Theme, or set `theme.preset: Amber`.

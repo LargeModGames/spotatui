@@ -1,10 +1,25 @@
+import { Tabs } from 'expo-router/js-tabs';
 import { NativeTabs } from 'expo-router/unstable-native-tabs';
 
 import { FLOATING_TABS, MiniPlayerAccessory } from '@/components/MiniPlayer';
 import { usePlayback } from '@/playback';
+import { TermTabBar } from '@/terminal/Playbar';
+import { useTerminal } from '@/terminal/term';
 import { colors, fonts } from '@/theme';
 
 export default function TabsLayout() {
+  const terminal = useTerminal();
+  if (!terminal) return <GlassTabs />;
+  return (
+    <Tabs screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: terminal.T.bg } }} tabBar={(props) => <TermTabBar {...props} />}>
+      <Tabs.Screen name="index" />
+      <Tabs.Screen name="search" />
+      <Tabs.Screen name="library" />
+    </Tabs>
+  );
+}
+
+function GlassTabs() {
   const { shown } = usePlayback();
   return (
     <NativeTabs

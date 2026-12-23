@@ -272,6 +272,7 @@ pub enum ThemePreset {
   CatppuccinMocha,
   TokyoNight,
   Kanagawa,
+  Amber,
   Custom, // When user has manually customized colors
 }
 
@@ -293,6 +294,7 @@ impl ThemePreset {
       ThemePreset::CatppuccinMocha,
       ThemePreset::TokyoNight,
       ThemePreset::Kanagawa,
+      ThemePreset::Amber,
       ThemePreset::Custom,
     ]
   }
@@ -314,29 +316,17 @@ impl ThemePreset {
       ThemePreset::CatppuccinMocha => "Catppuccin Mocha",
       ThemePreset::TokyoNight => "Tokyo Night",
       ThemePreset::Kanagawa => "Kanagawa",
+      ThemePreset::Amber => "Amber",
       ThemePreset::Custom => "Custom",
     }
   }
 
   pub fn from_name(name: &str) -> Self {
-    match name {
-      "Default (Cyan)" => ThemePreset::Default,
-      "Terminal (ANSI)" => ThemePreset::Terminal,
-      "Pookie Pink" => ThemePreset::PookiePink,
-      "Spotify" => ThemePreset::Spotify,
-      "Vesper" => ThemePreset::Vesper,
-      "Dracula" => ThemePreset::Dracula,
-      "Nord" => ThemePreset::Nord,
-      "Solarized Dark" => ThemePreset::SolarizedDark,
-      "Monokai" => ThemePreset::Monokai,
-      "Gruvbox" => ThemePreset::Gruvbox,
-      "Gruvbox Light" => ThemePreset::GruvboxLight,
-      "Gruvbox Cove" => ThemePreset::GruvboxCove,
-      "Catppuccin Mocha" => ThemePreset::CatppuccinMocha,
-      "Tokyo Night" => ThemePreset::TokyoNight,
-      "Kanagawa" => ThemePreset::Kanagawa,
-      _ => ThemePreset::Custom,
-    }
+    Self::all()
+      .iter()
+      .copied()
+      .find(|preset| preset.name() == name)
+      .unwrap_or(Self::Custom)
   }
 
   pub fn next(&self) -> Self {
@@ -362,6 +352,36 @@ impl ThemePreset {
   /// fixed RGB colors would defeat, so it defaults to a solid banner.
   pub fn default_banner_gradient(&self) -> bool {
     !matches!(self, ThemePreset::Terminal)
+  }
+
+  /// The presets a frontend with no terminal offers: `Terminal` needs a
+  /// terminal palette and `Custom` the color editor.
+  pub fn standalone() -> impl Iterator<Item = ThemePreset> {
+    Self::all()
+      .iter()
+      .copied()
+      .filter(|preset| !matches!(preset, ThemePreset::Terminal | ThemePreset::Custom))
+  }
+
+  /// Stand in for the terminal only where the preset leaves a role at `Color::Reset`.
+  #[cfg(feature = "gui")]
+  pub fn reset_color(self, field: ThemeField) -> [u8; 3] {
+    if !matches!(
+      field,
+      ThemeField::Background | ThemeField::PlaybarBackground
+    ) {
+      return [230, 230, 230];
+    }
+    match self {
+      Self::Spotify => [18, 18, 18],
+      Self::Dracula => [40, 42, 54],
+      Self::Nord => [46, 52, 64],
+      Self::SolarizedDark => [0, 43, 54],
+      Self::Monokai => [39, 40, 34],
+      Self::Gruvbox => [40, 40, 40],
+      Self::CatppuccinMocha => [30, 30, 46],
+      _ => [14, 16, 18],
+    }
   }
 
   /// Get the theme colors for this preset
@@ -658,6 +678,35 @@ impl ThemePreset {
         header: Color::Rgb(149, 127, 184),       // oniViolet #957FB8
         highlighted_lyrics: Color::Rgb(255, 160, 102), // surimiOrange #FFA066
       },
+      // Amber: spotatui's own amber on warm ink. One accent marks what is
+      // active, selected and sung; straw is kept for headers and hints.
+      ThemePreset::Amber => {
+        let amber = Color::Rgb(240, 168, 58);
+        let ink = Color::Rgb(18, 17, 16);
+        let text = Color::Rgb(236, 231, 220);
+        let straw = Color::Rgb(203, 185, 143);
+        let red = Color::Rgb(229, 100, 90);
+        Theme {
+          analysis_bar: amber,
+          analysis_bar_text: ink,
+          active: amber,
+          banner: amber,
+          error_border: red,
+          error_text: red,
+          hint: straw,
+          hovered: Color::Rgb(255, 208, 138),
+          inactive: Color::Rgb(128, 121, 109),
+          playbar_background: ink,
+          playbar_progress: amber,
+          playbar_progress_text: text,
+          playbar_text: text,
+          selected: amber,
+          text,
+          background: ink,
+          header: straw,
+          highlighted_lyrics: amber,
+        }
+      }
       ThemePreset::Custom => Theme::default(), // Won't be used directly
     }
   }
@@ -951,5 +1000,15 @@ mod tests {
         "{preset:?} shares the name {name:?} with another preset"
       );
     }
+  }
+
+  #[test]
+  fn a_frontend_without_a_terminal_offers_every_preset_but_terminal_and_custom() {
+    let offered: Vec<ThemePreset> = ThemePreset::standalone().collect();
+
+    assert!(offered.contains(&ThemePreset::Amber));
+    assert!(!offered.contains(&ThemePreset::Terminal));
+    assert!(!offered.contains(&ThemePreset::Custom));
+    assert_eq!(offered.len(), ThemePreset::all().len() - 2);
   }
 }
