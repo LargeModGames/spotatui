@@ -1,0 +1,81 @@
+/* The cover's colours behind the whole window, the Room, the mini player or an album header. Until a cover shows, the
+   parent keeps its own look: every change below waits for data-shown. */
+.backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.6s;
+}
+
+.backdrop[data-shown="true"] {
+  opacity: var(--backdrop-intensity);
+}
+
+.backdrop canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+:is(.shell, .mini-player, .room-layer, .page-header):has(
+  > .backdrop[data-shown="true"]
+) {
+  --sub: var(--sub-on-art);
+  --quiet: var(--quiet-on-art);
+  --lyrics-past: var(--past-on-art);
+  --lyrics-future: var(--future-on-art);
+}
+
+/* The page's surfaces become tints, so the one background shows through all of them. */
+:is(.shell, .mini-player):has(> .backdrop[data-shown="true"]) {
+  --frame: var(--frame-on-art);
+  --panel: var(--panel-on-art);
+  --card: var(--card-on-art);
+  --raised: var(--raised-on-art);
+  --hover: var(--hover-on-art);
+  --press: var(--press-on-art);
+  --rule: var(--press-on-art);
+}
+
+.shell:has(> .backdrop[data-shown="true"]) > :is(.topbar, .playerbar) {
+  background: none;
+}
+
+/* What scrolls or lies under these must not be readable through them. */
+.shell:has(> .backdrop[data-shown="true"])
+  :is(.track-head, .search-bar, .search-row.head, .panel-head) {
+  background: none;
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+}
+
+.shell:has(> .backdrop[data-shown="true"])
+  :is(.right-panel, .pane-slot.floating > *) {
+  background: none;
+  -webkit-backdrop-filter: blur(48px) brightness(0.45);
+  backdrop-filter: blur(48px) brightness(0.45);
+}
+
+/* The header's own tone lies on the colours and ends in them. */
+.shell:has(> .backdrop[data-shown="true"])
+  .page-header:not(:has(> .backdrop[data-shown="true"])) {
+  background: linear-gradient(
+    color-mix(in srgb, var(--tone) 55%, transparent),
+    transparent
+  );
+}
+
+.page-header:has(> .backdrop[data-shown="true"]) {
+  background: none;
+}
+
+.shell:has(> .backdrop[data-shown="true"]) .lyrics-page {
+  --lyrics-bg: transparent;
+}
+
+.shell:has(> .backdrop[data-shown="true"]) .viz-screen {
+  background: none;
+}

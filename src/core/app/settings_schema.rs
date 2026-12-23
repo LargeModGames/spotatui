@@ -660,6 +660,41 @@ impl App {
         ),
       },
       SettingItem {
+        id: "behavior.artwork_background".to_string(),
+        name: strings.behavior_artwork_background_name.to_string(),
+        description: strings.behavior_artwork_background_description.to_string(),
+        value: SettingValue::Cycle(
+          self
+            .user_config
+            .behavior
+            .artwork_background
+            .name()
+            .to_string(),
+          crate::core::user_config::ArtworkBackground::options(),
+        ),
+      },
+      SettingItem {
+        id: "behavior.artwork_background_intensity".to_string(),
+        name: strings
+          .behavior_artwork_background_intensity_name
+          .to_string(),
+        description: strings
+          .behavior_artwork_background_intensity_description
+          .to_string(),
+        value: SettingValue::Number(i64::from(
+          self.user_config.behavior.artwork_background_intensity,
+        )),
+      },
+      #[cfg(any(target_os = "linux", target_os = "windows"))]
+      SettingItem {
+        id: "behavior.artwork_background_audio".to_string(),
+        name: strings.behavior_artwork_background_audio_name.to_string(),
+        description: strings
+          .behavior_artwork_background_audio_description
+          .to_string(),
+        value: SettingValue::Bool(self.user_config.behavior.artwork_background_audio),
+      },
+      SettingItem {
         id: "behavior.startup_route".to_string(),
         name: strings.behavior_startup_route_name.to_string(),
         description: strings.behavior_startup_route_description.to_string(),

@@ -19,30 +19,12 @@ import {
   type Block,
   type Span,
 } from "./changelogModel";
+import { useReducedMotion } from "./motion";
 import { AnnouncementLevelIcon } from "./AnnouncementDialog";
 import "./Pages.css";
 
 /** The Home page shows this many past announcements before "Show older". */
 export const ANNOUNCEMENTS_SHOWN = 3;
-
-const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
-
-/** Whether the OS asks for less motion; false where the page cannot ask. */
-function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(
-    () =>
-      typeof window !== "undefined" &&
-      window.matchMedia?.(REDUCED_MOTION).matches === true,
-  );
-  useEffect(() => {
-    const query = window.matchMedia?.(REDUCED_MOTION);
-    if (!query) return;
-    const change = () => setReduced(query.matches);
-    query.addEventListener("change", change);
-    return () => query.removeEventListener("change", change);
-  }, []);
-  return reduced;
-}
 
 /** Home: the spotatui banner, the streak and counter lines, and the changelog of the running app. */
 export function Home({

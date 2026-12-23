@@ -298,6 +298,22 @@ impl App {
               crate::core::user_config::PlayerBarVisualizer::from_name(v);
           }
         }
+        "behavior.artwork_background" => {
+          if let SettingValue::Cycle(v, _) = &setting.value {
+            self.user_config.behavior.artwork_background =
+              crate::core::user_config::ArtworkBackground::from_name(v);
+          }
+        }
+        "behavior.artwork_background_intensity" => {
+          if let SettingValue::Number(v) = &setting.value {
+            self.user_config.behavior.artwork_background_intensity = (*v).clamp(0, 100) as u8;
+          }
+        }
+        "behavior.artwork_background_audio" => {
+          if let SettingValue::Bool(v) = &setting.value {
+            self.user_config.behavior.artwork_background_audio = *v;
+          }
+        }
         "behavior.startup_route" => {
           if let SettingValue::Cycle(v, _) = &setting.value {
             self.user_config.behavior.startup_route = v.clone();
@@ -1257,6 +1273,38 @@ mod tests {
     )];
     app.apply_settings_changes();
     assert_eq!(app.display_revisions().get(DisplayDomain::Theme), rev + 1);
+  }
+
+  #[test]
+  fn artwork_background_settings_apply_and_the_intensity_stays_a_percentage() {
+    use crate::core::user_config::ArtworkBackground;
+
+    let mut app = make_app_simple();
+    let mut apply = |id: &str, value: SettingValue| {
+      app.settings_items = vec![setting(id, value)];
+      app.apply_settings_changes();
+      app.user_config.behavior.clone()
+    };
+
+    let still = SettingValue::Cycle("Static".to_string(), ArtworkBackground::options());
+    assert_eq!(
+      apply("behavior.artwork_background", still).artwork_background,
+      ArtworkBackground::Static
+    );
+    for (typed, kept) in [(130, 100), (-5, 0), (45, 45)] {
+      let behavior = apply(
+        "behavior.artwork_background_intensity",
+        SettingValue::Number(typed),
+      );
+      assert_eq!(behavior.artwork_background_intensity, kept);
+    }
+    assert!(
+      apply(
+        "behavior.artwork_background_audio",
+        SettingValue::Bool(true)
+      )
+      .artwork_background_audio
+    );
   }
 
   #[test]

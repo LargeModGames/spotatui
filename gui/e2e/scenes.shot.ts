@@ -1,10 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { ClientMessage } from "../src/bindings/ClientMessage";
+import type { ServerMessage } from "../src/bindings/ServerMessage";
 import { openScreen, openWith, openWithVisualizer, shot } from "./bridge";
 import { STYLES } from "../src/screenModel";
 import {
   announcement,
   artist,
+  backdropSetting,
   DEFAULT_LOOK,
   discover,
   filmScores,
@@ -861,3 +863,50 @@ test("critical announcement modal at 800 px with a long body", async ({
   await page.getByRole("alertdialog").waitFor();
   await shot(page, "announcement-modal-critical-800");
 });
+
+for (const mode of ["Static", "Off"] as const) {
+  test(`artwork background ${mode.toLowerCase()} behind the whole window`, async ({
+    page,
+  }) => {
+    await page.route("**/cover?**", (route) =>
+      route.fulfill({ contentType: "image/svg+xml", body: stripedCover }),
+    );
+    const image_url = "/cover?uri=21";
+    const withCover = room.map((message): ServerMessage => {
+      if (message.kind === "album" && message.payload.album) {
+        const album = { ...message.payload.album, image_url };
+        return { ...message, payload: { ...message.payload, album } };
+      }
+      if (message.kind === "playback" && message.payload.item) {
+        const item = { ...message.payload.item, image_url };
+        return { ...message, payload: { ...message.payload, item } };
+      }
+      return message;
+    });
+    await openWith(page, [
+      ...playing,
+      ...library,
+      ...recentlyPlayed,
+      ...withCover,
+      backdropSetting(mode),
+    ]);
+    const shown = page.locator('.backdrop[data-shown="true"]:visible');
+    await expect(shown).toHaveCount(mode === "Off" ? 0 : 1);
+    await page
+      .getByRole("navigation", { name: "Your Library" })
+      .getByRole("button", { name: /Recently played/ })
+      .click();
+    await page
+      .getByRole("listbox", { name: "Recently played" })
+      .getByRole("button", { name: "21" })
+      .first()
+      .click();
+    await expect(shown).toHaveCount(mode === "Off" ? 0 : 2);
+    await page.waitForTimeout(700);
+    await shot(page, `artwork-background-${mode.toLowerCase()}-album`);
+    await page.keyboard.press("l");
+    await expect(shown).toHaveCount(mode === "Off" ? 0 : 1);
+    await page.waitForTimeout(700);
+    await shot(page, `artwork-background-${mode.toLowerCase()}-lyrics`);
+  });
+}
