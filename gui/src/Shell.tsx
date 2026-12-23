@@ -43,6 +43,7 @@ import { ArtistPage } from "./ArtistPage";
 import "./Chrome.css";
 import type { State } from "./connection";
 import { CommandMode } from "./CommandMode";
+import type { CoverArt, CoverSrc } from "./coverPalette";
 import { pageStorage } from "./commandModel";
 import { Discover } from "./Discover";
 import { sourceOf } from "./format";
@@ -86,7 +87,7 @@ import {
 import { Party } from "./Party";
 import { placeBox, trackDrag, type Point } from "./pointerDrag";
 import { PodcastPage } from "./PodcastPage";
-import { PlayerBar, type CoverSrc } from "./PlayerBar";
+import { PlayerBar } from "./PlayerBar";
 import type { WatchVisualizer } from "./PlayerBarVisualizer";
 import { QueueDrawer } from "./QueueDrawer";
 import { RadioPage } from "./RadioPage";
@@ -377,6 +378,14 @@ export function Shell({
     return value?.kind === "choice" ? value.value : null;
   };
   const trackSort = choice("behavior.default_sort_playlist_tracks");
+  // A local file's cover is in its tags, so it has no URL of its own.
+  const art: CoverArt | null =
+    playingUri !== null && (item?.image_url || playingUri.startsWith("file:"))
+      ? {
+          key: item?.image_url ?? playingUri,
+          src: coverSrc?.(playingUri) ?? null,
+        }
+      : null;
   const pages: Record<Page, ReactNode> = {
     home: (
       <Home
@@ -906,9 +915,7 @@ export function Shell({
       />
     ) : null;
 
-  const coverUri =
-    item?.image_url ??
-    (playingUri?.startsWith("file:") ? (coverSrc?.(playingUri) ?? null) : null);
+  const coverUri = item?.image_url ?? art?.src ?? null;
   const nowPanel = (onClose: () => void) => (
     <NowPlayingPanel
       s={s}
@@ -1108,7 +1115,7 @@ export function Shell({
           watchVisualizer={watchVisualizer}
           covered={room}
           look={channels.settings?.payload.visualizer ?? null}
-          coverSrc={coverSrc}
+          art={art}
           edge={edgeOf(bars, "player")}
           grip={grip("player")}
         />
