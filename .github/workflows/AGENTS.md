@@ -77,7 +77,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `check`, `test`, and `clippy` o
   `-setup.exe` and each `.AppImage`, and renames macOS's `<productName>.app.tar.gz`
   to `spotatui_<version>_<arch>.app.tar.gz` (both macOS rows build the same
   name) before uploading it with its `.sig`.
-- The Windows row is split: `build --no-bundle`, SignPath signs the exe,
+- The Windows row is split: `build --no-bundle`, `sed` sets the NSIS marker
+  (without it the app does not update itself), SignPath signs the exe,
   `bundle --no-binary-patching` (the default patch breaks the signature),
   SignPath signs the installer, then `signer sign --app-version` makes the
   `.sig` over the final bytes. Setup: `how_to_release.md`.

@@ -355,6 +355,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx --yes @tauri-apps/cli@2.12.2 build --ci --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
 
+      # The app updates itself only with the NSIS marker. Tauri writes it at the
+      # bundle step, which breaks the signature, so it is set here instead.
       - name: Build the Windows app
         id: windows
         if: runner.os == 'Windows'
@@ -362,6 +364,8 @@ jobs:
         run: |
           echo "version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
           npx --yes @tauri-apps/cli@2.12.2 build --ci --no-bundle
+          grep -aq __TAURI_BUNDLE_TYPE_VAR_UNK target/release/spotatui-desktop.exe
+          sed -b -i "s/__TAURI_BUNDLE_TYPE_VAR_UNK/__TAURI_BUNDLE_TYPE_VAR_NSS/" target/release/spotatui-desktop.exe
 
       - name: Upload the unsigned Windows app
         id: unsigned-exe
@@ -388,7 +392,6 @@ jobs:
           wait-for-completion-timeout-in-seconds: 7200 # a release waits for a manual approval
           output-artifact-directory: signed/exe
 
-      # Tauri writes the bundle type into the app by default, which breaks its signature.
       - name: Build the Windows installer
         if: runner.os == 'Windows'
         run: |
