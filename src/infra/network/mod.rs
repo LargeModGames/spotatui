@@ -3024,7 +3024,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_previous_restart_reaches_spotify_without_a_device_id() {
+  async fn previous_reaches_spotify_without_a_device_id() {
     use crate::core::{action::Action, test_helpers::playing_with_art};
     use std::{cell::Cell, rc::Rc};
 
@@ -3039,23 +3039,25 @@ mod tests {
         app.apply(Action::PreviousTrack);
       }
       let event = rx.try_recv().unwrap();
-      assert!(matches!(&event, IoEvent::SpotifySeek(request)
-        if request.device_id().is_none()
-          && matches!(request.command, crate::core::app::SpotifySeekCommand::Position(0))));
+      assert!(matches!(&event, IoEvent::PreviousTrack));
 
       let calls = Rc::new(Cell::new(0));
       let seen = calls.clone();
       let _fake = requests::fake::use_scripted_spotify(move |method, path, query, body| {
         seen.set(seen.get() + 1);
-        assert_eq!(*method, reqwest::Method::PUT);
-        assert_eq!(path, "me/player/seek");
-        assert_eq!(query, &[("position_ms", "0".to_string())]);
+        assert_eq!(*method, reqwest::Method::POST);
+        assert_eq!(path, "me/player/previous");
+        assert!(query.is_empty());
         assert!(body.is_none());
         Ok(serde_json::Value::Null)
       });
       let mut network = Network::new(Some(SpotifyLogin::new()), &app);
       network.handle_network_event(event).await;
-      assert_eq!(calls.get(), 1, "each ID-less restart must send one seek");
+      assert_eq!(
+        calls.get(),
+        1,
+        "each ID-less Previous must send one command"
+      );
       assert!(app.lock().await.command_poll_at().is_some());
     }
   }
@@ -3672,8 +3674,116 @@ mod tests {
     let mut network = Network::new(Some(SpotifyLogin::new()), &app);
     network.handle_network_event(retry).await;
 
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::PausePlayback)));
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(pause))
+      if pause.is_idle_resume_pause()));
     assert!(rx.try_recv().is_err());
+  }
+
+  #[tokio::test]
+  async fn an_idle_resume_pause_only_reaches_the_device_that_resumed() {
+    use crate::core::action::Action;
+    use std::{cell::RefCell, rc::Rc};
+
+    let mut outcomes = Vec::new();
+    for resumed in [false, true] {
+      let (app, rx) = app_with_a_paused_phone();
+      {
+        let mut app = app.lock().await;
+        app.apply(Action::Play);
+        app.clear_idle_spotify_playback();
+      }
+      assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(_))));
+      let retry = rx.try_recv().unwrap();
+      let app_during_resume = Arc::clone(&app);
+      let calls = Rc::new(RefCell::new(Vec::new()));
+      let seen = Rc::clone(&calls);
+      let _fake = requests::fake::use_scripted_spotify(move |_, path, query, _| match path {
+        "me/player/play" => {
+          app_during_resume.try_lock().unwrap().apply(Action::Pause);
+          if resumed {
+            Ok(serde_json::json!({"_spotatui_playback_device_id": "saved"}))
+          } else {
+            Err(player_api_error(
+              reqwest::StatusCode::CONFLICT,
+              playback::PLAYBACK_TARGET_CHANGED,
+            ))
+          }
+        }
+        "me/player/pause" => {
+          let value = |name| {
+            query
+              .iter()
+              .find(|(key, _)| *key == name)
+              .map(|(_, value)| value.clone())
+          };
+          seen
+            .borrow_mut()
+            .push((value("device_id"), value("require_active_device")));
+          Ok(serde_json::Value::Null)
+        }
+        "me/player" | "me/player/shuffle" => Ok(serde_json::Value::Null),
+        _ => panic!("unexpected player request: {path}"),
+      });
+      let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+      network.handle_network_event(retry).await;
+      while let Ok(event) = rx.try_recv() {
+        network.handle_network_event(event).await;
+      }
+      outcomes.push(calls.take());
+    }
+
+    assert_eq!(
+      outcomes,
+      [vec![], vec![(Some("saved".into()), Some("true".into()))]]
+    );
+  }
+
+  #[tokio::test]
+  async fn a_later_play_supersedes_a_pause_queued_behind_an_idle_resume() {
+    use crate::core::{action::Action, test_helpers::playing_with_art};
+    use std::{cell::RefCell, rc::Rc, time::Instant};
+
+    let (app, rx) = app_with_a_paused_phone();
+    {
+      let mut app = app.lock().await;
+      app.apply(Action::Play);
+      app.clear_idle_spotify_playback();
+    }
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(_))));
+    let retry = rx.try_recv().unwrap();
+    let app_during_resume = Arc::clone(&app);
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&commands);
+    let _fake = requests::fake::use_scripted_spotify(move |_, path, _, _| match path {
+      "me/player/play" => {
+        let mut seen = seen.borrow_mut();
+        if seen.is_empty() {
+          app_during_resume.try_lock().unwrap().apply(Action::Pause);
+        }
+        seen.push("play");
+        Ok(serde_json::json!({"_spotatui_playback_device_id": "saved"}))
+      }
+      "me/player/pause" => {
+        seen.borrow_mut().push("pause");
+        Ok(serde_json::Value::Null)
+      }
+      "me/player" | "me/player/shuffle" => Ok(serde_json::Value::Null),
+      _ => panic!("unexpected player request: {path}"),
+    });
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    network.handle_network_event(retry).await;
+    {
+      let mut app = app.lock().await;
+      let mut playing = playing_with_art("0000000000000000000001", "");
+      playing.device.id = Some("saved".into());
+      app.set_polled_playback(playing, Instant::now());
+      app.apply(Action::Play);
+    }
+    while let Ok(event) = rx.try_recv() {
+      network.handle_network_event(event).await;
+    }
+
+    assert_eq!(*commands.borrow(), ["play", "play"]);
   }
 
   #[tokio::test]

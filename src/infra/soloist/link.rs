@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 use super::protocol::{Command, Event, PositionAnchor, Repeat, Status};
 
@@ -145,6 +145,7 @@ impl VolumeGate {
 pub(crate) struct QueuedCommand {
   pub(crate) command: Command,
   pub(super) target: CommandTarget,
+  pub(super) written_at: Option<oneshot::Sender<Instant>>,
 }
 
 pub(super) enum CommandTarget {
@@ -224,7 +225,11 @@ impl SoloistLink {
       }
       _ => CommandTarget::Any,
     };
-    let _ = self.commands.send(QueuedCommand { command, target });
+    let _ = self.commands.send(QueuedCommand {
+      command,
+      target,
+      written_at: None,
+    });
   }
 
   pub(crate) fn active_item_generation(&self) -> Option<ItemGeneration> {
@@ -237,18 +242,21 @@ impl SoloistLink {
     command: Command,
     uri: String,
     generation: ItemGeneration,
-  ) -> bool {
-    let Ok(state) = self.state.lock() else {
-      return false;
-    };
-    state.is_current_item(&uri, generation)
-      && self
-        .commands
-        .send(QueuedCommand {
-          command,
-          target: CommandTarget::Item { uri, generation },
-        })
-        .is_ok()
+  ) -> Option<oneshot::Receiver<Instant>> {
+    let state = self.state.lock().ok()?;
+    if !state.is_current_item(&uri, generation) {
+      return None;
+    }
+    let (written_at, completion) = oneshot::channel();
+    self
+      .commands
+      .send(QueuedCommand {
+        command,
+        target: CommandTarget::Item { uri, generation },
+        written_at: Some(written_at),
+      })
+      .ok()?;
+    Some(completion)
   }
 
   /// Submit a transport under the same lock as the events that can invalidate it.
@@ -397,7 +405,9 @@ mod tests {
 
   fn queue_for_active_item(link: &SoloistLink, command: Command, uri: &str) {
     let generation = link.active_item_generation().expect("an active item");
-    assert!(link.send_for_item(command, uri.into(), generation));
+    assert!(link
+      .send_for_item(command, uri.into(), generation)
+      .is_some());
   }
 
   #[test]

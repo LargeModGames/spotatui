@@ -39,7 +39,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::{
   cmp::{max, min},
   collections::HashSet,
@@ -730,7 +730,8 @@ pub struct App {
   #[cfg(feature = "streaming")]
   native_parked: bool,
   #[cfg(feature = "streaming")]
-  parked_resume_generation: Option<u64>,
+  /// The snapshot generation and the time of the original Play press.
+  parked_spotify_resume: Option<(u64, Instant)>,
   /// Armed when a native load is issued; a Playing/TrackChanged event disarms
   /// it. If it fires, the session is a zombie (passes `is_connected` but
   /// silently drops Spirc commands) and recovery is forced.

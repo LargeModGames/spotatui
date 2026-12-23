@@ -346,6 +346,13 @@ fn replay_recovery_intent(
   rebuild_device: Option<&str>,
   replay_queue_slot: bool,
 ) {
+  if !replay_queue_slot
+    && app
+      .native_playback_restore_generation()
+      .is_some_and(|generation| app.retire_expired_parked_spotify_resume(generation))
+  {
+    return;
+  }
   let after_rebuild = rebuild_device.is_some();
   if let Some(device_name) = rebuild_device {
     if app.native_should_drive() && recovery_needs_native_selection(request, replay_queue_slot) {
@@ -403,6 +410,9 @@ fn replay_recovery_intent(
     // to external playback on arrival, even if selection is deferred.
     if request.reacquire && !request.reselect_device && app.spotify_playing_elsewhere() {
       info!("recovery route: none - another device started playing during the reacquire");
+      if let Some(generation) = app.native_playback_restore_generation() {
+        app.abandon_parked_spotify_resume(generation);
+      }
       let strings = app.strings();
       app.set_status_message(strings.status.infra.spotify_playing_elsewhere, 8);
     } else if let Some(generation) = app.native_playback_restore_generation() {
@@ -2531,9 +2541,8 @@ mod tests {
     let (tx, io_rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
     app.last_track_id = Some("spotify:track:old".to_string());
-    let snapshot_generation = app
-      .prepare_native_playback_recovery(42_000, true)
-      .expect("a retained snapshot");
+    assert!(app.prepare_native_playback_recovery(42_000, true).is_some());
+    app.record_parked_spotify_resume(Instant::now());
     let generation = app.begin_native_recovery();
     app.native_backend_pending = true;
     let app = Arc::new(tokio::sync::Mutex::new(app));
@@ -2574,8 +2583,8 @@ mod tests {
         Some(crate::core::i18n::EN.status.infra.spotify_playing_elsewhere)
       );
       assert_eq!(
-        app.native_playback_restore_generation(),
-        Some(snapshot_generation),
+        app.native_playback_intent(),
+        Some(false),
         "the snapshot survives for a later explicit start"
       );
     }
@@ -2583,6 +2592,44 @@ mod tests {
       matches!(io_rx.try_recv(), Err(TryRecvError::Empty)),
       "no restore over the phone, and no auto-selection to transfer it"
     );
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_rebuilt_player_does_not_replay_an_expired_converted_play() {
+    use crate::core::{app::max_parked_start_age, user_config::UserConfig};
+    use crate::infra::network::IoEvent;
+    use std::{sync::mpsc::channel, time::SystemTime};
+
+    let (tx, io_rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.last_track_id = Some("spotify:track:old".to_string());
+    assert!(app.prepare_native_playback_recovery(42_000, true).is_some());
+    app.record_parked_spotify_resume(
+      Instant::now() - max_parked_start_age() - Duration::from_secs(1),
+    );
+    let generation = app.begin_native_recovery();
+    app.native_backend_pending = true;
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+    let (ctx, request_tx) = recovery_context(Arc::clone(&app));
+    let backend = ScriptedBackend::new(|attempt, _| -> BuildAttempt<ScriptedPlayer> {
+      Box::pin(async move { Ok(ScriptedPlayer::new(attempt)) })
+    });
+    request_tx
+      .send(StreamingRecoveryRequest {
+        generation,
+        reselect_device: false,
+        restore_playback: true,
+        continue_after_track: None,
+        reacquire: true,
+      })
+      .unwrap();
+
+    run_recovery_handler_until_parked(handle_streaming_recovery(ctx, backend)).await;
+
+    assert!(io_rx
+      .try_iter()
+      .all(|event| !matches!(event, IoEvent::RestoreNativePlayback(..))));
+    assert_eq!(app.lock().await.native_playback_intent(), Some(false));
   }
 
   #[tokio::test(start_paused = true)]

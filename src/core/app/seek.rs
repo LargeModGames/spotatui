@@ -47,7 +47,6 @@ pub(super) struct ApiSeek {
   request: Arc<SpotifySeekRequest>,
   at: Instant,
   state: ApiSeekState,
-  restart: bool,
 }
 
 enum ApiSeekState {
@@ -70,7 +69,7 @@ impl App {
       SpotifySeekCommand::NextTrack
     };
     if let Some(target) = self.spotify_seek_target() {
-      self.queue_api_seek(target, command, seek_ms, false);
+      self.queue_api_seek(target, command, seek_ms);
     } else {
       let event = match command {
         #[cfg(feature = "streaming")]
@@ -327,39 +326,23 @@ impl App {
     }
   }
 
-  /// Explicitly restarting a track supersedes any drag and sends at once.
-  pub(super) fn restart_spotify_track(&mut self) {
-    self.api_seek = None;
-    if let Some(target) = self.spotify_seek_target() {
-      self.queue_api_seek(target, SpotifySeekCommand::Position(0), 0, true);
-    } else {
-      self.dispatch_spotify_fallback(IoEvent::Seek(0));
-    }
-  }
-
   /// The request's identity travels with it even after it leaves the App.
   fn queue_api_seek(
     &mut self,
-    mut target: SpotifySeekTarget,
+    target: SpotifySeekTarget,
     command: SpotifySeekCommand,
     position_ms: u32,
-    restart: bool,
   ) {
     self.discard_stale_api_seek();
     self.seek_ms = None;
-    if !restart {
-      self.song_progress_ms = position_ms as u128;
-      self.polled_progress_at = None;
-    }
+    self.song_progress_ms = position_ms as u128;
+    self.polled_progress_at = None;
+    self.track_end_progress_at = None;
     let now = Instant::now();
-    let should_seek_now = restart
-      || self
-        .api_seek
-        .as_ref()
-        .is_none_or(|seek| now.duration_since(seek.at) >= API_SEEK_THROTTLE);
-    if !matches!(command, SpotifySeekCommand::NextTrack) {
-      target.playback_id = None;
-    }
+    let should_seek_now = self
+      .api_seek
+      .as_ref()
+      .is_none_or(|seek| now.duration_since(seek.at) >= API_SEEK_THROTTLE);
     let request = Arc::new(SpotifySeekRequest { target, command });
     if should_seek_now && !self.try_dispatch(IoEvent::SpotifySeek(Arc::clone(&request))) {
       self.api_seek = None;
@@ -368,7 +351,6 @@ impl App {
     self.api_seek = Some(ApiSeek {
       request,
       at: now,
-      restart,
       state: if should_seek_now {
         ApiSeekState::InFlight
       } else {
@@ -410,11 +392,6 @@ impl App {
     };
     if let Some(applied_at) = applied_at {
       seek.state = ApiSeekState::Settling(applied_at);
-      if seek.restart {
-        self.song_progress_ms = 0;
-        self.polled_progress_at = None;
-        self.track_end_progress_at = None;
-      }
     } else {
       self.api_seek = None;
     }
@@ -648,39 +625,14 @@ mod remote_seek_tests {
   }
 
   #[test]
-  fn restarting_a_remote_track_discards_the_waiting_drag_position() {
+  fn a_remote_previous_discards_the_waiting_drag_position() {
     let (mut app, rx) = app_with_debounced_seek(45_000);
 
     app.previous_track();
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifySeek(request))
-      if matches!(request.command, SpotifySeekCommand::Position(0))));
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::PreviousTrack)));
     app.flush_pending_api_seek();
 
-    assert!(rx.try_recv().is_err(), "the drag overwrote the restart");
-  }
-
-  #[test]
-  fn a_remote_restart_publishes_zero_only_after_success() {
-    let (tx, rx) = channel();
-    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    app.current_playback_context = Some(context(TRACK_ID));
-    app.song_progress_ms = 60_000;
-
-    app.previous_track();
-    let Ok(IoEvent::SpotifySeek(rejected)) = rx.try_recv() else {
-      panic!("expected the first restart");
-    };
-    assert_eq!(app.song_progress_ms, 60_000);
-    app.finish_spotify_seek(&rejected, None);
-    assert_eq!(app.song_progress_ms, 60_000);
-
-    app.previous_track();
-    let Ok(IoEvent::SpotifySeek(accepted)) = rx.try_recv() else {
-      panic!("expected a restart, not PreviousTrack");
-    };
-    assert!(matches!(accepted.command, SpotifySeekCommand::Position(0)));
-    app.finish_spotify_seek(&accepted, Some(Instant::now()));
-    assert_eq!(app.song_progress_ms, 0);
+    assert!(rx.try_recv().is_err(), "the drag overwrote Previous");
   }
 
   #[test]
@@ -730,6 +682,52 @@ mod remote_seek_tests {
     assert!(app.spotify_seek_request_is_current(&skip));
     app.apply_playback_poll(playing, now, now, Some("second".into()));
     assert!(!app.spotify_seek_request_is_current(&skip));
+  }
+
+  #[test]
+  fn a_position_seek_survives_only_the_play_occurrence_it_targeted() {
+    for position_ms in [0, 30_000] {
+      let (tx, rx) = channel();
+      let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+      let now = Instant::now();
+      let mut playing = context(TRACK_ID);
+      app.apply_playback_poll(playing.clone(), now, now, Some("first".into()));
+      app.seek_to(position_ms);
+      let IoEvent::SpotifySeek(seek) = rx.try_recv().unwrap() else {
+        panic!("expected a position seek");
+      };
+      assert_eq!(seek.expected_playback_id(), Some("first"));
+
+      playing.timestamp += chrono::TimeDelta::seconds(1);
+      app.apply_playback_poll(playing.clone(), now, now, Some("first".into()));
+      assert!(app.spotify_seek_request_is_current(&seek));
+      app.apply_playback_poll(playing, now, now, Some("second".into()));
+      assert!(!app.spotify_seek_request_is_current(&seek));
+    }
+  }
+
+  #[test]
+  fn queuing_a_seek_invalidates_the_old_track_end_sample() {
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    let now = Instant::now();
+    let mut playing = context(TRACK_ID);
+    playing.is_playing = true;
+    playing.progress = Some(chrono::TimeDelta::milliseconds(179_500));
+    app.apply_playback_poll(playing.clone(), now, now, None);
+    assert_eq!(app.track_end_poll_sample(), Some((now, 500)));
+
+    app.seek_to(30_000);
+    assert!(app.track_end_poll_sample().is_none());
+
+    let IoEvent::SpotifySeek(seek) = rx.try_recv().unwrap() else {
+      panic!("expected a position seek");
+    };
+    app.finish_spotify_seek(&seek, Some(now));
+    playing.progress = Some(chrono::TimeDelta::milliseconds(30_000));
+    let fresh_at = now + API_SEEK_SETTLE;
+    app.apply_playback_poll(playing, fresh_at, fresh_at, None);
+    assert_eq!(app.track_end_poll_sample(), Some((fresh_at, 150_000)));
   }
 
   #[test]

@@ -382,10 +382,58 @@ impl App {
   }
 
   #[cfg(feature = "streaming")]
+  pub(crate) fn record_parked_spotify_resume(&mut self, pressed_at: Instant) {
+    self.parked_spotify_resume = self
+      .native_playback_restore_generation()
+      .map(|generation| (generation, pressed_at));
+  }
+
+  #[cfg(feature = "streaming")]
   pub(crate) fn clear_parked_spotify_resume(&mut self, generation: u64) {
-    if self.parked_resume_generation == Some(generation) {
-      self.parked_resume_generation = None;
+    if self
+      .parked_spotify_resume
+      .is_some_and(|(current, _)| current == generation)
+    {
+      self.parked_spotify_resume = None;
     }
+  }
+
+  /// Disarm a converted Play while keeping its snapshot available for a fresh press.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn abandon_parked_spotify_resume(&mut self, generation: u64) -> bool {
+    let Some((pending_generation, pressed_at)) = self.parked_spotify_resume else {
+      return false;
+    };
+    if pending_generation != generation
+      || self.native_playback_restore_generation() != Some(generation)
+    {
+      return false;
+    }
+    self.parked_spotify_resume = None;
+    if self
+      .pending_start_playback
+      .as_ref()
+      .is_some_and(|start| !start.same_target(None, None, None) || start.pressed_at != pressed_at)
+    {
+      return false;
+    }
+    self.pending_start_playback = None;
+    self.set_native_playback_intent(false);
+    true
+  }
+
+  #[cfg(feature = "streaming")]
+  pub(crate) fn retire_expired_parked_spotify_resume(&mut self, generation: u64) -> bool {
+    let expired = self
+      .parked_spotify_resume
+      .is_some_and(|(pending_generation, pressed_at)| {
+        pending_generation == generation && pressed_at.elapsed() > max_parked_start_age()
+      });
+    if expired && self.abandon_parked_spotify_resume(generation) {
+      self.set_status_message(self.strings().status.app.native_request_expired, 6);
+      return true;
+    }
+    false
   }
 
   #[cfg(feature = "streaming")]

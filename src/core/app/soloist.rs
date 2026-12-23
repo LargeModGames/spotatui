@@ -12,19 +12,18 @@ impl App {
     self.soloist_link.as_ref()?.active_item_generation()
   }
 
-  pub(crate) fn queue_soloist_seek(&self, request: &SpotifySeekRequest) -> bool {
+  pub(crate) fn queue_soloist_seek(
+    &self,
+    request: &SpotifySeekRequest,
+  ) -> Option<tokio::sync::oneshot::Receiver<Instant>> {
     use crate::infra::soloist::protocol::Command;
 
-    let (Some(link), Some(generation)) = (
-      self.soloist_link.as_ref(),
-      request.soloist_item_generation(),
-    ) else {
-      return false;
-    };
+    let link = self.soloist_link.as_ref()?;
+    let generation = request.soloist_item_generation()?;
     let uri = match request.expected_item() {
       SpotifySeekItem::Track(id) => id.uri(),
       SpotifySeekItem::Episode(id) => id.uri(),
-      SpotifySeekItem::Unidentified(_) => return false,
+      SpotifySeekItem::Unidentified(_) => return None,
     };
     let command = match request.command {
       SpotifySeekCommand::Position(position_ms) => Command::Seek(position_ms.into()),

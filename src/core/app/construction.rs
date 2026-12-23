@@ -275,7 +275,7 @@ impl Default for App {
       #[cfg(feature = "streaming")]
       native_parked: false,
       #[cfg(feature = "streaming")]
-      parked_resume_generation: None,
+      parked_spotify_resume: None,
       #[cfg(feature = "streaming")]
       native_load_watchdog: None,
       #[cfg(feature = "streaming")]
