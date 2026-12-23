@@ -34,6 +34,17 @@ impl App {
     self.native_is_playing = Some(false);
   }
 
+  /// Pause in response to transport input. Internal pauses can silence the
+  /// native player at a track boundary without pausing the rest of the queue.
+  #[cfg(feature = "streaming")]
+  pub fn pause_native_playback_from_transport(&mut self) {
+    if self.queue_now_is_spotify() {
+      self.set_queue_slot_playing(false);
+    } else {
+      self.pause_native_playback();
+    }
+  }
+
   /// Resume native streaming playback with the bookkeeping the resume branch
   /// of [`toggle_playback`](Self::toggle_playback) does: refuse while the
   /// unavailable-track guard holds playback, arm the play intent, resume the
@@ -42,6 +53,10 @@ impl App {
   #[cfg(feature = "streaming")]
   pub fn resume_native_playback(&mut self) {
     if self.refuse_resume_after_unavailable_halt() {
+      return;
+    }
+    if self.queue_now_is_spotify() {
+      self.set_queue_slot_playing(true);
       return;
     }
     // librespot has nothing to resume, so ask Spotify for the last playback,
@@ -113,11 +128,7 @@ impl App {
     // idle-app case where no per-source context is set).
     #[cfg(feature = "audio-decode-queue")]
     if let Some(player) = self.queue_now_decoded_player() {
-      if player.is_paused() {
-        player.resume();
-      } else {
-        player.pause();
-      }
+      self.set_queue_slot_playing(player.is_paused());
       return;
     }
 
@@ -208,7 +219,7 @@ impl App {
     // A pulled-back playback plays before Spotify confirms this device (#693).
     #[cfg(feature = "streaming")]
     if self.native_handed_off() && self.native_is_playing == Some(true) {
-      self.pause_native_playback();
+      self.pause_native_playback_from_transport();
       return;
     }
 
@@ -230,7 +241,7 @@ impl App {
           if is_playing { "paused" } else { "playing" }
         );
         if is_playing {
-          self.pause_native_playback();
+          self.pause_native_playback_from_transport();
         } else {
           self.resume_native_playback();
         }

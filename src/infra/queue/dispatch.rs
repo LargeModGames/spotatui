@@ -194,20 +194,16 @@ pub async fn route_queue_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
 /// not a queue-slot transport control (so the caller falls through).
 #[cfg(feature = "audio-decode-queue")]
 async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option<bool> {
-  let player = {
-    let guard = app.lock().await;
-    guard.queue_now_decoded_player().map(Arc::clone)
-  }?;
+  let mut guard = app.lock().await;
+  let player = guard.queue_now_decoded_player().map(Arc::clone)?;
   match event {
     IoEvent::PausePlayback => {
-      player.pause();
-      app.lock().await.queue_slot_desired_playing = false;
+      guard.set_queue_slot_playing(false);
       Some(true)
     }
     // Bare "resume current" while the queue owns playback resumes the queue slot.
     IoEvent::StartPlayback(None, None, None) => {
-      player.resume();
-      app.lock().await.queue_slot_desired_playing = true;
+      guard.set_queue_slot_playing(true);
       Some(true)
     }
     // A replay of a bare resume is the same press: it resumes the slot too.
@@ -216,26 +212,24 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
     IoEvent::ReplayStartPlayback(request)
       if request.context_uri.is_none() && request.uris.is_none() && request.offset.is_none() =>
     {
-      if app.lock().await.retire_expired_replay(request) {
+      if guard.retire_expired_replay(request) {
         return Some(true);
       }
-      player.resume();
+      guard.set_queue_slot_playing(true);
       // The press is delivered; a lingering request would block native
       // restore and startup behavior and re-dispatch on the next rebuild.
-      let mut guard = app.lock().await;
       guard.pending_start_playback = None;
-      guard.queue_slot_desired_playing = true;
       Some(true)
     }
     IoEvent::Seek(position_ms) => {
+      drop(guard);
       let _ = player.seek(Duration::from_millis(*position_ms as u64));
       Some(true)
     }
     IoEvent::ChangeVolume(volume) => {
       player.set_volume(*volume);
-      let mut app = app.lock().await;
-      app.runtime_state.volume_percent = *volume;
-      app.schedule_state_save(crate::core::state::PersistedRuntimeState::volume_percent(
+      guard.runtime_state.volume_percent = *volume;
+      guard.schedule_state_save(crate::core::state::PersistedRuntimeState::volume_percent(
         *volume,
       ));
       Some(true)
@@ -244,7 +238,6 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
     // skip while paused plays the next item, like the Spotify slot.
     IoEvent::NextTrack => {
       drop(player);
-      let mut guard = app.lock().await;
       guard.queue_slot_desired_playing = true;
       let skip_origin = guard.queue_skip_origin();
       advance_native_queue(app, guard, skip_origin).await;
@@ -252,6 +245,7 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
     }
     // A forward-only queue has no "previous"; restart the current queued track.
     IoEvent::PreviousTrack | IoEvent::ForcePreviousTrack => {
+      drop(guard);
       let _ = player.seek(Duration::from_millis(0));
       Some(true)
     }
@@ -262,35 +256,17 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
 /// Transport controls for a queued Spotify track playing through librespot.
 #[cfg(feature = "streaming")]
 async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option<bool> {
-  let is_spotify_slot = { app.lock().await.queue_now_is_spotify() };
-  if !is_spotify_slot {
+  let mut guard = app.lock().await;
+  if !guard.queue_now_is_spotify() {
     return None;
   }
   match event {
     IoEvent::PausePlayback => {
-      // Held across the command: it only queues it, and the lock keeps a
-      // backend replacement from shutting this player down in between.
-      if let Some(player) = app.lock().await.streaming_player.clone() {
-        player.pause();
-      }
-      let mut guard = app.lock().await;
-      guard.native_is_playing = Some(false);
-      // Teardown overwrites `native_is_playing`; the slot's own desired state
-      // must survive a full recovery so replay doesn't restart a paused track.
-      guard.queue_slot_desired_playing = false;
-      guard.set_native_playback_intent(false);
+      guard.set_queue_slot_playing(false);
       Some(true)
     }
     IoEvent::StartPlayback(None, None, None) => {
-      if let Some(player) = app.lock().await.streaming_player.clone() {
-        player.play();
-      }
-      let mut guard = app.lock().await;
-      guard.native_is_playing = Some(true);
-      guard.queue_slot_desired_playing = true;
-      guard.set_native_playback_intent(true);
-      // After a failed reacquire the parked slot has no player: Space retries.
-      guard.reacquire_parked_backend_for_queue_slot();
+      guard.set_queue_slot_playing(true);
       Some(true)
     }
     // A replay of a bare resume is the same press: it resumes the slot too.
@@ -300,19 +276,11 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
     IoEvent::ReplayStartPlayback(request)
       if request.context_uri.is_none() && request.uris.is_none() && request.offset.is_none() =>
     {
-      if app.lock().await.retire_expired_replay(request) {
+      if guard.retire_expired_replay(request) {
         return Some(true);
       }
-      let mut resumed = false;
-      if let Some(player) = app.lock().await.streaming_player.clone() {
-        player.play();
-        resumed = true;
-      }
-      let mut guard = app.lock().await;
-      guard.native_is_playing = Some(true);
-      guard.queue_slot_desired_playing = true;
-      guard.set_native_playback_intent(true);
-      guard.reacquire_parked_backend_for_queue_slot();
+      let resumed = guard.streaming_player.is_some();
+      guard.set_queue_slot_playing(true);
       // With a player the press is delivered; clear it so it cannot re-dispatch
       // or block native restore. Without one, the request is the only thing
       // that starts the slot after the parked rebuild, so it stays parked.
@@ -323,14 +291,13 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
     }
     // A skip while paused plays the next item, decoded or not.
     IoEvent::NextTrack => {
-      let mut guard = app.lock().await;
       guard.queue_slot_desired_playing = true;
       let skip_origin = guard.queue_skip_origin();
       advance_native_queue(app, guard, skip_origin).await;
       Some(true)
     }
     IoEvent::PreviousTrack | IoEvent::ForcePreviousTrack => {
-      if let Some(player) = app.lock().await.streaming_player.clone() {
+      if let Some(player) = &guard.streaming_player {
         player.seek(0);
       }
       Some(true)
@@ -2039,6 +2006,193 @@ mod tests {
     #[tokio::test]
     async fn context_handoff_from_local_plays_a_queued_local_track() {
       assert_context_handoff_plays(Source::Local, Source::Local).await;
+    }
+
+    async fn assert_decoded_queue_resume_plays_successor(successor: Source, output_removed: bool) {
+      use crate::core::driver::{Driver, TickEnv};
+      use std::time::Instant;
+
+      let (app, rx) = test_app_with_rx();
+      let (player, mut output) = LocalPlayer::playing_for_test();
+      let dir = tempfile::tempdir().unwrap();
+      let wav = dir.path().join("next.wav");
+      let next_uri: String = match successor {
+        Source::Spotify => "spotify:track:next".into(),
+        Source::Local => {
+          write_wav(&wav, 44_100, 44_100);
+          url::Url::from_file_path(&wav).unwrap().into()
+        }
+        #[cfg(all(unix, feature = "youtube"))]
+        Source::YouTube => {
+          use std::os::unix::fs::PermissionsExt;
+
+          write_wav(&wav, 44_100, 44_100);
+          let downloader = dir.path().join("yt-dlp");
+          std::fs::write(
+            &downloader,
+            r#"#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -o ]; then exec cp "${0%/*}/next.wav" "$2"; fi
+  shift
+done
+exit 1
+"#,
+          )
+          .unwrap();
+          std::fs::set_permissions(&downloader, std::fs::Permissions::from_mode(0o700)).unwrap();
+          app.lock().await.user_config.behavior.ytdlp_path =
+            Some(downloader.to_string_lossy().into_owned());
+          "youtube:next".into()
+        }
+        _ => unreachable!(),
+      };
+      let current = track("file:///music/current.wav", "Current");
+      let fetch_id = publish_pending_decoded(&app, &player, &current, None).await;
+      {
+        let mut guard = app.lock().await;
+        let Some(QueueNowPlaying::Decoded(slot)) = guard.queue_now.as_mut() else {
+          unreachable!();
+        };
+        slot.advancing = false;
+        guard.user_config.behavior.keepawake_enabled = false;
+        guard.seed_native_parked();
+        guard.claim_decoded_sink(Source::Local);
+        guard.native_queue.push(track(&next_uri, "Next"));
+        if output_removed {
+          // The driver's output-removal path has reopened the sink paused.
+          player.pause();
+          guard.pause_queue_after_output_removal();
+        }
+      }
+      if !output_removed {
+        app.lock().await.dispatch(IoEvent::PausePlayback);
+        assert!(route_queue_event(&app, &rx.try_recv().unwrap()).await);
+      }
+      assert!(player.is_paused());
+      app.lock().await.toggle_playback();
+      assert!(!player.is_paused(), "the current item must resume");
+
+      let mixer = tokio::spawn(async move {
+        loop {
+          output.by_ref().take(512).for_each(drop);
+          tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+      });
+      tokio::time::timeout(Duration::from_secs(3), async {
+        while !player.is_finished() {
+          tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+      })
+      .await
+      .expect("the in-memory track should drain");
+      {
+        let mut guard = app.lock().await;
+        Driver::new(None, None).tick(
+          &mut guard,
+          Duration::from_millis(100),
+          TickEnv {
+            now: Instant::now(),
+            #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
+            viz: None,
+            #[cfg(feature = "art-decode")]
+            cover_art_full_image_support: false,
+            #[cfg(feature = "youtube-video")]
+            video: None,
+          },
+        );
+      }
+      let advance = rx
+        .try_iter()
+        .find_map(|event| match event {
+          IoEvent::DecodedFollowup(owner, followup)
+            if matches!(*followup, IoEvent::AdvanceDecodedQueueTrack(id) if id == fetch_id) =>
+          {
+            assert!(owner.ptr_eq(&Arc::downgrade(&player)));
+            Some(*followup)
+          }
+          _ => None,
+        })
+        .expect("the driver should advance the finished queue slot");
+      assert!(route_queue_event(&app, &advance).await);
+
+      if successor == Source::Spotify {
+        let guard = app.lock().await;
+        assert!(guard.queue_now_is_spotify());
+        assert_eq!(guard.queue_now_display().as_deref(), Some("Next - Artist"));
+        assert_eq!(guard.native_is_playing, Some(true), "Spotify loaded paused");
+      } else {
+        tokio::time::timeout(Duration::from_secs(3), async {
+          loop {
+            if let Some(QueueNowPlaying::Decoded(slot)) = app.lock().await.queue_now.as_ref() {
+              if !slot.advancing {
+                assert_eq!(slot.track.uri.as_deref(), Some(next_uri.as_str()));
+                break;
+              }
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+          }
+        })
+        .await
+        .expect("the next decoded item should finish staging");
+        assert!(!player.is_paused(), "the next item was staged paused");
+      }
+      mixer.abort();
+    }
+
+    #[tokio::test]
+    async fn queue_resume_after_output_removal_plays_the_next_spotify_track() {
+      assert_decoded_queue_resume_plays_successor(Source::Spotify, true).await;
+    }
+
+    #[tokio::test]
+    async fn queue_resume_after_media_pause_plays_the_next_spotify_track() {
+      assert_decoded_queue_resume_plays_successor(Source::Spotify, false).await;
+    }
+
+    #[tokio::test]
+    async fn queue_resume_after_media_pause_plays_the_next_local_track() {
+      assert_decoded_queue_resume_plays_successor(Source::Local, false).await;
+    }
+
+    #[cfg(all(unix, feature = "youtube"))]
+    #[tokio::test]
+    async fn queue_resume_after_media_pause_plays_the_next_youtube_track() {
+      assert_decoded_queue_resume_plays_successor(Source::YouTube, false).await;
+    }
+
+    #[tokio::test]
+    async fn queue_resume_from_a_media_key_plays_the_next_spotify_track() {
+      let (app, rx) = test_app_with_rx();
+      {
+        let mut guard = app.lock().await;
+        guard.seed_native_parked();
+        guard.current_playback_context = Some(crate::core::test_helpers::playing_with_art(
+          "0000000000000000000001",
+          "",
+        ));
+        guard.queue_now = Some(QueueNowPlaying::Spotify {
+          track: track("spotify:track:current", "Current"),
+        });
+        guard.native_is_playing = Some(true);
+        guard.native_queue.push(track("spotify:track:next", "Next"));
+        guard.toggle_playback();
+      }
+      let pause = rx.try_recv().unwrap();
+      assert!(matches!(pause, IoEvent::PausePlayback));
+      assert!(route_queue_event(&app, &pause).await);
+      {
+        let mut guard = app.lock().await;
+        assert_eq!(guard.native_is_playing, Some(false));
+        guard.resume_native_playback();
+        assert_eq!(guard.native_is_playing, Some(true));
+        assert!(guard.handle_native_spotify_track_end());
+      }
+      let advance = rx.try_recv().unwrap();
+      assert!(matches!(advance, IoEvent::AdvanceNativeQueue));
+      assert!(route_queue_event(&app, &advance).await);
+      let guard = app.lock().await;
+      assert_eq!(guard.queue_now_display().as_deref(), Some("Next - Artist"));
+      assert_eq!(guard.native_is_playing, Some(true), "Spotify loaded paused");
     }
 
     async fn assert_three_staggered_presses(setup: impl FnOnce(&mut App, &Arc<LocalPlayer>)) {

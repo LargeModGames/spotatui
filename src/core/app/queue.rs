@@ -256,6 +256,37 @@ impl App {
     }
   }
 
+  /// Apply a transport request to the current queue slot. Its intent carries
+  /// over to automatic successors and native backend recovery.
+  #[cfg(feature = "queue")]
+  pub(crate) fn set_queue_slot_playing(&mut self, playing: bool) {
+    self.queue_slot_desired_playing = playing;
+    #[cfg(feature = "audio-decode-queue")]
+    if let Some(player) = self.queue_now_decoded_player() {
+      if playing {
+        player.resume();
+      } else {
+        player.pause();
+      }
+    }
+    #[cfg(feature = "streaming")]
+    if self.queue_now_is_spotify() {
+      if let Some(player) = &self.streaming_player {
+        if playing {
+          player.play();
+        } else {
+          player.pause();
+        }
+      }
+      self.native_is_playing = Some(playing);
+      self.set_native_playback_intent(playing);
+      if playing {
+        // After a failed reacquire, Play can retry the parked queue slot.
+        self.reacquire_parked_backend_for_queue_slot();
+      }
+    }
+  }
+
   /// What a Spotify Connect handoff (or local stop) does to the native queue
   /// today: the published Spotify slot goes, so it cannot ghost-own the
   /// playbar and transport (#437).
