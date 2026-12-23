@@ -1127,6 +1127,36 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_seek_whose_receipt_was_abandoned_is_never_written_to_the_socket() {
+    let (link, mut commands) = SoloistLink::test_pair("dev");
+    let uri = "spotify:track:current";
+    link.apply(&Event::Device { is_active: true });
+    link.apply(&Event::Track {
+      uri: Some(uri.into()),
+      is_episode: false,
+    });
+    let item = link.active_item_generation().unwrap();
+    let abandoned = link
+      .send_for_item(Command::Seek(450), uri.into(), item)
+      .unwrap();
+    drop(abandoned);
+    let wanted = Command::Seek(900);
+    let receipt = link.send_for_item(wanted, uri.into(), item).unwrap();
+    commands.close();
+
+    let (sink, mut written) = futures::channel::mpsc::unbounded::<Message>();
+    write_commands(sink, commands, Arc::downgrade(&link)).await;
+
+    assert_eq!(
+      written.next().await,
+      Some(Message::Text(wanted.to_json().into())),
+      "only the seek with a waiting receipt should be written"
+    );
+    assert!(written.next().await.is_none());
+    receipt.await.unwrap();
+  }
+
+  #[tokio::test]
   async fn queued_pauses_and_deactivation_do_not_survive_a_handoff() {
     for reactivated in [false, true] {
       let (link, mut commands) = SoloistLink::test_pair("dev");

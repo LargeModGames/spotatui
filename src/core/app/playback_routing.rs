@@ -466,6 +466,7 @@ impl App {
         if let SpotifyControlTarget::IdleResume { started, .. } = &request.target {
           let started = started.load(Ordering::Relaxed);
           self.pending_spotify_playing = None;
+          self.confirmed_idle_spotify_resume = false;
           // A running retry can report its actual destination before the pause runs.
           if started {
             self.queue_spotify_control(
@@ -638,6 +639,13 @@ impl App {
           None => self.spotify_idle_resume_target(),
         }
       }
+  }
+
+  #[cfg(feature = "streaming")]
+  pub(crate) fn spotify_control_is_pending(&self, request: &Arc<SpotifyControlRequest>) -> bool {
+    self
+      .pending_spotify_control(request.control)
+      .is_some_and(|pending| Arc::ptr_eq(pending, request))
   }
 
   fn spotify_idle_resume_target(&self) -> bool {

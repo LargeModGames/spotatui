@@ -606,7 +606,24 @@ pub(super) async fn apply_spotify_control(
 ) {
   let follows_idle_resume = request.is_idle_resume_pause();
   let Some(device_id) = request.device_id() else {
-    if follows_idle_resume || !network.app.lock().await.spotify_control_is_current(request) {
+    if follows_idle_resume {
+      #[cfg(feature = "streaming")]
+      {
+        let mut app = network.app.lock().await;
+        // Native playback can take ownership before the queued pause runs.
+        if app.spotify_control_is_pending(request) {
+          if let Some(player) = &app.streaming_player {
+            player.cancel_play_after_transfer();
+          }
+          if app.pending_start_playback.is_some() || app.is_streaming_active {
+            app.pause_native_playback();
+          }
+          app.poll_playback_soon();
+        }
+      }
+      return;
+    }
+    if !network.app.lock().await.spotify_control_is_current(request) {
       return;
     }
     let idle = spotify_playback_is_idle(network).await;
@@ -1637,15 +1654,6 @@ impl PlaybackNetwork for Network {
       }
       Err(err) => {
         app.is_fetching_current_playback = false;
-
-        if is_playback_target_changed(&err) {
-          // The active device arrived before its details. Keep the current
-          // context until we can read the replacement, instead of assuming idle.
-          app.instant_since_last_current_playback_poll = received_at;
-          app.poll_playback_soon();
-          self.consecutive_playback_auth_failures = 0;
-          return Ok(());
-        }
 
         if err.to_string().contains("429")
           || err.to_string().contains("Too Many Requests")
@@ -3531,7 +3539,7 @@ mod tests {
     let response_has_arrived_at = Instant::now();
     tokio::time::sleep(Duration::from_millis(1)).await;
     drop(guard);
-    poll.await;
+    poll.await.unwrap();
 
     let app = app.lock().await;
     assert_eq!(app.last_track_id.as_deref(), Some(TRACK));
@@ -3539,8 +3547,11 @@ mod tests {
   }
 
   #[cfg(feature = "soloist")]
-  #[tokio::test]
-  async fn a_soloist_seek_discarded_before_writing_never_starts_settling() {
+  fn soloist_seek_ready_to_dispatch() -> (
+    App,
+    Arc<SpotifySeekRequest>,
+    tokio::sync::mpsc::UnboundedReceiver<crate::infra::soloist::link::QueuedCommand>,
+  ) {
     use crate::core::{test_helpers::playing_with_art, user_config::UserConfig};
     use crate::infra::soloist::{protocol::Event, SoloistLink};
     use std::{sync::mpsc::channel, time::SystemTime};
@@ -3549,7 +3560,7 @@ mod tests {
     const TRACK: &str = "0000000000000000000001";
     let (tx, rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    let (link, mut commands) = SoloistLink::test_pair(DEVICE);
+    let (link, commands) = SoloistLink::test_pair(DEVICE);
     app.install_soloist_link(link.clone());
     link.apply(&Event::Device { is_active: true });
     link.apply(&Event::Track {
@@ -3563,6 +3574,13 @@ mod tests {
     let IoEvent::SpotifySeek(request) = rx.try_recv().unwrap() else {
       panic!("expected a Soloist seek");
     };
+    (app, request, commands)
+  }
+
+  #[cfg(feature = "soloist")]
+  #[tokio::test]
+  async fn a_soloist_seek_discarded_before_writing_never_starts_settling() {
+    let (app, request, mut commands) = soloist_seek_ready_to_dispatch();
     let app = Arc::new(tokio::sync::Mutex::new(app));
     let mut network = Network::new(None, &app);
     apply_spotify_seek(&mut network, &request).await;
@@ -3577,6 +3595,38 @@ mod tests {
     })
     .await
     .expect("the discarded command releases the seek hold");
+  }
+
+  #[cfg(feature = "soloist")]
+  #[tokio::test(start_paused = true)]
+  async fn a_soloist_seek_without_a_write_receipt_times_out_after_three_seconds() {
+    use crate::infra::soloist::protocol::Command;
+
+    let (app, request, mut commands) = soloist_seek_ready_to_dispatch();
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+    let mut network = Network::new(None, &app);
+    apply_spotify_seek(&mut network, &request).await;
+    let queued = commands
+      .try_recv()
+      .expect("the seek awaits a write receipt");
+    assert_eq!(queued.command, Command::Seek(30_000));
+
+    tokio::time::sleep(Duration::from_millis(2_990)).await;
+    assert!(app.lock().await.spotify_seek_request_is_current(&request));
+
+    let released = tokio::time::timeout(Duration::from_millis(20), async {
+      while app.lock().await.spotify_seek_request_is_current(&request) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+      }
+    })
+    .await;
+    // Keep the receipt unanswered until the deadline has passed.
+    drop(queued);
+    assert!(
+      released.is_ok(),
+      "the seek still holds playback after the three-second write deadline"
+    );
+    assert!(app.lock().await.command_poll_at().is_some());
   }
 
   #[cfg(feature = "soloist")]
