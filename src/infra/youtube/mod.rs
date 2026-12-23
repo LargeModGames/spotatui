@@ -303,6 +303,7 @@ pub fn uri_for_video_id(id: &str) -> String {
 #[derive(Debug)]
 pub(super) enum YtdlpError {
   InvalidArgs,
+  ConflictingBreakFilter,
   LiveStream,
   NoAudioFile,
   WithConfigHint(String),
@@ -312,6 +313,7 @@ impl YtdlpError {
   fn message(&self, strings: &InfraStatusStrings) -> String {
     match self {
       Self::InvalidArgs => strings.youtube_invalid_ytdlp_args.to_string(),
+      Self::ConflictingBreakFilter => strings.youtube_conflicting_break_filter.to_string(),
       Self::LiveStream => strings.youtube_no_live.to_string(),
       Self::NoAudioFile => strings.youtube_no_audio_file.to_string(),
       Self::WithConfigHint(error) => strings.youtube_config_ignored(error),
@@ -451,9 +453,7 @@ impl YouTubeSource {
 
     let extra_args = self.configured_args()?;
     if has_configured_break_match_filters(&extra_args) {
-      log::warn!(
-        "youtube: ignoring --break-match-filters from {YTDLP_ARGS_ENV} on both download attempts to exclude live streams; use --match-filters for additional restrictions"
-      );
+      return Err(YtdlpError::ConflictingBreakFilter.into());
     }
     let stdout = run_with_embedded_fallback(DownloadKind::Audio, |embedded| {
       let extra_args = &extra_args;
@@ -2197,6 +2197,26 @@ esac
       let error = source.search_videos("song").await.unwrap_err();
 
       assert!(error_detail(&status_infra::EN, &error).contains(YTDLP_ARGS_ENV));
+    }
+
+    #[tokio::test]
+    async fn a_configured_breaking_filter_fails_before_starting_a_download() {
+      let (dir, mut source) = fake_ytdlp(WRITE_AUDIO);
+      let dest = dir.path().join("audio.m4a");
+      for value in [
+        r#"["--break-match-filters","duration < 60"]"#,
+        r#"["--break-match-filters=duration < 60"]"#,
+      ] {
+        source.extra_args = Some(value.into());
+        let error = source
+          .download_audio("5NV6Rdv1a3I", &dest)
+          .await
+          .expect_err("download must respect a configured duration restriction");
+        let detail = error_detail(&status_infra::EN, &error);
+        assert!(detail.contains("--break-match-filters"));
+        assert!(detail.contains("--match-filters"));
+        assert!(!dir.path().join("yt-dlp.args").exists());
+      }
     }
 
     #[tokio::test]

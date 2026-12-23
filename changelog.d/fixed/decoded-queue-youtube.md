@@ -1,1 +1,1 @@
-- Allow YouTube recordings with unknown durations, distinguish them from live and upcoming streams in search, and show the live-stream message when a download encounters one.
+- **YouTube recordings with unknown durations can play**: Search distinguishes recordings from live and upcoming streams, and downloads show a live-stream message if a recording turns out to be live.
