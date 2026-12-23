@@ -1,5 +1,8 @@
-:root {
-  color-scheme: dark;
+/* What floats inside the shell keeps these when Backdrop.css makes its panels see-through. */
+:root,
+.room-layer,
+.pane-ghost,
+[role="dialog"] {
   --frame: #000;
   --panel: #121212;
   --card: #181818;
@@ -7,10 +10,25 @@
   --hover: #2a2a2a;
   --press: #333;
   --rule: #2a2a2a;
-  --text: #fff;
-  --text-ink: #000;
   --sub: #b3b3b3;
   --quiet: #7a7a7a;
+}
+
+:root {
+  color-scheme: dark;
+  --text: #fff;
+  --text-ink: #000;
+  /* Over a cover's colours (Backdrop.css), which change with each song. */
+  --sub-on-art: rgb(255 255 255 / 85%);
+  --past-on-art: rgb(255 255 255 / 78%);
+  --future-on-art: rgb(255 255 255 / 58%);
+  --quiet-on-art: rgb(255 255 255 / 65%);
+  --frame-on-art: rgb(0 0 0 / 30%);
+  --panel-on-art: rgb(0 0 0 / 40%);
+  --card-on-art: rgb(255 255 255 / 6%);
+  --raised-on-art: rgb(255 255 255 / 10%);
+  --hover-on-art: rgb(255 255 255 / 15%);
+  --press-on-art: rgb(255 255 255 / 22%);
   --accent: #f0a83a;
   --accent-ink: #121212;
   --live: #7fc48e;
@@ -69,6 +87,8 @@ button:disabled {
 
 /* The frame: Shell.tsx sets the grid from where the bars sit (barsModel.ts). */
 .shell {
+  position: relative;
+  isolation: isolate;
   display: grid;
   gap: 8px;
   height: 100vh;
@@ -250,11 +270,22 @@ button:disabled {
 }
 
 .page-header {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 24px;
   padding: 64px 24px 24px;
   background: linear-gradient(var(--tone), var(--panel));
+}
+
+.album-page {
+  isolation: isolate;
+}
+
+/* The cover's colours run on under the actions and fade into the panel. */
+.page-header > .backdrop {
+  bottom: -104px;
+  mask-image: linear-gradient(#000 30%, transparent);
 }
 
 .page-header > .cover-art {

@@ -7,6 +7,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { Backdrop } from "./Backdrop";
 import { Glyph, type GlyphName } from "./Icon";
 
 /** Cover art, or a quiet tile with an icon when there is no image. */
@@ -190,12 +191,15 @@ export function PageHeader({
   title: string;
   image: string | null | undefined;
   round?: boolean;
-  /** Picks the header gradient. */
+  /** Picks the header gradient; an album gets its cover's colours over it. */
   tone?: "neutral" | "liked" | "album" | "artist" | "playlist";
   meta?: ReactNode;
 }) {
   return (
     <header className={`page-header tone-${tone}`}>
+      {tone === "album" && (
+        <Backdrop art={image ? { key: image, src: image } : null} />
+      )}
       <Cover
         src={image}
         size={192}
