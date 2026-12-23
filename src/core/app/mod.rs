@@ -813,12 +813,15 @@ impl App {
       self.dispatch_without_spinner(action);
       return;
     }
-    // The system media handlers can dispatch Next directly.
-    let action = if matches!(action, IoEvent::NextTrack) && self.queue_owns_playback() {
-      self.queue_skip_event()
-    } else {
-      action
-    };
+    // The decoded media handlers can dispatch Next directly. Spotify media
+    // Next already uses next_track(), and a Spotify seek can dispatch NextTrack.
+    #[cfg(feature = "audio-decode-queue")]
+    let action =
+      if matches!(action, IoEvent::NextTrack) && self.queue_now_decoded_player().is_some() {
+        self.queue_skip_event()
+      } else {
+        action
+      };
     self.try_dispatch(action);
   }
 
