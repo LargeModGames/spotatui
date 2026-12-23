@@ -436,7 +436,7 @@ impl YouTubeSource {
       .ok_or_else(|| anyhow!("Non-UTF-8 tempfile path"))?;
     let url = format!("https://www.youtube.com/watch?v={video_id}");
 
-    let stdout = run_with_embedded_fallback(|embedded| {
+    let stdout = run_with_embedded_fallback(DownloadKind::Audio, |embedded| {
       let args = download_args(dest, &url, embedded);
       async move {
         // `--no-part` writes into `dest` directly, so a failed attempt can
@@ -812,34 +812,45 @@ fn should_retry_embedded(error: &str) -> bool {
     })
 }
 
-/// The download's attempt sequence: the default clients first, then one
-/// retry through the embedded players on a recognized download error or
-/// when the process succeeds without audio. Preserve the primary error if
-/// the retry also fails.
-async fn run_with_embedded_fallback<T, F, Fut>(mut attempt: F) -> Result<T>
+enum DownloadKind {
+  Audio,
+  #[cfg(feature = "youtube-video")]
+  Video,
+}
+
+/// Try the default clients first, then at most one retry through the embedded
+/// players. Keep the primary error when both attempts fail.
+async fn run_with_embedded_fallback<T, F, Fut>(kind: DownloadKind, mut attempt: F) -> Result<T>
 where
   F: FnMut(bool) -> Fut,
   Fut: std::future::Future<Output = Result<T>>,
 {
-  match attempt(false).await {
-    Ok(out) => Ok(out),
-    Err(primary)
-      if matches!(
+  let primary = match attempt(false).await {
+    Ok(out) => return Ok(out),
+    Err(error) => error,
+  };
+  let retry = match kind {
+    DownloadKind::Audio => {
+      matches!(
         primary.downcast_ref::<YtdlpError>(),
         Some(YtdlpError::NoAudioFile)
       ) || primary
         .downcast_ref::<YtdlpExitError>()
-        .is_some_and(|error| error.retry_embedded) =>
-    {
-      match attempt(true).await {
-        Ok(out) => Ok(out),
-        Err(fallback) => {
-          log::info!("youtube: embedded-client download fallback also failed: {fallback:#}");
-          Err(primary)
-        }
-      }
+        .is_some_and(|error| error.retry_embedded)
     }
-    Err(primary) => Err(primary),
+    // Video shares a deadline across both attempts and owns cancellation.
+    #[cfg(feature = "youtube-video")]
+    DownloadKind::Video => true,
+  };
+  if !retry {
+    return Err(primary);
+  }
+  match attempt(true).await {
+    Ok(out) => Ok(out),
+    Err(fallback) => {
+      log::info!("youtube: embedded-client download fallback also failed: {fallback:#}");
+      Err(primary)
+    }
   }
 }
 
@@ -1229,7 +1240,7 @@ mod tests {
   #[tokio::test]
   async fn download_fallback_never_runs_after_a_primary_success() {
     let mut attempts = Vec::new();
-    run_with_embedded_fallback(|embedded| {
+    run_with_embedded_fallback(DownloadKind::Audio, |embedded| {
       attempts.push(embedded);
       async { Ok(()) }
     })
@@ -1241,7 +1252,7 @@ mod tests {
   #[tokio::test]
   async fn download_retries_exactly_once_through_the_embedded_clients() {
     let mut attempts = Vec::new();
-    run_with_embedded_fallback(|embedded| {
+    run_with_embedded_fallback(DownloadKind::Audio, |embedded| {
       attempts.push(embedded);
       async move {
         if embedded {
@@ -1264,7 +1275,7 @@ mod tests {
 
   #[tokio::test]
   async fn double_download_failure_surfaces_the_primary_error() {
-    let err = run_with_embedded_fallback::<(), _, _>(|embedded| async move {
+    let err = run_with_embedded_fallback::<(), _, _>(DownloadKind::Audio, |embedded| async move {
       Err(
         YtdlpExitError {
           message: if embedded {
@@ -1286,7 +1297,7 @@ mod tests {
   #[tokio::test]
   async fn a_timeout_does_not_start_an_embedded_client_retry() {
     let mut attempts = Vec::new();
-    let error = run_with_embedded_fallback::<(), _, _>(|embedded| {
+    let error = run_with_embedded_fallback::<(), _, _>(DownloadKind::Audio, |embedded| {
       attempts.push(embedded);
       async { Err(anyhow!("yt-dlp timed out")) }
     })
@@ -1382,7 +1393,7 @@ mod tests {
     let (_primary_dir, primary) = config_isolation::fake_ytdlp(primary);
     let (_fallback_dir, fallback) = config_isolation::fake_ytdlp(fallback);
     let mut attempts = Vec::new();
-    let result = run_with_embedded_fallback(|embedded| {
+    let result = run_with_embedded_fallback(DownloadKind::Audio, |embedded| {
       attempts.push(embedded);
       let source = if embedded { &fallback } else { &primary };
       async move { source.run(&[], Duration::from_secs(5)).await }
