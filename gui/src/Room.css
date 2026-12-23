@@ -141,11 +141,11 @@
   width: 56px;
   height: 56px;
   background: var(--text);
-  color: var(--frame);
+  color: var(--text-ink);
 }
 
 .room-transport .play:not(:disabled):hover {
-  color: var(--frame);
+  color: var(--text-ink);
   transform: scale(1.04);
 }
 

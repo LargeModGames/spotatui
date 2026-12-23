@@ -2,11 +2,13 @@
   color-scheme: dark;
   --frame: #000;
   --panel: #121212;
+  --card: #181818;
   --raised: #1f1f1f;
   --hover: #2a2a2a;
   --press: #333;
   --rule: #2a2a2a;
   --text: #fff;
+  --text-ink: #000;
   --sub: #b3b3b3;
   --quiet: #7a7a7a;
   --accent: #f0a83a;
