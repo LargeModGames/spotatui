@@ -526,6 +526,9 @@ pub struct DecodedQueuePlayback {
   /// Guards the empty-sink window during a queue advance from being read as
   /// end-of-track by the runner tick (mirrors the per-source `advancing` guard).
   pub advancing: bool,
+  /// The queue holds this item until Play retries its download.
+  #[cfg(feature = "youtube")]
+  pub(crate) retry_youtube_config: bool,
   /// Generation stamp for the slot's background fetch. A Subsonic/YouTube
   /// download runs off the IoEvent pump (so it never blocks other events); its
   /// completion only plays and finalizes when the slot still carries the same

@@ -209,6 +209,7 @@ spotatui.exe
 
 Set the variable in the environment that launches spotatui.
 An executable configured through `ytdlp_path` can also supply options before forwarding spotatui's arguments.
+For audio downloads, spotatui resets any `--break-match-filters` options prepended by that executable, so use `--match-filters` for extra restrictions.
 Both methods accept an explicit `--config-locations PATH`.
 Keep these settings limited to authentication, networking and extraction. Spotatui supplies its own audio format and output arguments.
 Spotatui reserves `--break-match-filters` for excluding live streams from audio downloads. If `SPOTATUI_YTDLP_ARGS` contains that option or an abbreviation such as `--break-m`, the audio download reports a configuration error. Use `--match-filters` for additional restrictions such as `duration < 60`.

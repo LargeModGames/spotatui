@@ -1034,6 +1034,8 @@ exec sleep 30"#,
         player: Arc::clone(player),
         track: queued_track("file:///queued.wav", "Queued"),
         advancing: false,
+        #[cfg(feature = "youtube")]
+        retry_youtube_config: false,
         fetch_id: 0,
         #[cfg(feature = "queue-download")]
         tempfile: None,

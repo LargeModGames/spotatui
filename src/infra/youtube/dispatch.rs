@@ -3259,6 +3259,7 @@ mod tests {
           player: Arc::clone(&player),
           track: video("youtube:queued", "Queued"),
           advancing: false,
+          retry_youtube_config: false,
           fetch_id: 0,
           #[cfg(feature = "queue-download")]
           tempfile: None,

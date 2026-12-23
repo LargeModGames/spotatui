@@ -173,8 +173,7 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
     }
     // Bare "resume current" while the queue owns playback resumes the queue slot.
     IoEvent::StartPlayback(None, None, None) => {
-      player.resume();
-      app.lock().await.queue_slot_desired_playing = true;
+      resume_decoded_queue(app, &player).await;
       Some(true)
     }
     // A replay of a bare resume is the same press: it resumes the slot too.
@@ -186,12 +185,10 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
       if app.lock().await.retire_expired_replay(request) {
         return Some(true);
       }
-      player.resume();
       // The press is delivered; a lingering request would block native
       // restore and startup behavior and re-dispatch on the next rebuild.
-      let mut guard = app.lock().await;
-      guard.pending_start_playback = None;
-      guard.queue_slot_desired_playing = true;
+      app.lock().await.pending_start_playback = None;
+      resume_decoded_queue(app, &player).await;
       Some(true)
     }
     IoEvent::Seek(position_ms) => {
@@ -223,6 +220,27 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
     }
     _ => None,
   }
+}
+
+#[cfg(feature = "audio-decode-queue")]
+async fn resume_decoded_queue(app: &Arc<Mutex<App>>, player: &LocalPlayer) {
+  let mut guard = app.lock().await;
+  guard.queue_slot_desired_playing = true;
+  #[cfg(feature = "youtube")]
+  if let Some(crate::infra::queue::QueueNowPlaying::Decoded(slot)) = guard.queue_now.as_ref() {
+    if let Some(uri) = slot
+      .track
+      .uri
+      .as_ref()
+      .filter(|_| slot.retry_youtube_config)
+    {
+      let (track, uri) = (slot.track.clone(), uri.clone());
+      drop(guard);
+      play_queued_youtube(app, &track, &uri).await;
+      return;
+    }
+  }
+  player.resume();
 }
 
 /// Transport controls for a queued Spotify track playing through librespot.
@@ -754,6 +772,8 @@ async fn publish_pending_decoded(
     player: Arc::clone(player),
     track: track.clone(),
     advancing: true,
+    #[cfg(feature = "youtube")]
+    retry_youtube_config: false,
     fetch_id,
     #[cfg(feature = "queue-download")]
     tempfile: None,
@@ -815,13 +835,29 @@ async fn finish_decoded_fetch(
 ) {
   use crate::infra::queue::QueueNowPlaying;
   let mut guard = app.lock().await;
-  let player = match guard.queue_now.as_ref() {
-    Some(QueueNowPlaying::Decoded(d)) if d.fetch_id == fetch_id => Arc::clone(&d.player),
+  let slot = match guard.queue_now.as_mut() {
+    Some(QueueNowPlaying::Decoded(slot)) if slot.fetch_id == fetch_id => slot,
     _ => return, // superseded — the tempfile drops here
   };
+  let player = Arc::clone(&slot.player);
   let (tmp, quality) = match result {
     Ok(fetched) => fetched,
     Err(e) => {
+      #[cfg(feature = "youtube")]
+      if matches!(
+        e.downcast_ref(),
+        Some(
+          crate::infra::youtube::YtdlpError::InvalidArgs
+            | crate::infra::youtube::YtdlpError::ConflictingBreakFilter
+        )
+      ) {
+        // Keep the slot advancing so the empty sink cannot trigger an automatic skip.
+        slot.retry_youtube_config = true;
+        player.pause();
+        guard.queue_slot_desired_playing = false;
+        report_fetch_failure(&mut guard, track_name, &e);
+        return;
+      }
       report_fetch_failure(&mut guard, track_name, &e);
       guard.dispatch(IoEvent::AdvanceNativeQueueAfterFetchFailure(fetch_id));
       return;
@@ -895,6 +931,8 @@ async fn publish_decoded(
     player,
     track,
     advancing: false,
+    #[cfg(feature = "youtube")]
+    retry_youtube_config: false,
     fetch_id: next_fetch_id(),
     #[cfg(feature = "queue-download")]
     tempfile,
@@ -1609,6 +1647,107 @@ mod tests {
       ))),
       rx,
     )
+  }
+
+  #[cfg(all(
+    unix,
+    feature = "youtube",
+    feature = "streaming",
+    feature = "local-files",
+    feature = "internet-radio"
+  ))]
+  #[tokio::test]
+  async fn a_youtube_configuration_error_holds_the_queue_until_play_retries() {
+    use crate::core::action::Action;
+    use crate::infra::{audio::write_wav, queue::QueueNowPlaying, youtube::YtdlpError};
+    use std::os::unix::fs::PermissionsExt;
+
+    let (app, rx) = test_app_with_rx();
+    let (player, mut output) = LocalPlayer::playing_for_test();
+    output.by_ref().take(44_102).for_each(drop);
+    let first = track("youtube:first", "First");
+    let fetch_id = publish_pending_decoded(&app, &player, &first).await;
+    app
+      .lock()
+      .await
+      .native_queue
+      .push(track("youtube:second", "Second"));
+
+    finish_decoded_fetch(
+      &app,
+      fetch_id,
+      Err(YtdlpError::ConflictingBreakFilter.into()),
+      "First",
+    )
+    .await;
+
+    assert!(
+      rx.try_recv().is_err(),
+      "a configuration error advanced the queue"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("yt-dlp");
+    write_wav(&script.with_extension("wav"), 44_100, 44_100);
+    std::fs::write(
+      &script,
+      r#"#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    -o) output_next=1 ;;
+    'https://www.youtube.com/watch?v=first') first=1 ;;
+    *) if [ "$output_next" = 1 ]; then dest=$arg; output_next=0; fi ;;
+  esac
+done
+[ "$first" = 1 ] && cp "${0}.wav" "$dest"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    {
+      let mut guard = app.lock().await;
+      assert!(player.is_paused());
+      assert_eq!(guard.queue_now_display().as_deref(), Some("First - Artist"));
+      let saved = guard.current_persisted_session().unwrap();
+      assert_eq!(saved.queue.len(), 2);
+      assert_eq!(saved.queue[0].uri, first.uri);
+      assert_eq!(
+        guard.status_message(),
+        Some(
+          guard
+            .strings()
+            .status
+            .infra
+            .queue_play_failed(
+              "First",
+              guard
+                .strings()
+                .status
+                .infra
+                .youtube_conflicting_break_filter,
+            )
+            .as_str()
+        )
+      );
+      guard.user_config.behavior.ytdlp_path = Some(script.display().to_string());
+      guard.apply(Action::Play);
+    }
+    let retry = rx.try_recv().expect("Play should retry the blocked track");
+    assert!(route_queue_event(&app, &retry).await);
+    tokio::time::timeout(Duration::from_secs(3), async {
+      loop {
+        output.by_ref().take(512).for_each(drop);
+        let guard = app.lock().await;
+        if matches!(guard.queue_now.as_ref(), Some(QueueNowPlaying::Decoded(slot)) if !slot.advancing) {
+          assert_eq!(guard.queue_now_display().as_deref(), Some("First - Artist"));
+          assert_eq!(guard.native_queue.len(), 1);
+          assert!(!player.is_paused());
+          break;
+        }
+        assert!(rx.try_recv().is_err(), "the retry failed and advanced the queue");
+        drop(guard);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+      }
+    }).await.expect("the repaired downloader should finish");
   }
 
   #[cfg(all(
