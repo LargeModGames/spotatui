@@ -155,8 +155,12 @@ impl Feed {
     now: Instant,
   ) {
     self.watch_screen(screen_watched, now);
+    let behavior = &app.user_config.behavior;
     self.observe(
-      app.user_config.behavior.player_bar_visualizer,
+      frame_mode(
+        behavior.player_bar_visualizer,
+        behavior.artwork_background_audio,
+      ),
       app.audio_capture_active,
       app.desired_volume(),
       playing,
@@ -387,6 +391,14 @@ impl Feed {
   }
 }
 
+/// The page's artwork background follows the same frames, so it gets them with the bar's visualizer off too.
+fn frame_mode(bar: PlayerBarVisualizer, background: bool) -> PlayerBarVisualizer {
+  match bar {
+    PlayerBarVisualizer::Off if background => PlayerBarVisualizer::Spectrum,
+    bar => bar,
+  }
+}
+
 /// Every value is below half a step of the bytes the page gets.
 fn silent(levels: &[f32], wave: &[f32]) -> bool {
   levels.iter().all(|level| *level < 0.5 / 255.0)
@@ -446,6 +458,15 @@ mod tests {
 
     assert!(!feed.wants_capture(t0));
     assert!(!feed.streams(true, t0));
+  }
+
+  #[test]
+  fn the_artwork_background_gets_frames_with_the_bar_visualizer_off() {
+    use PlayerBarVisualizer::{Off, Spectrum, Waveform};
+
+    assert_eq!(frame_mode(Off, true), Spectrum);
+    assert_eq!(frame_mode(Off, false), Off);
+    assert_eq!(frame_mode(Waveform, true), Waveform);
   }
 
   #[test]
