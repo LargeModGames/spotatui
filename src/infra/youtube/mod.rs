@@ -947,9 +947,8 @@ async fn is_nonempty_file(path: &str) -> std::io::Result<bool> {
 }
 
 fn has_configured_break_match_filters(args: &[String]) -> bool {
-  args
-    .iter()
-    .any(|arg| arg == "--break-match-filters" || arg.starts_with("--break-match-filters="))
+  // yt-dlp also accepts unambiguous prefixes of long options.
+  args.iter().any(|arg| arg.starts_with("--break-m"))
 }
 
 /// Arguments for one download attempt; the retry differs from the first try
@@ -1080,7 +1079,6 @@ pub(super) fn youtube_track_info(
 /// mapped like a search row. The last line that parses for this video wins;
 /// anything else on stdout (a notice, an older yt-dlp printing nothing) gives
 /// `None`, never an error.
-///
 fn track_from_download_output(stdout: &str, video_id: &str) -> Option<TrackInfo> {
   stdout
     .lines()
@@ -1319,13 +1317,24 @@ mod tests {
     for option in [
       "--break-match-filters",
       "--break-match-filters=duration < 60",
+      "--break-m",
+      "--break-match-filter=duration < 60",
     ] {
-      assert!(has_configured_break_match_filters(&[option.into()]));
+      assert!(
+        has_configured_break_match_filters(&[option.into()]),
+        "{option}"
+      );
     }
-    assert!(!has_configured_break_match_filters(&[
-      "--match-filters".into(),
-      "duration < 60".into(),
-    ]));
+    for option in [
+      "--match-filters",
+      "--break-on-existing",
+      "--break-per-input",
+    ] {
+      assert!(
+        !has_configured_break_match_filters(&[option.into()]),
+        "{option}"
+      );
+    }
   }
 
   #[test]
@@ -2206,12 +2215,14 @@ esac
       for value in [
         r#"["--break-match-filters","duration < 60"]"#,
         r#"["--break-match-filters=duration < 60"]"#,
+        r#"["--break-m","duration < 60"]"#,
+        r#"["--break-m=duration < 60"]"#,
       ] {
         source.extra_args = Some(value.into());
         let error = source
           .download_audio("5NV6Rdv1a3I", &dest)
           .await
-          .expect_err("download must respect a configured duration restriction");
+          .expect_err(value);
         let detail = error_detail(&status_infra::EN, &error);
         assert!(detail.contains("--break-match-filters"));
         assert!(detail.contains("--match-filters"));
