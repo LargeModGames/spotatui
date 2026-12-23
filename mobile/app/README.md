@@ -1,8 +1,20 @@
 # spotatui mobile
 
-The Android app: an Expo app that runs the spotatui core in its own process
+The Expo app for Android and iOS runs the spotatui core in its own process
 (`../core`, loaded through the local module `modules/spotatui-core`) and talks
 to it over the same loopback protocol as the browser GUI (`gui/src`).
+
+## Choose a look
+
+The app opens in **Glass Deck** by default. Choose **Settings > Look > Terminal**
+for a 40-column grid with track tables, a playbar and a tab row. Change the
+colors under **Settings > Theme Preset**. New phone installs start with Amber.
+
+<p>
+  <img src="../screenshots/terminal-home.png" width="30%" alt="Terminal Home with recently played albums and the playbar">
+  <img src="../screenshots/terminal-playlist.png" width="30%" alt="Terminal playlist with Find, Sort and per-track menus">
+  <img src="../screenshots/terminal-player.png" width="30%" alt="Terminal player showing cover art, lyrics and playback controls">
+</p>
 
 ## Build and run on a device
 
@@ -38,6 +50,10 @@ The same Expo app builds for iOS on a Mac. The core builds for
 and `spotatui_free`), and the Swift half of `modules/spotatui-core` calls it.
 There is no simulator build: the core library has one slice, arm64 devices.
 
+`ios.rs` also gives the playing song, its cover and its position to the lock
+screen and Control Center (`MPNowPlayingInfoCenter`), and sends their buttons
+and the headphone controls to the core (`MPRemoteCommandCenter`).
+
 The `Mobile iOS` workflow (`.github/workflows/mobile-ios.yml`) builds the app
 on macOS without a signature and uploads `spotatui-unsigned.ipa`. Sign and
 install that file with your own Apple account, for example with
@@ -58,11 +74,17 @@ export CFLAGS_aarch64_apple_ios="--target=arm64-apple-ios17.0 -isysroot $SDKROOT
 export CXXFLAGS_aarch64_apple_ios="$CFLAGS_aarch64_apple_ios"
 export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="$CFLAGS_aarch64_apple_ios"
 export COREAUDIO_SDK_PATH=$SDKROOT
-cargo rustc --target aarch64-apple-ios --crate-type staticlib
+cargo rustc --locked --release --target aarch64-apple-ios --crate-type staticlib
 ```
 
-The result is `target/aarch64-apple-ios/debug/libspotatui_mobile.a`. An app
+The result is `target/aarch64-apple-ios/release/libspotatui_mobile.a`. An app
 that links it calls `spotatui_start` with its Application Support and Caches
 folders and connects to the URL it returns. The app needs the `audio` background
-mode and an `AVAudioSession` in the `playback` category. The Xcode project
-itself does not build on Linux: it needs `ibtool`, `actool` and `xcodebuild`.
+mode and an `AVAudioSession` in the `playback` category.
+
+For a local iPhone rebuild on Linux, a prepared xtool 2 project can relink the
+Swift app with the release library. The tested setup uses a fresh Hermes
+bundle and reuses the compiled splash screen, asset catalog and matching
+frameworks from a previous iOS build. Check the linked frameworks and the
+Expo scene manifest before signing and installing with `xtool install --usb`.
+Changes to storyboards or asset catalogs still need Apple's build tools.

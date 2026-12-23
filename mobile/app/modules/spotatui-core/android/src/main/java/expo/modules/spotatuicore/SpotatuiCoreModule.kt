@@ -1,5 +1,6 @@
 package expo.modules.spotatuicore
 
+import android.content.Context
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
@@ -13,6 +14,12 @@ private object SessionStorage {
   val items = ConcurrentHashMap<String, String>()
 }
 
+internal fun startCore(context: Context): String {
+  SpotatuiMedia.context = context.applicationContext
+  SpotatuiNative.setContext(context)
+  return SpotatuiNative.start(context.filesDir.absolutePath, context.cacheDir.absolutePath)
+}
+
 class SpotatuiCoreModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("SpotatuiCore")
@@ -20,11 +27,7 @@ class SpotatuiCoreModule : Module() {
     // The start blocks until the core serves, so it leaves the queue all modules share.
     AsyncFunction("start") Coroutine { ->
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-      SpotatuiMedia.context = context.applicationContext
-      withContext(Dispatchers.IO) {
-        SpotatuiNative.setContext(context)
-        SpotatuiNative.start(context.filesDir.absolutePath, context.cacheDir.absolutePath)
-      }
+      withContext(Dispatchers.IO) { startCore(context) }
     }
 
     Function("getItem") { key: String -> SessionStorage.items[key] }

@@ -310,12 +310,12 @@ All five decode through **one** shared rodio sink, `LocalPlayer`
 **browse scope only** - it never changes playback routing, so switching sources
 must not interrupt playback.
 
-YouTube support depends on keeping `yt-dlp` up to date. Downloads retry
-  once through the embedded player clients (`web_embedded,tv_embedded`) for
-  recognized extraction or download errors, such as a YouTube video with no
-  available formats or a media HTTP 403, and when yt-dlp exits successfully
-  without writing audio. If both attempts fail, spotatui reports the first
-  error, including the external downloader's diagnostic when available.
+YouTube support depends on keeping `yt-dlp` up to date. Audio downloads retry
+once through the embedded player clients (`web_embedded,tv_embedded`) for
+recognized extraction or download errors, such as a YouTube video with no
+available formats or a media HTTP 403, and when yt-dlp exits successfully
+without writing audio. If both attempts fail, spotatui reports the first
+error, including the external downloader's diagnostic when available.
 
 Details: `src/infra/audio/AGENTS.md` (`LocalPlayer`, output-device loss),
 `src/infra/queue/AGENTS.md`, `src/infra/radio/AGENTS.md`, `src/infra/qobuz/AGENTS.md`.

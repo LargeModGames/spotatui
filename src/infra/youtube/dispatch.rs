@@ -35,7 +35,7 @@ use super::{
 };
 use crate::core::app::App;
 use crate::core::plugin_api::TrackInfo;
-use crate::core::source::{Searcher, Source};
+use crate::core::source::Source;
 use crate::infra::audio::LocalPlayer;
 use crate::infra::network::IoEvent;
 use crate::infra::queue::{
@@ -186,9 +186,8 @@ where
   Some(task)
 }
 
-/// Run a YouTube search and populate `app.search_results`. Like the Subsonic
-/// M2 search, only the songs block is populated — each row is a video; Enter
-/// dispatches the `youtube:` URIs back through this module.
+/// Run a YouTube search and populate `app.search_results`: the songs first,
+/// then the videos. Enter dispatches the `youtube:` URIs back through this module.
 async fn run_youtube_search(app: &Arc<Mutex<App>>, query: &str, source_rev: u64, generation: u64) {
   if !app
     .lock()
@@ -198,24 +197,31 @@ async fn run_youtube_search(app: &Arc<Mutex<App>>, query: &str, source_rev: u64,
     return;
   }
   let source = build_source(app).await;
-  run_youtube_search_with(app, source_rev, generation, query, source.search(query)).await;
+  let songs = source.search_tracks_with_origin(query);
+  if run_youtube_search_with(app, source_rev, generation, query, songs).await {
+    let videos = source.search_video_rows(query);
+    run_youtube_video_search_with(app, source_rev, generation, query, videos).await;
+  }
 }
 
+/// Publish the song rows. True when the video rows must come next: the songs
+/// were published and YouTube Music gave them, not the yt-dlp fallback.
 async fn run_youtube_search_with<F>(
   app: &Arc<Mutex<App>>,
   source_rev: u64,
   generation: u64,
   query: &str,
   search: F,
-) where
-  F: std::future::Future<Output = Result<super::SearchResults>>,
+) -> bool
+where
+  F: std::future::Future<Output = Result<(Vec<TrackInfo>, bool)>>,
 {
   match search.await {
-    Ok(results) => {
+    Ok((tracks, from_music)) => {
       let mut guard = app.lock().await;
-      if guard.is_newest_youtube_search(generation, source_rev) {
-        guard.show_source_search_tracks_if_current(source_rev, query, results.tracks);
-      }
+      guard.is_newest_youtube_search(generation, source_rev)
+        && guard.show_source_search_tracks_if_current(source_rev, query, tracks)
+        && from_music
     }
     Err(e) => {
       let mut guard = app.lock().await;
@@ -226,7 +232,29 @@ async fn run_youtube_search_with<F>(
         };
         guard.set_status_message(message, 6);
       }
+      false
     }
+  }
+}
+
+/// Publish the video rows next to the songs. A failure keeps the songs.
+async fn run_youtube_video_search_with<F>(
+  app: &Arc<Mutex<App>>,
+  source_rev: u64,
+  generation: u64,
+  query: &str,
+  search: F,
+) where
+  F: std::future::Future<Output = Result<Vec<TrackInfo>>>,
+{
+  match search.await {
+    Ok(videos) => {
+      let mut guard = app.lock().await;
+      if guard.is_newest_youtube_search(generation, source_rev) {
+        guard.show_source_search_videos_if_current(source_rev, query, videos);
+      }
+    }
+    Err(error) => log::info!("YouTube Music video search failed: {error:#}"),
   }
 }
 
@@ -406,10 +434,8 @@ fn find_video_row(app: &App, video_ref: &str) -> Option<TrackInfo> {
       || t.uri.as_deref() == Some(uri.as_str())
   };
   app
-    .search_results()
-    .tracks
-    .as_ref()
-    .and_then(|p| p.items.iter().find(matches))
+    .search_playable_rows()
+    .find(matches)
     .or_else(|| app.track_table.tracks.iter().find(matches))
     .cloned()
 }
@@ -661,12 +687,8 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
   // view the request came from.
   let mut tracks = {
     let guard = app.lock().await;
-    let search = guard
-      .search_results()
-      .tracks
-      .as_ref()
-      .map(|p| p.items.as_slice());
-    snapshot_tracks(&guard.track_table.tracks, search, uris)
+    let search: Vec<TrackInfo> = guard.search_playable_rows().cloned().collect();
+    snapshot_tracks(&guard.track_table.tracks, Some(&search), uris)
   };
   if tracks.is_empty() {
     set_error(
@@ -1793,11 +1815,102 @@ mod tests {
     assert!(app.lock().await.is_source_search_running());
   }
 
-  fn one_result() -> Result<super::super::SearchResults> {
-    Ok(super::super::SearchResults {
-      tracks: vec![video("youtube:vid1", "Firestone")],
-      ..Default::default()
+  fn one_result() -> Result<(Vec<TrackInfo>, bool)> {
+    Ok((vec![video("youtube:vid1", "Firestone")], true))
+  }
+
+  fn video_titles(app: &App) -> Option<Vec<&str>> {
+    let videos = app.search_results().videos.as_ref()?;
+    Some(videos.items.iter().map(|v| v.name.as_str()).collect())
+  }
+
+  #[tokio::test]
+  async fn the_videos_of_a_youtube_search_come_after_its_songs() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let (generation, rev) = submit(&app).await;
+
+    assert!(run_youtube_search_with(&app, rev, generation, "a", async { one_result() }).await);
+    assert!(app.lock().await.search_results().videos.is_none());
+    run_youtube_video_search_with(&app, rev, generation, "a", async {
+      Ok(vec![video("youtube:clip1", "Firestone (Official Video)")])
     })
+    .await;
+
+    let guard = app.lock().await;
+    assert_eq!(
+      guard.search_results().tracks.as_ref().unwrap().items.len(),
+      1
+    );
+    assert_eq!(
+      video_titles(&guard),
+      Some(vec!["Firestone (Official Video)"])
+    );
+  }
+
+  #[tokio::test]
+  async fn a_failed_video_search_keeps_the_songs_without_an_error() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let (generation, rev) = submit(&app).await;
+
+    run_youtube_search_with(&app, rev, generation, "a", async { one_result() }).await;
+    run_youtube_video_search_with(&app, rev, generation, "a", async {
+      Err(anyhow::anyhow!("boom"))
+    })
+    .await;
+
+    let guard = app.lock().await;
+    assert!(guard.search_results().tracks.is_some());
+    assert!(guard.search_results().videos.is_none());
+    assert!(guard.status_message().is_none());
+  }
+
+  #[tokio::test]
+  async fn the_yt_dlp_fallback_rows_ask_for_no_video_search() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let (generation, rev) = submit(&app).await;
+
+    let fallback = async { Ok((vec![video("youtube:vid1", "Firestone")], false)) };
+    assert!(!run_youtube_search_with(&app, rev, generation, "a", fallback).await);
+    assert!(app.lock().await.search_results().tracks.is_some());
+  }
+
+  #[tokio::test]
+  async fn the_videos_of_an_older_search_are_dropped() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let (older, rev) = submit(&app).await;
+    run_youtube_search_with(&app, rev, older, "a", async { one_result() }).await;
+    let (newer, _) = submit(&app).await;
+    run_youtube_search_with(&app, rev, newer, "b", async { one_result() }).await;
+
+    let stale = async { Ok(vec![video("youtube:clip1", "Stale")]) };
+    run_youtube_video_search_with(&app, rev, older, "a", stale).await;
+    assert!(app.lock().await.search_results().videos.is_none());
+
+    // The same generation with another query text is also refused.
+    let other_query = async { Ok(vec![video("youtube:clip1", "Stale")]) };
+    run_youtube_video_search_with(&app, rev, newer, "a", other_query).await;
+    assert!(app.lock().await.search_results().videos.is_none());
+  }
+
+  #[tokio::test]
+  async fn a_started_video_row_keeps_its_searched_metadata() {
+    let app = Arc::new(Mutex::new(test_app()));
+    let (generation, rev) = submit(&app).await;
+    run_youtube_search_with(&app, rev, generation, "a", async { one_result() }).await;
+    let mut clip = video("youtube:clip1234567", "Firestone (Official Video)");
+    clip.artists = vec!["Kygo".into()];
+    clip.duration_ms = 271_000;
+    run_youtube_video_search_with(&app, rev, generation, "a", async { Ok(vec![clip]) }).await;
+
+    let guard = app.lock().await;
+    let search: Vec<TrackInfo> = guard.search_playable_rows().cloned().collect();
+    let rows = snapshot_tracks(&[], Some(&search), &["youtube:clip1234567".to_string()]);
+    assert_eq!(rows[0].artists, vec!["Kygo".to_string()]);
+    assert_eq!(rows[0].duration_ms, 271_000);
+    assert_eq!(
+      find_video_row(&guard, "clip1234567").map(|row| row.name),
+      Some("Firestone (Official Video)".to_string())
+    );
   }
 
   #[tokio::test]

@@ -1,10 +1,9 @@
 //! The playback keys in Soloist's per-user prefs files.
 //!
 //! Undocumented internal state (the docs say Soloist reads no config file):
-//! `audio.play_bitrate_enumeration=5` streams FLAC on 1.3.10, and
-//! `audio.normalize_v2=false` turns loudness normalization off, as librespot
-//! runs here. The official quality path is the per-device menu in the Spotify
-//! mobile app.
+//! `audio.play_bitrate_enumeration=5` streams FLAC, and `audio.normalize_v2=false`
+//! turns loudness normalization off, as librespot runs here. Accounts with the
+//! server settings (`infra/spotify/playback_settings.rs`) ignore these keys.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

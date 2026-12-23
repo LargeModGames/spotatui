@@ -7,6 +7,15 @@ private enum SessionStorage {
   static var items: [String: String] = [:]
 }
 
+private let coreQueue = DispatchQueue(label: "spotatui.start", qos: .userInitiated)
+
+public class SpotatuiCoreSubscriber: ExpoAppDelegateSubscriber {
+  public func appDelegateWillBeginInitialization() {
+    // The module call reuses the running core and reports any startup failure.
+    coreQueue.async { _ = try? startCore() }
+  }
+}
+
 public class SpotatuiCoreModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SpotatuiCore")
@@ -14,7 +23,7 @@ public class SpotatuiCoreModule: Module {
     // The start blocks until the core serves, so it leaves the queue all modules share.
     AsyncFunction("start") { () throws -> String in
       try startCore()
-    }.runOnQueue(DispatchQueue.global(qos: .userInitiated))
+    }.runOnQueue(coreQueue)
 
     Function("getItem") { (key: String) -> String? in
       SessionStorage.lock.withLock { SessionStorage.items[key] }

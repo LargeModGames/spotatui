@@ -14,7 +14,12 @@ use rspotify::prelude::Id;
 
 use super::util::{
   draw_selectable_list, get_color, get_search_results_highlight_state, join_artist_names,
+  main_highlight_state, pad_to_width, truncate_text,
 };
+use unicode_width::UnicodeWidthStr;
+
+/// Below this width the two lists of a YouTube search are stacked.
+const YOUTUBE_STACK_WIDTH: u16 = 80;
 
 /// Draws the search input, Help button and Settings button into pre-split
 /// areas (see `tui::layout::split_input_help_and_settings`). Splitting is
@@ -34,9 +39,12 @@ pub fn draw_input_and_help_box(
 
   let current_route = app.get_current_route();
 
-  let highlight_state = (
-    current_route.active_block == ActiveBlock::Input,
-    current_route.hovered_block == ActiveBlock::Input,
+  let highlight_state = main_highlight_state(
+    app,
+    (
+      current_route.active_block == ActiveBlock::Input,
+      current_route.hovered_block == ActiveBlock::Input,
+    ),
   );
 
   let show_loading =
@@ -173,9 +181,143 @@ fn draw_radio_station_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) 
   );
 }
 
+/// `text` cut to leave the duration at the right edge of `width` columns.
+fn row_with_duration(text: &str, duration_ms: u64, width: usize) -> String {
+  if duration_ms == 0 {
+    return text.to_string();
+  }
+  let duration = crate::core::format::millis_to_minutes(u128::from(duration_ms));
+  let cut = truncate_text(text, width.saturating_sub(duration.len() + 1));
+  pad_to_width(&cut, width.saturating_sub(duration.len())) + &duration
+}
+
+/// One list of a YouTube search: Songs, or Videos when `videos` is set.
+fn draw_youtube_list(
+  f: &mut Frame<'_>,
+  app: &App,
+  area: Rect,
+  videos: bool,
+  playing: Option<&str>,
+) {
+  let strings = &app.strings().screens;
+  let results = app.search_results();
+  let (page, heading, empty, cursor, scroll_offset) = if videos {
+    (
+      &results.videos,
+      strings.videos,
+      strings.no_videos_found,
+      app.view.search_selected_videos_index,
+      &app.view.search_videos_scroll_offset,
+    )
+  } else {
+    (
+      &results.tracks,
+      strings.songs,
+      strings.no_songs_found,
+      app.view.search_selected_tracks_index,
+      &app.view.search_tracks_scroll_offset,
+    )
+  };
+  let highlight_state = main_highlight_state(
+    app,
+    (
+      app.view.search_selected_block
+        == if videos {
+          SearchResultBlock::VideoSearch
+        } else {
+          SearchResultBlock::SongSearch
+        },
+      app.get_current_route().hovered_block == ActiveBlock::SearchResultBlock
+        && (app.view.search_hovered_block == SearchResultBlock::VideoSearch) == videos,
+    ),
+  );
+  let Some(page) = page else {
+    let none: [&str; 0] = [];
+    draw_selectable_list(
+      f,
+      app,
+      area,
+      heading,
+      &none,
+      highlight_state,
+      None,
+      scroll_offset,
+    );
+    return;
+  };
+  let title = format!("{heading} ({})", page.items.len());
+  if page.items.is_empty() {
+    let color = get_color(highlight_state, app.user_config.theme);
+    let block = Block::default()
+      .title(Span::styled(title, color))
+      .borders(Borders::ALL)
+      .border_type(BorderType::Rounded)
+      .border_style(color);
+    let hint = Paragraph::new(empty)
+      .style(Style::default().fg(app.user_config.theme.hint.into()))
+      .block(block);
+    f.render_widget(hint, area);
+    return;
+  }
+  // The list keeps the marker and one space free in front of each row.
+  let marker = app.user_config.behavior.list_highlight_icon.width() + 1;
+  let width = usize::from(area.width).saturating_sub(2 + marker);
+  let rows: Vec<String> = page
+    .items
+    .iter()
+    .map(|item| {
+      let mut text = String::new();
+      if playing.is_some() && item.uri.as_deref() == playing {
+        text += "▶ ";
+      }
+      if item
+        .id
+        .as_ref()
+        .is_some_and(|id| app.liked_song_ids_set().contains(id))
+      {
+        text += &app.user_config.padded_liked_icon();
+      }
+      text += item.display_name(app.strings());
+      if !item.artists.is_empty() {
+        text += &format!(" - {}", item.artists.join(", "));
+      }
+      row_with_duration(&text, item.duration_ms, width)
+    })
+    .collect();
+  draw_selectable_list(
+    f,
+    app,
+    area,
+    &title,
+    &rows,
+    highlight_state,
+    cursor,
+    scroll_offset,
+  );
+}
+
+/// A YouTube search has only songs and videos: two lists that use the full area.
+fn draw_youtube_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
+  let halves = [Constraint::Percentage(50), Constraint::Percentage(50)];
+  let layout = if layout_chunk.width < YOUTUBE_STACK_WIDTH {
+    Layout::vertical(halves)
+  } else {
+    Layout::horizontal(halves)
+  };
+  let [songs_area, videos_area] = layout_chunk.layout(&layout);
+  let playing = crate::infra::media_metadata::tracking_playback_snapshot(app)
+    .and_then(|snapshot| snapshot.item_uri);
+  draw_youtube_list(f, app, songs_area, false, playing.as_deref());
+  draw_youtube_list(f, app, videos_area, true, playing.as_deref());
+}
+
 pub fn draw_search_results(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   if app.active_source == crate::core::source::Source::Radio {
     draw_radio_station_results(f, app, layout_chunk);
+    return;
+  }
+  if app.active_source == crate::core::source::Source::YouTube {
+    draw_youtube_results(f, app, layout_chunk);
     return;
   }
 
@@ -465,7 +607,131 @@ mod tests {
     );
   }
 
-  /// The Spotify layout is untouched for the default source.
+  fn youtube_row(id: &str, name: &str, duration_ms: u64) -> TrackInfo {
+    TrackInfo {
+      uri: Some(format!("youtube:{id}")),
+      id: Some(id.to_string()),
+      duration_ms,
+      ..station(name, vec!["Artist".to_string()], "")
+    }
+  }
+
+  fn youtube_app(songs: Vec<TrackInfo>, videos: Option<Vec<TrackInfo>>) -> App {
+    let page = |items: Vec<TrackInfo>| Paged {
+      total: items.len() as u32,
+      items,
+      ..Default::default()
+    };
+    let mut app = App::default();
+    app.active_source = Source::YouTube;
+    app.set_search_results(crate::core::app::SearchResult {
+      tracks: Some(page(songs)),
+      videos: videos.map(page),
+      ..Default::default()
+    });
+    app
+  }
+
+  fn lines(app: &App, area: Rect) -> Vec<String> {
+    let content: Vec<char> = rendered(app, area).chars().collect();
+    content
+      .chunks(usize::from(area.width))
+      .map(|line| line.iter().collect())
+      .collect()
+  }
+
+  #[test]
+  fn youtube_results_are_two_full_height_columns_with_only_songs_and_videos() {
+    let app = youtube_app(
+      vec![
+        youtube_row("song1", "Song One", 214_000),
+        youtube_row("song2", "Song Two", 0),
+      ],
+      Some(vec![youtube_row("clip1", "Video One", 251_000)]),
+    );
+    let lines = lines(&app, Rect::new(0, 0, 100, 12));
+    assert!(lines[0].contains("Songs (2)") && lines[0].contains("Videos (1)"));
+    assert!(lines[11].starts_with('╰') && lines[11].ends_with('╯'));
+    assert!(lines[1].contains("Song One - Artist") && lines[1].contains("3:34"));
+    assert!(lines[1].contains("Video One - Artist") && lines[1].contains("4:11"));
+    let content = lines.concat();
+    for spotify_only in [
+      "Artists",
+      "Albums",
+      "Playlists",
+      "Podcasts",
+      "Cannot display",
+    ] {
+      assert!(!content.contains(spotify_only), "{spotify_only}: {content}");
+    }
+  }
+
+  #[test]
+  fn youtube_results_stack_on_a_narrow_area() {
+    let app = youtube_app(
+      vec![youtube_row("song1", "Song One", 214_000)],
+      Some(vec![youtube_row("clip1", "Video One", 251_000)]),
+    );
+    let lines = lines(&app, Rect::new(0, 0, 79, 12));
+    assert!(lines[0].contains("Songs (1)") && !lines[0].contains("Videos"));
+    assert!(lines[6].contains("Videos (1)"));
+  }
+
+  #[test]
+  fn youtube_durations_end_at_the_border_with_a_wide_marker_and_a_wide_title() {
+    let mut app = youtube_app(
+      vec![
+        youtube_row("song1", "Song One", 214_000),
+        youtube_row(
+          "song2",
+          "とても長い日本語のタイトルとても長い日本語のタイトル",
+          251_000,
+        ),
+      ],
+      None,
+    );
+    app.user_config.behavior.list_highlight_icon = "=>>".to_string();
+    app.view.search_selected_tracks_index = Some(0);
+    let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
+    terminal
+      .draw(|f| draw_search_results(f, &app, Rect::new(0, 0, 60, 8)))
+      .unwrap();
+    let buffer = terminal.backend().buffer();
+    let tail = |y: u16| -> String {
+      (55..60)
+        .map(|x| buffer.cell((x, y)).unwrap().symbol())
+        .collect()
+    };
+    assert_eq!(tail(1), "3:34│");
+    assert_eq!(tail(2), "4:11│");
+  }
+
+  #[test]
+  fn a_row_keeps_its_duration_inside_the_width() {
+    assert_eq!(row_with_duration("Song", 214_000, 12), "Song    3:34");
+    assert_eq!(
+      row_with_duration("A longer song", 214_000, 12),
+      "A long… 3:34"
+    );
+    let wide = row_with_duration("日本語のタイトル", 214_000, 12);
+    assert_eq!(wide, "日本語… 3:34");
+    assert_eq!(wide.width(), 12);
+    assert_eq!(row_with_duration("Song", 0, 12), "Song");
+    assert_eq!(row_with_duration("Song", 214_000, 3), "3:34");
+  }
+
+  #[test]
+  fn an_empty_youtube_list_says_so_and_a_missing_video_list_stays_blank() {
+    let app = youtube_app(vec![], Some(vec![]));
+    let content = rendered(&app, Rect::new(0, 0, 100, 8));
+    assert!(content.contains("Songs (0)") && content.contains("No songs found"));
+    assert!(content.contains("Videos (0)") && content.contains("No videos found"));
+
+    let fallback = youtube_app(vec![youtube_row("song1", "Song One", 0)], None);
+    let content = rendered(&fallback, Rect::new(0, 0, 100, 8));
+    assert!(content.contains("Videos") && !content.contains("No videos found"));
+  }
+
   #[test]
   fn spotify_results_still_render_five_blocks() {
     let app = App::default();
@@ -482,7 +748,6 @@ mod tests {
   fn search_album_types_translate_without_changing_album_titles() {
     use crate::core::i18n::Language;
     use crate::core::plugin_api::AlbumInfo;
-    use unicode_width::UnicodeWidthStr;
     let mut app = App::default();
     app.set_search_results(crate::core::app::SearchResult {
       albums: Some(crate::core::pagination::Paged {

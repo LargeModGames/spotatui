@@ -8,13 +8,16 @@ use ratatui::{
   Frame,
 };
 
-use super::util::{draw_selectable_list, get_color, hint_span};
+use super::util::{draw_selectable_list, get_color, hint_span, main_highlight_state};
 
 pub fn draw_playlist_sync(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   let current_route = app.get_current_route();
-  let highlight_state = (
-    current_route.active_block == ActiveBlock::PlaylistSync,
-    current_route.hovered_block == ActiveBlock::PlaylistSync,
+  let highlight_state = main_highlight_state(
+    app,
+    (
+      current_route.active_block == ActiveBlock::PlaylistSync,
+      current_route.hovered_block == ActiveBlock::PlaylistSync,
+    ),
   );
   let theme = app.user_config.theme;
 

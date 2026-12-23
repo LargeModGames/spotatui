@@ -120,7 +120,11 @@ pub fn send_media_command(command: MediaCommand) {
 
 /// Hands each change of the core's media state to the platform's media controls.
 fn forward_media(mut states: watch::Receiver<Option<MediaState>>) {
-  let runtime = match tokio::runtime::Builder::new_current_thread().build() {
+  // iOS gets the cover over the network.
+  let runtime = match tokio::runtime::Builder::new_current_thread()
+    .enable_all()
+    .build()
+  {
     Ok(runtime) => runtime,
     Err(e) => return log::warn!("media controls unavailable: {e}"),
   };
@@ -129,7 +133,9 @@ fn forward_media(mut states: watch::Receiver<Option<MediaState>>) {
       let state = states.borrow_and_update().clone();
       #[cfg(target_os = "android")]
       android::show_media(state.as_ref());
-      #[cfg(not(target_os = "android"))]
+      #[cfg(target_os = "ios")]
+      ios::show_media(state.as_ref());
+      #[cfg(not(any(target_os = "android", target_os = "ios")))]
       let _ = state;
     }
   });

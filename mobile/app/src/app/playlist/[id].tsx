@@ -1,133 +1,158 @@
-import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLocalSearchParams } from 'expo-router';
+import { useEffect, useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { listPlayRequest, playRequest } from '@gui/libraryModel';
+import type { TrackInfo } from '@gui/bindings/TrackInfo';
+import { songCount } from '@gui/libraryModel';
 import { lengthLine } from '@gui/pagesModel';
+import { filterTracks, isDefaultSort, parseSort, removeAction, shownPlayRequest, SORT_OPTIONS, sortTracks, sortValue, type Sort } from '@gui/sortModel';
 
-import { Cover } from '@/components/Cover';
+import type { CollectionParams } from '@/collections';
+import { Collection } from '@/components/Collection';
+import { SearchField } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
-import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
-import { TrackRow } from '@/components/TrackRow';
+import { SongRow } from '@/components/TrackRow';
 import { useChannel, useSend } from '@/core-context';
-import { usePlayback } from '@/playback';
-import { colors, fonts, TOUCH, type } from '@/theme';
+import { openMenu } from '@/menu';
+import { usePlayback, usePlayContext } from '@/playback';
+import { Key, T } from '@/terminal/kit';
+import { useTerminal } from '@/terminal/term';
+import { colors, fonts, iconButton } from '@/theme';
+import { useTrackMenu } from '@/trackMenu';
 
-/**
- * A playlist by its URI, or Liked Songs for the id "liked". `name` and `image` come
- * along for a playlist outside the library, such as a Made For You one.
- */
+const NO_TRACKS: TrackInfo[] = [];
+
+/** A playlist by URI, or Liked Songs for the id "liked". */
 export default function PlaylistScreen() {
-  const params = useLocalSearchParams<{ id: string; name?: string; image?: string }>();
-  const id = params.id;
+  const term = useTerminal();
+  const params = useLocalSearchParams<CollectionParams>();
+  const { id } = params;
   const send = useSend();
   const { item } = usePlayback();
-  const insets = useSafeAreaInsets();
+  const play = usePlayContext();
+  const [finding, setFinding] = useState(false);
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<Sort>(() => parseSort(null));
   const liked = id === 'liked';
   const uri = liked ? null : id;
   useEffect(() => {
-    send(liked ? { OpenLibrary: 'LikedSongs' } : { Open: { Playlist: { id: uri!, from_search: false } } });
-  }, [liked, uri, send]);
-  const library = useChannel('library');
+    send(liked ? { OpenLibrary: 'LikedSongs' } : { Open: { Playlist: { id, from_search: false } } });
+  }, [liked, id, send]);
+  const { library, isLiked, open } = useTrackMenu(liked);
   const info = library?.spotify.find((playlist) => playlist.uri === uri);
   const table = useChannel('track_table');
   const likedSongs = useChannel('liked');
-  const tracks = liked ? (likedSongs?.tracks ?? []) : table?.uri === uri ? table.tracks : [];
+  const tracks = liked ? (likedSongs?.tracks ?? NO_TRACKS) : table?.uri === uri ? table.tracks : NO_TRACKS;
   const hasMore = liked ? !!likedSongs?.has_more : table?.uri === uri && table.has_more;
   const total = liked ? likedSongs?.total : info?.track_count;
   const name = liked ? 'Liked Songs' : (info?.name ?? params.name ?? 'Playlist');
-  const image = info?.image_url ?? (params.image || null);
+  // A playlist with no cover of its own shows the cover of its first song, as Spotify does.
+  const image = info?.image_url ?? (params.image || null) ?? tracks.find((track) => track.image_url)?.image_url ?? null;
   const mine = !!uri && !!library?.editable.includes(uri) && !info?.collaborative;
   const playsHere = liked ? !!item?.context_uri?.includes(':collection') : !!uri && item?.context_uri === uri;
-  const playing = playsHere && !!item?.is_playing;
+  const list = uri ? { source: 'Spotify' as const, uri } : null;
+  const rows = useMemo(() => filterTracks(sortTracks(tracks, sort), query), [tracks, sort, query]);
+  const sorted = !isDefaultSort(sort);
+  const reordered = sorted || query.trim() !== '';
+  const more = hasMore ? (liked ? 'SavedTracks' : 'PlaylistTracks') : null;
+  // A find or a sort needs every row, so the other pages are loaded.
+  useEffect(() => {
+    if (reordered && more) send({ LoadMore: more });
+  }, [reordered, more, tracks.length, send]);
   const playAt = (index: number) => {
-    const action = liked ? playRequest(tracks, index) : listPlayRequest('Spotify', uri!, tracks, index);
+    const shown = rows.map((row) => row.track);
+    const action = shownPlayRequest(list, reordered, shown, index);
     if (action) send(action);
   };
   const playAll = () => {
-    if (playsHere) return send('TogglePlayback');
-    if (liked) return playAt(0);
-    send({ PlayContext: { uri: uri!, offset: null } });
+    if (reordered || (liked && !playsHere)) return playAt(0);
+    play(uri, playsHere);
   };
+  const pickSort = () =>
+    openMenu({
+      title: 'Sort by',
+      groups: [
+        SORT_OPTIONS.map((option) => ({
+          id: option.value,
+          label: option.label,
+          selected: option.value === sortValue(sort),
+          onPress: () => setSort(parseSort(option.value)),
+        })),
+      ],
+    });
+  const owner = mine ? 'Your playlist' : info?.owner;
+  const meta = hasMore || tracks.length === 0 ? (total ? songCount(total) : 'Loading…') : lengthLine(tracks);
+  const noMatch = query.trim() !== '' && rows.length === 0 && !hasMore;
+  const field = (
+    <SearchField
+      compact
+      value={query}
+      onChangeText={setQuery}
+      placeholder={liked ? 'Find in Liked Songs' : 'Find in playlist'}
+      accessibilityLabel="Find in this list"
+    />
+  );
+  const empty = `No song in this list matches “${query.trim()}”.`;
   return (
-    <View style={styles.screen}>
-      <FlatList
-        data={tracks}
-        keyExtractor={(track, index) => `${index}-${track.uri}`}
-        onEndReached={() => hasMore && send({ LoadMore: liked ? 'SavedTracks' : 'PlaylistTracks' })}
-        contentContainerStyle={{ paddingBottom: MINI_PLAYER_SPACE + insets.bottom }}
-        ListHeaderComponent={
-          <SafeAreaView edges={['top']} style={styles.header}>
-            <Pressable style={styles.back} onPress={() => router.back()} accessibilityLabel="Back">
-              <Icon name="back" size={24} />
-            </Pressable>
-            {liked ? (
-              <View style={styles.likedArt}>
-                <Icon name="heart" size={72} />
-              </View>
-            ) : (
-              <Cover uri={image} size={232} style={styles.cover} />
-            )}
-            <View style={styles.words}>
-              <Text style={styles.name}>{name}</Text>
-              {!liked && (mine || info?.owner) && <Text style={styles.owner}>{mine ? 'By you' : info?.owner}</Text>}
-              <Text style={type.small}>
-                {hasMore || tracks.length === 0 ? (total ? `${total} songs` : 'Loading…') : lengthLine(tracks)}
-              </Text>
-            </View>
-            <View style={styles.actions}>
-              <Pressable
-                style={styles.shuffle}
-                onPress={() => send({ SetShuffle: !item?.shuffle })}
-                accessibilityLabel="Shuffle"
-                accessibilityState={{ selected: !!item?.shuffle }}>
-                <Icon name="shuffle" size={24} color={item?.shuffle ? colors.accent : colors.muted} />
-              </Pressable>
-              <Pressable style={styles.play} onPress={playAll} accessibilityLabel={playing ? `Pause ${name}` : `Play ${name}`}>
-                <Icon name={playing ? 'pause' : 'play'} size={28} color={colors.onAccent} />
-              </Pressable>
-            </View>
-          </SafeAreaView>
-        }
-        renderItem={({ item: track, index }) => (
-          <TrackRow
-            image={track.image_url}
-            title={track.name}
-            subtitle={track.artists.join(', ')}
-            playing={!!track.uri && track.uri === item?.uri}
-            onPress={() => playAt(index)}
-          />
-        )}
-      />
-      <MiniPlayer edge />
+    <Collection
+      image={liked ? null : image}
+      art={liked ? <LikedArt /> : undefined}
+      title={name}
+      byline={owner && (term ? <T color={term.T.dim}>{owner}</T> : <Text style={styles.owner}>{owner}</Text>)}
+      meta={meta}
+      playing={playsHere && !!item?.is_playing && !reordered}
+      canPlay={rows.length > 0 || (!!uri && !reordered)}
+      onPlay={playAll}
+      action={term && (
+        <>
+          <Key label="Find" on={finding || query !== ''} onPress={() => setFinding(!finding)} />
+          <Key label="Sort" on={sorted} onPress={pickSort} />
+        </>
+      )}
+      tools={term ? finding && field : (
+        <View style={styles.find}>
+          {field}
+          <Pressable style={iconButton} onPress={pickSort} accessibilityLabel="Sort">
+            <Icon name="sort" color={sorted ? colors.accent : colors.text} />
+          </Pressable>
+        </View>
+      )}
+      data={rows}
+      keyExtractor={(row) => `${row.index}-${row.track.uri}`}
+      onEndReached={more ? () => send({ LoadMore: more }) : undefined}
+      renderItem={({ item: row, index }) => (
+        <SongRow
+          track={row.track}
+          inset={30}
+          liked={isLiked(row.track)}
+          onPress={() => playAt(index)}
+          onMore={() => open(row.track, {
+            remove: removeAction(list, library?.editable ?? [], table?.positions ?? null, row.track, row.index),
+          })}
+        />
+      )}
+      footer={!noMatch ? null : term ? <T lines={0} color={term.T.dim}>{empty}</T> : <Text style={styles.none}>{empty}</Text>}
+    />
+  );
+}
+
+/** The top of the Liked Songs screen, which has no cover. */
+function LikedArt() {
+  return (
+    <View style={styles.liked}>
+      <Icon name="heart" size={88} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
-  header: {
-    gap: 16,
-    paddingHorizontal: 16,
-    paddingBottom: 8,
-    experimental_backgroundImage: `linear-gradient(#2c3a24, ${colors.background} 360px)`,
-  },
-  back: { width: TOUCH, height: TOUCH, marginLeft: -12, alignItems: 'center', justifyContent: 'center' },
-  cover: { alignSelf: 'center', boxShadow: '0 12px 32px rgba(0,0,0,0.5)' },
-  likedArt: {
-    alignSelf: 'center',
-    width: 232,
-    height: 232,
-    borderRadius: 4,
+  owner: { fontFamily: fonts.semibold, fontSize: 14, color: 'rgba(255,255,255,0.86)' },
+  find: { flexDirection: 'row', alignItems: 'center', gap: 2, marginTop: 6, marginRight: -12 },
+  none: { paddingHorizontal: 30, paddingTop: 20, fontFamily: fonts.medium, fontSize: 14, color: colors.muted },
+  liked: {
+    flex: 1,
     alignItems: 'center',
-    justifyContent: 'center',
-    experimental_backgroundImage: 'linear-gradient(135deg, #4b3a8f, #a7c4c8)',
+    paddingTop: 110,
+    experimental_backgroundImage: 'linear-gradient(170deg, #5a4aa8 0%, #2f6f7a 55%, rgba(18,19,27,0) 96%)',
   },
-  words: { gap: 8 },
-  name: { fontFamily: fonts.extrabold, fontSize: 26, letterSpacing: -0.5, color: colors.text },
-  owner: { fontFamily: fonts.bold, fontSize: 13, color: colors.text },
-  actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8 },
-  shuffle: { width: TOUCH, height: TOUCH, alignItems: 'center', justifyContent: 'center' },
-  play: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent },
 });

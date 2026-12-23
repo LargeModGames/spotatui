@@ -16,7 +16,7 @@ Pod::Spec.new do |s|
   s.source_files = '*.{h,swift}'
   # Built by cargo from mobile/core and copied here; one slice, arm64 devices only.
   s.vendored_libraries = 'libspotatui_mobile.a'
-  s.frameworks = 'Security', 'CoreFoundation', 'SystemConfiguration', 'AudioToolbox', 'CoreAudio', 'AVFoundation'
+  s.frameworks = 'Security', 'CoreFoundation', 'SystemConfiguration', 'AudioToolbox', 'CoreAudio', 'AVFoundation', 'MediaPlayer', 'UIKit'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'SWIFT_COMPILATION_MODE' => 'wholemodule'

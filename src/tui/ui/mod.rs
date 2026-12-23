@@ -25,6 +25,8 @@ pub mod settings;
 pub mod stats;
 pub mod tables;
 pub mod util;
+#[cfg(feature = "youtube-video")]
+pub mod video;
 
 use crate::core::app::{App, RouteId};
 use crate::tui::layout::{compute_main_layout, is_wide_layout, main_hidden};
@@ -110,6 +112,10 @@ fn draw_route_content(f: &mut Frame<'_>, app: &App, content_area: Rect) {
     }
     RouteId::Home => {
       draw_home(f, app, content_area);
+    }
+    RouteId::Video => {
+      #[cfg(feature = "youtube-video")]
+      video::draw_video(f, app, content_area);
     }
     RouteId::Discover => {
       draw_discover(f, app, content_area);
@@ -233,6 +239,37 @@ mod tests {
     assert!(
       playlists_row.contains("Playlists"),
       "playlists panel not at hitbox row: {playlists_row}"
+    );
+  }
+
+  #[test]
+  fn a_focused_pane_dims_the_main_layout_highlight() {
+    let (width, height) = (160, 50);
+    let mut app = crate::tui::layout::app_with_panes(width, height);
+    app.push_navigation_stack(RouteId::Home, ActiveBlock::Home);
+    app.set_current_route_state(Some(ActiveBlock::Home), Some(ActiveBlock::Home));
+    let draw = |app: &App| {
+      let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+      terminal.draw(|f| draw_main_layout(f, app)).unwrap();
+      terminal.backend().buffer().clone()
+    };
+    let content = compute_main_layout(&app).unwrap().content;
+
+    let buffer = draw(&app);
+    let main_focused_color = buffer[(content.x, content.y)].fg;
+    assert_eq!(
+      main_focused_color,
+      app.user_config.theme.selected.into(),
+      "the main content border is active while Main has focus"
+    );
+
+    app.view.focused_pane = Pane::Lyrics;
+    let buffer = draw(&app);
+    let main_dimmed_color = buffer[(content.x, content.y)].fg;
+    assert_eq!(
+      main_dimmed_color,
+      app.user_config.theme.inactive.into(),
+      "the main content border steps back while a detached pane has focus"
     );
   }
 

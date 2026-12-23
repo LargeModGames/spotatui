@@ -2,8 +2,8 @@
 //!
 //! The rows carry the artists, album and exact duration that yt-dlp's flat
 //! search rows lack, and one HTTP request replaces a yt-dlp process start.
-//! Only song rows are kept. yt-dlp stays the fallback for any other failure,
-//! and it still does every download.
+//! A search keeps the song rows or the video rows. yt-dlp stays the fallback
+//! for any other failure, and it still does every download.
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -21,6 +21,17 @@ const BASE_URL: &str = "https://music.youtube.com";
 const CLIENT_VERSION: &str = "1.20261206.14.00";
 /// The "Songs" filter of the search page.
 const SONGS_PARAMS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
+/// The "Videos" filter of the search page.
+const VIDEOS_PARAMS: &str = "EgWKAQIQAWoMEA4QChADEAQQCRAF";
+const SONG_KINDS: &[&str] = &[
+  "MUSIC_VIDEO_TYPE_ATV",
+  "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK",
+];
+const VIDEO_KINDS: &[&str] = &[
+  "MUSIC_VIDEO_TYPE_OMV",
+  "MUSIC_VIDEO_TYPE_UGC",
+  "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC",
+];
 const USER_AGENT: &str =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
 /// A dead host falls back to yt-dlp after this, not after the whole timeout.
@@ -101,6 +112,15 @@ impl MusicSearch {
 
   /// The song rows of the first result page, one request at a time.
   pub(crate) async fn search_songs(&self, query: &str) -> Result<Vec<MusicTrack>> {
+    self.search(query, SONGS_PARAMS, SONG_KINDS).await
+  }
+
+  /// The video rows of the first result page: official videos and user uploads.
+  pub(crate) async fn search_videos(&self, query: &str) -> Result<Vec<MusicTrack>> {
+    self.search(query, VIDEOS_PARAMS, VIDEO_KINDS).await
+  }
+
+  async fn search(&self, query: &str, params: &str, kinds: &[&str]) -> Result<Vec<MusicTrack>> {
     let mut gate = self.gate.lock().await;
     if Instant::now() < gate.blocked_until {
       return Err(RateLimited.into());
@@ -108,7 +128,9 @@ impl MusicSearch {
     tokio::time::sleep_until(gate.next).await;
     // Set before the request, so an aborted search still spaces the next one.
     gate.next = Instant::now() + MIN_INTERVAL;
-    let result = self.request(query, &mut gate.visitor_id).await;
+    let result = self
+      .request(query, params, kinds, &mut gate.visitor_id)
+      .await;
     let now = Instant::now();
     gate.next = now + MIN_INTERVAL;
     match &result {
@@ -122,7 +144,13 @@ impl MusicSearch {
     result
   }
 
-  async fn request(&self, query: &str, visitor_id: &mut Option<String>) -> Result<Vec<MusicTrack>> {
+  async fn request(
+    &self,
+    query: &str,
+    params: &str,
+    kinds: &[&str],
+    visitor_id: &mut Option<String>,
+  ) -> Result<Vec<MusicTrack>> {
     let body = json!({
       "context": { "client": {
         "clientName": "WEB_REMIX",
@@ -130,7 +158,7 @@ impl MusicSearch {
         "hl": "en",
       } },
       "query": query,
-      "params": SONGS_PARAMS,
+      "params": params,
     });
     let mut request = self
       .http
@@ -177,12 +205,13 @@ impl MusicSearch {
     {
       *visitor_id = Some(id.to_string());
     }
-    parse_songs(&body).ok_or_else(|| anyhow!("YouTube Music search answered in an unknown shape"))
+    parse_rows(&body, kinds)
+      .ok_or_else(|| anyhow!("YouTube Music search answered in an unknown shape"))
   }
 }
 
-/// The song rows of a search response, or `None` when the response has no section list.
-fn parse_songs(body: &Value) -> Option<Vec<MusicTrack>> {
+/// The rows of a search response with one of `kinds`, or `None` when the response has no section list.
+fn parse_rows(body: &Value, kinds: &[&str]) -> Option<Vec<MusicTrack>> {
   let sections = body
     .pointer("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")?
     .as_array()?;
@@ -198,12 +227,12 @@ fn parse_songs(body: &Value) -> Option<Vec<MusicTrack>> {
     shelf
       .iter()
       .filter_map(|item| item.get("musicResponsiveListItemRenderer"))
-      .filter_map(parse_row)
+      .filter_map(|row| parse_row(row, kinds))
       .collect(),
   )
 }
 
-fn parse_row(row: &Value) -> Option<MusicTrack> {
+fn parse_row(row: &Value, kinds: &[&str]) -> Option<MusicTrack> {
   if row["musicItemRendererDisplayPolicy"] == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT" {
     return None;
   }
@@ -212,7 +241,7 @@ fn parse_row(row: &Value) -> Option<MusicTrack> {
   let kind = watch
     .pointer("/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
     .and_then(Value::as_str)?;
-  if kind != "MUSIC_VIDEO_TYPE_ATV" && kind != "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK" {
+  if !kinds.contains(&kind) {
     return None;
   }
   let video_id = watch["videoId"]
@@ -313,6 +342,8 @@ pub(super) mod tests {
   use tokio::net::TcpListener;
 
   pub(in crate::infra::youtube) const FIXTURE: &str = include_str!("music_search_songs.json");
+  pub(in crate::infra::youtube) const VIDEOS_FIXTURE: &str =
+    include_str!("music_search_videos.json");
 
   fn fixture() -> Value {
     serde_json::from_str(FIXTURE).unwrap()
@@ -364,7 +395,7 @@ pub(super) mod tests {
 
   #[test]
   fn a_search_response_gives_its_song_rows_with_artists_album_and_duration() {
-    let songs = parse_songs(&fixture()).unwrap();
+    let songs = parse_rows(&fixture(), SONG_KINDS).unwrap();
     assert_eq!(
       songs,
       vec![
@@ -396,8 +427,8 @@ pub(super) mod tests {
       .as_array_mut()
       .unwrap()
       .truncate(1);
-    assert_eq!(parse_songs(&body), Some(vec![]));
-    assert_eq!(parse_songs(&json!({})), None);
+    assert_eq!(parse_rows(&body, SONG_KINDS), Some(vec![]));
+    assert_eq!(parse_rows(&json!({}), SONG_KINDS), None);
   }
 
   #[test]
@@ -414,8 +445,66 @@ pub(super) mod tests {
         { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "3:14" }] } } },
       ],
     });
-    let song = parse_row(&row).unwrap();
+    let song = parse_row(&row, SONG_KINDS).unwrap();
     assert_eq!((song.artists, song.duration_ms), (vec![], 194_000));
+  }
+
+  #[test]
+  fn a_videos_response_gives_its_video_rows_with_artists_and_duration() {
+    let body: Value = serde_json::from_str(VIDEOS_FIXTURE).unwrap();
+    let videos = parse_rows(&body, VIDEO_KINDS).unwrap();
+    let rows: Vec<_> = videos
+      .iter()
+      .map(|video| {
+        (
+          video.video_id.as_str(),
+          video.title.as_str(),
+          video.artists.join("+"),
+          video.album.as_deref(),
+          video.duration_ms,
+        )
+      })
+      .collect();
+    assert_eq!(
+      rows,
+      vec![
+        (
+          "fixtureOmv1",
+          "Video One",
+          "Artist A".to_string(),
+          None,
+          214_000
+        ),
+        (
+          "fixtureUgc2",
+          "Artist A - Video Two (Live)",
+          "Some Channel".to_string(),
+          None,
+          251_000
+        ),
+        (
+          "fixtureOsm3",
+          "Video Three",
+          "Artist B+Artist C".to_string(),
+          None,
+          186_000
+        ),
+      ]
+    );
+    assert_eq!(parse_rows(&body, SONG_KINDS).unwrap().len(), 1);
+  }
+
+  #[tokio::test]
+  async fn a_video_search_sends_the_videos_filter() {
+    let (base_url, server) = serve(vec![("200 OK", "application/json", VIDEOS_FIXTURE)]).await;
+    let videos = MusicSearch::new(&base_url)
+      .search_videos("one")
+      .await
+      .unwrap();
+    assert_eq!(videos.len(), 3);
+    let heads = server.await.unwrap();
+    assert!(heads[0].contains(VIDEOS_PARAMS));
+    assert!(!heads[0].contains(SONGS_PARAMS));
   }
 
   #[tokio::test]

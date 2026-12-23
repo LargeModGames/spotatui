@@ -171,3 +171,73 @@ pub(super) fn parked_native_app() -> (
   );
   (app, rx, recovery_rx)
 }
+
+#[cfg(feature = "youtube-video")]
+impl App {
+  pub(crate) fn set_test_state_path(&mut self, path: std::path::PathBuf) {
+    self.state_path = Some(path);
+  }
+
+  /// A YouTube session that plays `video_id`.
+  pub(crate) fn seed_test_youtube_playback(&mut self, video_id: &str) {
+    use crate::core::plugin_api::TrackInfo;
+    use crate::core::source::Source;
+    use crate::infra::audio::LocalPlayer;
+    use crate::infra::youtube::{YouTubePlaybackState, YouTubeSource};
+
+    self.claim_decoded_sink(Source::YouTube);
+    let track = TrackInfo {
+      generated_name: None,
+      uri: Some(format!("youtube:{video_id}")),
+      name: video_id.to_string(),
+      artists: vec!["Channel".to_string()],
+      album: String::new(),
+      duration_ms: 180_000,
+      id: Some(video_id.to_string()),
+      album_id: None,
+      artist_refs: vec![],
+      is_playable: true,
+      is_local: false,
+      track_number: 0,
+      explicit: false,
+      image_url: None,
+      release_date: None,
+    };
+    self.youtube_playback = Some(YouTubePlaybackState {
+      player: std::sync::Arc::new(LocalPlayer::without_audio_device()),
+      source: std::sync::Arc::new(YouTubeSource::new(None)),
+      tracks: vec![track],
+      index: 0,
+      advancing: true,
+      tempfile: tempfile::NamedTempFile::new().unwrap(),
+      shuffle_backup: None,
+      resume_at: None,
+      fetch_id: 1,
+      fetch: None,
+      pending_index: None,
+      staging: None,
+      replay_waits: false,
+    });
+  }
+
+  pub(crate) fn push_test_native_queue_track(&mut self, track: crate::core::plugin_api::TrackInfo) {
+    self.native_queue.push(track);
+  }
+
+  /// The URIs and offset of the first `StartPlayback` event in `rx`.
+  pub(crate) fn take_started_playback_uris(
+    rx: &std::sync::mpsc::Receiver<IoEvent>,
+  ) -> Option<(Vec<String>, Option<usize>)> {
+    for event in rx.try_iter() {
+      if let IoEvent::StartPlayback(None, Some(uris), offset) = event {
+        return Some((uris, offset));
+      }
+    }
+    None
+  }
+
+  pub(crate) fn took_advance_native_queue(rx: &std::sync::mpsc::Receiver<IoEvent>) -> bool {
+    rx.try_iter()
+      .any(|event| matches!(event, IoEvent::AdvanceNativeQueue))
+  }
+}
