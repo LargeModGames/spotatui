@@ -65,7 +65,7 @@ export function Backdrop({
   above?: boolean;
 }) {
   const { look } = useContext(BackdropContext);
-  if (look.mode === "Off") return null;
+  if (look.mode === "Off" || look.intensity === 0) return null;
   return <Layer art={art} above={above} />;
 }
 
