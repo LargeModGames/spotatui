@@ -91,7 +91,7 @@ function Layer({ art, above }: { art: CoverArt | null; above: boolean }) {
         <Flowing
           renderer={renderer}
           cover={cover}
-          visible={visible}
+          visible={visible && cover !== null}
           moving={moving}
           instant={still}
           watch={look.audio ? watch : undefined}

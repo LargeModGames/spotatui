@@ -4,7 +4,7 @@
 
 use crate::core::app::App;
 use crate::core::driver::Driver;
-use crate::core::user_config::PlayerBarVisualizer;
+use crate::core::user_config::{ArtworkBackground, PlayerBarVisualizer};
 use crate::gui::protocol::{self, ServerMessage};
 use std::time::{Duration, Instant};
 
@@ -159,6 +159,7 @@ impl Feed {
     self.observe(
       frame_mode(
         behavior.player_bar_visualizer,
+        behavior.artwork_background,
         behavior.artwork_background_audio,
       ),
       app.audio_capture_active,
@@ -391,10 +392,16 @@ impl Feed {
   }
 }
 
-/// The page's artwork background follows the same frames, so it gets them with the bar's visualizer off too.
-fn frame_mode(bar: PlayerBarVisualizer, background: bool) -> PlayerBarVisualizer {
+/// An Ambient background that follows the audio gets the frames with the bar's visualizer off too.
+fn frame_mode(
+  bar: PlayerBarVisualizer,
+  background: ArtworkBackground,
+  audio: bool,
+) -> PlayerBarVisualizer {
   match bar {
-    PlayerBarVisualizer::Off if background => PlayerBarVisualizer::Spectrum,
+    PlayerBarVisualizer::Off if audio && background == ArtworkBackground::Ambient => {
+      PlayerBarVisualizer::Spectrum
+    }
     bar => bar,
   }
 }
@@ -461,12 +468,14 @@ mod tests {
   }
 
   #[test]
-  fn the_artwork_background_gets_frames_with_the_bar_visualizer_off() {
+  fn only_an_ambient_background_that_follows_the_audio_gets_frames_with_the_bar_visualizer_off() {
+    use ArtworkBackground::{Ambient, Static};
     use PlayerBarVisualizer::{Off, Spectrum, Waveform};
 
-    assert_eq!(frame_mode(Off, true), Spectrum);
-    assert_eq!(frame_mode(Off, false), Off);
-    assert_eq!(frame_mode(Waveform, true), Waveform);
+    assert_eq!(frame_mode(Off, Ambient, true), Spectrum);
+    assert_eq!(frame_mode(Off, Ambient, false), Off);
+    assert_eq!(frame_mode(Off, Static, true), Off);
+    assert_eq!(frame_mode(Waveform, Ambient, true), Waveform);
   }
 
   #[test]
