@@ -1302,6 +1302,27 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
       ["SENTINEL_ERROR_中"]
     );
     check!(
+      "status_infra.youtube_video_load_failed",
+      strings
+        .status
+        .infra
+        .youtube_video_load_failed("SENTINEL_DETAIL_中"),
+      ["SENTINEL_DETAIL_中"]
+    );
+    check!(
+      "status_infra.youtube_video_decoder_stopped",
+      strings
+        .status
+        .infra
+        .youtube_video_decoder_stopped("SENTINEL_DETAIL_中"),
+      ["SENTINEL_DETAIL_中"]
+    );
+    check!(
+      "status_infra.youtube_video_timeout",
+      strings.status.infra.youtube_video_timeout(9103),
+      ["9103"]
+    );
+    check!(
       "status_infra.qobuz_login_url",
       strings.status.infra.qobuz_login_url("SENTINEL_URL_中"),
       ["SENTINEL_URL_中"]

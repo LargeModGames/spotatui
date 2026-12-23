@@ -68,7 +68,7 @@ fn spotify_lyrics_id(item_uri: Option<&str>) -> Option<String> {
   (id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| id.to_string())
 }
 
-/// Fetch a track's lyrics, or publish "not found" at once when the user turned lyrics off.
+/// Drop the last track's lyrics and fetch this track's, or publish "not found" at once when the user turned lyrics off.
 fn request_track_lyrics(
   app: &mut App,
   title: String,
@@ -78,6 +78,7 @@ fn request_track_lyrics(
 ) {
   app.desired_lyrics_identity = Some((title.clone(), artists.join(", ")));
   if app.user_config.behavior.enable_lyrics {
+    app.set_lyrics(crate::core::app::LyricsStatus::Loading, None, false);
     app.dispatch(IoEvent::GetLyrics(
       title,
       artists,
@@ -132,6 +133,9 @@ pub struct TickEnv {
   /// fetched solely for the adaptive theme.
   #[cfg(feature = "art-decode")]
   pub cover_art_full_image_support: bool,
+  /// Video resolution class demanded by the frontend, or `None` while closed.
+  #[cfg(feature = "youtube-video")]
+  pub video: Option<crate::core::video::VideoNeed>,
 }
 
 #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
@@ -444,6 +448,36 @@ impl Driver {
       });
       let track = plan::audio_analysis_track(app.spotify_connected, is_track, item_id);
       app.sync_audio_analysis(track);
+      #[cfg(feature = "youtube-video")]
+      {
+        use crate::core::video::PlayingMedia;
+        let (playing, progress_ms, is_playing, duration_ms) = match snapshot.as_ref() {
+          None => (PlayingMedia::Nothing, 0, false, 0),
+          Some(snap) => (
+            match snap.item_uri.as_deref() {
+              Some(uri) if crate::infra::youtube::video_id_from_uri(uri).is_ok() => {
+                PlayingMedia::YouTube(uri)
+              }
+              _ => PlayingMedia::NonYouTube,
+            },
+            u64::try_from(snap.progress_ms).unwrap_or(u64::MAX),
+            snap.is_playing,
+            u64::from(snap.metadata.duration_ms),
+          ),
+        };
+        let inputs = crate::core::video::VideoInputs {
+          playing,
+          progress_ms,
+          is_playing,
+          duration_ms,
+          hold: app.decoded_change_pending(),
+          now: env.now,
+          need: env.video,
+        };
+        if let Some(event) = app.sync_video(inputs) {
+          app.dispatch_without_spinner(event);
+        }
+      }
       snapshot
         .as_ref()
         .is_some_and(|snapshot| snapshot.is_playing)
@@ -908,6 +942,7 @@ impl Driver {
       // Connect registration and the playing track's metadata.
       app.dispatch(IoEvent::GetPlaylists);
       app.dispatch(IoEvent::GetUser);
+      app.fetch_mobile_home();
       app.dispatch(IoEvent::GetCurrentPlayback);
     }
     // startup_route seeds the nav stack directly (App::new), bypassing the
@@ -1010,6 +1045,8 @@ mod tests {
       viz: None,
       #[cfg(feature = "art-decode")]
       cover_art_full_image_support: false,
+      #[cfg(feature = "youtube-video")]
+      video: None,
     };
     app.set_radio_retuning(true);
     driver.tick(&mut app, Duration::from_millis(100), tick_env());
@@ -1067,6 +1104,21 @@ mod tests {
     request_track_lyrics(&mut app, "One".into(), vec!["Two".into()], 180.0, None);
 
     assert!(matches!(rx.try_recv(), Ok(IoEvent::GetLyrics(..))));
+  }
+
+  #[test]
+  fn a_track_change_drops_the_last_tracks_lyrics_before_the_fetch() {
+    let (mut app, _rx) = app_on(RouteId::Home, ActiveBlock::Home, false);
+    app.set_lyrics(
+      crate::core::app::LyricsStatus::Found,
+      Some(vec![(0, "the last song".to_string())]),
+      true,
+    );
+
+    request_track_lyrics(&mut app, "One".into(), vec!["Two".into()], 180.0, None);
+
+    assert_eq!(app.lyrics_status(), crate::core::app::LyricsStatus::Loading);
+    assert!(app.lyrics().is_none());
   }
 
   #[test]
@@ -1130,5 +1182,158 @@ mod tests {
     assert!(rx
       .try_iter()
       .any(|event| matches!(event, IoEvent::GetMadeForYou)));
+  }
+
+  #[cfg(feature = "youtube-video")]
+  #[test]
+  fn youtube_video_tick_dispatches_and_cancels_when_superseded() {
+    use crate::core::plugin_api::TrackInfo;
+    use crate::core::source::Source;
+    use crate::core::video::{VideoClass, VideoFetchOutcome, VideoNeed, VideoStatus};
+    use crate::infra::audio::LocalPlayer;
+    use crate::infra::network::Network;
+    use crate::infra::youtube::{YouTubePlaybackState, YouTubeSource};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), None);
+    app.state_path = Some(dir.path().join("state.yml"));
+    app.user_config.behavior.keepawake_enabled = false;
+    app.claim_decoded_sink(Source::YouTube);
+
+    let track = |id: &str| TrackInfo {
+      generated_name: None,
+      uri: Some(format!("youtube:{id}")),
+      name: id.to_string(),
+      artists: vec!["Channel".to_string()],
+      album: String::new(),
+      duration_ms: 210_000,
+      id: Some(id.to_string()),
+      album_id: None,
+      artist_refs: vec![],
+      is_playable: true,
+      is_local: false,
+      track_number: 0,
+      explicit: false,
+      image_url: None,
+      release_date: None,
+    };
+    app.youtube_playback = Some(YouTubePlaybackState {
+      player: Arc::new(LocalPlayer::without_audio_device()),
+      source: Arc::new(YouTubeSource::new(None)),
+      tracks: vec![track("dQw4w9WgXcQ"), track("9bZkp7q19f0")],
+      index: 0,
+      // Keep advancing true so the empty stub sink does not trigger auto-advance.
+      advancing: true,
+      tempfile: tempfile::NamedTempFile::new().unwrap(),
+      shuffle_backup: None,
+      resume_at: None,
+      fetch_id: 1,
+      fetch: None,
+      pending_index: None,
+      staging: None,
+      replay_waits: false,
+    });
+
+    let now = Instant::now();
+    let mut driver = Driver::new(None, None);
+    // Suppress real last_session.yml persistence during the unit test.
+    driver.last_session_save = Some(now);
+    driver.session_was_present = true;
+    let env = |need: Option<VideoNeed>| TickEnv {
+      now,
+      #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
+      viz: None,
+      #[cfg(feature = "art-decode")]
+      cover_art_full_image_support: false,
+      video: need,
+    };
+
+    // Settle the initial track-change lyrics dispatch so we observe only the video dispatch.
+    driver.tick(&mut app, Duration::from_millis(16), env(None));
+    for _ in rx.try_iter() {}
+    app.is_loading = false;
+
+    driver.tick(
+      &mut app,
+      Duration::from_millis(16),
+      env(Some(VideoNeed {
+        class: VideoClass::Sixel,
+        kitty_files: false,
+      })),
+    );
+    let first = rx
+      .try_iter()
+      .find(|e| matches!(e, IoEvent::FetchYouTubeVideo { .. }))
+      .expect("dispatched FetchYouTubeVideo");
+    assert!(Network::runs_on_service_lane(&first));
+    assert!(!Network::event_is_transport(&first));
+    assert!(!first.runs_on_spotify_lane());
+    assert!(!app.is_loading);
+
+    let (gen1, cancel1) = match first {
+      IoEvent::FetchYouTubeVideo {
+        uri,
+        generation,
+        duration_ms,
+        class,
+        cancel,
+      } => {
+        assert_eq!(uri, "youtube:dQw4w9WgXcQ");
+        assert_eq!(duration_ms, 210_000);
+        assert_eq!(class, VideoClass::Sixel);
+        (generation, cancel)
+      }
+      _ => unreachable!(),
+    };
+    assert!(cancel1.has_changed().is_ok());
+
+    // Switching to track 2 cancels the first fetch and dispatches a new generation.
+    app.youtube_playback.as_mut().unwrap().index = 1;
+    driver.tick(
+      &mut app,
+      Duration::from_millis(16),
+      env(Some(VideoNeed {
+        class: VideoClass::Kitty,
+        kitty_files: false,
+      })),
+    );
+    assert!(cancel1.has_changed().is_err());
+    let second = rx
+      .try_iter()
+      .find(|e| matches!(e, IoEvent::FetchYouTubeVideo { .. }))
+      .expect("dispatched second FetchYouTubeVideo");
+    let gen2 = match second {
+      IoEvent::FetchYouTubeVideo {
+        uri,
+        generation,
+        class,
+        ..
+      } => {
+        assert_eq!(uri, "youtube:9bZkp7q19f0");
+        assert_eq!(class, VideoClass::Kitty);
+        generation
+      }
+      _ => unreachable!(),
+    };
+
+    // Stale result for gen1 is ignored; gen2 completes to Ready.
+    app.video_fetched(
+      gen1,
+      VideoFetchOutcome::Failed(crate::core::video::VideoFailure::YtdlpFailed(
+        "stale".to_string(),
+      )),
+    );
+    assert_eq!(*app.video_status(), VideoStatus::Fetching);
+    let tmp = tempfile::NamedTempFile::with_suffix(".mp4").unwrap();
+    app.video_fetched(
+      gen2,
+      VideoFetchOutcome::Ready {
+        file: Arc::new(tmp.into_temp_path()),
+        meta: None,
+      },
+    );
+    assert_eq!(*app.video_status(), VideoStatus::Ready);
   }
 }

@@ -482,7 +482,7 @@ export function Shell({
     recent: (
       <RecentlyPlayed
         s={s}
-        recent={channels.recently_played?.payload ?? null}
+        recent={channels.recently_played?.payload.tracks ?? null}
         available={spotify}
         playingUri={playingUri}
         active={page === "recent"}

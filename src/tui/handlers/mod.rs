@@ -43,6 +43,8 @@ mod settings;
 mod sort_menu;
 mod stats;
 mod track_table;
+#[cfg(feature = "youtube-video")]
+mod video;
 
 use crate::core::action::{Action, CopyTarget, NavTarget};
 use crate::core::app::{
@@ -371,6 +373,14 @@ pub fn handle_app(key: Key, app: &mut App) {
     _ if key == app.user_config.keys.cover_art_view => {
       app.push_navigation_stack(RouteId::CoverArtView, ActiveBlock::CoverArtView);
     }
+    #[cfg(feature = "youtube-video")]
+    _ if key == app.user_config.keys.video_view => {
+      if is_input_mode(app) {
+        handle_block_events(key, app);
+      } else {
+        video::open(app);
+      }
+    }
     _ if key == app.user_config.keys.listening_party => {
       // A running party stays reachable without a session, so it can be left.
       if app.availability(Requirement::SpotifySession) != Availability::Available
@@ -635,6 +645,10 @@ fn handle_block_events(key: Key, app: &mut App) {
       #[cfg(feature = "cover-art")]
       cover_art_view::handler(key, app);
     }
+    ActiveBlock::Video => {
+      #[cfg(feature = "youtube-video")]
+      video::handler(key, app);
+    }
     ActiveBlock::Dialog(_) => {
       dialog::handler(key, app);
     }
@@ -709,7 +723,7 @@ pub(crate) fn dismiss_dialog(app: &mut App, dialog_context: crate::core::app::Di
   app.clear_dialog_state();
 }
 
-fn handle_escape(app: &mut App) {
+pub(crate) fn handle_escape(app: &mut App) {
   match app.get_current_route().active_block {
     // Delegated rather than duplicated, the way `ActiveBlock::Friends` is below.
     // The DJ's Esc is now three-state (step back through the picker, clear a
@@ -761,6 +775,14 @@ fn handle_escape(app: &mut App) {
     | ActiveBlock::PluginScreen
     | ActiveBlock::Analysis => {
       app.pop_navigation_stack();
+    }
+    ActiveBlock::Video => {
+      #[cfg(feature = "youtube-video")]
+      video::handle_escape(app);
+      #[cfg(not(feature = "youtube-video"))]
+      {
+        app.pop_navigation_stack();
+      }
     }
 
     // Esc hands the popup its own dismissal, like Enter does

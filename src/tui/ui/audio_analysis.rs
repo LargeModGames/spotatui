@@ -34,9 +34,16 @@ fn visualizer_block<'a>() -> Block<'a> {
 /// This and `visualizer_bar_count` are only called behind the audio-viz
 /// feature gates; slim builds still compile (and test) them. `None` when the
 /// visualizer shows neither full screen nor in a pane.
+///
+/// The minimal full-screen view uses the entire terminal width.
+/// Detached panes keep their normal layout and border inset.
 #[allow(dead_code)]
 pub fn visualizer_inner_width(app: &App) -> Option<u16> {
   let (root, margin) = if app.get_current_route().active_block == ActiveBlock::Analysis {
+    if app.user_config.behavior.minimal_visualizer {
+      return Some(app.view.size.width);
+    }
+
     (
       Rect::new(0, 0, app.view.size.width, app.view.size.height),
       main_layout_margin(app),
@@ -44,12 +51,29 @@ pub fn visualizer_inner_width(app: &App) -> Option<u16> {
   } else {
     (visible_pane_area(app, Pane::Visualizer)?, 0)
   };
+
   let [_, visualizer_area] = analysis_areas(root, margin);
   Some(visualizer_block().inner(visualizer_area).width)
 }
 
 pub fn draw(f: &mut Frame<'_>, app: &App) {
-  draw_in(f, app, f.area(), main_layout_margin(app));
+  let area = f.area();
+
+  if !app.user_config.behavior.minimal_visualizer {
+    draw_in(f, app, area, main_layout_margin(app));
+    return;
+  }
+
+  if app.pitch_view_shows() {
+    if matches!(app.audio_analysis(), AnalysisState::Ready(..)) {
+      draw_pitch_bars(f, app, area);
+    }
+    return;
+  }
+
+  if let Some(ref spectrum) = app.spectrum_data {
+    draw_spectrum(f, app, spectrum, area);
+  }
 }
 
 pub fn draw_in(f: &mut Frame<'_>, app: &App, area: Rect, margin: u16) {
@@ -160,43 +184,7 @@ pub fn draw_in(f: &mut Frame<'_>, app: &App, area: Rect, margin: u16) {
     let inner_area = bar_chart_block.inner(visualizer_area);
     f.render_widget(bar_chart_block, visualizer_area);
 
-    // Render the appropriate visualizer based on user setting
-    #[cfg(feature = "milkdrop")]
-    if app.view.milkdrop {
-      super::milkdrop::render(f.buffer_mut(), inner_area);
-      return;
-    }
-    match visualizer_style {
-      VisualizerStyle::BarGraph => render_bar_graph(f, &spectrum.bands, inner_area),
-      VisualizerStyle::Cava => render_cava(
-        f,
-        &spectrum.bands,
-        inner_area,
-        app.user_config.theme.analysis_bar.into(),
-      ),
-      VisualizerStyle::HeadUnit => head_unit::render(
-        f.buffer_mut(),
-        inner_area,
-        &spectrum.bands,
-        &app.user_config.theme,
-        &head_unit_view(app),
-        Instant::now(),
-      ),
-      style => {
-        if let Some(retro_style) = retro_style(style) {
-          let view = head_unit_view(app);
-          let frame = retro::Frame {
-            audio: retro::Audio {
-              bands: &spectrum.bands,
-              wave: &spectrum.wave,
-            },
-            view: &view,
-            now: Instant::now(),
-          };
-          retro::render(retro_style, f.buffer_mut(), inner_area, &frame);
-        }
-      }
-    }
+    draw_spectrum(f, app, spectrum, inner_area);
   } else {
     // No audio capture available
     let no_capture_text = vec![
@@ -222,6 +210,56 @@ pub fn draw_in(f: &mut Frame<'_>, app: &App, area: Rect, margin: u16) {
       .block(bar_chart_block)
       .style(Style::default().fg(app.user_config.theme.text.into()));
     f.render_widget(empty_p, visualizer_area);
+  }
+}
+
+fn draw_spectrum(
+  f: &mut Frame<'_>,
+  app: &App,
+  spectrum: &crate::infra::audio::SpectrumData,
+  area: Rect,
+) {
+  #[cfg(feature = "milkdrop")]
+  if app.view.milkdrop {
+    if app.is_video_route() {
+      return;
+    }
+
+    super::milkdrop::render(f.buffer_mut(), area);
+    return;
+  }
+
+  match app.user_config.behavior.visualizer_style {
+    VisualizerStyle::BarGraph => render_bar_graph(f, &spectrum.bands, area),
+    VisualizerStyle::Cava => render_cava(
+      f,
+      &spectrum.bands,
+      area,
+      app.user_config.theme.analysis_bar.into(),
+    ),
+    VisualizerStyle::HeadUnit => head_unit::render(
+      f.buffer_mut(),
+      area,
+      &spectrum.bands,
+      &app.user_config.theme,
+      &head_unit_view(app),
+      Instant::now(),
+    ),
+    style => {
+      if let Some(retro_style) = retro_style(style) {
+        let view = head_unit_view(app);
+        let frame = retro::Frame {
+          audio: retro::Audio {
+            bands: &spectrum.bands,
+            wave: &spectrum.wave,
+          },
+          view: &view,
+          now: Instant::now(),
+        };
+
+        retro::render(retro_style, f.buffer_mut(), area, &frame);
+      }
+    }
   }
 }
 
@@ -313,16 +351,29 @@ fn draw_pitch(
 
   let inner = chart_block.inner(chart_area);
   f.render_widget(chart_block, chart_area);
-  let [bars_area, labels_area] = inner.layout(&Layout::vertical([
+
+  draw_pitch_bars(f, app, inner);
+}
+
+/// Draw pitch bars and their note names without the surrounding UI.
+fn draw_pitch_bars(f: &mut Frame<'_>, app: &App, area: Rect) {
+  let theme = &app.user_config.theme;
+  let text = Style::default().fg(theme.text.into());
+
+  let [bars_area, labels_area] = area.layout(&Layout::vertical([
     Constraint::Min(1),
     Constraint::Length(1),
   ]));
+
   let count = visualizer_bar_count(VisualizerStyle::Cava, bars_area.width);
+
   let bands: Vec<f32> = interpolate_bands(&app.pitch_levels(), count)
     .into_iter()
     .map(|value| value as f32)
     .collect();
+
   render_cava(f, &bands, bars_area, theme.analysis_bar.into());
+
   f.render_widget(
     Paragraph::new(pitch_labels(labels_area.width, count)).style(text),
     labels_area,
@@ -575,6 +626,164 @@ mod tests {
   }
 
   #[test]
+  fn minimal_visualizer_keeps_detached_pane_geometry() {
+    let mut app = crate::tui::layout::app_with_panes(160, 50);
+
+    let normal_width = visualizer_inner_width(&app).unwrap();
+
+    app.user_config.behavior.minimal_visualizer = true;
+
+    assert_eq!(visualizer_inner_width(&app), Some(normal_width),);
+  }
+
+  #[test]
+  fn minimal_visualizer_does_not_request_bars_when_hidden() {
+    let mut app = App::default();
+
+    app.user_config.behavior.minimal_visualizer = true;
+
+    assert_eq!(visualizer_inner_width(&app), None);
+  }
+
+  #[test]
+  fn minimal_visualizer_uses_the_full_terminal_width() {
+    let mut app = App::default();
+
+    app.get_audio_analysis();
+
+    app.view.size = crate::core::geometry::Viewport {
+      width: 120,
+      height: 40,
+    };
+
+    let normal_width = visualizer_inner_width(&app).unwrap();
+
+    assert!(normal_width < 120);
+
+    app.user_config.behavior.minimal_visualizer = true;
+
+    assert_eq!(visualizer_inner_width(&app), Some(120));
+
+    app.view.size.width = 80;
+
+    assert_eq!(visualizer_inner_width(&app), Some(80));
+
+    app.user_config.behavior.minimal_visualizer = false;
+    app.view.size.width = 120;
+
+    assert_eq!(visualizer_inner_width(&app), Some(normal_width),);
+  }
+
+  #[test]
+  fn minimal_visualizer_hides_status_titles_and_key_hints() {
+    let mut app = App::default();
+
+    app.get_audio_analysis();
+
+    app.user_config.behavior.visualizer_style = VisualizerStyle::Cava;
+
+    app.audio_capture_active = true;
+
+    app.spectrum_data = Some(crate::infra::audio::SpectrumData {
+      bands: vec![0.8; 40],
+      ..Default::default()
+    });
+
+    let normal = screen_text(&app);
+
+    assert!(normal.contains("Audio Visualization"));
+    assert!(normal.contains("FPS"));
+    assert!(normal.contains("Press q to exit"));
+    assert!(normal.contains(app.strings().screens.capturing_audio));
+    assert!(normal.contains(app.strings().screens.visualizer_style_hint));
+
+    app.user_config.behavior.minimal_visualizer = true;
+
+    let minimal = screen_text(&app);
+
+    assert!(!minimal.contains("Audio Visualization"));
+    assert!(!minimal.contains("FPS"));
+    assert!(!minimal.contains("Press q to exit"));
+    assert!(!minimal.contains(app.strings().screens.capturing_audio));
+    assert!(!minimal.contains(app.strings().screens.visualizer_style_hint));
+
+    assert!(!minimal.contains('┌'));
+    assert!(!minimal.contains('┐'));
+    assert!(!minimal.contains('└'));
+    assert!(!minimal.contains('┘'));
+
+    assert!(minimal.contains('█'));
+  }
+
+  #[test]
+  fn minimal_visualizer_draws_cava_to_the_terminal_edges() {
+    use ratatui::{backend::TestBackend, Terminal};
+
+    let mut app = App::default();
+
+    app.get_audio_analysis();
+
+    app.user_config.behavior.minimal_visualizer = true;
+    app.user_config.behavior.visualizer_style = VisualizerStyle::Cava;
+
+    app.spectrum_data = Some(crate::infra::audio::SpectrumData {
+      bands: vec![1.0; 40],
+      ..Default::default()
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(119, 30)).unwrap();
+
+    terminal.draw(|f| draw(f, &app)).unwrap();
+
+    let buffer = terminal.backend().buffer();
+
+    for (x, y) in [(0, 0), (118, 0), (0, 29), (118, 29)] {
+      assert_eq!(
+        buffer.cell((x, y)).unwrap().symbol(),
+        "█",
+        "expected a full bar at ({x}, {y})",
+      );
+    }
+  }
+
+  #[test]
+  fn minimal_visualizer_stays_empty_without_capture_data() {
+    let mut app = App::default();
+
+    app.get_audio_analysis();
+
+    app.user_config.behavior.minimal_visualizer = true;
+    app.spectrum_data = None;
+
+    let content = screen_text(&app);
+
+    assert!(content.trim().is_empty());
+  }
+
+  #[test]
+  fn minimal_visualizer_handles_small_terminals() {
+    use ratatui::{backend::TestBackend, Terminal};
+
+    let mut app = App::default();
+
+    app.get_audio_analysis();
+
+    app.user_config.behavior.minimal_visualizer = true;
+    app.user_config.behavior.visualizer_style = VisualizerStyle::Cava;
+
+    app.spectrum_data = Some(crate::infra::audio::SpectrumData {
+      bands: vec![1.0; 40],
+      ..Default::default()
+    });
+
+    for (width, height) in [(1, 1), (2, 1), (10, 3), (40, 8)] {
+      let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+
+      terminal.draw(|f| draw(f, &app)).unwrap();
+    }
+  }
+
+  #[test]
   fn visualizer_bar_count_follows_each_styles_geometry() {
     // BarGraph gets two Braille bars per cell.
     assert_eq!(visualizer_bar_count(VisualizerStyle::BarGraph, 100), 200);
@@ -692,6 +901,17 @@ mod tests {
         "missing {expected:?}: {content}"
       );
     }
+
+    app.user_config.behavior.minimal_visualizer = true;
+
+    let minimal = screen_text(&app);
+
+    assert!(!minimal.contains("Audio Visualization"));
+    assert!(!minimal.contains("FPS"));
+    assert!(!minimal.contains("123 BPM"));
+    assert!(!minimal.contains("Press q to exit"));
+
+    assert!(minimal.contains("C#"));
   }
 
   #[test]

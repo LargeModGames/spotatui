@@ -19,7 +19,7 @@ use crate::infra::dj::DjSpeaker;
 use crate::tui::event::Key;
 use crate::tui::theme::{EmphasisExt, ThemeExt};
 use crate::tui::ui::popups::centered_modal_rect;
-use crate::tui::ui::util::get_color;
+use crate::tui::ui::util::{get_color, main_highlight_state};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -179,9 +179,12 @@ fn hint_lines(app: &App, width: usize) -> Vec<Line<'static>> {
 }
 
 fn draw_transcript(f: &mut Frame, app: &App, area: Rect) {
-  let highlight_state = (
-    app.get_current_route().active_block == ActiveBlock::AiDj,
-    app.get_current_route().hovered_block == ActiveBlock::AiDj,
+  let highlight_state = main_highlight_state(
+    app,
+    (
+      app.get_current_route().active_block == ActiveBlock::AiDj,
+      app.get_current_route().hovered_block == ActiveBlock::AiDj,
+    ),
   );
   let block = Block::default()
     .title(Span::styled(
@@ -676,14 +679,15 @@ fn draw_setup(f: &mut Frame, app: &App, layout_chunk: Rect) {
 
 fn draw_prompt(f: &mut Frame, app: &App, area: Rect) {
   let focused = app.get_current_route().active_block == ActiveBlock::AiDj;
+  let highlight_state = main_highlight_state(app, (focused, false));
   let theme = app.user_config.theme;
   let block = Block::default()
     .title(Span::styled(
       app.strings().screens.dj_ask,
-      get_color((focused, false), theme),
+      get_color(highlight_state, theme),
     ))
     .borders(Borders::ALL)
-    .border_style(get_color((focused, false), theme));
+    .border_style(get_color(highlight_state, theme));
 
   let inner = block.inner(area);
   f.render_widget(block, area);

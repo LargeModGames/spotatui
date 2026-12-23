@@ -79,6 +79,10 @@ pub struct InfraStatusStrings {
   pub youtube_added: &'static str,
   pub youtube_already_added: &'static str,
   pub youtube_decode_failed: &'static str,
+  pub youtube_video_ffmpeg_missing: &'static str,
+  pub youtube_video_load_failed: &'static str,
+  pub youtube_video_decoder_stopped: &'static str,
+  pub youtube_video_timeout: &'static str,
   pub qobuz_login_expired: &'static str,
   pub qobuz_login_busy: &'static str,
   pub qobuz_browser_login: &'static str,
@@ -901,6 +905,27 @@ impl InfraStatusStrings {
   }
 }
 
+#[cfg_attr(not(feature = "youtube-video"), allow(dead_code))]
+impl InfraStatusStrings {
+  /// Format a YouTube video download failure with its detail.
+  pub fn youtube_video_load_failed(&self, detail: &str) -> String {
+    super::format_template(self.youtube_video_load_failed, &[("detail", detail)])
+  }
+
+  /// Format a YouTube video decoder stop error with the last stderr line.
+  pub fn youtube_video_decoder_stopped(&self, detail: &str) -> String {
+    super::format_template(self.youtube_video_decoder_stopped, &[("detail", detail)])
+  }
+
+  /// Format a YouTube video download timeout message.
+  pub fn youtube_video_timeout(&self, seconds: u64) -> String {
+    super::format_template(
+      self.youtube_video_timeout,
+      &[("seconds", &seconds.to_string())],
+    )
+  }
+}
+
 pub const EN: InfraStatusStrings = InfraStatusStrings {
   sync_spotify_not_connected: "Spotify is not connected",
   sync_qobuz_not_logged_in: "Qobuz is not logged in",
@@ -1000,6 +1025,10 @@ pub const EN: InfraStatusStrings = InfraStatusStrings {
   youtube_added: "Added \"{name}\" to {playlist}",
   youtube_already_added: "\"{name}\" is already in {playlist}",
   youtube_decode_failed: "Cannot play YouTube audio: {error} (installing ffmpeg fixes most container issues)",
+  youtube_video_ffmpeg_missing: "Video needs ffmpeg: install it or put it on PATH (yt-dlp's --ffmpeg-location in SPOTATUI_YTDLP_ARGS also works)",
+  youtube_video_load_failed: "Cannot load the YouTube video: {detail}",
+  youtube_video_decoder_stopped: "Video decoder stopped: {detail}",
+  youtube_video_timeout: "Video download timed out after {seconds}s",
   qobuz_login_expired: "Qobuz: login expired, press `d` and pick Qobuz to log in again",
   qobuz_login_busy: "Qobuz login already in progress…",
   qobuz_browser_login: "Qobuz: open the browser window to log in",
@@ -1328,6 +1357,10 @@ pub const ZH_HANS: InfraStatusStrings = InfraStatusStrings {
   youtube_config_ignored: "已忽略 yt-dlp 配置文件。请通过 SPOTATUI_YTDLP_ARGS 传递所需选项。{error}",
   youtube_invalid_ytdlp_args: "请将 SPOTATUI_YTDLP_ARGS 设为 JSON 字符串数组，填入 yt-dlp 的选项名和值。",
   youtube_no_audio_file: "yt-dlp 已成功退出，但音频文件缺失或为空。请检查 SPOTATUI_YTDLP_ARGS 和包装脚本的选项。",
+  youtube_video_ffmpeg_missing: "视频播放需要 ffmpeg：请安装并将其加入 PATH（也可在 SPOTATUI_YTDLP_ARGS 中设置 --ffmpeg-location）",
+  youtube_video_load_failed: "无法加载 YouTube 视频：{detail}",
+  youtube_video_decoder_stopped: "视频解码器已停止：{detail}",
+  youtube_video_timeout: "视频下载在 {seconds} 秒后超时",
   youtube_task_failed: "YouTube 播放任务失败：{error}",
   youtube_created: "已创建 YouTube 播放列表“{name}”",
   youtube_deleted: "已删除 YouTube 播放列表“{name}”",
@@ -1665,6 +1698,10 @@ pub const ZH_HANT: InfraStatusStrings = InfraStatusStrings {
   youtube_config_ignored: "已忽略 yt-dlp 設定檔。請透過 SPOTATUI_YTDLP_ARGS 傳遞所需選項。{error}",
   youtube_invalid_ytdlp_args: "請將 SPOTATUI_YTDLP_ARGS 設為 JSON 字串陣列，填入 yt-dlp 的選項名稱和值。",
   youtube_no_audio_file: "yt-dlp 已成功結束，但音訊檔案遺失或為空。請檢查 SPOTATUI_YTDLP_ARGS 和包裝指令稿的選項。",
+  youtube_video_ffmpeg_missing: "影片播放需要 ffmpeg：請安裝並加入 PATH（也可在 SPOTATUI_YTDLP_ARGS 中設定 --ffmpeg-location）",
+  youtube_video_load_failed: "無法載入 YouTube 影片：{detail}",
+  youtube_video_decoder_stopped: "影片解碼器已停止：{detail}",
+  youtube_video_timeout: "影片下載在 {seconds} 秒後逾時",
   youtube_task_failed: "YouTube 播放工作失敗：{error}",
   youtube_created: "已建立 YouTube 播放清單「{name}」",
   youtube_deleted: "已刪除 YouTube 播放清單「{name}」",

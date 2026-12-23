@@ -141,6 +141,8 @@ mod soloist;
 mod status;
 mod tick;
 mod transport;
+#[cfg(feature = "youtube-video")]
+mod video;
 mod view;
 #[cfg(feature = "gui")]
 mod visualizer_look;
@@ -343,6 +345,12 @@ pub struct App {
   /// The Recently Played page. Its cursor is `view.recently_played_index`.
   pub recently_played:
     Option<crate::core::pagination::CursorPaged<crate::core::plugin_api::TrackInfo>>,
+  /// The context (playlist, album, artist) of the newest listen, for a Home page.
+  #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+  last_played_context: Option<String>,
+  /// The album of the newest listen, kept before the user's sort reorders the list.
+  #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+  last_played_album: Option<String>,
   pub recommendations_seed: String,
   /// The seed track id of the recommendation rows in the track table.
   radio_seed_id: Option<String>,
@@ -501,6 +509,8 @@ pub struct App {
   browse_page: Option<BrowsePage>,
   /// The uri of the browse page a fetch runs for.
   browse_page_loading: Option<String>,
+  /// The uri of the browse page whose last fetch failed; a new open clears it.
+  browse_page_failed: Option<String>,
   /// Counts the browse page opens; a fetch answers for the count it carries.
   browse_page_generation: u64,
   browse_view: BrowseView,
@@ -535,6 +545,10 @@ pub struct App {
   album_sort: SortState,
   pub artist_sort: SortState,
   recently_played_sort: SortState,
+  /// The identity of the newest listening-history read that started.
+  recently_played_reads: u64,
+  /// The identity of the newest listening-history read that wrote its answer.
+  recently_played_landed: u64,
   /// Last time the listening party host broadcast playback state.
   last_party_sync_at: Instant,
   /// Ephemeral status message shown in the playbar. Read through
@@ -684,6 +698,8 @@ pub struct App {
   /// The number of the newest YouTube search the user submitted.
   #[cfg(feature = "youtube")]
   youtube_search_generation: u64,
+  #[cfg(feature = "youtube-video")]
+  video: video::VideoState,
   /// The decoded source that claimed the audio sink: set when its start path
   /// pauses librespot, kept when the session dies with nothing to replace it
   /// (a failed start, a lost output device), cleared when an explicit Spotify
@@ -805,6 +821,10 @@ impl App {
   }
 
   pub fn dispatch(&mut self, action: IoEvent) {
+    if action.runs_on_spotify_lane() {
+      self.dispatch_without_spinner(action);
+      return;
+    }
     let starts_or_transfers_playback = matches!(
       action,
       IoEvent::StartPlayback(Some(_), _, _)
@@ -818,12 +838,7 @@ impl App {
       );
     let replaces_idle_resume = starts_or_transfers_playback
       || matches!(action, IoEvent::PausePlayback | IoEvent::StartPlayback(..));
-    let sent = if action.runs_on_spotify_lane() {
-      self.try_dispatch_without_spinner(action)
-    } else {
-      self.try_dispatch(action)
-    };
-    if !sent {
+    if !self.try_dispatch(action) {
       return;
     }
     if invalidates_seek {
@@ -865,18 +880,11 @@ impl App {
   /// The Apple Music worker also uses it for the handoff it sends back to the
   /// pump, which is not a user-visible load.
   pub fn dispatch_without_spinner(&self, action: IoEvent) {
-    self.try_dispatch_without_spinner(action);
-  }
-
-  fn try_dispatch_without_spinner(&self, action: IoEvent) -> bool {
-    let Some(io_tx) = &self.io_tx else {
-      return false;
-    };
-    if let Err(e) = io_tx.send(action) {
-      log::warn!("dispatch_without_spinner failed (shutting down?): {e}");
-      return false;
+    if let Some(io_tx) = &self.io_tx {
+      if let Err(e) = io_tx.send(action) {
+        log::warn!("dispatch_without_spinner failed (shutting down?): {e}");
+      }
     }
-    true
   }
 
   // Close the IO channel to allow the network thread to exit gracefully

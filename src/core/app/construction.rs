@@ -22,6 +22,7 @@ impl Default for App {
       browse_categories_loading: false,
       browse_page: None,
       browse_page_loading: None,
+      browse_page_failed: None,
       browse_page_generation: 0,
       browse_view: BrowseView::default(),
       search_liked_view: Vec::new(),
@@ -58,6 +59,8 @@ impl Default for App {
       runtime_state: RuntimeState::default(),
       state_path: None,
       recently_played: None,
+      last_played_context: None,
+      last_played_album: None,
       selected_album_simplified: None,
       selected_album_full: None,
       library: Library {
@@ -185,6 +188,8 @@ impl Default for App {
       album_sort: SortState::new(),
       artist_sort: SortState::new(),
       recently_played_sort: SortState::new(),
+      recently_played_reads: 0,
+      recently_played_landed: 0,
       last_party_sync_at: Instant::now(),
       status_message: None,
       status_message_expires_at: None,
@@ -251,6 +256,8 @@ impl Default for App {
       youtube_search: None,
       #[cfg(feature = "youtube")]
       youtube_search_generation: 0,
+      #[cfg(feature = "youtube-video")]
+      video: video::VideoState::default(),
       #[cfg(any(test, feature = "audio-decode"))]
       decoded_sink_claim: None,
       #[cfg(any(feature = "local-files", feature = "internet-radio"))]

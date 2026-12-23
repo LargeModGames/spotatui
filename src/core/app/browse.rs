@@ -54,6 +54,8 @@ pub struct BrowseView {
   pub categories: Option<Vec<BrowseCategory>>,
   /// The page a fetch runs for.
   pub page_loading: Option<String>,
+  /// The page whose last fetch failed.
+  pub page_failed: Option<String>,
   /// The page of the last fetch that landed.
   pub page: Option<BrowsePage>,
 }
@@ -80,6 +82,7 @@ impl App {
     if self.browse_page_loading.as_deref() != Some(uri.as_str()) {
       self.browse_page_generation += 1;
       self.browse_page_loading = Some(uri.clone());
+      self.browse_page_failed = None;
       self.dispatch(IoEvent::GetBrowsePage(uri, self.browse_page_generation));
     }
   }
@@ -98,9 +101,10 @@ impl App {
     if !self.browse_page_is_current(generation) {
       return false;
     }
-    self.browse_page_loading = None;
-    if page.is_some() {
-      self.browse_page = page;
+    let uri = self.browse_page_loading.take();
+    match page {
+      Some(page) => self.browse_page = Some(page),
+      None => self.browse_page_failed = uri,
     }
     true
   }
@@ -112,6 +116,7 @@ impl App {
       && view.categories_loading == self.browse_categories_loading
       && view.categories == self.browse_categories
       && view.page_loading == self.browse_page_loading
+      && view.page_failed == self.browse_page_failed
       && view.page == self.browse_page
     {
       return;
@@ -121,6 +126,7 @@ impl App {
       categories_loading: self.browse_categories_loading,
       categories: self.browse_categories.clone(),
       page_loading: self.browse_page_loading.clone(),
+      page_failed: self.browse_page_failed.clone(),
       page: self.browse_page.clone(),
     };
     self.display_revisions.bump(DisplayDomain::Browse);
@@ -266,8 +272,10 @@ mod tests {
 
     assert_eq!(app.browse_page, Some(page("spotify:page:a")));
     assert_eq!(app.browse_page_loading, None);
+    assert_eq!(app.browse_page_failed.as_deref(), Some("spotify:page:b"));
     open(&mut app, "spotify:page:b");
     assert_eq!(fetches(&rx), 3);
+    assert_eq!(app.browse_page_failed, None);
   }
 
   #[test]

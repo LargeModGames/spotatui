@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { AlbumInfo } from "./bindings/AlbumInfo";
 import type { NowPlaying } from "./bindings/NowPlaying";
 import type { TrackInfo } from "./bindings/TrackInfo";
+import type { LyricsPayload } from "./bindings/LyricsPayload";
 import {
   activeLyric,
   albumClock,
   albumContext,
+  lyricsOfItem,
   platter,
   playingIndex,
   sides,
@@ -119,6 +121,26 @@ describe("roomModel", () => {
     expect(activeLyric(lines, 4_999)).toBe(0);
     expect(activeLyric(lines, 5_000)).toBe(1);
     expect(activeLyric([{ at_ms: 1_000, text: "a" }], 0)).toBe(-1);
+  });
+
+  it("drops the last track's lyrics when a poll changes the item before the tick", () => {
+    const lyricsOfTwo: LyricsPayload = {
+      status: "found",
+      synced: true,
+      lines: [{ at_ms: 0, text: "a" }],
+      track: ["Two", "Adele"],
+    };
+    expect(lyricsOfItem(lyricsOfTwo, item({ title: "Three" }))).toBeNull();
+    expect(lyricsOfItem(lyricsOfTwo, item())).toBe(lyricsOfTwo);
+  });
+
+  it("keeps the no-lyrics result of an episode, which has no track", () => {
+    const episode: LyricsPayload = {
+      status: "not_found",
+      synced: false,
+      lines: [],
+    };
+    expect(lyricsOfItem(episode, item({ title: "An episode" }))).toBe(episode);
   });
 
   it("fetches an album only for a Spotify track", () => {

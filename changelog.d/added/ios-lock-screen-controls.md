@@ -1,0 +1,1 @@
+- **Lock screen controls in the iOS app**: the lock screen and Control Center show the song that plays, with its cover and position. Their buttons and the headphone controls play, pause, skip to the next song and seek.

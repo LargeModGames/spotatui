@@ -108,7 +108,7 @@ Then:
 | **Local Files** | A music folder |
 | **Subsonic / Navidrome** | A server account |
 | **Internet Radio** | Nothing (30k+ stations from [radio-browser.info](https://www.radio-browser.info)) |
-| **YouTube** | [yt-dlp](https://github.com/yt-dlp/yt-dlp) on your `PATH` |
+| **YouTube** | [yt-dlp](https://github.com/yt-dlp/yt-dlp) on your `PATH` (plus `ffmpeg` for in-pane video via `Y`) |
 | **Qobuz** | A paid Qobuz account |
 | **Apple Music** | macOS and the Music app |
 
@@ -324,6 +324,7 @@ Everyone who helped, with code or without. To get on this list, see [Recognition
     </tr>
     <tr>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/ktwu1997"><img src="https://avatars.githubusercontent.com/u/136313490?v=4&size=100" width="100px" height="100px" alt="ktwu1997"/><br /><sub><b>ktwu1997</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=ktwu1997" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/vnic03"><img src="https://avatars.githubusercontent.com/u/148821206?v=4&size=100" width="100px" height="100px" alt="Nico"/><br /><sub><b>Nico</b></sub></a><br /><a href="https://github.com/LargeModGames/spotatui/commits?author=vnic03" title="Code">💻</a></td>
     </tr>
   </tbody>
 </table>

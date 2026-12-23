@@ -720,6 +720,7 @@ pub fn route_name(route: &crate::core::app::Route) -> String {
     RouteId::Artist => "artist",
     RouteId::LyricsView => "lyrics",
     RouteId::CoverArtView => "cover_art",
+    RouteId::Video => "video",
     RouteId::MiniPlayer => "miniplayer",
     RouteId::Error => "error",
     RouteId::Home => "home",

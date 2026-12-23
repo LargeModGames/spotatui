@@ -164,6 +164,15 @@ impl App {
         .is_some_and(|published| Arc::ptr_eq(published, player))
   }
 
+  /// Whether startup may still restore playback: no handoff and no start owns the device.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn native_startup_is_idle(&self) -> bool {
+    self.native_context_should_drive()
+      && !self.native_handed_off()
+      && !self.is_streaming_active
+      && self.pending_start_playback.is_none()
+  }
+
   /// Start a new rebuild identity and return it.
   #[cfg(feature = "streaming")]
   pub(crate) fn begin_native_recovery(&mut self) -> u64 {
@@ -659,8 +668,12 @@ impl App {
     // so the Web API reports the device idle over audible playback. Clearing the
     // play state here drew a paused playbar over that audio, and re-cleared it
     // on every poll after the user pressed play. The player's own events own
-    // this field while the queue slot holds the sink.
-    if !self.queue_now_is_spotify() {
+    // this field while the queue slot holds the sink. Connect can also report
+    // idle during a transfer after the decoder has already started.
+    let audio_running = self
+      .native_clock
+      .is_some_and(|clock| clock.running && clock.at.elapsed() < NATIVE_CLOCK_REACH);
+    if !self.queue_now_is_spotify() && !audio_running {
       self.native_is_playing = Some(false);
     }
 
@@ -1850,7 +1863,23 @@ mod tests {
     assert!(app.is_streaming_active);
   }
 
-  /// With no queue slot the API's idle answer is trustworthy again.
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn an_idle_poll_cannot_pause_the_playbar_just_after_native_audio_started() {
+    let mut app = App {
+      native_is_playing: Some(true),
+      ..Default::default()
+    };
+    app.observe_native_position(40, true);
+    app.mark_native_streaming_device_available("device".into(), "spotatui".into(), 70);
+    assert_eq!(app.native_is_playing, Some(true));
+
+    app.native_clock.as_mut().unwrap().at -= NATIVE_CLOCK_REACH + Duration::from_secs(1);
+    app.mark_native_streaming_device_available("device".into(), "spotatui".into(), 70);
+    assert_eq!(app.native_is_playing, Some(false));
+  }
+
+  /// Without a queue slot or recent audio the API's idle answer is trustworthy again.
   #[cfg(feature = "streaming")]
   #[test]
   fn marking_the_device_available_clears_the_play_state_without_a_queue_slot() {

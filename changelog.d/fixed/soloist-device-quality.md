@@ -1,0 +1,1 @@
+- **Soloist streams the quality you set again**: Spotify moved Soloist's stream quality and volume normalization to server settings for each device, so Lossless streamed Vorbis 160. spotatui now stores **Soloist Audio Quality** and normalization off there each time Soloist starts.

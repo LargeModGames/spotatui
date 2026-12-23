@@ -904,13 +904,16 @@ export const recentlyPlayed: ServerMessage[] = [
   {
     kind: "recently_played",
     rev: 1,
-    payload: adele21.slice(0, 2).map(([name, seconds], index) => ({
-      ...track(name, seconds, `spotify:track:a${index}`),
-      album: "21",
-      album_id: "21",
-      artist_refs: [{ id: "adele", name: "Adele" }],
-      is_local: false,
-    })),
+    payload: {
+      tracks: adele21.slice(0, 2).map(([name, seconds], index) => ({
+        ...track(name, seconds, `spotify:track:a${index}`),
+        album: "21",
+        album_id: "21",
+        artist_refs: [{ id: "adele", name: "Adele" }],
+        is_local: false,
+      })),
+      last_context: "spotify:album:21",
+    },
   },
 ];
 
@@ -1430,20 +1433,23 @@ export const history: ServerMessage[] = [
   {
     kind: "recently_played",
     rev: 1,
-    payload: (
-      [
-        ["Freeze", "Kygo", "Freeze", 487],
-        ["Cornfield Chase", "Hans Zimmer", "Interstellar", 126],
-        ["Rolling in the Deep", "Adele", "21", 228],
-        ["Faded", "Alan Walker", "Different World", 212],
-        ["Nuvole Bianche", "Ludovico Einaudi", "Una Mattina", 358],
-        ["Wake Me Up", "Avicii", "True", 247],
-        ["Time", "Hans Zimmer", "Inception", 275],
-        ["Firestone", "Kygo, Conrad Sewell", "Cloud Nine", 272],
-      ] as const
-    ).map(([name, artist, album, seconds], index) =>
-      hit(name, `h${index}`, album, artist, seconds),
-    ),
+    payload: {
+      tracks: (
+        [
+          ["Freeze", "Kygo", "Freeze", 487],
+          ["Cornfield Chase", "Hans Zimmer", "Interstellar", 126],
+          ["Rolling in the Deep", "Adele", "21", 228],
+          ["Faded", "Alan Walker", "Different World", 212],
+          ["Nuvole Bianche", "Ludovico Einaudi", "Una Mattina", 358],
+          ["Wake Me Up", "Avicii", "True", 247],
+          ["Time", "Hans Zimmer", "Inception", 275],
+          ["Firestone", "Kygo, Conrad Sewell", "Cloud Nine", 272],
+        ] as const
+      ).map(([name, artist, album, seconds], index) =>
+        hit(name, `h${index}`, album, artist, seconds),
+      ),
+      last_context: null,
+    },
   },
 ];
 

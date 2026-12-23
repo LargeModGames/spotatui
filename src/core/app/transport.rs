@@ -329,40 +329,26 @@ impl App {
       self.song_progress_ms = 0;
       return;
     }
-    if self.song_progress_ms >= 3_000 {
-      // If more than 3 seconds into the song, restart from beginning
-      #[cfg(feature = "streaming")]
-      if self.is_native_streaming_active_for_playback() {
-        if let Some(player) = self.streaming_player.clone() {
-          player.seek(0);
-          self.song_progress_ms = 0;
+    // Let Spotify apply its three-second rule on every press. A direct seek
+    // can still be awaiting confirmation when Spirc handles the next Previous.
+    #[cfg(feature = "streaming")]
+    if self.is_native_streaming_active_for_playback() {
+      if let Some(player) = self.streaming_player.clone() {
+        player.activate();
+        player.prev();
+        if self.song_progress_ms >= 3_000 {
           self.seek_ms = None;
+          self.pending_native_seek = None;
           self.record_native_seek(0);
-          return;
-        }
-      }
-
-      // Fallback for external devices
-      self.restart_spotify_track();
-    } else {
-      // If less than 3 seconds in, go to previous track
-      #[cfg(feature = "streaming")]
-      if self.is_native_streaming_active_for_playback() {
-        // A manual Previous advances the shuffle session even under repeat-one.
-        self.mark_native_shuffle_manual_skip(false);
-        if let Some(ref player) = self.streaming_player {
-          player.activate();
-          player.prev();
-          // Reset progress immediately for UI feedback
-          self.song_progress_ms = 0;
+        } else {
+          self.mark_native_shuffle_manual_skip(false);
           player.resume_after_skip(false);
-          return;
         }
+        self.song_progress_ms = 0;
+        return;
       }
-
-      // Fallback for external devices
-      self.dispatch_spotify_fallback(IoEvent::PreviousTrack);
     }
+    self.dispatch_spotify_fallback(IoEvent::PreviousTrack);
   }
 
   pub fn force_previous_track(&mut self) {

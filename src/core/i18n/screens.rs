@@ -19,6 +19,9 @@ pub struct ScreenStrings {
   pub type_help: &'static str,
   pub radio_stations: &'static str,
   pub songs: &'static str,
+  pub videos: &'static str,
+  pub no_songs_found: &'static str,
+  pub no_videos_found: &'static str,
   pub artists: &'static str,
   pub albums: &'static str,
   pub playlists: &'static str,
@@ -272,6 +275,16 @@ pub struct ScreenStrings {
   pub album_type_single: &'static str,
   pub album_type_compilation: &'static str,
   pub album_type_appears_on: &'static str,
+  #[cfg(feature = "youtube-video")]
+  pub video_title: &'static str,
+  #[cfg(feature = "youtube-video")]
+  pub video_idle: &'static str,
+  #[cfg(feature = "youtube-video")]
+  pub video_loading: &'static str,
+  #[cfg(feature = "youtube-video")]
+  pub video_no_video: &'static str,
+  #[cfg(feature = "youtube-video")]
+  pub video_fullscreen_hint: &'static str,
 }
 
 pub const EN: ScreenStrings = ScreenStrings {
@@ -292,6 +305,9 @@ pub const EN: ScreenStrings = ScreenStrings {
   type_help: "Type ?",
   radio_stations: "Radio Stations",
   songs: "Songs",
+  videos: "Videos",
+  no_songs_found: "No songs found",
+  no_videos_found: "No videos found",
   artists: "Artists",
   albums: "Albums",
   playlists: "Playlists",
@@ -545,6 +561,16 @@ pub const EN: ScreenStrings = ScreenStrings {
   album_type_single: "single",
   album_type_compilation: "compilation",
   album_type_appears_on: "appears_on",
+  #[cfg(feature = "youtube-video")]
+  video_title: " YouTube Video ",
+  #[cfg(feature = "youtube-video")]
+  video_idle: "Play a YouTube video to watch it here",
+  #[cfg(feature = "youtube-video")]
+  video_loading: "Loading video…",
+  #[cfg(feature = "youtube-video")]
+  video_no_video: "This track has no video",
+  #[cfg(feature = "youtube-video")]
+  video_fullscreen_hint: "f: exit fullscreen  ·  Esc: back",
 };
 
 // Keep ..EN so new English fields compile before their translations are added.
@@ -567,6 +593,9 @@ pub const ZH_HANS: ScreenStrings = ScreenStrings {
   type_help: "按 ?",
   radio_stations: "电台",
   songs: "歌曲",
+  videos: "视频",
+  no_songs_found: "未找到歌曲",
+  no_videos_found: "未找到视频",
   artists: "艺人",
   albums: "专辑",
   playlists: "播放列表",
@@ -822,6 +851,16 @@ pub const ZH_HANS: ScreenStrings = ScreenStrings {
   album_type_single: "单曲",
   album_type_compilation: "精选集",
   album_type_appears_on: "参与作品",
+  #[cfg(feature = "youtube-video")]
+  video_title: " YouTube 视频 ",
+  #[cfg(feature = "youtube-video")]
+  video_idle: "播放 YouTube 视频以在此观看",
+  #[cfg(feature = "youtube-video")]
+  video_loading: "正在加载视频…",
+  #[cfg(feature = "youtube-video")]
+  video_no_video: "此曲目没有视频",
+  #[cfg(feature = "youtube-video")]
+  video_fullscreen_hint: "f：退出全屏  ·  Esc：返回",
   ..EN
 };
 
@@ -845,6 +884,9 @@ pub const ZH_HANT: ScreenStrings = ScreenStrings {
   type_help: "按 ?",
   radio_stations: "電台",
   songs: "歌曲",
+  videos: "影片",
+  no_songs_found: "找不到歌曲",
+  no_videos_found: "找不到影片",
   artists: "藝人",
   albums: "專輯",
   playlists: "播放清單",
@@ -1100,6 +1142,16 @@ pub const ZH_HANT: ScreenStrings = ScreenStrings {
   album_type_single: "單曲",
   album_type_compilation: "精選輯",
   album_type_appears_on: "參與作品",
+  #[cfg(feature = "youtube-video")]
+  video_title: " YouTube 影片 ",
+  #[cfg(feature = "youtube-video")]
+  video_idle: "播放 YouTube 影片以在此觀看",
+  #[cfg(feature = "youtube-video")]
+  video_loading: "正在載入影片…",
+  #[cfg(feature = "youtube-video")]
+  video_no_video: "此曲目沒有影片",
+  #[cfg(feature = "youtube-video")]
+  video_fullscreen_hint: "f：退出全螢幕  ·  Esc：返回",
   ..EN
 };
 

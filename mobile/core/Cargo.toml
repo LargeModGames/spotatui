@@ -26,6 +26,16 @@ spotatui = { path = "../..", default-features = false, features = [
 jni = "0.21.1"
 ndk-context = "0.1.1"
 
+# The lock screen and Control Center. reqwest gets the cover with the features
+# the core already enables.
+[target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-media-player = "0.3"
+reqwest = { version = "0.12", default-features = false }
+
 # Profiles do not inherit from the root package. Full debug info makes a
 # library of over 400 MB, too large to install on a phone for each test, and
 # unoptimized dependencies decode audio too slowly on a phone CPU.

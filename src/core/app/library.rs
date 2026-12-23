@@ -226,6 +226,44 @@ impl Artist {
 }
 
 impl App {
+  #[cfg(feature = "gui")]
+  pub(crate) fn last_played_context(&self) -> Option<&str> {
+    self.last_played_context.as_deref()
+  }
+
+  pub fn set_last_played_context(&mut self, uri: Option<String>) {
+    self.last_played_context = uri;
+  }
+
+  #[cfg(feature = "gui")]
+  pub(crate) fn last_played_album(&self) -> Option<&str> {
+    self.last_played_album.as_deref()
+  }
+
+  pub fn set_last_played_album(&mut self, uri: Option<String>) {
+    self.last_played_album = uri;
+  }
+
+  /// Start a listening-history read and return its identity.
+  pub(crate) fn begin_recently_played_read(&mut self) -> u64 {
+    self.recently_played_reads = self.recently_played_reads.wrapping_add(1);
+    self.recently_played_reads
+  }
+
+  /// Whether a read that started after `read` already wrote its answer.
+  pub(crate) fn recently_played_read_is_stale(&self, read: u64) -> bool {
+    read <= self.recently_played_landed
+  }
+
+  /// Record the answer of `read`, unless a newer read already wrote one.
+  pub(crate) fn land_recently_played_read(&mut self, read: u64) -> bool {
+    let lands = !self.recently_played_read_is_stale(read);
+    if lands {
+      self.recently_played_landed = read;
+    }
+    lands
+  }
+
   /// Sort the recently-played track list in place per `recently_played_sort`.
   /// `Default` keeps the API's play order (a re-fetch restores it).
   pub fn sort_recently_played_items(&mut self) {
@@ -889,6 +927,27 @@ impl App {
     }
   }
 
+  /// An album tap carries an offset. Only reuse a complete list for that album.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn loaded_album_tracks(&self, uri: &str) -> Option<&[TrackInfo]> {
+    let (album, tracks, total) = match self.album_table_context {
+      AlbumTableContext::Full => {
+        let album = &self.selected_album_full.as_ref()?.album;
+        (album, &album.tracks, album.total_tracks?)
+      }
+      AlbumTableContext::Simplified => {
+        let selected = self.selected_album_simplified.as_ref()?;
+        (
+          &selected.album,
+          &selected.tracks.items,
+          selected.tracks.total,
+        )
+      }
+    };
+    (album.uri.as_deref() == Some(uri) && tracks.len() == total as usize && total > 0)
+      .then_some(tracks)
+  }
+
   /// Open a saved album's track list from the visible saved-albums page.
   pub fn open_saved_album(&mut self, album_id: String) {
     let Some(album) = self
@@ -1036,6 +1095,21 @@ impl App {
 mod tests {
   use super::*;
   use crate::core::app::test_support::*;
+
+  #[test]
+  fn an_older_history_read_lands_only_until_a_newer_one_lands() {
+    let mut app = App::default();
+    let opened = app.begin_recently_played_read();
+    let home = app.begin_recently_played_read();
+    // A newer read that fails leaves the older answer free to land.
+    assert!(app.land_recently_played_read(opened));
+    assert!(app.land_recently_played_read(home));
+    let late = app.begin_recently_played_read();
+    let newest = app.begin_recently_played_read();
+    assert!(app.land_recently_played_read(newest));
+    assert!(app.recently_played_read_is_stale(late));
+    assert!(!app.land_recently_played_read(late));
+  }
 
   #[test]
   fn default_sort_recently_played_seeds_state_and_sorts_items() {

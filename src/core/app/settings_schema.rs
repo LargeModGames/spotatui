@@ -635,6 +635,12 @@ impl App {
           crate::core::user_config::StartupBehavior::options(),
         ),
       },
+      SettingItem {
+        id: "behavior.minimal_visualizer".to_string(),
+        name: strings.behavior_minimal_visualizer_name.to_string(),
+        description: strings.behavior_minimal_visualizer_description.to_string(),
+        value: SettingValue::Bool(self.user_config.behavior.minimal_visualizer),
+      },
       // The desktop app, which shares this config, captures only on these.
       #[cfg(any(target_os = "linux", target_os = "windows"))]
       SettingItem {
@@ -895,6 +901,34 @@ impl App {
         value: SettingValue::Number(self.user_config.behavior.cover_art_dither_pixel_scale as i64),
       },
     ]
+  }
+
+  /// The same rows back both the settings channel and direct SetSetting writes.
+  pub(crate) fn direct_setting_items(&self, phone: bool) -> Vec<SettingItem> {
+    let mut items = self.behavior_setting_items();
+    if phone {
+      let strings = &self.strings().settings;
+      items.push(SettingItem {
+        id: "behavior.mobile_look".to_string(),
+        name: strings.behavior_mobile_look_name.to_string(),
+        description: strings.behavior_mobile_look_description.to_string(),
+        value: SettingValue::Cycle(
+          self.user_config.behavior.mobile_look.clone(),
+          crate::core::user_config::MOBILE_LOOKS,
+        ),
+      });
+      items.push(self.preset_setting(strings.mobile_theme_preset_description));
+    }
+    items
+  }
+
+  fn preset_setting(&self, description: &str) -> SettingItem {
+    SettingItem {
+      id: "theme.preset".to_string(),
+      name: self.strings().settings.theme_preset_name.to_string(),
+      description: description.to_string(),
+      value: SettingValue::Preset(self.user_config.current_preset.name().to_string()),
+    }
   }
 
   /// Build rows from the current config without resetting the Settings screen.
@@ -1251,12 +1285,7 @@ impl App {
         // would be written back into custom_theme on save.
         let user_theme = self.user_theme();
         vec![
-          SettingItem {
-            id: "theme.preset".to_string(),
-            name: strings.theme_preset_name.to_string(),
-            description: strings.theme_preset_description.to_string(),
-            value: SettingValue::Preset(self.user_config.current_preset.name().to_string()),
-          },
+          self.preset_setting(strings.theme_preset_description),
           SettingItem {
             id: "theme.active".to_string(),
             name: strings.theme_active_name.to_string(),
@@ -1450,6 +1479,42 @@ impl App {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn minimal_visualizer_setting_updates_the_behavior_config() {
+    let mut app = App::default();
+
+    app.view.settings_category = SettingsCategory::Behavior;
+    app.load_settings_for_category();
+
+    let item = app
+      .settings_items
+      .iter_mut()
+      .find(|item| item.id == "behavior.minimal_visualizer")
+      .unwrap();
+
+    assert_eq!(item.value, SettingValue::Bool(false));
+
+    item.value = SettingValue::Bool(true);
+    app.apply_settings_changes();
+
+    assert!(app.user_config.behavior.minimal_visualizer);
+
+    app.load_settings_for_category();
+
+    let item = app
+      .settings_items
+      .iter_mut()
+      .find(|item| item.id == "behavior.minimal_visualizer")
+      .unwrap();
+
+    assert_eq!(item.value, SettingValue::Bool(true));
+
+    item.value = SettingValue::Bool(false);
+    app.apply_settings_changes();
+
+    assert!(!app.user_config.behavior.minimal_visualizer);
+  }
 
   #[test]
   fn applying_language_relabels_settings_without_discarding_staged_values() {

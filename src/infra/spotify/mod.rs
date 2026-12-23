@@ -14,6 +14,8 @@ pub mod lyrics;
 mod metadata;
 #[cfg(test)]
 pub(crate) mod paging_tests;
+#[cfg(feature = "soloist")]
+pub mod playback_settings;
 mod player;
 mod playlists;
 mod router;

@@ -60,6 +60,17 @@ pub fn handler(mouse: MouseEvent, app: &mut App) {
     return;
   }
 
+  #[cfg(feature = "youtube-video")]
+  if current_route_id == RouteId::Video && app.view.video_fullscreen {
+    handle_fullscreen_playbar_mouse(
+      ActiveBlock::Video,
+      fullscreen_view_playbar_area(app),
+      mouse,
+      app,
+    );
+    return;
+  }
+
   if current_route_id == RouteId::MiniPlayer {
     handle_fullscreen_playbar_mouse(
       ActiveBlock::MiniPlayer,
@@ -268,7 +279,7 @@ fn handle_pane_mouse(mouse: MouseEvent, app: &mut App) -> bool {
       });
       if let Some((pane, _)) = closed {
         let pane = *pane;
-        app.change_pane_layout(|tree| tree.close(pane));
+        app.close_pane(pane);
         return true;
       }
       if let Some(border) = layout
@@ -2596,6 +2607,7 @@ mod tests {
 
     assert!(!app.pane_open(Pane::Visualizer));
     assert!(app.pane_open(Pane::Lyrics));
+    assert_eq!(app.view.focused_pane, Pane::Main);
   }
 
   #[test]
