@@ -138,7 +138,7 @@ impl Default for App {
       spotify_control_sequence: 0,
       confirmed_spotify_shuffle_sequence: 0,
       confirmed_spotify_playing_sequence: 0,
-      confirmed_idle_spotify_resume: false,
+      confirmed_idle_spotify_resume: None,
       clipboard: Clipboard::new().ok(),
       is_loading: false,
       io_tx: None,

@@ -364,10 +364,8 @@ fn replay_recovery_intent(
     }
   }
   // A new explicit request wins; both paths queue after device selection.
-  if app.pending_start_playback.is_some() {
-    let bare = app.pending_start_playback.as_ref().is_some_and(|pending| {
-      pending.context_uri.is_none() && pending.uris.is_none() && pending.offset.is_none()
-    });
+  if let Some(pending) = &app.pending_start_playback {
+    let bare = pending.same_target(None, None, None);
     // An expired bare resume must take the normal replay path, which retires
     // it instead of restoring a stale snapshot.
     let restore = if bare && !app.pending_start_is_expired() {
@@ -377,9 +375,14 @@ fn replay_recovery_intent(
     };
     if let Some(generation) = restore {
       // A bare resume carries no target or position; the snapshot does.
+      let yield_to_external_playback =
+        app.converted_spotify_resume_pressed_at(generation) == Some(pending.pressed_at);
       app.pending_start_playback = None;
       info!("recovery route: RestoreNativePlayback({generation}) (bare parked resume)");
-      app.dispatch(IoEvent::RestoreNativePlayback(generation, false));
+      app.dispatch(IoEvent::RestoreNativePlayback(
+        generation,
+        yield_to_external_playback,
+      ));
     } else {
       info!("recovery route: replay parked StartPlayback");
       app.replay_pending_start_playback();
@@ -2461,6 +2464,94 @@ mod tests {
       Ok(IoEvent::RestoreNativePlayback(g, false)) if g == snapshot_generation
     ));
     assert!(matches!(io_rx.try_recv(), Err(TryRecvError::Empty)));
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_converted_parked_play_yields_when_a_phone_starts_during_rebuild() {
+    use crate::core::{
+      action::Action, auth::SpotifyLogin, test_helpers::playing_with_art, user_config::UserConfig,
+    };
+    use crate::infra::network::{
+      playback::{PLAYBACK_TARGET_CHANGED, REQUIRE_IDLE_DEVICE},
+      requests::{fake::use_scripted_spotify, SpotifyApiError},
+      IoEvent, Network,
+    };
+    use std::{sync::mpsc::channel, time::SystemTime};
+
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.seed_native_parked();
+    app.last_track_id = Some("spotify:track:0000000000000000000001".into());
+    app.prepare_native_playback_recovery(42_000, false).unwrap();
+    let generation = app.begin_native_recovery();
+    app.native_backend_pending = true;
+    let mut old_device = playing_with_art("0000000000000000000002", "");
+    old_device.device.id = Some("old-device".into());
+    old_device.is_playing = false;
+    app.set_polled_playback(old_device, Instant::now());
+    app.apply(Action::Play);
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(_))));
+    app.clear_idle_spotify_playback();
+    assert!(app.pending_start_playback.is_some());
+
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+    let (ctx, request_tx) = recovery_context(Arc::clone(&app));
+    request_tx
+      .send(StreamingRecoveryRequest {
+        generation,
+        restore_playback: true,
+        reacquire: true,
+        ..Default::default()
+      })
+      .unwrap();
+    let app_during_rebuild = Arc::clone(&app);
+    let backend = ScriptedBackend::new(move |attempt, _| -> BuildAttempt<ScriptedPlayer> {
+      let app = Arc::clone(&app_during_rebuild);
+      Box::pin(async move {
+        let mut phone = playing_with_art("0000000000000000000003", "");
+        phone.device.id = Some("new-phone".into());
+        phone.is_playing = true;
+        app.lock().await.set_polled_playback(phone, Instant::now());
+        Ok(ScriptedPlayer::new(attempt))
+      })
+    });
+    run_recovery_handler_until_parked(handle_streaming_recovery(ctx, backend)).await;
+
+    assert!(app.lock().await.spotify_playing_elsewhere());
+    let restore = rx
+      .try_iter()
+      .find(|event| matches!(event, IoEvent::RestoreNativePlayback(..)))
+      .expect("the converted Play should reach the guarded restore");
+    assert!(
+      matches!(restore, IoEvent::RestoreNativePlayback(_, true)),
+      "a restore was queued with the external-device check disabled"
+    );
+    // Even if the phone's report has not reached the app, the restore checks
+    // the Connect state before it can start the local player.
+    {
+      let mut app = app.lock().await;
+      app.current_playback_context = None;
+      assert!(app.native_playback_intent().unwrap());
+    }
+    let _fake = use_scripted_spotify(|method, path, query, _| {
+      assert_eq!((*method == reqwest::Method::GET, path), (true, "me/player"));
+      assert!(query.contains(&(REQUIRE_IDLE_DEVICE, "true".into())));
+      Err(
+        SpotifyApiError {
+          status: reqwest::StatusCode::CONFLICT,
+          body: PLAYBACK_TARGET_CHANGED.into(),
+          localized_body: None,
+          detail: None,
+          endpoint: None,
+        }
+        .into(),
+      )
+    });
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    network.handle_network_event(restore).await;
+    let app = app.lock().await;
+    assert_eq!(app.native_playback_intent(), Some(false));
+    assert!(app.command_poll_at().is_some());
   }
 
   #[tokio::test(start_paused = true)]

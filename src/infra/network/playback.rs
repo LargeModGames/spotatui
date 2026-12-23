@@ -414,6 +414,48 @@ fn handoff_resume_may_pull_back(cached_device_id: Option<&str>, native_device_id
 }
 
 #[cfg(feature = "streaming")]
+enum NativeHandoffResume {
+  Continue,
+  Yield,
+  Sent,
+}
+
+#[cfg(feature = "streaming")]
+async fn try_native_handoff_resume(
+  network: &Network,
+  native_device_id: &str,
+  idle_resume: Option<&Arc<SpotifyControlRequest>>,
+  transfer_and_play: impl FnOnce(&App) -> bool,
+) -> NativeHandoffResume {
+  let can_pull_back = |app: &App| {
+    handoff_resume_may_pull_back(app.cached_playback_device_id(), native_device_id)
+      && app.native_handoff_resume_pending()
+  };
+  let mut app = network.app.lock().await;
+  if !can_pull_back(&app) {
+    return NativeHandoffResume::Continue;
+  }
+  if let Some(request) = idle_resume {
+    drop(app);
+    let Some(checked) = recheck_idle_resume_for_native(network, request).await else {
+      return NativeHandoffResume::Yield;
+    };
+    app = checked;
+  }
+  if !can_pull_back(&app) || !transfer_and_play(&app) {
+    return NativeHandoffResume::Continue;
+  }
+  info!("resume after handoff: transferring the last playback here");
+  // No idle reclaim later; the poll marks the device active once the transfer lands.
+  app.mark_native_handoff_resume_sent();
+  app.native_device_id = Some(native_device_id.to_string());
+  let strings = app.strings();
+  app.set_status_message(strings.status.infra.native_resuming, 4);
+  app.dispatch(IoEvent::GetCurrentPlayback);
+  NativeHandoffResume::Sent
+}
+
+#[cfg(feature = "streaming")]
 fn reconcile_native_idle_device_if_preferred(
   app: &mut App,
   player: &crate::infra::player::StreamingPlayer,
@@ -600,6 +642,31 @@ async fn spotify_playback_is_idle(network: &Network) -> anyhow::Result<bool> {
   }
 }
 
+fn accept_idle_playback_probe(
+  network: &Network,
+  app: &mut App,
+  idle: anyhow::Result<bool>,
+) -> bool {
+  match idle {
+    Ok(true) => return true,
+    Ok(false) => {}
+    Err(error) => network.handle_error_with_app(app, error),
+  }
+  app.poll_playback_soon();
+  false
+}
+
+#[cfg(feature = "streaming")]
+async fn recheck_idle_resume_for_native<'a>(
+  network: &'a Network,
+  request: &Arc<SpotifyControlRequest>,
+) -> Option<tokio::sync::MutexGuard<'a, App>> {
+  let idle = spotify_playback_is_idle(network).await;
+  let mut app = network.app.lock().await;
+  (app.spotify_control_is_current(request) && accept_idle_playback_probe(network, &mut app, idle))
+    .then_some(app)
+}
+
 pub(super) async fn apply_spotify_control(
   network: &mut Network,
   request: &Arc<SpotifyControlRequest>,
@@ -632,19 +699,8 @@ pub(super) async fn apply_spotify_control(
       if !app.spotify_control_is_current(request) {
         return;
       }
-      match idle {
-        // Pause can still cancel the retry while the device check is in flight.
-        Ok(true) => app.begin_idle_spotify_resume(request),
-        Ok(false) => {
-          app.poll_playback_soon();
-          false
-        }
-        Err(error) => {
-          network.handle_error_with_app(&mut app, error);
-          app.poll_playback_soon();
-          false
-        }
-      }
+      // Pause can still cancel the retry while the device check is in flight.
+      accept_idle_playback_probe(network, &mut app, idle) && app.begin_idle_spotify_resume(request)
     };
     if should_resume {
       network
@@ -688,7 +744,12 @@ pub(super) async fn apply_spotify_control(
   };
   let mut app = network.app.lock().await;
   match (result, idle) {
-    (Ok(_), _) => app.apply_spotify_control_result(request),
+    (Ok(_), _) => {
+      if request.enabled && request.follows_idle_resume() {
+        app.confirm_idle_spotify_resume(request);
+      }
+      app.apply_spotify_control_result(request);
+    }
     (Err(_), _) if !app.spotify_control_is_current(request) => {}
     (Err(_), Some(Ok(true))) => {
       app.clear_idle_spotify_playback();
@@ -1867,26 +1928,23 @@ impl PlaybackNetwork for Network {
     #[cfg(feature = "streaming")]
     if context_id.is_none() && uris.is_none() {
       if let Some(player) = current_streaming_player(self).await {
-        let pull_back = {
-          let app = self.app.lock().await;
-          // The handoff teardown cleared `native_device_id`; the player still knows its id.
-          handoff_resume_may_pull_back(app.cached_playback_device_id(), &player.device_id())
-            && app.native_handoff_resume_pending()
-        };
-        // An unsent transfer keeps the resume for the next press.
-        if pull_back && player.transfer_and_play() {
-          info!("resume after handoff: transferring the last playback here");
-          // No idle reclaim later; the poll marks the device active once the transfer lands.
-          self
-            .native_idle_recovery
-            .settle_current_episode(native_player_instance(&player), Instant::now());
-          let mut app = self.app.lock().await;
-          app.mark_native_handoff_resume_sent();
-          app.native_device_id = Some(player.device_id());
-          let strings = app.strings();
-          app.set_status_message(strings.status.infra.native_resuming, 4);
-          app.dispatch(IoEvent::GetCurrentPlayback);
-          return;
+        match try_native_handoff_resume(self, &player.device_id(), idle_resume.as_ref(), |app| {
+          app
+            .streaming_player
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &player))
+            && player.transfer_and_play()
+        })
+        .await
+        {
+          NativeHandoffResume::Continue => {}
+          NativeHandoffResume::Yield => return,
+          NativeHandoffResume::Sent => {
+            self
+              .native_idle_recovery
+              .settle_current_episode(native_player_instance(&player), Instant::now());
+            return;
+          }
         }
       }
     }
@@ -1943,8 +2001,22 @@ impl PlaybackNetwork for Network {
       let requested_origin = requested_native_playback_origin(self, &context_id, &uris).await;
       let activation_time = Instant::now();
       let native_device_id = player.device_id();
-      let (should_transfer, native_preference_update) = {
-        let app = self.app.lock().await;
+      let native_preference_update = {
+        let app = if let Some(request) = &idle_resume {
+          let Some(app) = recheck_idle_resume_for_native(self, request).await else {
+            return;
+          };
+          if !app
+            .streaming_player
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &player))
+          {
+            return;
+          }
+          app
+        } else {
+          self.app.lock().await
+        };
         let saved_device_matches_native = saved_device_matches_native_player(
           app.saved_spotify_device_id().as_deref(),
           Some(&native_device_id),
@@ -1961,23 +2033,17 @@ impl PlaybackNetwork for Network {
           !app.is_streaming_active && !recent_activation
         };
 
-        (
-          should_transfer,
-          native_device_preference_update(
-            app.saved_spotify_device_id().as_deref(),
-            false,
-            saved_device_matches_native,
-          ),
+        if should_transfer {
+          if let Err(e) = player.transfer(None) {
+            warn!("native transfer failed: {e}");
+          }
+        }
+        native_device_preference_update(
+          app.saved_spotify_device_id().as_deref(),
+          false,
+          saved_device_matches_native,
         )
       };
-
-      if should_transfer {
-        // A failed transfer on a zombie session used to vanish silently; the
-        // load watchdog below is the recovery net, but keep the evidence.
-        if let Err(e) = player.transfer(None) {
-          warn!("native transfer failed: {e}");
-        }
-      }
 
       player.activate();
       self
@@ -2227,42 +2293,52 @@ impl PlaybackNetwork for Network {
 
     match result {
       Ok(result) => {
+        let resumed_device = idle_resume
+          .as_ref()
+          .and_then(|_| result[RESUMED_DEVICE_FIELD].as_str())
+          .filter(|id| !id.is_empty());
         if let Some(request) = &idle_resume {
-          if let Some(device_id) = result[RESUMED_DEVICE_FIELD].as_str() {
+          if let Some(device_id) = resumed_device {
             request.record_resumed_device(device_id);
           }
           self.app.lock().await.confirm_idle_spotify_resume(request);
         }
-        let shuffle_applied = match self
-          .spotify_api_request_json(
-            Method::PUT,
-            "me/player/shuffle",
-            &[("state", desired_shuffle_state.to_string())],
-            None,
-          )
-          .await
-        {
-          Ok(_) => true,
-          Err(e) => {
-            log::warn!("start succeeded but shuffle toggle was rejected: {e}");
-            self
-              .show_status_message(
-                self
-                  .strings()
-                  .await
-                  .status
-                  .infra
-                  .shuffle_not_applied
-                  .to_string(),
-                6,
-              )
-              .await;
-            false
+        let shuffle_applied = if idle_resume.is_some() && resumed_device.is_none() {
+          false
+        } else {
+          let mut query = vec![("state", desired_shuffle_state.to_string())];
+          if let Some(device_id) = resumed_device {
+            query.push(("device_id", device_id.to_string()));
+          }
+          match self
+            .spotify_api_request_json(Method::PUT, "me/player/shuffle", &query, None)
+            .await
+          {
+            Ok(_) => true,
+            Err(e) => {
+              log::warn!("start succeeded but shuffle toggle was rejected: {e}");
+              self
+                .show_status_message(
+                  self
+                    .strings()
+                    .await
+                    .status
+                    .infra
+                    .shuffle_not_applied
+                    .to_string(),
+                  6,
+                )
+                .await;
+              false
+            }
           }
         };
 
         let mut app = self.app.lock().await;
-        if let Some(ctx) = &mut app.current_playback_context {
+        if let Some(ctx) = app.current_playback_context.as_mut().filter(|ctx| {
+          idle_resume.is_none()
+            || resumed_device.is_some_and(|device| ctx.device.id.as_deref() == Some(device))
+        }) {
           ctx.is_playing = true;
           if shuffle_applied {
             ctx.shuffle_state = desired_shuffle_state;
@@ -2464,6 +2540,30 @@ impl PlaybackNetwork for Network {
     }
     if app.retire_expired_parked_spotify_resume(generation) {
       return;
+    }
+    if yield_to_external_playback
+      && app
+        .converted_spotify_resume_pressed_at(generation)
+        .is_some()
+      && !app.spotify_playing_elsewhere()
+    {
+      // The rebuilt Connect device may be ready before the next playback poll.
+      drop(app);
+      let idle = spotify_playback_is_idle(self).await;
+      app = self.app.lock().await;
+      if !app.native_context_should_drive()
+        || app.pending_start_playback.is_some()
+        || app
+          .converted_spotify_resume_pressed_at(generation)
+          .is_none()
+        || app.retire_expired_parked_spotify_resume(generation)
+      {
+        return;
+      }
+      if !accept_idle_playback_probe(self, &mut app, idle) {
+        app.abandon_parked_spotify_resume(generation);
+        return;
+      }
     }
     // Rechecked on arrival: a poll may have landed since this was queued.
     if yield_to_external_playback && app.spotify_playing_elsewhere() {
@@ -4682,6 +4782,67 @@ mod tests {
     assert!(handoff_resume_may_pull_back(None, "native"));
     assert!(handoff_resume_may_pull_back(Some(""), "native"));
     assert!(handoff_resume_may_pull_back(Some("native"), "native"));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn an_idle_resume_rechecks_before_native_handoff() {
+    use crate::core::{action::Action, test_helpers::playing_with_art, user_config::UserConfig};
+    use std::{cell::Cell, rc::Rc, sync::mpsc::channel, time::SystemTime};
+
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.mark_native_handed_off();
+    let mut phone = playing_with_art("0000000000000000000001", "");
+    phone.is_playing = false;
+    app.set_polled_playback(phone, Instant::now());
+    app.apply(Action::Play);
+    app.clear_idle_spotify_playback();
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(_))));
+    let IoEvent::SpotifyControl(resume) = rx.try_recv().unwrap() else {
+      panic!("expected an idle resume");
+    };
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+    let network = Network::new(None, &app);
+    let probes = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&probes);
+    let _fake =
+      super::super::requests::fake::use_scripted_spotify(move |method, path, query, _| {
+        assert_eq!((*method == Method::GET, path), (true, "me/player"));
+        assert!(query.contains(&(REQUIRE_IDLE_DEVICE, "true".into())));
+        seen.set(seen.get() + 1);
+        if seen.get() == 1 {
+          Ok(Value::Null)
+        } else {
+          Err(
+            super::super::requests::SpotifyApiError {
+              status: reqwest::StatusCode::CONFLICT,
+              body: PLAYBACK_TARGET_CHANGED.into(),
+              localized_body: None,
+              detail: None,
+              endpoint: None,
+            }
+            .into(),
+          )
+        }
+      });
+    assert!(spotify_playback_is_idle(&network).await.unwrap());
+    assert!(app.lock().await.begin_idle_spotify_resume(&resume));
+
+    let transfer_sent = Cell::new(false);
+    let outcome = try_native_handoff_resume(&network, "native", Some(&resume), |_| {
+      transfer_sent.set(true);
+      true
+    })
+    .await;
+
+    assert!(
+      !transfer_sent.get(),
+      "native transfer displaced the new active device"
+    );
+    assert!(matches!(outcome, NativeHandoffResume::Yield));
+    assert_eq!(probes.get(), 2);
+    assert!(app.lock().await.command_poll_at().is_some());
   }
 
   #[cfg(feature = "streaming")]

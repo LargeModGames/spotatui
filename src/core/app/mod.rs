@@ -214,7 +214,7 @@ pub struct App {
   spotify_control_sequence: u64,
   confirmed_spotify_shuffle_sequence: u64,
   confirmed_spotify_playing_sequence: u64,
-  confirmed_idle_spotify_resume: bool,
+  confirmed_idle_spotify_resume: Option<Arc<SpotifyControlRequest>>,
   navigation_stack: Vec<Route>,
   pub spectrum_data: Option<crate::infra::audio::SpectrumData>,
   pub audio_capture_active: bool,
@@ -846,7 +846,7 @@ impl App {
       self.api_seek = None;
     }
     if replaces_idle_resume {
-      self.confirmed_idle_spotify_resume = false;
+      self.confirmed_idle_spotify_resume = None;
     }
     if starts_or_transfers_playback {
       self.pending_spotify_playing = None;

@@ -389,6 +389,16 @@ impl App {
   }
 
   #[cfg(feature = "streaming")]
+  pub(crate) fn converted_spotify_resume_pressed_at(&self, generation: u64) -> Option<Instant> {
+    self
+      .parked_spotify_resume
+      .and_then(|(current, pressed_at)| {
+        (current == generation && self.native_playback_restore_generation() == Some(generation))
+          .then_some(pressed_at)
+      })
+  }
+
+  #[cfg(feature = "streaming")]
   pub(crate) fn clear_parked_spotify_resume(&mut self, generation: u64) {
     if self
       .parked_spotify_resume
@@ -401,14 +411,9 @@ impl App {
   /// Disarm a converted Play while keeping its snapshot available for a fresh press.
   #[cfg(feature = "streaming")]
   pub(crate) fn abandon_parked_spotify_resume(&mut self, generation: u64) -> bool {
-    let Some((pending_generation, pressed_at)) = self.parked_spotify_resume else {
+    let Some(pressed_at) = self.converted_spotify_resume_pressed_at(generation) else {
       return false;
     };
-    if pending_generation != generation
-      || self.native_playback_restore_generation() != Some(generation)
-    {
-      return false;
-    }
     self.parked_spotify_resume = None;
     if self
       .pending_start_playback

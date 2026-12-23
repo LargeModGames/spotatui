@@ -93,7 +93,7 @@ enum SpotifyControlTarget {
     started: AtomicBool,
     resumed_device: OnceLock<String>,
   },
-  PauseAfterIdleResume(Arc<SpotifyControlRequest>),
+  AfterIdleResume(Arc<SpotifyControlRequest>),
 }
 
 #[derive(Debug)]
@@ -110,7 +110,7 @@ impl SpotifyControlRequest {
     match &self.target {
       SpotifyControlTarget::Device(id) => Some(id),
       SpotifyControlTarget::IdleResume { .. } => None,
-      SpotifyControlTarget::PauseAfterIdleResume(resume) => match &resume.target {
+      SpotifyControlTarget::AfterIdleResume(resume) => match &resume.target {
         SpotifyControlTarget::IdleResume { resumed_device, .. } => {
           resumed_device.get().map(String::as_str)
         }
@@ -120,11 +120,19 @@ impl SpotifyControlRequest {
   }
 
   pub(crate) fn is_idle_resume_pause(&self) -> bool {
-    matches!(self.target, SpotifyControlTarget::PauseAfterIdleResume(_))
+    !self.enabled && self.follows_idle_resume()
+  }
+
+  pub(crate) fn follows_idle_resume(&self) -> bool {
+    matches!(self.target, SpotifyControlTarget::AfterIdleResume(_))
   }
 
   pub(crate) fn record_resumed_device(&self, device_id: &str) {
-    if let SpotifyControlTarget::IdleResume { resumed_device, .. } = &self.target {
+    let target = match &self.target {
+      SpotifyControlTarget::AfterIdleResume(resume) => &resume.target,
+      target => target,
+    };
+    if let SpotifyControlTarget::IdleResume { resumed_device, .. } = target {
       let _ = resumed_device.set(device_id.to_string());
     }
   }
@@ -466,13 +474,13 @@ impl App {
         if let SpotifyControlTarget::IdleResume { started, .. } = &request.target {
           let started = started.load(Ordering::Relaxed);
           self.pending_spotify_playing = None;
-          self.confirmed_idle_spotify_resume = false;
+          self.confirmed_idle_spotify_resume = None;
           // A running retry can report its actual destination before the pause runs.
           if started {
             self.queue_spotify_control(
               SpotifyControl::Playing,
               false,
-              SpotifyControlTarget::PauseAfterIdleResume(request),
+              SpotifyControlTarget::AfterIdleResume(request),
               Instant::now(),
             );
           }
@@ -496,14 +504,28 @@ impl App {
         );
         return;
       }
-    }
-    if matches!(event, IoEvent::StartPlayback(None, None, None))
-      && self
-        .pending_spotify_playing
-        .as_ref()
-        .is_some_and(|request| request.is_idle_resume_pause())
-    {
-      self.pending_spotify_playing = None;
+      if control == SpotifyControl::Playing {
+        let resume = self
+          .pending_spotify_playing
+          .as_deref()
+          .and_then(|request| match &request.target {
+            SpotifyControlTarget::AfterIdleResume(resume) => Some(Arc::clone(resume)),
+            _ => None,
+          })
+          .or_else(|| self.confirmed_idle_spotify_resume.clone());
+        if let Some(resume) = resume {
+          // Before the next poll, successive Play/Pause presses still refer
+          // to this resume and its eventual destination.
+          self.confirmed_idle_spotify_resume = None;
+          self.queue_spotify_control(
+            control,
+            enabled,
+            SpotifyControlTarget::AfterIdleResume(resume),
+            Instant::now(),
+          );
+          return;
+        }
+      }
     }
     self.dispatch(event);
   }
@@ -615,7 +637,7 @@ impl App {
       return Some(request.enabled);
     }
     if control == SpotifyControl::Playing
-      && self.confirmed_idle_spotify_resume
+      && self.confirmed_idle_spotify_resume.is_some()
       && self.spotify_idle_resume_target()
     {
       return Some(true);
@@ -631,7 +653,7 @@ impl App {
     self
       .pending_spotify_control(request.control)
       .is_some_and(|pending| Arc::ptr_eq(pending, request))
-      && if request.is_idle_resume_pause() {
+      && if request.follows_idle_resume() {
         self.playback_owner() == PlaybackOwner::Spotify && !self.soloist_is_target()
       } else {
         match request.device_id() {
@@ -657,17 +679,24 @@ impl App {
 
   /// Claim the queued retry at the start of its turn on the serial pump.
   pub(crate) fn begin_idle_spotify_resume(&self, request: &Arc<SpotifyControlRequest>) -> bool {
-    let SpotifyControlTarget::IdleResume { started, .. } = &request.target else {
+    if !self.spotify_control_is_current(request) {
       return false;
-    };
-    self.spotify_control_is_current(request) && !started.swap(true, Ordering::Relaxed)
+    }
+    match &request.target {
+      SpotifyControlTarget::IdleResume { started, .. } => !started.swap(true, Ordering::Relaxed),
+      SpotifyControlTarget::AfterIdleResume(_) => request.enabled,
+      SpotifyControlTarget::Device(_) => false,
+    }
   }
 
   /// The serial pump can only have one started idle retry. A superseding
   /// gesture removes it before the remote Play response arrives.
   pub(crate) fn confirm_idle_spotify_resume(&mut self, request: &Arc<SpotifyControlRequest>) {
     if self.spotify_control_is_current(request) {
-      self.confirmed_idle_spotify_resume = true;
+      self.confirmed_idle_spotify_resume = Some(match &request.target {
+        SpotifyControlTarget::AfterIdleResume(resume) => Arc::clone(resume),
+        _ => Arc::clone(request),
+      });
     }
   }
 
@@ -806,7 +835,7 @@ impl App {
     context: CurrentPlaybackContext,
     received_at: Instant,
   ) {
-    self.confirmed_idle_spotify_resume = false;
+    self.confirmed_idle_spotify_resume = None;
     for pending in [
       &mut self.pending_spotify_playing,
       &mut self.pending_spotify_shuffle,
@@ -815,7 +844,7 @@ impl App {
         .as_ref()
         .is_some_and(|request| match request.device_id() {
           Some(device_id) => Some(device_id) != spotify_device_id(&context),
-          None => !request.is_idle_resume_pause(),
+          None => !request.follows_idle_resume(),
         })
       {
         *pending = None;
@@ -915,7 +944,7 @@ impl App {
       }
     }
 
-    self.confirmed_idle_spotify_resume = false;
+    self.confirmed_idle_spotify_resume = None;
     let pending_resume = self
       .pending_spotify_playing
       .as_ref()
