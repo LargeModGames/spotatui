@@ -3426,7 +3426,11 @@ mod tests {
       (
         Method::PUT,
         "me/player/shuffle",
-        vec![("state", "false".into()), ("device_id", "saved".into())],
+        vec![
+          ("device_id", "saved".into()),
+          ("require_active_device", "true".into()),
+          ("state", "false".into()),
+        ],
         Ok(Value::Null),
       ),
     ])));
