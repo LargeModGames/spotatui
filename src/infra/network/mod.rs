@@ -3421,12 +3421,12 @@ mod tests {
           (playback::REQUIRE_IDLE_DEVICE, "true".into()),
           ("device_id", "saved".into()),
         ],
-        Ok(Value::Null),
+        Ok(serde_json::json!({(playback::RESUMED_DEVICE_FIELD): "saved"})),
       ),
       (
         Method::PUT,
         "me/player/shuffle",
-        vec![("state", "false".into())],
+        vec![("state", "false".into()), ("device_id", "saved".into())],
         Ok(Value::Null),
       ),
     ])));
@@ -3459,10 +3459,11 @@ mod tests {
 
     let mut app = app.lock().await;
     app.toggle_playback();
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::PausePlayback)));
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(request))
+      if request.is_idle_resume_pause() && request.device_id() == Some("saved")));
     assert_eq!(
       app.spotify_control_state(crate::core::app::SpotifyControl::Playing),
-      None
+      Some(false)
     );
   }
 
