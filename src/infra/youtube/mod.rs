@@ -754,23 +754,33 @@ fn ytdlp_exit_detail(stderr: &str, stdout: &str) -> (String, bool) {
 /// or signed query parameters from the downloader to status messages or logs.
 fn redact_diagnostic_urls(detail: &str) -> String {
   let delimiter = |c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>' | '`');
+  let scheme_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
   let mut redacted = String::with_capacity(detail.len());
-  for token in detail.split_inclusive(delimiter) {
-    let Some((prefix, url)) = token.split_once("://") else {
-      redacted.push_str(token);
-      continue;
-    };
-    let (url, delimiter) = url.split_at(url.trim_end_matches(delimiter).len());
-    let url = url.split('?').next().unwrap_or(url);
-    let (authority, path) = url.split_at(url.find(['/', '#']).unwrap_or(url.len()));
-    let host = authority
-      .rsplit_once('@')
-      .map_or(authority, |(_, host)| host);
-    redacted.push_str(prefix);
-    redacted.push_str("://");
-    redacted.push_str(host);
-    redacted.push_str(path);
-    redacted.push_str(delimiter);
+  for span in detail.split_inclusive(delimiter) {
+    let (mut token, suffix) = span.split_at(span.trim_end_matches(delimiter).len());
+    while let Some((prefix, url)) = token.split_once("://") {
+      let query_start = url.find('?').unwrap_or(url.len());
+      let next_url = url.match_indices("://").find_map(|(index, _)| {
+        let before_scheme = url[..index].trim_end_matches(scheme_char);
+        let end = before_scheme.trim_end_matches(',').len();
+        // A forwarded URL can start in the path. Inside a query, keep the
+        // value redacted unless a comma introduces a separate diagnostic URL.
+        (end < before_scheme.len() || end < query_start).then_some(end)
+      });
+      let (url, rest) = url.split_at(next_url.unwrap_or(url.len()));
+      let url = &url[..query_start.min(url.len())];
+      let (authority, path) = url.split_at(url.find(['/', '#']).unwrap_or(url.len()));
+      let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+      redacted.push_str(prefix);
+      redacted.push_str("://");
+      redacted.push_str(host);
+      redacted.push_str(path);
+      token = rest;
+    }
+    redacted.push_str(token);
+    redacted.push_str(suffix);
   }
   redacted
 }
@@ -1931,6 +1941,22 @@ exit 1
       assert_eq!(
         redact_diagnostic_urls(detail),
         "<HTTPS://[::1]:443/at@path> refused \"http://host\""
+      );
+    }
+
+    #[test]
+    fn diagnostic_urls_redact_comma_separated_addresses() {
+      assert_eq!(
+        redact_diagnostic_urls("URI=https://alice:pw@one/a?sig=one,http://bob:pw@two/b?sig=two"),
+        "URI=https://one/a,http://two/b"
+      );
+    }
+
+    #[test]
+    fn diagnostic_urls_redact_forwarded_addresses() {
+      assert_eq!(
+        redact_diagnostic_urls("http://proxy/https://user:pw@host/media?sig=token"),
+        "http://proxy/https://host/media"
       );
     }
 
