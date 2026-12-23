@@ -311,21 +311,54 @@ impl LocalPlayer {
     }
   }
 
-  #[cfg(all(test, any(feature = "internet-radio", feature = "youtube")))]
+  #[cfg(all(
+    test,
+    any(
+      feature = "local-files",
+      feature = "internet-radio",
+      feature = "youtube",
+      feature = "subsonic",
+      feature = "qobuz",
+      all(feature = "queue-download", feature = "streaming")
+    )
+  ))]
+  #[allow(dead_code)]
   pub(crate) fn without_audio_device() -> Self {
-    let (mixer, _) = rodio::mixer::mixer(
+    Self::empty_for_test(false).0
+  }
+
+  #[cfg(all(test, feature = "local-files"))]
+  #[allow(dead_code)]
+  pub(crate) fn with_removed_audio_device_for_test() -> Self {
+    Self::empty_for_test(true).0
+  }
+
+  #[cfg(all(
+    test,
+    any(
+      feature = "local-files",
+      feature = "internet-radio",
+      feature = "youtube",
+      feature = "subsonic",
+      feature = "qobuz",
+      all(feature = "queue-download", feature = "streaming")
+    )
+  ))]
+  fn empty_for_test(device_removed: bool) -> (Self, rodio::mixer::MixerSource) {
+    let (mixer, output) = rodio::mixer::mixer(
       std::num::NonZeroU16::new(1).unwrap(),
       std::num::NonZeroU32::new(44_100).unwrap(),
     );
     let (keepalive, _) = mpsc::channel();
-    Self::from_sink(Sink::new(Arc::new(Output {
+    let player = Self::from_sink(Sink::new(Arc::new(Output {
       mixer,
       _keepalive: keepalive,
-      lost: Arc::new(AtomicBool::new(false)),
+      lost: Arc::new(AtomicBool::new(device_removed)),
       device_name: None,
       #[cfg(all(feature = "local-files", feature = "internet-radio"))]
       seek_probe: Mutex::new(None),
-    })))
+    })));
+    (player, output)
   }
 
   /// Start a stage: the generation it must still hold at each sink transition.
