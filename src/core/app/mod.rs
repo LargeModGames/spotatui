@@ -268,6 +268,9 @@ pub struct App {
   /// Decoded slot that began the current run of manual queue skips.
   #[cfg(feature = "audio-decode-queue")]
   manual_queue_skip_origin: Option<u64>,
+  /// Changes when a removed output causes the driver to pause the queue.
+  #[cfg(feature = "audio-decode-queue")]
+  queue_output_epoch: u64,
   /// Bounded retry guard for the native-Spotify queue slot. When a queued
   /// Spotify track is playing via a direct `player.load` (no Spirc context) and
   /// Spirc self-advances to a different track, the player-event handler reissues
@@ -275,12 +278,8 @@ pub struct App {
   /// queue slot is published; capped so a genuinely-gone track can't loop.
   #[cfg(feature = "streaming")]
   pub spotify_queue_guard_reloads: u8,
-  /// Whether the queue slot should be playing. Set on a Spotify slot's publish
-  /// and on a user skip, flipped by the slot's pause/resume transport arms,
-  /// cleared by a device removal; read by the paths that stage the next
-  /// decoded item and by the suspended context's resume. Unlike
-  /// `native_is_playing` this survives a backend teardown, so a recovery
-  /// replay of the slot can honor a user's pause.
+  /// Whether the queue slot should be playing. This survives backend teardown
+  /// so queue advances and recovery can honor a pause across players.
   #[cfg(feature = "queue")]
   pub queue_slot_desired_playing: bool,
   /// Decoded cover art for the current track plus its load status. The TUI
@@ -814,6 +813,12 @@ impl App {
       self.dispatch_without_spinner(action);
       return;
     }
+    // The system media handlers can dispatch Next directly.
+    let action = if matches!(action, IoEvent::NextTrack) && self.queue_owns_playback() {
+      self.queue_skip_event()
+    } else {
+      action
+    };
     self.try_dispatch(action);
   }
 

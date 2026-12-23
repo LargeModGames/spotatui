@@ -121,6 +121,13 @@ impl App {
         self.suspend_native_spotify_context_mid_track();
       }
     }
+    #[cfg(feature = "streaming")]
+    if matches!(
+      crate::core::queue::queue_item_source(uri),
+      crate::core::queue::QueueItemSource::Spotify
+    ) {
+      self.queue_slot_desired_playing = true;
+    }
     self.dispatch(IoEvent::AdvanceNativeQueue);
   }
 
@@ -177,6 +184,32 @@ impl App {
       Some(QueueNowPlaying::Decoded(slot)) => Some(slot.fetch_id),
       _ => None,
     }
+  }
+
+  pub(crate) fn queue_output_epoch(&self) -> u64 {
+    #[cfg(feature = "audio-decode-queue")]
+    {
+      self.queue_output_epoch
+    }
+    #[cfg(not(feature = "audio-decode-queue"))]
+    {
+      0
+    }
+  }
+
+  #[cfg(feature = "audio-decode-queue")]
+  pub(crate) fn pause_queue_after_output_removal(&mut self) {
+    self.queue_output_epoch = self.queue_output_epoch.wrapping_add(1);
+    self.queue_slot_desired_playing = false;
+  }
+
+  pub(super) fn queue_skip_event(&self) -> IoEvent {
+    let output_epoch = self.queue_output_epoch();
+    #[cfg(feature = "audio-decode-queue")]
+    if let Some(origin) = self.queue_skip_origin() {
+      return IoEvent::SkipDecodedQueueTrack(origin, output_epoch);
+    }
+    IoEvent::SkipToNativeQueue(output_epoch)
   }
 
   /// Manual skips can follow a previous manual skip to its successor. Other
@@ -342,6 +375,7 @@ impl App {
       // queue slot takes the sink.
       self.pause_native_playback();
       self.song_progress_ms = 0;
+      self.queue_slot_desired_playing = true;
       self.dispatch(IoEvent::AdvanceNativeQueue);
       return true;
     }

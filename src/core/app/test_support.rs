@@ -240,7 +240,7 @@ impl App {
     rx.try_iter().any(|event| {
       matches!(
         event,
-        IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue
+        IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue(_)
       )
     })
   }

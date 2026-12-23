@@ -145,8 +145,9 @@ pub enum IoEvent {
   /// never reaches the Spotify network handler.
   AdvanceNativeQueue,
   /// A manual Next from a playback context or a Spotify queue slot. The queue
-  /// router carries the current skip chain into the new slot.
-  SkipToNativeQueue,
+  /// router carries the current skip chain into the new slot. The output epoch
+  /// keeps a press made before a device removal from starting the queue.
+  SkipToNativeQueue(u64),
   /// Advance past a failed download or decode if the queue slot still carries
   /// this fetch ID. Consumed by the serial queue router.
   #[cfg(feature = "queue-download")]
@@ -155,9 +156,10 @@ pub enum IoEvent {
   #[cfg(feature = "audio-decode-queue")]
   AdvanceDecodedQueueTrack(u64),
   /// Skip a decoded queue slot or a successor reached by an earlier manual
-  /// skip from the same slot. Play the successor even if paused.
+  /// skip from the same slot. Play even if paused, unless the driver's output
+  /// epoch has changed since the press.
   #[cfg(feature = "audio-decode-queue")]
-  SkipDecodedQueueTrack(u64),
+  SkipDecodedQueueTrack(u64, u64),
   /// Give up the native queue slot without playing anything else: run the same
   /// teardown a drained queue does (stop the slot, resume the suspended
   /// context). Dispatched by the driver's tick when the slot's output device is
@@ -560,7 +562,7 @@ impl IoEvent {
     #[cfg(feature = "audio-decode-queue")]
     if matches!(
       self,
-      IoEvent::AdvanceDecodedQueueTrack(_) | IoEvent::SkipDecodedQueueTrack(_)
+      IoEvent::AdvanceDecodedQueueTrack(_) | IoEvent::SkipDecodedQueueTrack(..)
     ) {
       return true;
     }
@@ -573,7 +575,7 @@ impl IoEvent {
         | IoEvent::PreviousTrack
         | IoEvent::ForcePreviousTrack
         | IoEvent::AdvanceNativeQueue
-        | IoEvent::SkipToNativeQueue
+        | IoEvent::SkipToNativeQueue(_)
         | IoEvent::TransferPlaybackToDevice(..)
     )
   }
@@ -1138,9 +1140,9 @@ impl Network {
       }
       // Consumed by the queue router before it reaches the network; only lands
       // here if the router somehow let it through. No Spotify work to do.
-      IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue | IoEvent::FinishNativeQueue => {}
+      IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue(_) | IoEvent::FinishNativeQueue => {}
       #[cfg(feature = "audio-decode-queue")]
-      IoEvent::AdvanceDecodedQueueTrack(_) | IoEvent::SkipDecodedQueueTrack(_) => {}
+      IoEvent::AdvanceDecodedQueueTrack(_) | IoEvent::SkipDecodedQueueTrack(..) => {}
       #[cfg(feature = "queue-download")]
       IoEvent::AdvanceNativeQueueAfterFetchFailure(_) => {}
       #[cfg(feature = "local-files")]
@@ -2346,13 +2348,13 @@ mod tests {
   fn native_queue_control_events_stay_serial_and_behind_the_auth_gate() {
     for event in [
       IoEvent::AdvanceNativeQueue,
-      IoEvent::SkipToNativeQueue,
+      IoEvent::SkipToNativeQueue(0),
       #[cfg(feature = "queue-download")]
       IoEvent::AdvanceNativeQueueAfterFetchFailure(1),
       #[cfg(feature = "audio-decode-queue")]
       IoEvent::AdvanceDecodedQueueTrack(1),
       #[cfg(feature = "audio-decode-queue")]
-      IoEvent::SkipDecodedQueueTrack(1),
+      IoEvent::SkipDecodedQueueTrack(1, 0),
       IoEvent::FinishNativeQueue,
     ] {
       assert!(!Network::runs_on_service_lane(&event));
@@ -2365,7 +2367,7 @@ mod tests {
   #[cfg(feature = "internet-radio")]
   #[test]
   fn both_native_queue_starts_supersede_a_startup_radio_restore() {
-    for event in [IoEvent::AdvanceNativeQueue, IoEvent::SkipToNativeQueue] {
+    for event in [IoEvent::AdvanceNativeQueue, IoEvent::SkipToNativeQueue(0)] {
       assert!(event.supersedes_radio_restore());
     }
   }

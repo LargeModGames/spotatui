@@ -289,7 +289,7 @@ pub(super) async fn start_tokio(
       if start_playback_uri(&io_event).is_some()
         || matches!(
           io_event,
-          IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue
+          IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue(_)
         )
       {
         network.app.lock().await.begin_decoded_start();
@@ -1112,7 +1112,7 @@ exec sleep 30"#,
       let mut app = App::default();
       let restore = app.begin_decoded_start();
 
-      let app = run_events(app, [IoEvent::SkipToNativeQueue]).await;
+      let app = run_events(app, [IoEvent::SkipToNativeQueue(0)]).await;
 
       assert!(!app.lock().await.decoded_start_is_current(restore));
     }

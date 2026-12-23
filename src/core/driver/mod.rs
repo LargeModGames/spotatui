@@ -594,18 +594,23 @@ impl Driver {
       use crate::infra::audio::Reopen;
       use crate::infra::queue::QueueNowPlaying;
       let lost = match app.queue_now.as_ref() {
-        Some(QueueNowPlaying::Decoded(d)) if d.player.device_lost() => Some((
-          std::sync::Arc::clone(&d.player),
-          d.player.device_removed() || d.player.is_paused(),
-        )),
+        Some(QueueNowPlaying::Decoded(d)) if d.player.device_lost() => {
+          Some((std::sync::Arc::clone(&d.player), d.player.device_removed()))
+        }
         _ => None,
       };
-      if let Some((player, paused)) = lost {
-        match player.recover_device() {
+      if let Some((player, removed)) = lost {
+        let paused = removed || player.is_paused();
+        let outcome = player.recover_device();
+        if paused && matches!(outcome, Reopen::Reopened | Reopen::GaveUp) {
+          if removed {
+            app.pause_queue_after_output_removal();
+          } else {
+            app.queue_slot_desired_playing = false;
+          }
+        }
+        match outcome {
           Reopen::Reopened => {
-            if paused {
-              app.queue_slot_desired_playing = false;
-            }
             app.set_status_message(
               if paused {
                 app.strings().status.app.audio_device_paused
@@ -622,9 +627,6 @@ impl Driver {
           // queue uses: clearing `queue_now` here would strand the suspended
           // context (latched `advancing`) and the remaining queued items.
           Reopen::GaveUp => {
-            if paused {
-              app.queue_slot_desired_playing = false;
-            }
             app.dispatch_decoded_followup(IoEvent::FinishNativeQueue);
             app.set_status_message(app.strings().status.infra.audio_disconnected, 8);
           }
@@ -722,6 +724,7 @@ impl Driver {
               $app.suspend_active_decoded_context_for_skip(
                 crate::infra::queue::SuspendCause::AutoAdvance,
               );
+              $app.queue_slot_desired_playing = true;
               $app.dispatch_decoded_followup(IoEvent::AdvanceNativeQueue);
             }
             Some(plan::DecodedAdvance::Teardown) => {

@@ -232,7 +232,7 @@ impl Router {
             return None;
           }
           IoEvent::AdvanceNativeQueue
-          | IoEvent::SkipToNativeQueue
+          | IoEvent::SkipToNativeQueue(_)
           | IoEvent::FinishNativeQueue
           | IoEvent::AddItemToQueue(_) => {
             let strings = app.strings();
@@ -755,7 +755,7 @@ mod tests {
     };
     app.lock().await.claim_apple_music();
 
-    for event in [IoEvent::AdvanceNativeQueue, IoEvent::SkipToNativeQueue] {
+    for event in [IoEvent::AdvanceNativeQueue, IoEvent::SkipToNativeQueue(0)] {
       assert!(router.route_apple_music_event(event).await.is_none());
       let guard = app.lock().await;
       assert_eq!(

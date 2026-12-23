@@ -427,12 +427,7 @@ impl App {
     // the suspended context when the queue drains).
     if self.queue_owns_playback() {
       self.song_progress_ms = 0;
-      #[cfg(feature = "audio-decode-queue")]
-      if let Some(origin) = self.queue_skip_origin() {
-        self.dispatch(IoEvent::SkipDecodedQueueTrack(origin));
-        return;
-      }
-      self.dispatch(IoEvent::SkipToNativeQueue);
+      self.dispatch(self.queue_skip_event());
       return;
     }
     // A decoded context is playing with items waiting in the queue: suspend it
@@ -442,7 +437,7 @@ impl App {
     if self.active_decoded_source() && !self.native_queue.is_empty() {
       self.suspend_active_decoded_context_for_skip(crate::infra::queue::SuspendCause::ManualSkip);
       self.song_progress_ms = 0;
-      self.dispatch(IoEvent::SkipToNativeQueue);
+      self.dispatch(IoEvent::SkipToNativeQueue(self.queue_output_epoch()));
       return;
     }
     // A decoded source (local/subsonic/radio/youtube) owns the session: route to
@@ -464,7 +459,7 @@ impl App {
       self.suspend_native_spotify_context_for_queue(crate::infra::queue::SuspendCause::ManualSkip);
       self.pause_native_playback();
       self.song_progress_ms = 0;
-      self.dispatch(IoEvent::SkipToNativeQueue);
+      self.dispatch(IoEvent::SkipToNativeQueue(self.queue_output_epoch()));
       return;
     }
     // Use native streaming player for instant control (bypasses event channel latency)
@@ -753,7 +748,7 @@ mod tests {
 
     // The first dispatched event starts the manual queue skip chain.
     assert!(
-      matches!(rx.recv().unwrap(), IoEvent::SkipToNativeQueue),
+      matches!(rx.recv().unwrap(), IoEvent::SkipToNativeQueue(0)),
       "expected SkipToNativeQueue to be dispatched first"
     );
   }
@@ -817,7 +812,7 @@ mod tests {
 
     app.next_track();
 
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::SkipToNativeQueue)));
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SkipToNativeQueue(0))));
     // No mirror queue while parked: the interrupted track is the resume target.
     assert!(matches!(
       app.queue_suspended,
