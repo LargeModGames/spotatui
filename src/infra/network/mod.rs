@@ -4019,6 +4019,59 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn the_idle_resume_shuffle_yields_when_its_device_is_no_longer_active() {
+    use crate::core::action::Action;
+    use serde_json::Value;
+    use std::{cell::Cell, rc::Rc};
+
+    let (app, rx) = app_with_a_paused_phone();
+    {
+      let mut app = app.lock().await;
+      app.apply(Action::Play);
+      app.clear_idle_spotify_playback();
+    }
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(_))));
+    let shuffle_was_sent = Rc::new(Cell::new(false));
+    let sent = Rc::clone(&shuffle_was_sent);
+    let _fake = requests::fake::use_scripted_spotify(move |_, path, query, _| match path {
+      "me/player" => Ok(Value::Null),
+      "me/player/play" => Ok(serde_json::json!({(playback::RESUMED_DEVICE_FIELD): "resumed"})),
+      "me/player/shuffle" => {
+        assert!(query.contains(&("device_id", "resumed".into())));
+        // Another device became active after Play. Model the adapter rejecting
+        // the stale Shuffle before it sends a command or assumes a new target.
+        if query.contains(&("require_active_device", "true".into())) {
+          Err(
+            requests::SpotifyApiError {
+              status: reqwest::StatusCode::CONFLICT,
+              body: playback::PLAYBACK_TARGET_CHANGED.into(),
+              localized_body: None,
+              detail: None,
+              endpoint: None,
+            }
+            .into(),
+          )
+        } else {
+          sent.set(true);
+          Ok(Value::Null)
+        }
+      }
+      _ => panic!("unexpected player request: {path}"),
+    });
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    network.handle_network_event(rx.try_recv().unwrap()).await;
+
+    assert!(
+      !shuffle_was_sent.get(),
+      "Shuffle changed the former active device"
+    );
+    assert_eq!(
+      app.lock().await.status_message(),
+      Some(crate::core::i18n::EN.status.infra.shuffle_not_applied)
+    );
+  }
+
+  #[tokio::test]
   async fn a_pause_after_cancelling_an_idle_resume_pause_still_applies() {
     use crate::core::action::Action;
     use serde_json::Value;

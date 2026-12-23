@@ -602,6 +602,7 @@ fn saved_device_retry(
 
 pub(crate) const PLAYBACK_TARGET_CHANGED: &str = "Spotify playback target changed";
 pub(crate) const REQUIRE_IDLE_DEVICE: &str = "require_idle_device";
+pub(crate) const ALLOW_ACTIVE_DEVICE_ID: &str = "allow_active_device_id";
 pub(crate) const RESUMED_DEVICE_FIELD: &str = "_spotatui_playback_device_id";
 
 fn active_device_query(device_id: &str) -> Vec<(&'static str, String)> {
@@ -627,12 +628,16 @@ fn report_bound_player_error(app: &mut App, error: anyhow::Error) {
   }
 }
 
-async fn spotify_playback_is_idle(network: &Network) -> anyhow::Result<bool> {
+async fn spotify_playback_is_idle(
+  network: &Network,
+  allowed_active_device: Option<&str>,
+) -> anyhow::Result<bool> {
+  let mut query = vec![(REQUIRE_IDLE_DEVICE, "true".to_string())];
+  if let Some(device) = allowed_active_device {
+    query.push((ALLOW_ACTIVE_DEVICE_ID, device.to_string()));
+  }
   match network
-    .spotify_get_typed::<Option<CurrentPlaybackContext>>(
-      "me/player",
-      &[(REQUIRE_IDLE_DEVICE, "true".to_string())],
-    )
+    .spotify_get_typed::<Option<CurrentPlaybackContext>>("me/player", &query)
     .await
   {
     Ok(context) => Ok(context.is_none_or(|context| !context.device.is_active)),
@@ -661,7 +666,7 @@ async fn recheck_idle_resume_for_native<'a>(
   network: &'a Network,
   request: &Arc<SpotifyControlRequest>,
 ) -> Option<tokio::sync::MutexGuard<'a, App>> {
-  let idle = spotify_playback_is_idle(network).await;
+  let idle = spotify_playback_is_idle(network, None).await;
   let mut app = network.app.lock().await;
   (app.spotify_control_is_current(request) && accept_idle_playback_probe(network, &mut app, idle))
     .then_some(app)
@@ -693,7 +698,7 @@ pub(super) async fn apply_spotify_control(
     if !network.app.lock().await.spotify_control_is_current(request) {
       return;
     }
-    let idle = spotify_playback_is_idle(network).await;
+    let idle = spotify_playback_is_idle(network, None).await;
     let should_resume = {
       let mut app = network.app.lock().await;
       if !app.spotify_control_is_current(request) {
@@ -735,7 +740,7 @@ pub(super) async fn apply_spotify_control(
     // before replaying a resume through the normal, unbound start path.
     let current = network.app.lock().await.spotify_control_is_current(request);
     if current {
-      Some(spotify_playback_is_idle(network).await)
+      Some(spotify_playback_is_idle(network, None).await)
     } else {
       None
     }
@@ -2306,10 +2311,8 @@ impl PlaybackNetwork for Network {
         let shuffle_applied = if idle_resume.is_some() && resumed_device.is_none() {
           false
         } else {
-          let mut query = vec![("state", desired_shuffle_state.to_string())];
-          if let Some(device_id) = resumed_device {
-            query.push(("device_id", device_id.to_string()));
-          }
+          let mut query = resumed_device.map(active_device_query).unwrap_or_default();
+          query.push(("state", desired_shuffle_state.to_string()));
           match self
             .spotify_api_request_json(Method::PUT, "me/player/shuffle", &query, None)
             .await
@@ -2548,8 +2551,10 @@ impl PlaybackNetwork for Network {
       && !app.spotify_playing_elsewhere()
     {
       // The rebuilt Connect device may be ready before the next playback poll.
+      // A reselect can have activated it before the pending Play gets here.
+      let native_device_id = app.native_device_id.clone();
       drop(app);
-      let idle = spotify_playback_is_idle(self).await;
+      let idle = spotify_playback_is_idle(self, native_device_id.as_deref()).await;
       app = self.app.lock().await;
       if !app.native_context_should_drive()
         || app.pending_start_playback.is_some()
@@ -4826,7 +4831,7 @@ mod tests {
           )
         }
       });
-    assert!(spotify_playback_is_idle(&network).await.unwrap());
+    assert!(spotify_playback_is_idle(&network, None).await.unwrap());
     assert!(app.lock().await.begin_idle_spotify_resume(&resume));
 
     let transfer_sent = Cell::new(false);
@@ -5391,6 +5396,69 @@ mod tests {
     app.clear_idle_spotify_playback();
     assert_eq!(app.spotify_control_state(SpotifyControl::Playing), None);
     assert_eq!(app.native_playback_intent(), Some(false));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn a_converted_play_survives_its_own_active_device_report() {
+    use crate::core::{
+      auth::SpotifyLogin, test_helpers::playing_with_art, user_config::UserConfig,
+    };
+    use crate::infra::network::requests::{fake::use_scripted_spotify, SpotifyApiError};
+    use std::{sync::mpsc::channel, time::SystemTime};
+
+    for active_device in ["native", "phone"] {
+      let (tx, _rx) = channel();
+      let (recovery_tx, mut recovery_rx) = tokio::sync::mpsc::unbounded_channel();
+      let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+      app.streaming_recovery_tx = Some(recovery_tx);
+      let generation = app.record_native_playback_request(
+        Some("spotify:playlist:ctx".into()),
+        None,
+        None,
+        true,
+        false,
+        RepeatState::Off,
+      );
+      app.record_parked_spotify_resume(Instant::now());
+
+      // The reselect after a rejected load makes the rebuilt local device
+      // active before the converted Play gets to its Connect probe.
+      app.native_device_id = Some("native".into());
+      let mut local_report = playing_with_art("0000000000000000000001", "");
+      local_report.device.id = app.native_device_id.clone();
+      local_report.is_playing = false;
+      app.set_polled_playback(local_report, Instant::now());
+      assert!(!app.spotify_playing_elsewhere());
+      let app = Arc::new(tokio::sync::Mutex::new(app));
+      let _fake = use_scripted_spotify(move |method, path, query, _| {
+        assert_eq!((*method == Method::GET, path), (true, "me/player"));
+        assert!(query.contains(&(REQUIRE_IDLE_DEVICE, "true".into())));
+        if query.contains(&(ALLOW_ACTIVE_DEVICE_ID, active_device.into())) {
+          return Ok(Value::Null);
+        }
+        Err(
+          SpotifyApiError {
+            status: reqwest::StatusCode::CONFLICT,
+            body: PLAYBACK_TARGET_CHANGED.into(),
+            localized_body: None,
+            detail: None,
+            endpoint: None,
+          }
+          .into(),
+        )
+      });
+      let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+      network.restore_native_playback(generation, true).await;
+
+      if active_device == "native" {
+        assert!(recovery_rx.try_recv().unwrap().reselect_device);
+        assert_eq!(app.lock().await.native_playback_intent(), Some(true));
+      } else {
+        assert!(recovery_rx.try_recv().is_err());
+        assert_eq!(app.lock().await.native_playback_intent(), Some(false));
+      }
+    }
   }
 
   #[cfg(feature = "streaming")]

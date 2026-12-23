@@ -307,8 +307,16 @@ pub async fn playback_state(
   session: &SpotifySession,
   query: &[(&str, String)],
 ) -> anyhow::Result<Value> {
+  use crate::infra::network::playback::ALLOW_ACTIVE_DEVICE_ID;
+
   let observer = observer(session).await?;
   let cluster = observer.cluster();
+  if requires_idle_device(query)
+    && query_value(query, ALLOW_ACTIVE_DEVICE_ID)
+      .is_some_and(|id| !id.is_empty() && id == cluster.active_device_id)
+  {
+    return Ok(Value::Null);
+  }
   check_idle_device(&cluster, query)?;
   let Some(device) = cluster.device.get(&cluster.active_device_id) else {
     return Ok(Value::Null);
