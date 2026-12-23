@@ -530,6 +530,7 @@ impl YouTubeSource {
         &String::from_utf8_lossy(&stderr),
         &String::from_utf8_lossy(&stdout),
       );
+      let detail = redact_diagnostic_urls(&detail);
       let error = anyhow::Error::new(YtdlpExitError {
         message: format!("yt-dlp failed ({status}): {detail}"),
         retry_embedded: status.code().is_some() && retry_embedded,
@@ -670,8 +671,7 @@ fn ytdlp_exit_detail(stderr: &str, stdout: &str) -> (String, bool) {
   };
 
   // External downloaders print their own diagnostics before yt-dlp's exit
-  // summary. Keep the latest HTTP response or, if absent, the last diagnostic
-  // in that block. An earlier yt-dlp error belongs to a separate failure.
+  // summary. An earlier yt-dlp error belongs to a separate failure.
   let mut diagnostics = lines
     .take_while(|line| ytdlp_error_message(line).is_none())
     .map(str::trim)
@@ -689,21 +689,51 @@ fn ytdlp_exit_detail(stderr: &str, stdout: &str) -> (String, bool) {
     .rev()
     .flat_map(|line| line.rsplit('\r'))
     .map(str::trim);
-  // aria2c logs to one stream per call, so searching each newest-first finds the last response.
+  if let Some(record) = aria2c_error_record(aria2c_lines.clone()) {
+    // Some responses (including 404) have no status= line. Once a complete
+    // record is present, an older response cannot explain this failure.
+    let retry = external_http_status(downloader, &record) == Some(403);
+    return (format!("{record} | {summary}"), retry);
+  }
+  // Without a full record, use the last recognizable HTTP response or diagnostic.
   let response = last_line
     .into_iter()
     .chain(diagnostics)
-    .chain(aria2c_lines.clone().filter(|line| !line.starts_with('{')))
+    .chain(aria2c_lines.filter(|line| !line.starts_with('{')))
     .find_map(|line| external_http_status(downloader, line).map(|status| (line, status)));
   let diagnostic = response
     .map(|(line, _)| line.to_owned())
-    .or_else(|| aria2c_error_record(aria2c_lines))
     .or_else(|| last_line.map(str::to_owned));
   let detail = match diagnostic {
     Some(diagnostic) => format!("{diagnostic} | {summary}"),
     None => summary,
   };
   (detail, response.is_some_and(|(_, status)| status == 403))
+}
+
+/// Keep the URL's host and path for diagnosis, without forwarding credentials
+/// or signed query parameters from the downloader to status messages or logs.
+fn redact_diagnostic_urls(detail: &str) -> String {
+  let delimiter = |c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>' | '`');
+  let mut redacted = String::with_capacity(detail.len());
+  for token in detail.split_inclusive(delimiter) {
+    let Some((prefix, url)) = token.split_once("://") else {
+      redacted.push_str(token);
+      continue;
+    };
+    let (url, delimiter) = url.split_at(url.trim_end_matches(delimiter).len());
+    let url = url.split('?').next().unwrap_or(url);
+    let (authority, path) = url.split_at(url.find(['/', '#']).unwrap_or(url.len()));
+    let host = authority
+      .rsplit_once('@')
+      .map_or(authority, |(_, host)| host);
+    redacted.push_str(prefix);
+    redacted.push_str("://");
+    redacted.push_str(host);
+    redacted.push_str(path);
+    redacted.push_str(delimiter);
+  }
+  redacted
 }
 
 fn aria2c_error_record<'a>(newest_first: impl Iterator<Item = &'a str>) -> Option<String> {
@@ -1704,6 +1734,15 @@ printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
     }
 
     #[test]
+    fn a_later_aria2c_not_found_supersedes_a_forbidden_response() {
+      let stdout = format!("{ARIA2C_FORBIDDEN}\n\n{ARIA2C_MISSING}");
+      let (detail, retry) = ytdlp_exit_detail("ERROR: aria2c exited with code 3", &stdout);
+      assert!(detail.contains("Resource not found"), "{detail}");
+      assert!(!detail.contains("status=403"), "{detail}");
+      assert!(!retry);
+    }
+
+    #[test]
     fn aria2c_colored_connection_error_displays_the_root_cause() {
       let alternate = ARIA2C_REFUSED
         .replace("\x1b[1;31m", "\x1b[38:5:9m")
@@ -1715,6 +1754,44 @@ printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
         assert!(!detail.contains('\x1b'), "{detail:?}");
         assert!(!retry);
       }
+    }
+
+    #[tokio::test]
+    async fn download_errors_remove_url_credentials_and_queries() {
+      let record = ARIA2C_MISSING.replace(
+        "http://127.0.0.1:57698/404",
+        "https://fixture-user:fixture-password@media.example/audio?sig=fixture-signature&expire=123",
+      );
+      let (dir, source) = fake_ytdlp(&format!(
+        r#"
+printf '%s\n' '{record}'
+printf '%s\n' 'ERROR: aria2c exited with code 3' >&2
+exit 1
+"#
+      ));
+      let error = source
+        .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
+        .await
+        .unwrap_err();
+      let detail = format!("{error:#}");
+      assert!(detail.contains("Resource not found"), "{detail}");
+      assert!(
+        detail.contains("URI=https://media.example/audio"),
+        "{detail}"
+      );
+      for secret in ["fixture-user", "fixture-password", "sig=", "expire="] {
+        assert!(!detail.contains(secret), "{detail}");
+      }
+    }
+
+    #[test]
+    fn diagnostic_urls_keep_the_host_and_path_beside_the_error() {
+      let detail =
+        "<HTTPS://alice:pw@[::1]:443/at@path?q=token> refused \"http://bob@host?key=value\"";
+      assert_eq!(
+        redact_diagnostic_urls(detail),
+        "<HTTPS://[::1]:443/at@path> refused \"http://host\""
+      );
     }
 
     #[tokio::test]
