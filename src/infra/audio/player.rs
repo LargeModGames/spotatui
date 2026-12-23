@@ -318,7 +318,7 @@ impl LocalPlayer {
     Self::empty_for_test(false).0
   }
 
-  #[cfg(all(test, feature = "queue-download", feature = "streaming"))]
+  #[cfg(all(test, feature = "local-files"))]
   pub(crate) fn with_removed_audio_device_for_test() -> Self {
     Self::empty_for_test(true).0
   }

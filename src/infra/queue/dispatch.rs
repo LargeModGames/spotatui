@@ -228,7 +228,8 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
       drop(player);
       let mut guard = app.lock().await;
       guard.queue_slot_desired_playing = true;
-      advance_native_queue(app, guard, None).await;
+      let skip_origin = guard.queue_skip_origin();
+      advance_native_queue(app, guard, skip_origin).await;
       Some(true)
     }
     // A forward-only queue has no "previous"; restart the current queued track.
@@ -306,7 +307,8 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
     IoEvent::NextTrack => {
       let mut guard = app.lock().await;
       guard.queue_slot_desired_playing = true;
-      advance_native_queue(app, guard, None).await;
+      let skip_origin = guard.queue_skip_origin();
+      advance_native_queue(app, guard, skip_origin).await;
       Some(true)
     }
     IoEvent::PreviousTrack | IoEvent::ForcePreviousTrack => {
@@ -1832,6 +1834,46 @@ mod tests {
       assert!(rx.try_recv().is_err());
       assert!(route_queue_event(&app, &IoEvent::FinishNativeQueue).await);
     }
+  }
+
+  #[cfg(all(unix, feature = "streaming", feature = "youtube"))]
+  #[tokio::test]
+  async fn a_media_next_between_two_queue_skips_keeps_all_three_presses() {
+    let (_dir, app, rx) = slow_youtube_queue().await;
+    {
+      let mut guard = app.lock().await;
+      guard.next_track();
+      guard.dispatch(IoEvent::NextTrack);
+      guard.next_track();
+    }
+    for _ in 0..3 {
+      assert!(route_queue_event(&app, &rx.try_recv().unwrap()).await);
+    }
+    let current = app.lock().await.queue_now_display();
+    assert!(route_queue_event(&app, &IoEvent::FinishNativeQueue).await);
+    assert_eq!(current.as_deref(), Some("Fourth - Artist"));
+  }
+
+  #[cfg(all(feature = "queue-download", feature = "streaming"))]
+  #[tokio::test]
+  async fn a_media_next_on_a_spotify_slot_keeps_the_decoded_skip_chain() {
+    let (app, rx, _) = pending_queue_fetch().await;
+    {
+      let mut guard = app.lock().await;
+      guard
+        .native_queue
+        .push(track("spotify:track:third", "Third"));
+      guard.next_track();
+      guard.dispatch(IoEvent::NextTrack);
+      guard.next_track();
+    }
+    for _ in 0..3 {
+      assert!(route_queue_event(&app, &rx.try_recv().unwrap()).await);
+    }
+    assert_eq!(
+      app.lock().await.queue_now_display().as_deref(),
+      Some("Third - Artist")
+    );
   }
 
   #[cfg(all(unix, feature = "streaming", feature = "youtube"))]
