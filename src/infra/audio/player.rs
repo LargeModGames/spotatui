@@ -308,17 +308,19 @@ impl LocalPlayer {
     any(
       feature = "local-files",
       feature = "internet-radio",
-      feature = "youtube-video",
+      feature = "youtube",
       feature = "subsonic",
       feature = "qobuz",
       all(feature = "queue-download", feature = "streaming")
     )
   ))]
+  #[allow(dead_code)]
   pub(crate) fn without_audio_device() -> Self {
     Self::empty_for_test(false).0
   }
 
   #[cfg(all(test, feature = "local-files"))]
+  #[allow(dead_code)]
   pub(crate) fn with_removed_audio_device_for_test() -> Self {
     Self::empty_for_test(true).0
   }
@@ -328,7 +330,7 @@ impl LocalPlayer {
     any(
       feature = "local-files",
       feature = "internet-radio",
-      feature = "youtube-video",
+      feature = "youtube",
       feature = "subsonic",
       feature = "qobuz",
       all(feature = "queue-download", feature = "streaming")

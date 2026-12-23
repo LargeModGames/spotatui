@@ -1,9 +1,9 @@
 //! Native queue playback routing.
 //!
 //! [`route_queue_event`] is wired **first** in the runtime IoEvent pump (before
-//! the per-source dispatchers). It owns [`IoEvent::AdvanceNativeQueue`] and the
-//! transport controls for the queue slot's player, and it relinquishes the queue
-//! slot when the user starts an unrelated playback.
+//! the per-source dispatchers). It owns [`IoEvent::AdvanceNativeQueue`],
+//! [`IoEvent::SkipToNativeQueue`] and the transport controls for the queue slot's
+//! player. It relinquishes the slot when the user starts unrelated playback.
 //!
 //! Compiled unconditionally; the decoded-playback bodies are gated per source
 //! feature. In a slim build the engine reduces to "skip every item with a
@@ -74,7 +74,7 @@ pub async fn route_queue_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
   if guard.apple_music_owns_playback() {
     if matches!(
       event,
-      IoEvent::AdvanceNativeQueue | IoEvent::FinishNativeQueue
+      IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue | IoEvent::FinishNativeQueue
     ) {
       let message = guard.strings().status.infra.music_queue_unsupported;
       guard.set_status_message(message, 4);
@@ -82,8 +82,17 @@ pub async fn route_queue_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
     }
     return false;
   }
-  if let IoEvent::AdvanceNativeQueue = event {
-    advance_native_queue(app, guard, None).await;
+  if matches!(
+    event,
+    IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue
+  ) {
+    // Only a manual Next carries an earlier skip's origin into its successor.
+    let skip_origin = match event {
+      #[cfg(feature = "audio-decode-queue")]
+      IoEvent::SkipToNativeQueue => guard.queue_skip_origin(),
+      _ => None,
+    };
+    advance_native_queue(app, guard, skip_origin).await;
     return true;
   }
   drop(guard);
@@ -1833,6 +1842,135 @@ mod tests {
       assert_eq!(app.lock().await.native_queue.len(), 1);
       assert!(rx.try_recv().is_err());
       assert!(route_queue_event(&app, &IoEvent::FinishNativeQueue).await);
+    }
+  }
+
+  #[cfg(all(
+    feature = "streaming",
+    feature = "local-files",
+    feature = "internet-radio"
+  ))]
+  mod staggered_next {
+    use super::*;
+    use crate::infra::audio::write_wav;
+    use crate::infra::local::LocalPlaybackState;
+    use crate::infra::queue::QueueNowPlaying;
+
+    fn local_playlist(player: &Arc<LocalPlayer>) -> LocalPlaybackState {
+      LocalPlaybackState {
+        player: Arc::clone(player),
+        queue: vec![
+          "file:///playlist/playing.wav".into(),
+          "file:///playlist/next.wav".into(),
+        ],
+        index: 0,
+        name: "Local playlist track".into(),
+        generated_name: None,
+        artists: String::new(),
+        album: String::new(),
+        duration_ms: 1_000,
+        advancing: false,
+        shuffle_backup: None,
+        failed_since_played: Default::default(),
+        resume_at: None,
+      }
+    }
+
+    async fn assert_three_staggered_presses(setup: impl FnOnce(&mut App, &Arc<LocalPlayer>)) {
+      let (app, rx) = test_app_with_rx();
+      let dir = tempfile::tempdir().unwrap();
+      let (player, mut output) = LocalPlayer::playing_for_test();
+      let mixer = tokio::spawn(async move {
+        loop {
+          output.by_ref().take(512).for_each(drop);
+          tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+      });
+      {
+        let mut guard = app.lock().await;
+        setup(&mut guard, &player);
+        guard.native_queue = ["First", "Second", "Third", "Fourth"]
+          .into_iter()
+          .map(|name| {
+            let path = dir.path().join(format!("{name}.wav"));
+            write_wav(&path, 44_100, 44_100);
+            let uri = url::Url::from_file_path(path).unwrap();
+            track(uri.as_str(), name)
+          })
+          .collect();
+        guard.next_track();
+        guard.next_track();
+        // For a Spotify start, supply the reusable in-memory player after
+        // recording both presses from Spotify. No output device is opened.
+        guard
+          .local_playback
+          .get_or_insert_with(|| local_playlist(&player));
+      }
+
+      assert!(route_queue_event(&app, &rx.try_recv().unwrap()).await);
+      {
+        let mut guard = app.lock().await;
+        assert_eq!(guard.queue_now_display().as_deref(), Some("First - Artist"));
+        assert!(
+          matches!(guard.queue_now.as_ref(), Some(QueueNowPlaying::Decoded(slot)) if !slot.advancing)
+        );
+        // The first item has started and the second event is still pending.
+        guard.next_track();
+      }
+      assert!(route_queue_event(&app, &rx.try_recv().unwrap()).await);
+      assert_eq!(
+        app.lock().await.queue_now_display().as_deref(),
+        Some("Second - Artist")
+      );
+      assert!(route_queue_event(&app, &rx.try_recv().unwrap()).await);
+      mixer.abort();
+
+      let guard = app.lock().await;
+      assert_eq!(guard.queue_now_display().as_deref(), Some("Third - Artist"));
+      assert_eq!(guard.native_queue.len(), 1);
+      assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn three_staggered_next_presses_from_a_spotify_queue_slot_play_three_items() {
+      assert_three_staggered_presses(|app, _| {
+        app.queue_now = Some(QueueNowPlaying::Spotify {
+          track: track("spotify:track:queued", "Spotify queue track"),
+        });
+      })
+      .await;
+    }
+
+    #[tokio::test]
+    #[allow(deprecated)]
+    async fn three_staggered_next_presses_from_a_spotify_playlist_play_three_items() {
+      assert_three_staggered_presses(|app, _| {
+        let mut context = crate::core::test_helpers::playing_with_art(
+          "0000000000000000000001",
+          "https://example.invalid/art.jpg",
+        );
+        context.device.id = Some("spotatui".into());
+        context.context = Some(rspotify::model::context::Context {
+          uri: "spotify:playlist:test".into(),
+          href: String::new(),
+          external_urls: Default::default(),
+          _type: rspotify::model::Type::Playlist,
+        });
+        app.current_playback_context = Some(context);
+        app.native_device_id = Some("spotatui".into());
+        app.seed_native_parked();
+        assert!(app.native_parked_here());
+      })
+      .await;
+    }
+
+    #[tokio::test]
+    async fn three_staggered_next_presses_from_a_local_playlist_play_three_items() {
+      assert_three_staggered_presses(|app, player| {
+        app.claim_decoded_sink(Source::Local);
+        app.local_playback = Some(local_playlist(player));
+      })
+      .await;
     }
   }
 

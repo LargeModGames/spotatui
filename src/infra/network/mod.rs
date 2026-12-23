@@ -144,6 +144,9 @@ pub enum IoEvent {
   /// `infra::queue::dispatch::route_queue_event` (wired first in the pump); it
   /// never reaches the Spotify network handler.
   AdvanceNativeQueue,
+  /// A manual Next from a playback context or a Spotify queue slot. The queue
+  /// router carries the current skip chain into the new slot.
+  SkipToNativeQueue,
   /// Advance past a failed download or decode if the queue slot still carries
   /// this fetch ID. Consumed by the serial queue router.
   #[cfg(feature = "queue-download")]
@@ -570,6 +573,7 @@ impl IoEvent {
         | IoEvent::PreviousTrack
         | IoEvent::ForcePreviousTrack
         | IoEvent::AdvanceNativeQueue
+        | IoEvent::SkipToNativeQueue
         | IoEvent::TransferPlaybackToDevice(..)
     )
   }
@@ -1134,7 +1138,7 @@ impl Network {
       }
       // Consumed by the queue router before it reaches the network; only lands
       // here if the router somehow let it through. No Spotify work to do.
-      IoEvent::AdvanceNativeQueue | IoEvent::FinishNativeQueue => {}
+      IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue | IoEvent::FinishNativeQueue => {}
       #[cfg(feature = "audio-decode-queue")]
       IoEvent::AdvanceDecodedQueueTrack(_) | IoEvent::SkipDecodedQueueTrack(_) => {}
       #[cfg(feature = "queue-download")]
@@ -2342,6 +2346,7 @@ mod tests {
   fn native_queue_control_events_stay_serial_and_behind_the_auth_gate() {
     for event in [
       IoEvent::AdvanceNativeQueue,
+      IoEvent::SkipToNativeQueue,
       #[cfg(feature = "queue-download")]
       IoEvent::AdvanceNativeQueueAfterFetchFailure(1),
       #[cfg(feature = "audio-decode-queue")]
@@ -2354,6 +2359,14 @@ mod tests {
       assert!(!event.runs_on_spotify_lane());
       assert!(!Network::event_bypasses_spotify_auth(&event));
       assert!(!Network::event_is_transport(&event));
+    }
+  }
+
+  #[cfg(feature = "internet-radio")]
+  #[test]
+  fn both_native_queue_starts_supersede_a_startup_radio_restore() {
+    for event in [IoEvent::AdvanceNativeQueue, IoEvent::SkipToNativeQueue] {
+      assert!(event.supersedes_radio_restore());
     }
   }
 
