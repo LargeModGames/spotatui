@@ -5,7 +5,7 @@ use crate::infra::macos_media;
 use crate::infra::mpris;
 use crate::infra::network::IoEvent;
 use crate::infra::player::{
-  PlayerEvent, SessionDisconnectReason, StreamingBuildError, StreamingConfig,
+  LoadFailure, PlayerEvent, SessionDisconnectReason, StreamingBuildError, StreamingConfig,
   StreamingConnectionState, StreamingPlayer,
 };
 use log::{info, warn};
@@ -783,6 +783,7 @@ async fn handle_player_events(
   // single genuinely-unavailable track only trips the mild message and resets on
   // the next successful Playing.
   let mut consecutive_unavailable: u32 = 0;
+  let mut key_refusals: u32 = 0;
   const UNAVAILABLE_ESCALATION_THRESHOLD: u32 = 3;
   let mut loading_track: Option<String> = None;
   #[cfg(target_os = "ios")]
@@ -1066,6 +1067,7 @@ async fn handle_player_events(
 
         // Playback is actually working: reset the failure streak.
         consecutive_unavailable = 0;
+        key_refusals = 0;
         shared_is_playing.store(true, Ordering::Relaxed);
         let track_uri = track_id.to_string();
 
@@ -1615,6 +1617,7 @@ async fn handle_player_events(
         }
 
         last_progress_at = Instant::now();
+        let keys_refused = account_refuses_keys(reason, &mut key_refusals);
 
         // Clear the ghost native track and the request/watchdog together so an
         // unavailable track cannot be replayed as a supposed session failure.
@@ -1633,7 +1636,12 @@ async fn handle_player_events(
           if !reason.can_skip() {
             // The player has already stopped. Another Stop could cancel a
             // newer selection. Disarm recovery and explain why it went quiet.
-            let message = app.strings().status.infra.native_load_blocked;
+            let message = if keys_refused {
+              app.offer_soloist_setup();
+              app.strings().status.infra.native_many_unavailable
+            } else {
+              app.strings().status.infra.native_load_blocked
+            };
             app.halt_native_after_unavailable(message);
             app.set_error_status_message(message, 20);
             progress_watchdog_armed = false;
@@ -1781,6 +1789,16 @@ fn report_is_from_another_song(app: &App, track: &librespot_core::SpotifyUri) ->
     && app
       .spotify_queue_uri()
       .is_some_and(|uri| uri != track.to_string())
+}
+
+/// One refused key can be a short service limit. A second one in a row is the account.
+fn account_refuses_keys(reason: LoadFailure, refusals: &mut u32) -> bool {
+  *refusals = if reason == LoadFailure::AudioKey {
+    *refusals + 1
+  } else {
+    0
+  };
+  *refusals >= 2
 }
 
 fn apply_position_report(
@@ -3856,6 +3874,16 @@ mod tests {
       app.spotify_queue_guard_reload_uri("0000000000000000000001");
     }
     assert!(super::apply_position_report(&mut app, &old, 60_000));
+  }
+
+  #[test]
+  fn only_a_second_refused_key_in_a_row_points_at_the_account() {
+    let mut refusals = 0;
+    let mut refused = |reason| super::account_refuses_keys(reason, &mut refusals);
+    assert!(!refused(super::LoadFailure::AudioKey));
+    assert!(!refused(super::LoadFailure::ResourceExhausted));
+    assert!(!refused(super::LoadFailure::AudioKey));
+    assert!(refused(super::LoadFailure::AudioKey));
   }
 
   #[test]

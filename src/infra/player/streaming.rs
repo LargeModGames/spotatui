@@ -1567,7 +1567,7 @@ impl Drop for StreamingPlayer {
 }
 
 // Re-export player events and their disconnect reason for use in other modules.
-pub use librespot_playback::player::{PlayerEvent, SessionDisconnectReason};
+pub use librespot_playback::player::{LoadFailure, PlayerEvent, SessionDisconnectReason};
 
 /// The Spirc handshake bound: `SPOTATUI_STREAMING_INIT_TIMEOUT_SECS`, else 30 s.
 fn spirc_init_timeout() -> Duration {
