@@ -524,7 +524,7 @@ impl App {
   /// The track currently playing through the queue slot, if any. Used by
   /// persistence to prepend it back onto the saved queue so a mid-queue quit
   /// doesn't lose the in-flight track.
-  pub(super) fn queue_now_track(&self) -> Option<&TrackInfo> {
+  pub(crate) fn queue_now_track(&self) -> Option<&TrackInfo> {
     #[cfg(feature = "queue")]
     {
       match self.queue_now.as_ref()? {

@@ -786,6 +786,7 @@ async fn handle_player_events(
   let mut key_refusals: u32 = 0;
   const UNAVAILABLE_ESCALATION_THRESHOLD: u32 = 3;
   let mut loading_track: Option<String> = None;
+  let mut loaded_slot: Option<String> = None;
   #[cfg(target_os = "ios")]
   if let Some(uri) = player.resume().and_then(|saved| {
     saved
@@ -1623,6 +1624,16 @@ async fn handle_player_events(
         // unavailable track cannot be replayed as a supposed session failure.
         {
           let mut app = app.lock().await;
+          let slot = app.queue_now_track().and_then(|track| track.uri.as_deref());
+          if !reason.can_skip()
+            && failure_is_older_than_the_slot(slot, loaded_slot.as_deref(), &track_id.to_string())
+          {
+            info!(
+              "native load blocked for track {}; a newer queue song has the slot",
+              track_id
+            );
+            continue;
+          }
           app.song_progress_ms = 0;
           app.native_track_info = None;
           app.end_native_shuffle_start(app::base62_id_of(&track_id.to_string()));
@@ -1698,6 +1709,9 @@ async fn handle_player_events(
       } => {
         loading_track = Some(track_id.to_string());
         let mut app = app.lock().await;
+        if app.spotify_queue_uri() == loading_track.as_deref() {
+          loaded_slot.clone_from(&loading_track);
+        }
         app.observe_native_loading(track_id.to_string(), position_ms);
         if app.native_load_watchdog.is_some() {
           app.native_load_watchdog = Some(std::time::Instant::now());
@@ -1820,6 +1834,15 @@ fn apply_position_report(
 /// A failed preload also sends Unavailable; only a failed load names the track of the last Loading event.
 fn unavailable_is_for_the_loading_track(loading: Option<&str>, unavailable: &str) -> bool {
   loading.is_none_or(|loading| loading == unavailable)
+}
+
+/// Next can publish a queue song that is not loaded yet before the old load reports its failure.
+fn failure_is_older_than_the_slot(
+  slot: Option<&str>,
+  loaded_slot: Option<&str>,
+  failed: &str,
+) -> bool {
+  slot.is_some_and(|slot| slot != failed && loaded_slot != Some(slot))
 }
 
 fn unavailable_is_transport_related(
@@ -3901,6 +3924,18 @@ mod tests {
       None,
       "spotify:track:queued"
     ));
+  }
+
+  #[test]
+  fn a_late_blocked_load_does_not_stop_the_queue_song_that_replaced_it() {
+    let late = super::failure_is_older_than_the_slot;
+    let (old, slot) = ("spotify:track:old", "spotify:track:slot");
+    assert!(late(Some(slot), None, old));
+    assert!(late(Some("file:///decoded.flac"), Some(old), old));
+    // The slot's own load failed, or another device replaced the slot's song.
+    assert!(!late(Some(slot), Some(slot), slot));
+    assert!(!late(Some(slot), Some(slot), old));
+    assert!(!late(None, None, old));
   }
 
   #[test]
