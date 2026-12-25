@@ -377,6 +377,18 @@ impl App {
     u128::try_from(duration_ms.saturating_sub(progress_ms)).ok()
   }
 
+  /// A failed poll brings no position. Without this, the tick restarts the clock at the last answer.
+  pub(crate) fn hold_position_after_failed_poll(&mut self) {
+    // Then the clock belongs to a song that is not in the cached context.
+    if self.playback_owner().owns_local_sink() {
+      return;
+    }
+    if let Some(context) = &mut self.current_playback_context {
+      let position = i64::try_from(self.song_progress_ms).unwrap_or(i64::MAX);
+      context.progress = chrono::TimeDelta::try_milliseconds(position);
+    }
+  }
+
   /// The id of the item the cached playback names. The cached context deliberately, not
   /// [`App::playing_item`], which resolves the owner first.
   pub(crate) fn cached_playback_item_id(&self) -> Option<String> {

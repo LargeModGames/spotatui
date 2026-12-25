@@ -1213,6 +1213,9 @@ impl PlaybackNetwork for Network {
     // Even an unexpected response consumes this poll. Otherwise a persistent
     // error is retried every UI tick, bypassing the configured poll interval.
     app.instant_since_last_current_playback_poll = Instant::now();
+    if context.is_err() {
+      app.hold_position_after_failed_poll();
+    }
 
     // Cover-art download (network + synchronous image decode) must NOT happen
     // in this handler: art is fetched by the shared track-change detector
@@ -3386,6 +3389,7 @@ mod tests {
 
     let mut app = App::default();
     app.current_playback_context = Some(playing_with_art("a", "https://example.invalid/art"));
+    app.song_progress_ms = 5_000;
     let app = Arc::new(Mutex::new(app));
     let mut network = Network::new(Some(crate::core::auth::SpotifyLogin::new()), &app);
     let _spotify = use_scripted_spotify(|method, path| {
@@ -3407,9 +3411,11 @@ mod tests {
     let error = network.get_current_playback().await.unwrap_err();
 
     assert!(is_not_found_error(&error), "{error}");
-    let app = app.lock().await;
+    let mut app = app.lock().await;
     assert!(app.instant_since_last_current_playback_poll >= started);
     assert!(current_playback_snapshot(&app).is_some());
+    app.update_on_tick(std::time::Duration::from_millis(16));
+    assert!(app.song_progress_ms >= 5_000, "{}", app.song_progress_ms);
     assert!(app.api_error().contains("Playback metadata not found"));
   }
 
