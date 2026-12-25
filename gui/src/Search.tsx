@@ -565,6 +565,9 @@ const ResultTracks = memo(function ResultTracks({
             track.id !== null &&
             (track.uri ?? "").startsWith("spotify:track:") &&
             likedIds.has(track.id);
+          const showsLive =
+            track.duration_ms === 0 &&
+            (sourceOf(track.uri) !== "YouTube" || !track.is_playable);
           return (
             <div
               key={`${index}-${track.uri ?? track.name}`}
@@ -613,7 +616,8 @@ const ResultTracks = memo(function ResultTracks({
                 )}
               </span>
               <span className="time">
-                {track.duration_ms > 0 ? clock(track.duration_ms) : s.live}
+                {track.duration_ms > 0 && clock(track.duration_ms)}
+                {showsLive && s.live}
               </span>
             </div>
           );

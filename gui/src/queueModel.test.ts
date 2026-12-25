@@ -84,6 +84,7 @@ describe("itemLine", () => {
       subtitle: "Lex",
       image: "cover.jpg",
       duration_ms: 3_600_000,
+      is_playable: true,
     });
     expect(
       itemLine({ kind: "episode", track: null, episode: episode("") })

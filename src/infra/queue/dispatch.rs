@@ -1611,6 +1611,41 @@ mod tests {
     )
   }
 
+  #[cfg(all(feature = "youtube", feature = "streaming"))]
+  #[tokio::test]
+  async fn a_bad_ytdlp_setting_reports_the_error_and_advances_the_queue() {
+    use crate::infra::youtube::YtdlpError;
+
+    for error in [YtdlpError::InvalidArgs, YtdlpError::ConflictingBreakFilter] {
+      let (app, rx) = test_app_with_rx();
+      let player = Arc::new(LocalPlayer::without_audio_device());
+      let item = track("youtube:failed", "Failed");
+      let fetch_id = publish_pending_decoded(&app, &player, &item).await;
+      {
+        let mut guard = app.lock().await;
+        guard.seed_native_parked();
+        guard.native_queue.push(track("spotify:track:next", "Next"));
+      }
+
+      finish_decoded_fetch(&app, fetch_id, Err(error.into()), "Failed").await;
+
+      {
+        let guard = app.lock().await;
+        assert!(guard.status_message_is_error());
+        let message = guard.status_message().unwrap_or_default();
+        assert!(message.contains("SPOTATUI_YTDLP_ARGS"), "{message}");
+      }
+      let advance = rx
+        .try_recv()
+        .expect("the queue must not wait on a bad setting");
+      assert!(route_queue_event(&app, &advance).await);
+      assert_eq!(
+        app.lock().await.queue_now_display().as_deref(),
+        Some("Next - Artist")
+      );
+    }
+  }
+
   #[cfg(all(
     feature = "queue-download",
     feature = "streaming",

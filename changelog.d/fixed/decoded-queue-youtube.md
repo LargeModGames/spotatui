@@ -1,0 +1,1 @@
+- **YouTube recordings with unknown durations can play**: Search distinguishes recordings from live and upcoming streams, and saved playlists preserve that distinction. Downloads show a live-stream message if a recording turns out to be live. The graphical queue leaves a recording's duration blank when it is unknown.

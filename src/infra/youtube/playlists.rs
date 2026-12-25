@@ -86,6 +86,8 @@ pub struct StoredTrack {
   pub channel: String,
   #[serde(default)]
   pub duration_ms: u64,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub unplayable: bool,
   /// Every artist of a song with more than one.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub artists: Vec<String>,
@@ -298,7 +300,7 @@ pub fn stored_to_track_info(t: &StoredTrack) -> TrackInfo {
   } else {
     t.artists.clone()
   };
-  super::youtube_track_info(
+  let mut track = super::youtube_track_info(
     &t.video_id,
     name.to_string(),
     artists,
@@ -307,7 +309,9 @@ pub fn stored_to_track_info(t: &StoredTrack) -> TrackInfo {
       .unwrap_or_else(|| super::VIDEO_ALBUM.to_string()),
     t.duration_ms,
     t.cover_url.clone(),
-  )
+  );
+  track.is_playable = !t.unplayable;
+  track
 }
 
 /// Splits an old yt-dlp video title "Artist - Song" when the part before the dash names the channel.
@@ -340,6 +344,7 @@ pub fn track_info_to_stored(t: &TrackInfo) -> Result<StoredTrack> {
     title: t.name.clone(),
     channel: t.artists.first().cloned().unwrap_or_default(),
     duration_ms: t.duration_ms,
+    unplayable: !t.is_playable,
     artists: if t.artists.len() > 1 {
       t.artists.clone()
     } else {
@@ -371,6 +376,25 @@ mod tests {
       duration_ms: 1000,
       ..Default::default()
     }
+  }
+
+  #[test]
+  fn a_saved_live_video_stays_unplayable() {
+    let old_recording: StoredTrack =
+      serde_yaml::from_str("video_id: recording\ntitle: Recording\nduration_ms: 0\n").unwrap();
+    let recording = stored_to_track_info(&old_recording);
+    assert!(recording.is_playable);
+    let mut live = recording.clone();
+    live.is_playable = false;
+
+    let tracks = [
+      track_info_to_stored(&recording).unwrap(),
+      track_info_to_stored(&live).unwrap(),
+    ];
+    let persisted = serde_yaml::to_string(&tracks).unwrap();
+    let [recording, live]: [StoredTrack; 2] = serde_yaml::from_str(&persisted).unwrap();
+    assert!(stored_to_track_info(&recording).is_playable);
+    assert!(!stored_to_track_info(&live).is_playable);
   }
 
   #[test]

@@ -182,6 +182,8 @@ export function QueueDrawer({
 
 function Row({ s = EN, line }: { s?: GuiStrings; line: QueueLine }) {
   const source = sourceOf(line.uri);
+  const showsLive =
+    line.duration_ms <= 0 && (source !== "YouTube" || !line.is_playable);
   return (
     <div className="queue-row">
       <Cover src={line.image} size={40} />
@@ -191,7 +193,8 @@ function Row({ s = EN, line }: { s?: GuiStrings; line: QueueLine }) {
       </span>
       {source && source !== "Spotify" && <SourceBadge s={s} source={source} />}
       <span className="time">
-        {line.duration_ms > 0 ? clock(line.duration_ms) : s.live}
+        {line.duration_ms > 0 && clock(line.duration_ms)}
+        {showsLive && s.live}
       </span>
     </div>
   );
