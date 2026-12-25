@@ -36,16 +36,24 @@ test("startup begins before mount and preserves an early failure for retry", asy
       codes.push(code);
     }
     start() {}
+    getState = () => ({ expired });
   }
+  let expired = false;
   const core = load("core.ts", {
     "@gui/connection": { Connection },
     "../modules/spotatui-core/src/SpotatuiCoreModule": { __esModule: true, default: native },
   });
   assert.equal(starts, 1);
-  assert.match((await core.initialConnection).error, /unavailable/);
+  assert.match((await core.currentAttempt()).error, /unavailable/);
   assert.equal(starts, 1);
-  assert.ok((await core.connect()).connection instanceof Connection);
-  assert.deepEqual(codes, ["example"]);
+  assert.ok((await core.retry()).connection instanceof Connection);
+  // A later mount of the root layout gets the retry, not the old failure.
+  assert.equal((await core.currentAttempt()).error, null);
+  assert.equal(starts, 2);
+  expired = true;
+  await core.currentAttempt();
+  assert.equal(starts, 3);
+  assert.deepEqual(codes, ["example", "example"]);
 });
 
 for (const playing of [true, false]) {

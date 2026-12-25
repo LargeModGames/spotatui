@@ -5,16 +5,27 @@ import SpotatuiCore from '../modules/spotatui-core/src/SpotatuiCoreModule';
 const USED_CODE_KEY = 'spotatui.used-code';
 
 /** Keep even an early failure for the layout's retry button. */
-export function connect() {
+function connect() {
   return open().then(
     (connection) => ({ connection, error: null }),
     (reason: unknown) => ({ connection: null, error: String(reason) }),
   );
 }
 
-// The entry point and every mount of the root layout share the first
+// The entry point and every mount of the root layout share the last
 // attempt. A launch code can open only one socket.
-export const initialConnection = connect();
+let attempt = connect();
+
+/** A mount after the connection expired connects again. */
+export function currentAttempt() {
+  attempt = attempt.then((last) => (last.connection?.getState().expired ? connect() : last));
+  return attempt;
+}
+
+export function retry() {
+  attempt = connect();
+  return attempt;
+}
 
 /** Starts the in-process core and connects to it the way the browser page does. */
 async function open(): Promise<Connection> {

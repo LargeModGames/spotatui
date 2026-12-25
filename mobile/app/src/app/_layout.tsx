@@ -8,7 +8,7 @@ import type { Connection } from '@gui/connection';
 import { showsOnboarding } from '@gui/connection';
 
 import { Onboarding } from '@/components/Onboarding';
-import { connect, initialConnection } from '@/core';
+import { currentAttempt, retry } from '@/core';
 import { CoreProvider, useConnectionSend, useCoreSelect } from '@/core-context';
 import { TermProvider, useTerminal } from '@/terminal/term';
 import { colors, TOUCH, type } from '@/theme';
@@ -19,7 +19,7 @@ const navTheme = {
 };
 
 export default function RootLayout() {
-  const [attempt, setAttempt] = useState(initialConnection);
+  const [attempt, setAttempt] = useState(currentAttempt);
   const [{ connection, error }, setResult] = useState<{ connection: Connection | null; error: string | null }>({
     connection: null,
     error: null,
@@ -36,7 +36,7 @@ export default function RootLayout() {
           text={error}
           onRetry={() => {
             setResult({ connection: null, error: null });
-            setAttempt(connect());
+            setAttempt(retry());
           }}
         />
       ) : !connection ? (
