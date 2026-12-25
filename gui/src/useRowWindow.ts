@@ -25,6 +25,11 @@ export function useRowWindow(
       const start = Math.max(0, Math.floor(top / block) - 1) * BLOCK;
       const end =
         Math.max(1, Math.ceil((top + screen.clientHeight) / block) + 1) * BLOCK;
+      // A focused button in a row that unmounts would leave the keys on <body>.
+      const focused = document.activeElement?.closest("[aria-posinset]");
+      const index = Number(focused?.getAttribute("aria-posinset")) - 1;
+      if (rows.contains(focused ?? null) && (index < start || index >= end))
+        rows.focus({ preventScroll: true });
       setRange((old) =>
         old.start === start && old.end === end ? old : { start, end },
       );

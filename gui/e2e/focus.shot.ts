@@ -226,6 +226,14 @@ test("large lists mount a bounded set of rows and keep the keyboard cursor", asy
   await list.locator("#liked-10000").click();
   await list.press("j");
   await expect(list).toHaveAttribute("aria-activedescendant", "liked-10001");
+  // The heart keeps the focus until its row leaves the window; the list takes it then.
+  await list.locator("#liked-10003").hover();
+  await list.locator("#liked-10003 .row-heart").click();
+  await expect(list.locator("#liked-10003 .row-heart")).toBeFocused();
+  await screen.evaluate((node) => (node.scrollTop = 0));
+  await expect(list).toBeFocused();
+  await page.keyboard.press("k");
+  await expect(list).toHaveAttribute("aria-activedescendant", "liked-10000");
   await page.setViewportSize({ width: 900, height: 640 });
   await list.press("Home");
   await expect(list.locator("#liked-0")).toBeInViewport();
