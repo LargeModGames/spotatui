@@ -1,5 +1,7 @@
 import { EN, type GuiStrings } from "./i18n";
 import { useEffect, useRef, type Ref } from "react";
+import { Backdrop } from "./Backdrop";
+import type { CoverArt } from "./coverPalette";
 import type { ShellCommand } from "./areas";
 import type { Action } from "./bindings/Action";
 import type { PlaybackPayload } from "./bindings/PlaybackPayload";
@@ -15,6 +17,7 @@ import "./MiniPlayer.css";
 export interface MiniPlayerProps {
   s?: GuiStrings;
   playback: PlaybackPayload | null;
+  art?: CoverArt | null;
   position: Position | null;
   connected: boolean;
   send: (action: Action) => void;
@@ -52,6 +55,7 @@ export function MiniPlayer(props: MiniPlayerProps) {
 export function MiniCard({
   s = EN,
   playback,
+  art = null,
   elapsed,
   fill,
   connected,
@@ -68,6 +72,7 @@ export function MiniCard({
   const liked = playback?.liked ?? false;
   return (
     <section ref={section} className="mini-player" aria-label={s.mini_player}>
+      {art && <Backdrop art={art} />}
       <div className={item ? "mini-card" : "mini-card idle"}>
         <button
           type="button"

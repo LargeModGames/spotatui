@@ -1,5 +1,7 @@
 /* The mini player: the whole small window, or a centered card on a large page. */
 .mini-player {
+  position: relative;
+  isolation: isolate;
   height: 100vh;
   height: 100dvh;
   display: grid;

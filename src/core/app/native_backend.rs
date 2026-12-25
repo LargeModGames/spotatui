@@ -504,7 +504,7 @@ impl App {
       .pending_start_playback
       .as_ref()
       .filter(|pending| !pending.expired_at(now, credit));
-    let live = waiting.map(&same_target);
+    let live = waiting.map(same_target);
     if context_uri.is_none() && uris.is_none() && offset.is_none() {
       if live == Some(false) {
         return;

@@ -32,7 +32,7 @@
   padding: 0 32px;
   border: none;
   background: var(--text);
-  color: var(--frame);
+  color: var(--text-ink);
   font-size: 16px;
 }
 
@@ -116,7 +116,7 @@
   gap: 12px;
   padding: 24px;
   border-radius: var(--radius);
-  background: #181818;
+  background: var(--card);
 }
 
 .party h2 {
@@ -241,7 +241,7 @@
   display: grid;
   place-items: center;
   border-radius: 50%;
-  color: var(--frame);
+  color: var(--text-ink);
   font-weight: 700;
 }
 

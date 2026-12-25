@@ -360,6 +360,38 @@ impl PlayerBarVisualizer {
   }
 }
 
+/// What the desktop app makes of the playing cover behind every page.
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtworkBackground {
+  Off,
+  Static,
+  #[default]
+  Ambient,
+}
+
+impl ArtworkBackground {
+  pub fn name(self) -> &'static str {
+    match self {
+      ArtworkBackground::Off => "Off",
+      ArtworkBackground::Static => "Static",
+      ArtworkBackground::Ambient => "Ambient",
+    }
+  }
+
+  pub fn options() -> &'static [&'static str] {
+    &["Off", "Static", "Ambient"]
+  }
+
+  pub fn from_name(name: &str) -> Self {
+    match name {
+      "Off" => ArtworkBackground::Off,
+      "Static" => ArtworkBackground::Static,
+      _ => ArtworkBackground::Ambient,
+    }
+  }
+}
+
 /// Controls the playback state on startup, both for Spotify and for a persisted
 /// non-Spotify session (local/Subsonic/radio/YouTube) that spotatui resumes on
 /// launch.
@@ -472,6 +504,16 @@ impl SoloistQuality {
       SoloistQuality::High => 3,
       SoloistQuality::VeryHigh => 4,
       SoloistQuality::Lossless => 5,
+    }
+  }
+
+  /// The level in the device's server settings; lossless is what the mobile app stores there.
+  pub fn server_level(self) -> u8 {
+    match self {
+      SoloistQuality::Normal => 2,
+      SoloistQuality::High => 3,
+      SoloistQuality::VeryHigh => 4,
+      SoloistQuality::Lossless => 6,
     }
   }
 }
@@ -838,6 +880,9 @@ pub struct BehaviorConfigString {
   pub visualizer_style: Option<VisualizerStyle>,
   pub minimal_visualizer: Option<bool>,
   pub player_bar_visualizer: Option<PlayerBarVisualizer>,
+  pub artwork_background: Option<ArtworkBackground>,
+  pub artwork_background_intensity: Option<u8>,
+  pub artwork_background_audio: Option<bool>,
   pub relay_server_url: Option<String>,
   pub stop_after_current_track: Option<bool>,
   pub startup_behavior: Option<StartupBehavior>,
@@ -981,6 +1026,10 @@ pub struct BehaviorConfig {
   pub visualizer_style: VisualizerStyle,
   pub minimal_visualizer: bool,
   pub player_bar_visualizer: PlayerBarVisualizer,
+  pub artwork_background: ArtworkBackground,
+  /// Percent.
+  pub artwork_background_intensity: u8,
+  pub artwork_background_audio: bool,
   pub relay_server_url: String,
   pub stop_after_current_track: bool,
   pub startup_behavior: StartupBehavior,
@@ -1560,6 +1609,9 @@ impl UserConfig {
         visualizer_style: VisualizerStyle::default(),
         minimal_visualizer: false,
         player_bar_visualizer: PlayerBarVisualizer::default(),
+        artwork_background: ArtworkBackground::default(),
+        artwork_background_intensity: 80,
+        artwork_background_audio: false,
         relay_server_url: "wss://spotatui-party.spotatui.workers.dev/ws".to_string(),
         stop_after_current_track: false,
         startup_behavior: StartupBehavior::Continue,
@@ -2101,6 +2153,18 @@ impl UserConfig {
 
     if let Some(player_bar_visualizer) = behavior_config.player_bar_visualizer {
       self.behavior.player_bar_visualizer = player_bar_visualizer;
+    }
+
+    if let Some(artwork_background) = behavior_config.artwork_background {
+      self.behavior.artwork_background = artwork_background;
+    }
+
+    if let Some(intensity) = behavior_config.artwork_background_intensity {
+      self.behavior.artwork_background_intensity = intensity.min(100);
+    }
+
+    if let Some(artwork_background_audio) = behavior_config.artwork_background_audio {
+      self.behavior.artwork_background_audio = artwork_background_audio;
     }
 
     if let Some(disable_auto_update) = behavior_config.disable_auto_update {
@@ -2871,6 +2935,9 @@ impl UserConfig {
       stop_after_current_track: Some(self.behavior.stop_after_current_track),
       startup_behavior: Some(self.behavior.startup_behavior),
       player_bar_visualizer: Some(self.behavior.player_bar_visualizer),
+      artwork_background: Some(self.behavior.artwork_background),
+      artwork_background_intensity: Some(self.behavior.artwork_background_intensity),
+      artwork_background_audio: Some(self.behavior.artwork_background_audio),
       disable_auto_update: Some(self.behavior.disable_auto_update),
       auto_update_delay: Some(self.behavior.auto_update_delay.clone()),
       #[cfg(feature = "art-decode")]
@@ -4702,6 +4769,31 @@ dj_api_key: null
       Some(&"my_cmd".to_string())
     );
     assert_eq!(config.keys.reconnect_native_streaming, Key::Unknown);
+  }
+
+  #[test]
+  fn the_artwork_background_loads_from_the_file_with_a_capped_intensity() {
+    use super::{ArtworkBackground, UserConfig};
+
+    let mut config = UserConfig::new();
+    assert_eq!(
+      config.behavior.artwork_background,
+      ArtworkBackground::Ambient
+    );
+    config
+      .load_behaviorconfig(
+        serde_yaml::from_str(
+          "artwork_background: static\nartwork_background_intensity: 250\nartwork_background_audio: true",
+        )
+        .unwrap(),
+      )
+      .unwrap();
+    assert_eq!(
+      config.behavior.artwork_background,
+      ArtworkBackground::Static
+    );
+    assert_eq!(config.behavior.artwork_background_intensity, 100);
+    assert!(config.behavior.artwork_background_audio);
   }
 
   #[test]

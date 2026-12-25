@@ -11,9 +11,9 @@ import { DevicesPopover } from "./DevicesPopover";
 import { sourceOf } from "./format";
 import { Glyph } from "./Icon";
 import type { VisualizerLook } from "./bindings/VisualizerLook";
+import type { CoverArt } from "./coverPalette";
 import {
   PlayerBarVisualizer,
-  type CoverArt,
   type WatchVisualizer,
 } from "./PlayerBarVisualizer";
 import { setSetting } from "./settingsModel";
@@ -27,11 +27,6 @@ import { isEmptySpace, nextMode, VISUALIZER_SETTING } from "./visualizerModel";
 const UNMUTE_VOLUME = 50;
 
 const NO_FRAMES: WatchVisualizer = () => () => {};
-
-/** The page URL of a playing item's cover; null when the page cannot ask for it. */
-export type CoverSrc = (uri: string) => string | null;
-
-const NO_COVER: CoverSrc = () => null;
 
 /** Only the seek meter and clock change between playback ticks. */
 function LiveProgress({
@@ -67,7 +62,7 @@ export function PlayerBar({
   watchVisualizer = NO_FRAMES,
   covered = false,
   look = null,
-  coverSrc = NO_COVER,
+  art = null,
   edge,
   grip,
 }: {
@@ -91,19 +86,14 @@ export function PlayerBar({
   /** Something opaque, such as the Room, hides the bar. */
   covered?: boolean;
   look?: VisualizerLook | null;
-  coverSrc?: CoverSrc;
+  /** The playing item's cover. */
+  art?: CoverArt | null;
   /** The window edge the bar sits on; a column on the left or right. */
   edge?: WindowEdge;
   /** The handle the bar moves by. */
   grip?: ReactNode;
 }) {
   const item = playback?.item ?? null;
-  const uri = item?.uri ?? null;
-  // A local file's cover is in its tags, so it has no URL of its own.
-  const art: CoverArt | null =
-    uri !== null && (item?.image_url || uri.startsWith("file:"))
-      ? { key: item?.image_url ?? uri, src: coverSrc(uri) }
-      : null;
   const volume = playback?.volume ?? 0;
   const source = sourceOf(item?.uri ?? null);
   const liked = playback?.liked ?? false;

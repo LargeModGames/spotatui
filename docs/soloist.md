@@ -45,11 +45,11 @@ Now play something. The playbar shows what Soloist streams, for example `FLAC 44
 
 ## Audio quality
 
-**Soloist Audio Quality** sets what Soloist asks for: Normal, High, Very high or Lossless (the default). A change takes effect when Soloist starts again, for example at the next launch.
+**Soloist Audio Quality** sets what Soloist asks for: Normal, High, Very high or Lossless (the default). A change takes effect when Soloist starts again, for example at the next launch. A track that Soloist has cached can still play at its old quality.
 
-Lossless needs a Premium plan with lossless in your country. If the playbar still shows a lossy stream, open the device menu in the Spotify mobile app, pick spotatui, and set its quality to Lossless.
+Lossless needs a Premium plan with lossless in your country. If new tracks still show a lossy stream, open the device menu in the Spotify mobile app, pick spotatui, and set its quality to Lossless.
 
-spotatui turns Soloist's volume normalization off.
+spotatui turns Soloist's volume normalization off. Each time Soloist starts, spotatui stores both settings with Spotify for this device, so they replace what you set in the Spotify mobile app.
 
 ## Switch back
 

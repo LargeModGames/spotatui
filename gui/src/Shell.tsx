@@ -39,10 +39,13 @@ import {
 } from "./barsModel";
 import { AlbumPage } from "./AlbumPage";
 import { AnnouncementDialog } from "./AnnouncementDialog";
+import { Backdrop, BackdropContext, type BackdropScene } from "./Backdrop";
+import { backdropLook } from "./backdropModel";
 import { ArtistPage } from "./ArtistPage";
 import "./Chrome.css";
 import { likedIndex, type State } from "./connection";
 import { CommandMode } from "./CommandMode";
+import type { CoverArt, CoverSrc } from "./coverPalette";
 import { pageStorage } from "./commandModel";
 import { Discover } from "./Discover";
 import { sourceOf } from "./format";
@@ -86,7 +89,7 @@ import {
 import { Party } from "./Party";
 import { placeBox, trackDrag, type Point } from "./pointerDrag";
 import { PodcastPage } from "./PodcastPage";
-import { PlayerBar, type CoverSrc } from "./PlayerBar";
+import { PlayerBar } from "./PlayerBar";
 import type { WatchVisualizer } from "./PlayerBarVisualizer";
 import { QueueDrawer } from "./QueueDrawer";
 import { RadioPage } from "./RadioPage";
@@ -377,6 +380,24 @@ export function Shell({
     return value?.kind === "choice" ? value.value : null;
   };
   const trackSort = choice("behavior.default_sort_playlist_tracks");
+  const playing = item?.is_playing ?? false;
+  const backdrops = useMemo<BackdropScene>(
+    () => ({
+      look: backdropLook(settingRows),
+      playing,
+      covered: room,
+      watch: watchVisualizer,
+    }),
+    [settingRows, playing, room, watchVisualizer],
+  );
+  // A local file's cover is in its tags, so it has no URL of its own.
+  const art: CoverArt | null =
+    playingUri !== null && (item?.image_url || playingUri.startsWith("file:"))
+      ? {
+          key: item?.image_url ?? playingUri,
+          src: coverSrc?.(playingUri) ?? null,
+        }
+      : null;
   const pages: Record<Page, ReactNode> = {
     home: (
       <Home
@@ -931,9 +952,7 @@ export function Shell({
       />
     ) : null;
 
-  const coverUri =
-    item?.image_url ??
-    (playingUri?.startsWith("file:") ? (coverSrc?.(playingUri) ?? null) : null);
+  const coverUri = item?.image_url ?? art?.src ?? null;
   const nowPanel = (onClose: () => void) => (
     <NowPlayingPanel
       s={s}
@@ -1031,150 +1050,157 @@ export function Shell({
     </>
   );
   return (
-    <TrackActionsContext.Provider value={trackActions}>
-      {mini && (
-        <MiniPlayer
-          s={s}
-          playback={playback}
-          position={state.position}
-          connected={state.connected}
-          send={send}
-          onExit={() => setMini(false)}
-        />
-      )}
-      {/* Hidden, not unmounted: the pages keep their cursors for the way back. */}
-      <main
-        className="shell"
-        hidden={mini}
-        style={{
-          gridTemplateAreas: grid.areas,
-          gridTemplateRows: grid.rows,
-          gridTemplateColumns: grid.columns,
-          padding: grid.padding,
-        }}
-      >
-        <TopBar
-          s={s}
-          page={page}
-          canBack={history.back.length > 0}
-          canForward={history.forward.length > 0}
-          onBack={() => show(goBack(history), false)}
-          onForward={() => show(goForward(history), false)}
-          onPage={(next) => open({ page: next } as View)}
-          query={query}
-          onQuery={setQuery}
-          onRun={runSearch}
-          device={playback?.device ?? null}
-          connected={state.connected}
-          update={channels.update?.payload ?? null}
-          onUpdate={onUpdate}
-          edge={edgeOf(bars, "top")}
-          grip={grip("top")}
-          mainHidden={
-            panesShown && (mainHidden || !isLeaf(layout.tree))
-              ? mainHidden
-              : undefined
-          }
-          onMain={toggleMain}
-        />
-        <PaneArea
-          s={s}
-          layout={layout}
-          wide={wide}
-          main={mainPane}
-          views={paneViews}
-          onLayout={commitLayout}
-          onShown={setPanesFit}
-          onClose={closePane}
-        />
-        {overlayMode && overlayPane && (
-          <aside className="right-panel" aria-label={s.side_panel}>
-            {overlayPane === "queue"
-              ? queuePanel(true)
-              : nowPanel(() => setOverlayPane(null))}
-          </aside>
-        )}
-        <PlayerBar
-          s={s}
-          playback={playback}
-          position={state.position}
-          connected={state.connected}
-          devices={channels.devices?.payload ?? NO_DEVICES}
-          panels={panels}
-          onPanel={togglePanel}
-          lyricsOpen={page === "lyrics" || lyricsPaned}
-          onLyrics={toggleLyrics}
-          onRoom={() => setRoom(true)}
-          onMini={() => showMini(true)}
-          send={send}
-          visualizer={choice(VISUALIZER_SETTING)}
-          watchVisualizer={watchVisualizer}
-          covered={room || mini}
-          look={channels.settings?.payload.visualizer ?? null}
-          coverSrc={coverSrc}
-          edge={edgeOf(bars, "player")}
-          grip={grip("player")}
-        />
-        {room && (
-          <div className="room-layer">
-            <Room
-              s={s}
-              item={playback?.item ?? null}
-              position={state.position}
-              connected={state.connected}
-              album={channels.album?.payload.album ?? null}
-              lyrics={channels.lyrics?.payload ?? null}
-              upNext={queued}
-              queueAhead={queue?.now != null || (queue?.native.length ?? 0) > 0}
-              showLyrics={roomLyrics}
-              active={room}
-              send={send}
-              onClose={() => setRoom(false)}
-            />
-          </div>
-        )}
-        {overlay === "command" && (
-          <CommandMode
+    <BackdropContext.Provider value={backdrops}>
+      <TrackActionsContext.Provider value={trackActions}>
+        {mini && (
+          <MiniPlayer
             s={s}
-            search={channels.search?.payload ?? null}
-            searchRev={channels.search?.rev ?? null}
-            source={channels.source?.payload ?? null}
-            devices={channels.devices?.payload ?? NO_DEVICES}
-            storage={pageStorage()}
+            playback={playback}
+            art={art}
+            position={state.position}
+            connected={state.connected}
             send={send}
-            onSearch={(text) => {
-              setQuery(text);
-              runSearch(text);
-            }}
-            onQuit={onQuit}
-            onClose={() => setOverlay(null)}
+            onExit={() => setMini(false)}
           />
         )}
-      </main>
-      <div ref={barPreviewBox} className="bar-preview" data-show="false" />
-      {/* Outside the main view, so the mini player shows it too. */}
-      <Toast
-        s={s}
-        status={channels.status?.payload ?? null}
-        route={channels.route?.payload ?? null}
-        send={send}
-      />
-      <AnnouncementDialog
-        s={s}
-        active={channels.announcement?.payload.active ?? null}
-        send={send}
-      />
-      <SoloistPairingDialog
-        guide={channels.status?.payload.soloist_pairing ?? null}
-        send={send}
-      />
-      <SoloistOfferDialog
-        offer={channels.status?.payload.soloist_offer ?? null}
-        send={send}
-        onSetUp={() => open({ page: "settings" })}
-      />
-      <RecapDialog prompt={recapPrompt} send={send} />
-    </TrackActionsContext.Provider>
+        {/* Hidden, not unmounted: the pages keep their cursors for the way back. */}
+        <main
+          className="shell"
+          hidden={mini}
+          style={{
+            gridTemplateAreas: grid.areas,
+            gridTemplateRows: grid.rows,
+            gridTemplateColumns: grid.columns,
+            padding: grid.padding,
+          }}
+        >
+          <Backdrop art={art} />
+          <TopBar
+            s={s}
+            page={page}
+            canBack={history.back.length > 0}
+            canForward={history.forward.length > 0}
+            onBack={() => show(goBack(history), false)}
+            onForward={() => show(goForward(history), false)}
+            onPage={(next) => open({ page: next } as View)}
+            query={query}
+            onQuery={setQuery}
+            onRun={runSearch}
+            device={playback?.device ?? null}
+            connected={state.connected}
+            update={channels.update?.payload ?? null}
+            onUpdate={onUpdate}
+            edge={edgeOf(bars, "top")}
+            grip={grip("top")}
+            mainHidden={
+              panesShown && (mainHidden || !isLeaf(layout.tree))
+                ? mainHidden
+                : undefined
+            }
+            onMain={toggleMain}
+          />
+          <PaneArea
+            s={s}
+            layout={layout}
+            wide={wide}
+            main={mainPane}
+            views={paneViews}
+            onLayout={commitLayout}
+            onShown={setPanesFit}
+            onClose={closePane}
+          />
+          {overlayMode && overlayPane && (
+            <aside className="right-panel" aria-label={s.side_panel}>
+              {overlayPane === "queue"
+                ? queuePanel(true)
+                : nowPanel(() => setOverlayPane(null))}
+            </aside>
+          )}
+          <PlayerBar
+            s={s}
+            playback={playback}
+            position={state.position}
+            connected={state.connected}
+            devices={channels.devices?.payload ?? NO_DEVICES}
+            panels={panels}
+            onPanel={togglePanel}
+            lyricsOpen={page === "lyrics" || lyricsPaned}
+            onLyrics={toggleLyrics}
+            onRoom={() => setRoom(true)}
+            onMini={() => showMini(true)}
+            send={send}
+            visualizer={choice(VISUALIZER_SETTING)}
+            watchVisualizer={watchVisualizer}
+            covered={room || mini}
+            look={channels.settings?.payload.visualizer ?? null}
+            art={art}
+            edge={edgeOf(bars, "player")}
+            grip={grip("player")}
+          />
+          {room && (
+            <div className="room-layer">
+              <Backdrop art={art} above />
+              <Room
+                s={s}
+                item={playback?.item ?? null}
+                position={state.position}
+                connected={state.connected}
+                album={channels.album?.payload.album ?? null}
+                lyrics={channels.lyrics?.payload ?? null}
+                upNext={queued}
+                queueAhead={
+                  queue?.now != null || (queue?.native.length ?? 0) > 0
+                }
+                showLyrics={roomLyrics}
+                active={room}
+                send={send}
+                onClose={() => setRoom(false)}
+              />
+            </div>
+          )}
+          {overlay === "command" && (
+            <CommandMode
+              s={s}
+              search={channels.search?.payload ?? null}
+              searchRev={channels.search?.rev ?? null}
+              source={channels.source?.payload ?? null}
+              devices={channels.devices?.payload ?? NO_DEVICES}
+              storage={pageStorage()}
+              send={send}
+              onSearch={(text) => {
+                setQuery(text);
+                runSearch(text);
+              }}
+              onQuit={onQuit}
+              onClose={() => setOverlay(null)}
+            />
+          )}
+        </main>
+        <div ref={barPreviewBox} className="bar-preview" data-show="false" />
+        {/* Outside the main view, so the mini player shows it too. */}
+        <Toast
+          s={s}
+          status={channels.status?.payload ?? null}
+          route={channels.route?.payload ?? null}
+          send={send}
+        />
+        <AnnouncementDialog
+          s={s}
+          active={channels.announcement?.payload.active ?? null}
+          send={send}
+        />
+        <SoloistPairingDialog
+          guide={channels.status?.payload.soloist_pairing ?? null}
+          send={send}
+        />
+        <SoloistOfferDialog
+          offer={channels.status?.payload.soloist_offer ?? null}
+          send={send}
+          onSetUp={() => open({ page: "settings" })}
+        />
+        <RecapDialog prompt={recapPrompt} send={send} />
+      </TrackActionsContext.Provider>
+    </BackdropContext.Provider>
   );
 }
 

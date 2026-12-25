@@ -241,7 +241,7 @@
   height: 16px;
   border-radius: 2px;
   background: var(--sub);
-  color: var(--panel);
+  color: var(--accent-ink);
   font: 700 10px var(--mono);
 }
 

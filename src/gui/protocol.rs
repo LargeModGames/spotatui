@@ -361,6 +361,14 @@ const GUI_SETTINGS: &[(&str, &str)] = &[
     all(target_os = "windows", feature = "audio-viz-cpal")
   ))]
   ("behavior.player_bar_visualizer", "interface"),
+  ("behavior.artwork_background", "interface"),
+  ("behavior.artwork_background_intensity", "interface"),
+  // The same gate again: the movement follows the visualizer's frames.
+  #[cfg(any(
+    all(target_os = "linux", feature = "audio-viz"),
+    all(target_os = "windows", feature = "audio-viz-cpal")
+  ))]
+  ("behavior.artwork_background_audio", "interface"),
   ("behavior.enable_streaming", "streaming"),
   ("behavior.streaming_device_name", "streaming"),
   ("behavior.streaming_bitrate", "streaming"),
@@ -413,8 +421,12 @@ pub(crate) fn apply_page_action(app: &mut App, action: Action) {
   app.apply(action);
 }
 
-/// The page's rows a phone leaves out: keyboard steps, a desktop sleep lock, and the player it always runs.
+/// The page's rows a phone leaves out: keyboard steps, a desktop sleep lock, the player it always runs,
+/// and the page's artwork background.
 const PHONE_HIDDEN_SETTINGS: &[&str] = &[
+  "behavior.artwork_background",
+  "behavior.artwork_background_intensity",
+  "behavior.artwork_background_audio",
   "behavior.seek_milliseconds",
   "behavior.volume_increment",
   "behavior.keepawake_enabled",
