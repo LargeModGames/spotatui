@@ -45,7 +45,7 @@
   margin-top: 24px;
   padding: 20px;
   border-radius: var(--radius);
-  background: #181818;
+  background: var(--card);
 }
 
 .lane {
