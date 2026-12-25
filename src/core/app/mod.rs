@@ -250,8 +250,8 @@ pub struct App {
   /// (a read-only mirror of Spotify's Web-API queue), this is owned by the app
   /// and holds tracks from any source.
   native_queue: Arc<Vec<TrackInfo>>,
-  /// The first queue row was playing at shutdown. Valid only until a queue
-  /// edit, a newer playback request or a startup check of the Connect devices.
+  /// The first queue row was playing at shutdown. Valid only until an edit of
+  /// that row, a newer playback request or a startup check of the Connect devices.
   #[cfg(feature = "streaming")]
   pending_queue_resume: Option<crate::core::persisted_playback::SpotifyQueueResume>,
   /// Keep the original checkpoint until the player confirms the restored slot.
@@ -836,6 +836,10 @@ impl App {
     self.is_loading = true;
     #[cfg(any(feature = "internet-radio", feature = "streaming"))]
     if action.supersedes_startup_restore() {
+      #[cfg(feature = "streaming")]
+      if matches!(action, IoEvent::AdvanceNativeQueue) {
+        self.keep_saved_context();
+      }
       self.invalidate_startup_restore();
     }
     let Some(io_tx) = &self.io_tx else {

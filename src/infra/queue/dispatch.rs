@@ -245,6 +245,8 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
     }
     IoEvent::StartPlayback(None, None, None) => {
       if let Some(player) = app.lock().await.streaming_player.clone() {
+        // A song restored as paused loads without a claim on the Connect device.
+        player.activate();
         player.play();
       }
       let mut guard = app.lock().await;
@@ -265,6 +267,7 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
       }
       let mut resumed = false;
       if let Some(player) = app.lock().await.streaming_player.clone() {
+        player.activate();
         player.play();
         resumed = true;
       }

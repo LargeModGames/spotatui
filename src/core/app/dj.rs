@@ -76,14 +76,15 @@ impl App {
     if dj_uris.is_empty() {
       return 0;
     }
+    let picked = |track: &TrackInfo| track.uri.as_ref().is_some_and(|uri| dj_uris.contains(uri));
+    let Some(first) = self.native_queue.iter().position(picked) else {
+      return 0;
+    };
     let before = self.native_queue.len();
-    Arc::make_mut(&mut self.native_queue)
-      .retain(|track| !track.uri.as_ref().is_some_and(|uri| dj_uris.contains(uri)));
-    let removed = before - self.native_queue.len();
-    if removed > 0 {
-      self.display_revisions.bump(DisplayDomain::Queue);
-    }
-    removed
+    self
+      .native_queue_mut_from(first)
+      .retain(|track| !picked(track));
+    before - self.native_queue.len()
   }
 
   /// Open the DJ screen, warming the library index if the filter is already

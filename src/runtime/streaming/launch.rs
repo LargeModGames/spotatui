@@ -323,13 +323,21 @@ async fn deferred_streaming_startup_inner(
   // load the suspended playlist and race the direct load.
   if let Some(policy) = behavior.filter(|_| local) {
     if app_mut.resume_saved_queue(policy, |uri, playing, position| {
-      if policy == StartupBehavior::Play {
+      if playing {
         streaming_player.activate();
       }
       streaming_player.load_uri_at(uri, playing, position)
     }) {
-      if app_mut.queue_now_is_spotify() && app_mut.queue_slot_desired_playing {
-        crate::infra::queue::dispatch::preload_next_queued_spotify(&app_mut);
+      if app_mut.queue_now_is_spotify() {
+        // Volume and the clock need the device now, not after the first poll.
+        app_mut.mark_native_streaming_device_available(
+          device_id,
+          device_name,
+          streaming_player.get_volume(),
+        );
+        if app_mut.queue_slot_desired_playing {
+          crate::infra::queue::dispatch::preload_next_queued_spotify(&app_mut);
+        }
       }
       return None;
     }

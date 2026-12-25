@@ -28,9 +28,18 @@ impl App {
   // The application owns this queue. Publish edits as they happen so each
   // display tick can skip comparing an independent copy of every track.
   pub(super) fn native_queue_mut(&mut self) -> &mut Vec<TrackInfo> {
+    self.native_queue_mut_from(0)
+  }
+
+  /// Edit the rows from `first` on. The saved song is row 0, so later rows leave its restore alone.
+  pub(super) fn native_queue_mut_from(&mut self, first: usize) -> &mut Vec<TrackInfo> {
     self.display_revisions.bump(DisplayDomain::Queue);
     #[cfg(feature = "streaming")]
-    self.cancel_queue_restore();
+    if first == 0 {
+      self.cancel_queue_restore();
+    }
+    #[cfg(not(feature = "streaming"))]
+    let _ = first;
     Arc::make_mut(&mut self.native_queue)
   }
 
@@ -219,19 +228,51 @@ impl App {
     self.start_spotify_queue_slot(track, position, playing);
     resume.position_ms = position;
     resume.paused = !playing;
-    self.loading_queue_resume = Some(resume.clone());
+    self.suspend_saved_context(&resume);
+    self.loading_queue_resume = Some(resume);
     self.set_native_playback_intent(playing);
-    if resume.context_uri.is_some() || resume.resume_track_uri.is_some() {
-      self.queue_suspended = Some(crate::core::queue::SuspendedContext::Spotify {
-        context_uri: resume.context_uri,
-        resume_track_uri: resume.resume_track_uri,
-      });
-    }
     true
   }
 
+  /// A saved queue that starts by hand still returns to its context afterwards.
+  #[cfg(feature = "streaming")]
+  pub(super) fn keep_saved_context(&mut self) {
+    use crate::core::queue::SuspendedContext;
+    let Some(resume) = self.pending_queue_resume.take() else {
+      return;
+    };
+    // An idle player suspends as a context with nothing in it.
+    let nothing_suspended = matches!(
+      self.queue_suspended,
+      None
+        | Some(SuspendedContext::Spotify {
+          context_uri: None,
+          resume_track_uri: None,
+        })
+    );
+    if nothing_suspended && resume.account == self.native_account {
+      self.suspend_saved_context(&resume);
+    }
+  }
+
+  #[cfg(feature = "streaming")]
+  fn suspend_saved_context(
+    &mut self,
+    resume: &crate::core::persisted_playback::SpotifyQueueResume,
+  ) {
+    if resume.context_uri.is_some() || resume.resume_track_uri.is_some() {
+      self.queue_suspended = Some(crate::core::queue::SuspendedContext::Spotify {
+        context_uri: resume.context_uri.clone(),
+        resume_track_uri: resume.resume_track_uri.clone(),
+      });
+    }
+  }
+
   pub(crate) fn pop_native_queue(&mut self) -> Option<TrackInfo> {
-    (!self.native_queue.is_empty()).then(|| self.native_queue_mut().remove(0))
+    if self.native_queue.is_empty() {
+      return None;
+    }
+    Some(self.native_queue_mut().remove(0))
   }
 
   /// Add an item to the Spotify Web API queue of the active device.
@@ -288,7 +329,9 @@ impl App {
       return false;
     }
     let name = track.display_name(self.strings()).to_owned();
-    self.native_queue_mut().push(track);
+    self
+      .native_queue_mut_from(self.native_queue.len())
+      .push(track);
     #[cfg(feature = "ai-dj")]
     self.dj.reset_refill_backoff();
     info!(
@@ -333,9 +376,10 @@ impl App {
     let Some(skip) = self.queue_position_for(uri, position) else {
       return;
     };
-    // Drop the items before the selected one so it becomes the queue head.
+    // Drop the items before the selected one so it becomes the queue head. The
+    // advance below still takes the saved context, so do not cancel the restore here.
     if skip > 0 {
-      self.native_queue_mut().drain(..skip);
+      self.native_queue_mut_from(skip).drain(..skip);
     }
     #[cfg(feature = "ai-dj")]
     self.dj.reset_refill_backoff();
@@ -354,7 +398,7 @@ impl App {
   /// Remove one native-queue item; a no-op when it is not in the queue.
   pub(crate) fn remove_queue_item(&mut self, uri: &str, position: usize) {
     if let Some(idx) = self.queue_position_for(uri, position) {
-      self.native_queue_mut().remove(idx);
+      self.native_queue_mut_from(idx).remove(idx);
       #[cfg(feature = "ai-dj")]
       self.dj.reset_refill_backoff();
     }
@@ -368,7 +412,7 @@ impl App {
     if from == to || to >= self.native_queue.len() {
       return;
     }
-    let queue = self.native_queue_mut();
+    let queue = self.native_queue_mut_from(from.min(to));
     if from < to {
       queue[from..=to].rotate_left(1);
     } else {
@@ -1060,5 +1104,77 @@ mod tests {
     // The queued track being confirmed playing again resets the budget.
     assert_eq!(app.spotify_queue_guard_reload_uri("queued"), None);
     assert_eq!(app.spotify_queue_guard_reloads, 0);
+  }
+
+  #[cfg(feature = "streaming")]
+  fn app_with_a_saved_song() -> App {
+    let mut app = App::default();
+    app.set_native_account("listener".into());
+    app.restore_session_queue(crate::core::persisted_playback::SessionQueue {
+      waiting: Arc::new(vec![
+        queue_track(Some("spotify:track:queued"), "Queued"),
+        queue_track(Some("spotify:track:next"), "Next"),
+      ]),
+      resume: Some(crate::core::persisted_playback::SpotifyQueueResume {
+        account: "listener".into(),
+        position_ms: 700,
+        paused: false,
+        context_uri: Some("spotify:playlist:original".into()),
+        resume_track_uri: None,
+      }),
+      ..Default::default()
+    });
+    app
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn only_an_edit_of_the_first_row_cancels_the_saved_song() {
+    let mut app = app_with_a_saved_song();
+    app.add_track_to_native_queue(queue_track(Some("subsonic:track:1"), "Added"));
+    app.move_queue_item("subsonic:track:1", 2, 1);
+    app.remove_queue_item("subsonic:track:1", 1);
+    assert_eq!(app.native_queue().len(), 2);
+    assert!(app.queue_restore_pending());
+    app.move_queue_item("spotify:track:next", 1, 0);
+    assert!(!app.queue_restore_pending());
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_saved_song_started_by_hand_keeps_its_playlist() {
+    use crate::core::queue::SuspendedContext;
+    for (uri, position) in [("spotify:track:queued", 0), ("spotify:track:next", 1)] {
+      let mut app = app_with_a_saved_song();
+      app.play_queue_item(uri, position);
+      assert_eq!(app.pop_native_queue().unwrap().uri.as_deref(), Some(uri));
+      assert!(!app.queue_restore_pending());
+      assert!(matches!(
+        &app.queue_suspended,
+        Some(SuspendedContext::Spotify { context_uri: Some(uri), .. }) if uri == "spotify:playlist:original"
+      ));
+    }
+
+    let suspended = |context: Option<&str>| SuspendedContext::Spotify {
+      context_uri: context.map(str::to_owned),
+      resume_track_uri: None,
+    };
+    for (live, expected) in [
+      (None, "spotify:playlist:original"),
+      (Some("spotify:playlist:live"), "spotify:playlist:live"),
+    ] {
+      let mut app = app_with_a_saved_song();
+      app.queue_suspended = Some(suspended(live));
+      app.dispatch(IoEvent::AdvanceNativeQueue);
+      assert!(matches!(
+        &app.queue_suspended,
+        Some(SuspendedContext::Spotify { context_uri: Some(uri), .. }) if uri == expected
+      ));
+    }
+
+    let mut other = app_with_a_saved_song();
+    other.set_native_account("someone else".into());
+    other.play_queue_item("spotify:track:queued", 0);
+    assert!(other.queue_suspended.is_none());
   }
 }
