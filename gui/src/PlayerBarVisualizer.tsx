@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import type { VisualizerLook } from "./bindings/VisualizerLook";
 import {
   fadeStops,
-  loadCoverPixels,
   resolveStops,
   swatches,
+  useCover,
+  type CoverArt,
   type Fade,
 } from "./coverPalette";
 import {
@@ -22,26 +23,8 @@ import {
 
 /** The server sends Winamp's 75 bands. */
 const BANDS = 75;
-/** Covers whose pixels are kept, so an album played again needs no new load. */
-const KEPT_COVERS = 16;
 
 export type WatchVisualizer = (listener: (frame: Frame) => void) => () => void;
-
-/** The playing item's cover: `key` names the picture, `src` loads it; null without one. */
-export interface CoverArt {
-  key: string;
-  src: string | null;
-}
-
-/** Pixels by cover key, of covers that loaded. */
-const covers = new Map<string, Uint8ClampedArray>();
-
-function remember(key: string, pixels: Uint8ClampedArray) {
-  covers.delete(key);
-  covers.set(key, pixels);
-  const oldest = covers.keys().next().value;
-  if (covers.size > KEPT_COVERS && oldest !== undefined) covers.delete(oldest);
-}
 
 /** The spectrum or waveform behind the player bar, from frames the page asks for only while it shows. */
 export function PlayerBarVisualizer({
@@ -64,23 +47,9 @@ export function PlayerBarVisualizer({
   const [shown, setShown] = useState(false);
   const looks = useRef(look);
   const fade = useRef<Fade | null>(null);
-  const [, setLoaded] = useState(0);
-  /** The cover URL that would not load, only while it is still the playing one. */
-  const [failed, setFailed] = useState<string | null>(null);
-  const key = art?.key ?? null;
-  const src = art?.src ?? null;
-  // Another item forgets the failure, so playing this one again tries again.
-  const [failedFor, setFailedFor] = useState(src);
-  if (failedFor !== src) {
-    setFailedFor(src);
-    setFailed(null);
-  }
-  const wantsCover = mode !== "Off" && look?.source === "cover";
-  const pixels =
-    key === null
-      ? null
-      : (covers.get(key) ??
-        (src !== null && failed === src ? null : undefined));
+  const pixels = useCover(
+    mode !== "Off" && look?.source === "cover" ? art : null,
+  );
 
   useEffect(() => {
     const element = canvas.current;
@@ -102,32 +71,11 @@ export function PlayerBarVisualizer({
   }, []);
 
   useEffect(() => {
-    if (
-      !wantsCover ||
-      key === null ||
-      src === null ||
-      covers.has(key) ||
-      failed === src
-    )
-      return;
-    let current = true;
-    void loadCoverPixels(src).then((loaded) => {
-      if (loaded) remember(key, loaded);
-      if (!current) return;
-      if (loaded) setLoaded((count) => count + 1);
-      else setFailed(src);
-    });
-    return () => {
-      current = false;
-    };
-  }, [wantsCover, key, src, failed]);
-
-  useEffect(() => {
     looks.current = look;
     const element = canvas.current;
     if (!element || !look) return;
     // Until the new cover loads, the old colours stay.
-    if (look.source === "cover" && src !== null && pixels === undefined) return;
+    if (pixels === undefined) return;
     const target = resolveStops(
       look,
       pixels ? swatches(pixels, look) : null,
@@ -139,7 +87,7 @@ export function PlayerBarVisualizer({
       to: target,
       start: now,
     };
-  }, [look, src, pixels]);
+  }, [look, pixels]);
 
   const ready = look !== null;
   useEffect(() => {

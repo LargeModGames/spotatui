@@ -89,6 +89,12 @@ pub struct SettingsStrings {
   pub behavior_minimal_visualizer_description: &'static str,
   pub behavior_player_bar_visualizer_name: &'static str,
   pub behavior_player_bar_visualizer_description: &'static str,
+  pub behavior_artwork_background_name: &'static str,
+  pub behavior_artwork_background_description: &'static str,
+  pub behavior_artwork_background_intensity_name: &'static str,
+  pub behavior_artwork_background_intensity_description: &'static str,
+  pub behavior_artwork_background_audio_name: &'static str,
+  pub behavior_artwork_background_audio_description: &'static str,
   pub behavior_startup_route_name: &'static str,
   pub behavior_startup_route_description: &'static str,
   pub behavior_default_sort_playlist_tracks_name: &'static str,
@@ -374,6 +380,8 @@ pub struct SettingsStrings {
   pub option_look_terminal: &'static str,
   pub option_spectrum: &'static str,
   pub option_waveform: &'static str,
+  pub option_static: &'static str,
+  pub option_ambient: &'static str,
   pub option_custom: &'static str,
   pub delay_days: &'static str,
   pub delay_hours: &'static str,
@@ -561,6 +569,18 @@ impl SettingsStrings {
       "behavior.player_bar_visualizer" => (
         self.behavior_player_bar_visualizer_name,
         self.behavior_player_bar_visualizer_description,
+      ),
+      "behavior.artwork_background" => (
+        self.behavior_artwork_background_name,
+        self.behavior_artwork_background_description,
+      ),
+      "behavior.artwork_background_intensity" => (
+        self.behavior_artwork_background_intensity_name,
+        self.behavior_artwork_background_intensity_description,
+      ),
+      "behavior.artwork_background_audio" => (
+        self.behavior_artwork_background_audio_name,
+        self.behavior_artwork_background_audio_description,
       ),
       "behavior.startup_route" => (
         self.behavior_startup_route_name,
@@ -927,6 +947,9 @@ impl SettingsStrings {
       ("behavior.player_bar_visualizer", "Off") => self.off,
       ("behavior.player_bar_visualizer", "Spectrum") => self.option_spectrum,
       ("behavior.player_bar_visualizer", "Waveform") => self.option_waveform,
+      ("behavior.artwork_background", "Off") => self.off,
+      ("behavior.artwork_background", "Static") => self.option_static,
+      ("behavior.artwork_background", "Ambient") => self.option_ambient,
       ("theme.preset", "Custom") => self.option_custom,
       (
         "behavior.default_sort_playlist_tracks"

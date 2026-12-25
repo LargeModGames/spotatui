@@ -132,7 +132,7 @@
   gap: 8px;
   padding: 12px 16px;
   border-radius: var(--radius);
-  background: #181818;
+  background: var(--card);
 }
 
 .palette .label {

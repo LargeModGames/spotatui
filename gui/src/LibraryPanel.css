@@ -115,7 +115,7 @@
 
 .library-filters button[aria-pressed="true"] {
   background: var(--text);
-  color: var(--panel);
+  color: var(--accent-ink);
 }
 
 .library-find {
