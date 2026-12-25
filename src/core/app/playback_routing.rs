@@ -532,10 +532,36 @@ impl App {
 
   fn spotify_control_context(&self) -> Option<&CurrentPlaybackContext> {
     // A bound request needs a device ID. The ordinary transport can still
-    // ask Spotify to use its current device when the report has no ID.
-    self
-      .external_spotify_context()
-      .filter(|context| !self.soloist_is_target() && spotify_device_id(context).is_some())
+    // ask Spotify to use its current device when the report has no ID, and it
+    // decides whether a rebuild of our own device comes back playing.
+    self.external_spotify_context().filter(|context| {
+      !self.soloist_is_target()
+        && spotify_device_id(context).is_some()
+        && !self.names_own_device(context)
+    })
+  }
+
+  /// Whether Spotify reports our own device, which can outlive its player. The
+  /// teardown forgets the ID, so the name answers while a restore is waiting.
+  fn names_own_device(&self, context: &CurrentPlaybackContext) -> bool {
+    #[cfg(feature = "streaming")]
+    {
+      match &self.native_device_id {
+        Some(id) => context.device.id.as_ref() == Some(id),
+        None => {
+          self.native_playback_recovery.is_some()
+            && context
+              .device
+              .name
+              .eq_ignore_ascii_case(&self.user_config.behavior.streaming_device_name)
+        }
+      }
+    }
+    #[cfg(not(feature = "streaming"))]
+    {
+      let _ = context;
+      false
+    }
   }
 
   fn external_spotify_context(&self) -> Option<&CurrentPlaybackContext> {
@@ -2082,6 +2108,21 @@ mod tests {
 
     assert!(rx.try_recv().is_err());
     assert_eq!(app.status_message(), Some(SPOTIFY_PARKED_STATUS));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_phone_stays_bound_while_our_own_player_is_rebuilt() {
+    let (mut app, rx, _recovery_rx) = parked_native_app();
+    // Unlike a park, the teardown after a failed reconnect forgets the device ID.
+    app.native_parked = false;
+    app.native_device_id = None;
+    app.current_playback_context = Some(make_external_context());
+
+    app.toggle_playback();
+
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(request))
+      if request.device_id() == Some("external") && !request.enabled));
   }
 
   #[cfg(feature = "streaming")]
