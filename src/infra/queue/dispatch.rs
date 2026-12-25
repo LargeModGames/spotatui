@@ -2008,15 +2008,10 @@ mod tests {
       assert_context_handoff_plays(Source::Local, Source::Local).await;
     }
 
-    async fn assert_decoded_queue_resume_plays_successor(successor: Source, output_removed: bool) {
-      use crate::core::driver::{Driver, TickEnv};
-      use std::time::Instant;
-
-      let (app, rx) = test_app_with_rx();
-      let (player, mut output) = LocalPlayer::playing_for_test();
-      let dir = tempfile::tempdir().unwrap();
-      let wav = dir.path().join("next.wav");
-      let next_uri: String = match successor {
+    /// Put a silent track that `source` can play in `dir`, and return its URI.
+    async fn playable_item(app: &Arc<Mutex<App>>, dir: &std::path::Path, source: Source) -> String {
+      let wav = dir.join("next.wav");
+      match source {
         Source::Spotify => "spotify:track:next".into(),
         Source::Local => {
           write_wav(&wav, 44_100, 44_100);
@@ -2027,7 +2022,7 @@ mod tests {
           use std::os::unix::fs::PermissionsExt;
 
           write_wav(&wav, 44_100, 44_100);
-          let downloader = dir.path().join("yt-dlp");
+          let downloader = dir.join("yt-dlp");
           std::fs::write(
             &downloader,
             r#"#!/bin/sh
@@ -2044,8 +2039,71 @@ exit 1
             Some(downloader.to_string_lossy().into_owned());
           "youtube:next".into()
         }
+        #[cfg(feature = "subsonic")]
+        Source::Subsonic => {
+          use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+          write_wav(&wav, 44_100, 44_100);
+          let audio = std::fs::read(&wav).unwrap();
+          let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+          app.lock().await.user_config.behavior.subsonic_url =
+            Some(format!("http://{}", listener.local_addr().unwrap()));
+          tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+              request.push(stream.read_u8().await.unwrap());
+            }
+            let head = format!(
+              "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+              audio.len()
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            stream.write_all(&audio).await.unwrap();
+          });
+          "subsonic:track:next".into()
+        }
         _ => unreachable!(),
-      };
+      }
+    }
+
+    async fn assert_next_item_plays(
+      app: &Arc<Mutex<App>>,
+      player: &LocalPlayer,
+      source: Source,
+      uri: &str,
+    ) {
+      if source == Source::Spotify {
+        let guard = app.lock().await;
+        assert!(guard.queue_now_is_spotify());
+        assert_eq!(guard.queue_now_display().as_deref(), Some("Next - Artist"));
+        assert_eq!(guard.native_is_playing, Some(true), "Spotify loaded paused");
+      } else {
+        tokio::time::timeout(Duration::from_secs(3), async {
+          loop {
+            if let Some(QueueNowPlaying::Decoded(slot)) = app.lock().await.queue_now.as_ref() {
+              if !slot.advancing {
+                assert_eq!(slot.track.uri.as_deref(), Some(uri));
+                break;
+              }
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+          }
+        })
+        .await
+        .expect("the next decoded item should finish staging");
+        assert!(!player.is_paused(), "the next item was staged paused");
+      }
+    }
+
+    async fn assert_decoded_queue_resume_plays_successor(successor: Source, output_removed: bool) {
+      use crate::core::driver::{Driver, TickEnv};
+      use std::time::Instant;
+
+      let (app, rx) = test_app_with_rx();
+      let (player, mut output) = LocalPlayer::playing_for_test();
+      let dir = tempfile::tempdir().unwrap();
+      let next_uri = playable_item(&app, dir.path(), successor).await;
       let current = track("file:///music/current.wav", "Current");
       let fetch_id = publish_pending_decoded(&app, &player, &current, None).await;
       {
@@ -2114,28 +2172,7 @@ exit 1
         })
         .expect("the driver should advance the finished queue slot");
       assert!(route_queue_event(&app, &advance).await);
-
-      if successor == Source::Spotify {
-        let guard = app.lock().await;
-        assert!(guard.queue_now_is_spotify());
-        assert_eq!(guard.queue_now_display().as_deref(), Some("Next - Artist"));
-        assert_eq!(guard.native_is_playing, Some(true), "Spotify loaded paused");
-      } else {
-        tokio::time::timeout(Duration::from_secs(3), async {
-          loop {
-            if let Some(QueueNowPlaying::Decoded(slot)) = app.lock().await.queue_now.as_ref() {
-              if !slot.advancing {
-                assert_eq!(slot.track.uri.as_deref(), Some(next_uri.as_str()));
-                break;
-              }
-            }
-            tokio::time::sleep(Duration::from_millis(1)).await;
-          }
-        })
-        .await
-        .expect("the next decoded item should finish staging");
-        assert!(!player.is_paused(), "the next item was staged paused");
-      }
+      assert_next_item_plays(&app, &player, successor, &next_uri).await;
       mixer.abort();
     }
 
@@ -2158,6 +2195,68 @@ exit 1
     #[tokio::test]
     async fn queue_resume_after_media_pause_plays_the_next_youtube_track() {
       assert_decoded_queue_resume_plays_successor(Source::YouTube, false).await;
+    }
+
+    async fn assert_enter_plays_a_queue_item_after_space_paused(source: Source) {
+      use crate::core::action::Action;
+
+      let (app, rx) = test_app_with_rx();
+      let (player, mut output) = LocalPlayer::playing_for_test();
+      let mixer = tokio::spawn(async move {
+        loop {
+          output.by_ref().take(512).for_each(drop);
+          tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+      });
+      let dir = tempfile::tempdir().unwrap();
+      let next_uri = playable_item(&app, dir.path(), source).await;
+      let current = track("file:///music/current.wav", "Current");
+      publish_pending_decoded(&app, &player, &current, None).await;
+      {
+        let mut guard = app.lock().await;
+        let Some(QueueNowPlaying::Decoded(slot)) = guard.queue_now.as_mut() else {
+          unreachable!();
+        };
+        slot.advancing = false;
+        guard.seed_native_parked();
+        guard.claim_decoded_sink(Source::Local);
+        guard.native_queue.extend([
+          track("file:///music/skipped.wav", "Skipped"),
+          track(&next_uri, "Next"),
+        ]);
+        guard.apply(Action::TogglePlayback);
+        assert!(player.is_paused());
+        guard.apply(Action::PlayQueueItem {
+          uri: next_uri.clone(),
+          position: 1,
+        });
+      }
+      assert!(route_queue_event(&app, &rx.try_recv().unwrap()).await);
+      assert_next_item_plays(&app, &player, source, &next_uri).await;
+      mixer.abort();
+    }
+
+    #[tokio::test]
+    async fn enter_plays_a_local_queue_item_after_space_paused_the_queue() {
+      assert_enter_plays_a_queue_item_after_space_paused(Source::Local).await;
+    }
+
+    #[cfg(all(unix, feature = "youtube"))]
+    #[tokio::test]
+    async fn enter_plays_a_youtube_queue_item_after_space_paused_the_queue() {
+      assert_enter_plays_a_queue_item_after_space_paused(Source::YouTube).await;
+    }
+
+    #[cfg(feature = "subsonic")]
+    #[tokio::test]
+    async fn enter_plays_a_subsonic_queue_item_after_space_paused_the_queue() {
+      assert_enter_plays_a_queue_item_after_space_paused(Source::Subsonic).await;
+    }
+
+    // Stopping the decoded player waits for the mixer, which needs its own thread.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn enter_plays_a_spotify_queue_item_after_space_paused_the_queue() {
+      assert_enter_plays_a_queue_item_after_space_paused(Source::Spotify).await;
     }
 
     #[tokio::test]

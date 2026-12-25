@@ -121,11 +121,9 @@ impl App {
         self.suspend_native_spotify_context_mid_track();
       }
     }
-    #[cfg(feature = "streaming")]
-    if matches!(
-      crate::core::queue::queue_item_source(uri),
-      crate::core::queue::QueueItemSource::Spotify
-    ) {
+    // Picking an item asks for playback, even when the queue was paused.
+    #[cfg(feature = "queue")]
+    {
       self.queue_slot_desired_playing = true;
     }
     self.dispatch(IoEvent::AdvanceNativeQueue);
