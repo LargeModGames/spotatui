@@ -82,7 +82,7 @@
   padding: 0 12px;
   border-radius: 999px;
   background: var(--text);
-  color: var(--frame);
+  color: var(--text-ink);
 }
 
 .health .empty {
@@ -201,7 +201,7 @@
   padding: 24px 20px;
   overflow-y: auto;
   border-radius: var(--radius);
-  background: #181818;
+  background: var(--card);
 }
 
 .health h2 {
@@ -259,7 +259,7 @@
 .health-actions .primary {
   border: none;
   background: var(--text);
-  color: var(--frame);
+  color: var(--text-ink);
 }
 
 .health-actions .danger {

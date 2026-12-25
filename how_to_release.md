@@ -41,6 +41,27 @@ The desktop app installs an update only when its signature matches the public ke
 
 Without the secrets the `desktop` job fails, because the build refuses to make updater bundles it cannot sign.
 
+### Windows code signing (SignPath)
+
+The Windows row of the `desktop` job sends the app and then the installer to SignPath. A release candidate uses the `test-signing` policy. A stable tag uses the policy in the repository variable `SIGNPATH_RELEASE_POLICY`, and stays unsigned when that variable is not set.
+
+- A stable release needs two approvals on [SignPath](https://app.signpath.io), one for the app and one for the installer. Each request waits two hours. After that, re-run the failed row.
+- The repository needs the secret `SIGNPATH_API_TOKEN` (a CI user that is a submitter on both policies) and the variable `SIGNPATH_ORGANIZATION_ID`.
+- The SignPath project `spotatui` has two artifact configurations, `desktop-exe` and `desktop-installer`. They differ only in `PATH`: `spotatui-desktop.exe` and `*-setup.exe`.
+
+   ```xml
+   <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+     <parameters>
+       <parameter name="version" required="true" />
+     </parameters>
+     <zip-file>
+       <pe-file path="PATH" product-name="spotatui-desktop" product-version="${version}">
+         <authenticode-sign />
+       </pe-file>
+     </zip-file>
+   </artifact-configuration>
+   ```
+
 ## Pre-release (a maintainer smoke test that stays a draft)
 
 Use a SemVer pre-release tag like `v0.7.0-rc1` / `v0.7.0-beta.1`.

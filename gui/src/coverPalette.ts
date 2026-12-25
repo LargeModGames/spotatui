@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { LookInterpolation } from "./bindings/LookInterpolation";
 import type { VisualizerLook } from "./bindings/VisualizerLook";
 import {
@@ -12,6 +13,15 @@ import {
   type Rgb,
 } from "./visualizerModel";
 
+/** An item's cover: `key` names the picture, `src` loads it; null without one. */
+export interface CoverArt {
+  key: string;
+  src: string | null;
+}
+
+/** The same-origin URL of an item's cover, by its URI; null before the page may ask. */
+export type CoverSrc = (uri: string) => string | null;
+
 /** A colour of the cover and the part of the cover it stands for. */
 export interface Swatch {
   colour: Rgb;
@@ -19,17 +29,17 @@ export interface Swatch {
 }
 
 /** The cover is read at this size: enough for its colours, quick to scan. */
-const SAMPLE_SIZE = 64;
+export const SAMPLE_SIZE = 64;
 /** Under this linear saturation a colour counts as grey and keeps its saturation. */
 const GREY_SATURATION = 0.08;
 /** Under this OKLab chroma a colour sorts with the greys. */
 const GREY_CHROMA = 0.02;
 
 /** The cover's pixels at 64 x 64 as RGBA; null when it cannot load or be read. */
-export async function loadCoverPixels(
-  src: string,
-): Promise<Uint8ClampedArray | null> {
+async function loadCoverPixels(src: string): Promise<Uint8ClampedArray | null> {
   const image = new Image();
+  // A cover from another host is readable only when it is asked for this way.
+  image.crossOrigin = "anonymous";
   image.src = src;
   try {
     await image.decode();
@@ -43,6 +53,53 @@ export async function loadCoverPixels(
   } catch {
     return null;
   }
+}
+
+/** Covers whose pixels are kept, so an album played again needs no new load. */
+const KEPT_COVERS = 16;
+/** Pixels by cover key, of covers that loaded, and the loads under way. */
+const covers = new Map<string, Uint8ClampedArray>();
+const loading = new Map<string, Promise<Uint8ClampedArray | null>>();
+
+/** The pixels of the cover `key`, loaded once from `src` for everything that shows it. */
+function loadCover(
+  key: string,
+  src: string,
+): Promise<Uint8ClampedArray | null> {
+  const kept = covers.get(key);
+  if (kept) return Promise.resolve(kept);
+  const load =
+    loading.get(key) ??
+    loadCoverPixels(src).then((pixels) => {
+      loading.delete(key);
+      if (pixels) covers.set(key, pixels);
+      const oldest = covers.keys().next().value;
+      if (covers.size > KEPT_COVERS && oldest !== undefined)
+        covers.delete(oldest);
+      return pixels;
+    });
+  loading.set(key, load);
+  return load;
+}
+
+/** The pixels of `art`: the last cover's while it loads, undefined before the first, null without one. */
+export function useCover(
+  art: CoverArt | null,
+): Uint8ClampedArray | null | undefined {
+  const [pixels, setPixels] = useState<Uint8ClampedArray | null>();
+  const key = art?.key ?? null;
+  const src = art?.src ?? null;
+  useEffect(() => {
+    if (key === null || src === null) return;
+    let current = true;
+    void loadCover(key, src).then((loaded) => {
+      if (current) setPixels(loaded);
+    });
+    return () => {
+      current = false;
+    };
+  }, [key, src]);
+  return key === null || src === null ? null : pixels;
 }
 
 /** The cover's main colours, largest first: groups of colours within `min_distance`, each but the first filling `min_share`, greys only when asked or when nothing else is there. */

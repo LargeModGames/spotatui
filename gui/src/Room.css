@@ -14,6 +14,11 @@
   outline: none;
 }
 
+/* The cover's colours take the place of the grey. */
+.room-layer:has(> .backdrop[data-shown="true"]) > .room {
+  background: none;
+}
+
 .room figure {
   display: flex;
   flex-direction: column;
@@ -141,11 +146,11 @@
   width: 56px;
   height: 56px;
   background: var(--text);
-  color: var(--frame);
+  color: var(--text-ink);
 }
 
 .room-transport .play:not(:disabled):hover {
-  color: var(--frame);
+  color: var(--text-ink);
   transform: scale(1.04);
 }
 
@@ -256,14 +261,14 @@
 .room .lyrics ol {
   max-height: 46vh;
   overflow-y: auto;
-  color: rgb(255 255 255 / 35%);
+  color: var(--lyrics-future, rgb(255 255 255 / 35%));
   font-size: 26px;
   font-weight: 700;
   line-height: 1.4;
 }
 
 .room .lyrics li.sung {
-  color: rgb(255 255 255 / 70%);
+  color: var(--lyrics-past, rgb(255 255 255 / 70%));
 }
 
 .room .lyrics li[aria-current="true"] {

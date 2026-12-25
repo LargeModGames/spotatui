@@ -43,7 +43,7 @@
 
 .stats [role="tab"][aria-selected="true"] {
   background: var(--text);
-  color: var(--frame);
+  color: var(--text-ink);
 }
 
 .stats-head kbd {
@@ -68,7 +68,7 @@
 .stats-plays > div:not(.movements) {
   padding: 20px;
   border-radius: var(--radius);
-  background: #181818;
+  background: var(--card);
 }
 
 .stats .big {
@@ -224,7 +224,7 @@
   min-width: 0;
   padding: 16px;
   border-radius: var(--radius);
-  background: #181818;
+  background: var(--card);
 }
 
 .week div:hover {

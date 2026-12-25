@@ -1069,20 +1069,41 @@ function visualizerRow(mode: "Spectrum" | "Waveform"): SettingRow {
   );
 }
 
-/** Only the visualizer row, set to `mode`, with `look`. */
-export const visualizerSetting = (
-  mode: "Spectrum" | "Waveform",
-  look: VisualizerLook = DEFAULT_LOOK,
+const settingsWith = (
+  rows: SettingRow[],
+  visualizer: VisualizerLook = DEFAULT_LOOK,
 ): ServerMessage => ({
   kind: "settings",
   rev: 1,
-  payload: {
-    language: "en",
-    strings: strings.EN,
-    rows: [visualizerRow(mode)],
-    visualizer: look,
-  },
+  payload: { language: "en", strings: strings.EN, rows, visualizer },
 });
+
+/** Only the visualizer row, set to `mode`, with `look`. */
+export const visualizerSetting = (
+  mode: "Spectrum" | "Waveform",
+  look?: VisualizerLook,
+): ServerMessage => settingsWith([visualizerRow(mode)], look);
+
+/** Only the artwork background rows; Ambient would not hold still for a shot. */
+export function backdropSetting(mode: "Off" | "Static"): ServerMessage {
+  const options = ["Off", "Static", "Ambient"];
+  return settingsWith([
+    setting(
+      "artwork_background",
+      "interface",
+      "Artwork Background",
+      "Show the cover's colors behind every page; Ambient moves slowly while music plays",
+      { kind: "choice", value: mode, options, labels: options },
+    ),
+    setting(
+      "artwork_background_intensity",
+      "interface",
+      "Artwork Background Intensity",
+      "How strong the cover's colors are (0-100)",
+      { kind: "number", value: 80 },
+    ),
+  ]);
+}
 
 /** A cover in four bands: navy, coral, teal and sand, largest first. */
 export const stripedCover = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">

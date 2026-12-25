@@ -46,7 +46,7 @@
 
 .search-chips button[aria-pressed="true"] {
   background: var(--text);
-  color: var(--frame);
+  color: var(--text-ink);
 }
 
 .search-scope {
@@ -106,7 +106,7 @@
 .search-top {
   position: relative;
   border-radius: var(--radius);
-  background: #181818;
+  background: var(--card);
   transition: background 0.2s;
 }
 
