@@ -19,6 +19,7 @@
 //! charset-validated before being passed to `yt-dlp` (defense against argument
 //! injection; they are embedded in a full watch URL, never passed bare).
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
@@ -72,8 +73,8 @@ const FORMAT_SELECTOR: &str = "140/bestaudio[ext=m4a]/bestaudio";
 /// Extractor override for the download retry: YouTube's GVS PO-token
 /// enforcement 403s music-label content on the default player clients, while
 /// the embedded players still serve tokenless media URLs for any embeddable
-/// video — which label uploads are. Tried only after a default download
-/// fails, so healthy videos never pay for it; a non-embeddable gated video
+/// video — which label uploads are. Tried after an extraction or download
+/// error where changing clients may help. A non-embeddable gated video
 /// stays undownloadable without a real PO-token provider.
 const EMBEDDED_PLAYER_CLIENTS: &str = "youtube:player_client=web_embedded,tv_embedded";
 
@@ -436,7 +437,7 @@ impl YouTubeSource {
       .ok_or_else(|| anyhow!("Non-UTF-8 tempfile path"))?;
     let url = format!("https://www.youtube.com/watch?v={video_id}");
 
-    let stdout = run_with_embedded_fallback(|embedded| {
+    let stdout = run_with_embedded_fallback(DownloadKind::Audio, |embedded| {
       let args = download_args(dest, &url, embedded);
       async move {
         // `--no-part` writes into `dest` directly, so a failed attempt can
@@ -463,9 +464,8 @@ impl YouTubeSource {
     self.run_command(args, &extra_args, timeout).await
   }
 
-  /// Run `yt-dlp` with `args`, returning stdout. Fails with the tail of
-  /// stderr on a non-zero exit, a clear hint when the binary is missing, and
-  /// kills the process on timeout (so a wedged extractor can't leak).
+  /// Run `yt-dlp`, capturing both pipes. Report the final error and its
+  /// downloader diagnostic on a non-zero exit and kill on timeout.
   async fn run_command(
     &self,
     args: &[&str],
@@ -478,6 +478,9 @@ impl YouTubeSource {
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command
+      // Gettext downloaders use LANGUAGE for English diagnostics even with
+      // LC_ALL set. Unlike changing the locale, this preserves the encoding.
+      .env("LANGUAGE", "en")
       .arg("--ignore-config")
       .args(extra_args)
       .arg("--no-download-archive")
@@ -510,48 +513,35 @@ impl YouTubeSource {
     // would deadlock once the pipe buffer fills on large outputs.
     let mut stdout_pipe = child.stdout.take().context("yt-dlp stdout not piped")?;
     let mut stderr_pipe = child.stderr.take().context("yt-dlp stderr not piped")?;
-    let io = async {
-      let (mut out, mut err) = (String::new(), String::new());
-      let _ = tokio::join!(
-        stdout_pipe.read_to_string(&mut out),
-        stderr_pipe.read_to_string(&mut err),
-      );
-      (out, err)
-    };
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let (_, _, status) = tokio::time::timeout(timeout, async {
+      tokio::try_join!(
+        stdout_pipe.read_to_end(&mut stdout),
+        stderr_pipe.read_to_end(&mut stderr),
+        child.wait(),
+      )
+    })
+    .await
+    .map_err(|_| anyhow!("yt-dlp timed out after {}s", timeout.as_secs()))?
+    .context("collecting yt-dlp output")?;
 
-    let ((stdout, stderr), status) =
-      tokio::time::timeout(timeout, async { tokio::join!(io, child.wait()) })
-        .await
-        .map_err(|_| anyhow!("yt-dlp timed out after {}s", timeout.as_secs()))?;
-
-    let status = status.context("waiting for yt-dlp")?;
     if !status.success() {
-      // yt-dlp's real error is the last stderr lines ("ERROR: ...").
-      let tail: String = stderr
-        .lines()
-        .rev()
-        .take(3)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<Vec<_>>()
-        .join(" | ");
-      let error = anyhow!(
-        "yt-dlp failed ({}): {}",
-        status,
-        if tail.is_empty() {
-          "no error output"
-        } else {
-          tail.as_str()
-        }
+      let (detail, retry_embedded) = ytdlp_exit_detail(
+        &String::from_utf8_lossy(&stderr),
+        &String::from_utf8_lossy(&stdout),
       );
+      let detail = redact_diagnostic_urls(&detail);
+      let error = anyhow::Error::new(YtdlpExitError {
+        message: format!("yt-dlp failed ({status}): {detail}"),
+        retry_embedded: status.code().is_some() && retry_embedded,
+      });
       if status.code().is_some() {
         let hint = YtdlpError::WithConfigHint(error.to_string());
         return Err(error.context(hint));
       }
       return Err(error);
     }
-    Ok(stdout)
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
   }
 }
 
@@ -647,25 +637,277 @@ pub(crate) mod job {
   }
 }
 
-/// The download's attempt sequence: the default clients first, then one
-/// retry through the embedded players (see [`EMBEDDED_PLAYER_CLIENTS`]). On
-/// a double failure the *primary* error surfaces: it names the canonical
-/// problem (403, missing binary, dead network), where the fallback's usually
-/// degenerates to a less useful "format not available".
-async fn run_with_embedded_fallback<T, F, Fut>(mut attempt: F) -> Result<T>
+#[derive(Debug)]
+struct YtdlpExitError {
+  message: String,
+  retry_embedded: bool,
+}
+
+impl std::fmt::Display for YtdlpExitError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(&self.message)
+  }
+}
+
+impl std::error::Error for YtdlpExitError {}
+
+fn ytdlp_exit_detail(stderr: &str, stdout: &str) -> (String, bool) {
+  let stderr = strip_sgr(stderr);
+  // Progress or debug lines can follow the final yt-dlp error.
+  let mut lines = stderr.lines().rev();
+  let Some(error) = lines.find_map(ytdlp_error_message) else {
+    let detail = if stderr.trim().is_empty() {
+      "no error output".to_string()
+    } else {
+      let mut tail: Vec<_> = stderr.lines().rev().take(3).collect();
+      tail.reverse();
+      tail.join(" | ")
+    };
+    return (detail, false);
+  };
+  let summary = format!("ERROR: {error}");
+  let Some(downloader) = external_downloader_exit(error) else {
+    return (summary, should_retry_embedded(error));
+  };
+
+  // External downloaders print their own diagnostics before yt-dlp's exit
+  // summary. An earlier yt-dlp error belongs to a separate failure.
+  let mut diagnostics = lines
+    .take_while(|line| ytdlp_error_message(line).is_none())
+    .map(str::trim)
+    .filter(|line| {
+      !line.is_empty()
+        && !["WARNING:", "[debug]", "[download]", "[info]", "[youtube]"]
+          .iter()
+          .any(|prefix| line.starts_with(prefix))
+    });
+  let last_line = diagnostics.next();
+  // aria2c normally logs to stdout, alongside yt-dlp's JSON metadata.
+  let aria2c_stdout = strip_sgr(if downloader == "aria2c" { stdout } else { "" });
+  let aria2c_lines = aria2c_stdout
+    .lines()
+    .rev()
+    .flat_map(|line| line.rsplit('\r'))
+    .map(str::trim);
+  if let Some(record) = aria2c_error_record(aria2c_lines.clone()) {
+    // Some responses (including 404) have no status= line. Once a complete
+    // record is present, an older response cannot explain this failure.
+    let retry = external_http_status(downloader, &record) == Some(403);
+    return (format!("{record} | {summary}"), retry);
+  }
+  // Without a full record, use the last recognizable HTTP response or diagnostic.
+  let response = last_line
+    .into_iter()
+    .chain(diagnostics)
+    .chain(aria2c_lines.filter(|line| !line.starts_with('{')))
+    .find_map(|line| external_http_status(downloader, line).map(|status| (line, status)));
+  let diagnostic = response
+    .map(|(line, _)| line.to_owned())
+    .or_else(|| last_line.map(str::to_owned));
+  let detail = match diagnostic {
+    Some(diagnostic) => format!("{diagnostic} | {summary}"),
+    None => summary,
+  };
+  (detail, response.is_some_and(|(_, status)| status == 403))
+}
+
+/// Keep the URL's host and path for diagnosis, without forwarding credentials
+/// or signed query parameters from the downloader to status messages or logs.
+fn redact_diagnostic_urls(detail: &str) -> String {
+  let delimiter = |c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>' | '`');
+  let scheme_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
+  let mut redacted = String::with_capacity(detail.len());
+  for span in detail.split_inclusive(delimiter) {
+    let (mut token, suffix) = span.split_at(span.trim_end_matches(delimiter).len());
+    while let Some((prefix, url)) = token.split_once("://") {
+      let query_start = url.find('?').unwrap_or(url.len());
+      let next_url = url.match_indices("://").find_map(|(index, _)| {
+        let before_scheme = url[..index].trim_end_matches(scheme_char);
+        let end = before_scheme.trim_end_matches(',').len();
+        // A forwarded URL can start in the path. Inside a query, keep the
+        // value redacted unless a comma introduces a separate diagnostic URL.
+        (end < before_scheme.len() || end < query_start).then_some(end)
+      });
+      let (url, rest) = url.split_at(next_url.unwrap_or(url.len()));
+      let url = &url[..query_start.min(url.len())];
+      let (authority, path) = url.split_at(url.find(['/', '#']).unwrap_or(url.len()));
+      let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+      redacted.push_str(prefix);
+      redacted.push_str("://");
+      redacted.push_str(host);
+      redacted.push_str(path);
+      token = rest;
+    }
+    redacted.push_str(token);
+    redacted.push_str(suffix);
+  }
+  redacted
+}
+
+fn aria2c_error_record<'a>(newest_first: impl Iterator<Item = &'a str>) -> Option<String> {
+  // The console logger prints a timestamp and level, then any exception stack
+  // immediately after the header. A different kind of line breaks the record.
+  let mut record = Vec::new();
+  for line in newest_first {
+    if line.as_bytes().first().is_some_and(u8::is_ascii_digit)
+      && line.split_ascii_whitespace().nth(2) == Some("[ERROR]")
+    {
+      record.push(line);
+      record.reverse();
+      return Some(record.join(" | "));
+    }
+    if line.starts_with("Exception: [") || line.starts_with("-> [") {
+      record.push(line);
+    } else {
+      record.clear();
+    }
+  }
+  None
+}
+
+fn ytdlp_error_message(line: &str) -> Option<&str> {
+  line.trim_start().strip_prefix("ERROR:").map(str::trim)
+}
+
+/// Remove SGR styling, including the inline color in aria2c's `[ERROR]` tag.
+fn strip_sgr(text: &str) -> Cow<'_, str> {
+  const CSI: &str = "\x1b[";
+  let Some((prefix, tail)) = text.split_once(CSI) else {
+    return Cow::Borrowed(text);
+  };
+  let mut plain = String::with_capacity(text.len());
+  plain.push_str(prefix);
+  for span in tail.split(CSI) {
+    if let Some(uncolored) = span
+      .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ';' | ':'))
+      .strip_prefix('m')
+    {
+      plain.push_str(uncolored);
+    } else {
+      plain.push_str(CSI);
+      plain.push_str(span);
+    }
+  }
+  Cow::Owned(plain)
+}
+
+fn external_downloader_exit(error: &str) -> Option<&str> {
+  let (downloader, code) = error.split_once(" exited with code ")?;
+  code.parse::<i32>().ok()?;
+  matches!(
+    downloader,
+    "aria2c" | "axel" | "curl" | "ffmpeg" | "httpie" | "wget"
+  )
+  .then_some(downloader)
+}
+
+fn external_http_status(downloader: &str, diagnostic: &str) -> Option<u16> {
+  let diagnostic = diagnostic.to_ascii_lowercase();
+  let response = match downloader {
+    "wget" => diagnostic.rsplit_once("error ")?.1,
+    "axel" => match diagnostic.strip_prefix("error ") {
+      Some(error) => {
+        let (status, _) = error.split_once(':')?;
+        if status.len() != 3 {
+          return None;
+        }
+        return status
+          .parse()
+          .ok()
+          .filter(|status| (300..600).contains(status));
+      }
+      None => diagnostic
+        .strip_prefix("http/")?
+        .split_ascii_whitespace()
+        .nth(1)?,
+    },
+    "curl" => diagnostic.strip_prefix("curl: (22) the requested url returned error: ")?,
+    "aria2c" => {
+      diagnostic
+        .split_once("the response status is not successful. status=")?
+        .1
+    }
+    "ffmpeg" => diagnostic.rsplit_once("http error ")?.1,
+    "httpie" => diagnostic.strip_prefix("http ").or_else(|| {
+      diagnostic
+        .split_once(": warning: http ")
+        .map(|(_, status)| status)
+    })?,
+    _ => return None,
+  };
+  response
+    .split(|c: char| !c.is_ascii_digit())
+    .next()?
+    .parse()
+    .ok()
+}
+
+fn should_retry_embedded(error: &str) -> bool {
+  let error = error.to_ascii_lowercase();
+  [
+    "po token",
+    "po-token",
+    "http error 403",
+    "403 forbidden",
+    "requested format is not available",
+    "the downloaded file is empty",
+    "did not get any data blocks",
+  ]
+  .iter()
+  .any(|marker| error.contains(marker))
+    || error
+      .strip_prefix("[youtube] ")
+      .and_then(|error| error.split_once(": "))
+      .is_some_and(|(_, detail)| detail.starts_with("no video formats found!"))
+    || error.split_once("fragment ").is_some_and(|(_, detail)| {
+      detail
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .trim_start()
+        .starts_with("not found")
+    })
+}
+
+enum DownloadKind {
+  Audio,
+  #[cfg(feature = "youtube-video")]
+  Video,
+}
+
+/// Try the default clients first, then at most one retry through the embedded
+/// players. Keep the primary error when both attempts fail.
+async fn run_with_embedded_fallback<T, F, Fut>(kind: DownloadKind, mut attempt: F) -> Result<T>
 where
   F: FnMut(bool) -> Fut,
   Fut: std::future::Future<Output = Result<T>>,
 {
-  match attempt(false).await {
+  let primary = match attempt(false).await {
+    Ok(out) => return Ok(out),
+    Err(error) => error,
+  };
+  let retry = match kind {
+    DownloadKind::Audio => {
+      matches!(
+        primary.downcast_ref::<YtdlpError>(),
+        Some(YtdlpError::NoAudioFile)
+      ) || primary
+        .downcast_ref::<YtdlpExitError>()
+        .is_some_and(|error| error.retry_embedded)
+    }
+    // Video shares a deadline across both attempts and owns cancellation.
+    #[cfg(feature = "youtube-video")]
+    DownloadKind::Video => true,
+  };
+  if !retry {
+    return Err(primary);
+  }
+  match attempt(true).await {
     Ok(out) => Ok(out),
-    Err(primary) => match attempt(true).await {
-      Ok(out) => Ok(out),
-      Err(fallback) => {
-        log::info!("youtube: embedded-client download fallback also failed: {fallback:#}");
-        Err(primary)
-      }
-    },
+    Err(fallback) => {
+      log::info!("youtube: embedded-client download fallback also failed: {fallback:#}");
+      Err(primary)
+    }
   }
 }
 
@@ -723,7 +965,8 @@ fn download_args<'a>(dest: &'a str, url: &'a str, embedded_fallback: bool) -> Ve
     "--no-part",
     "--no-warnings",
     "--no-progress",
-    "--quiet",
+    // --print implies --quiet, which silences the FFmpeg HTTP error we need.
+    "--no-quiet",
     "-o",
     dest,
     url,
@@ -1054,7 +1297,7 @@ mod tests {
   #[tokio::test]
   async fn download_fallback_never_runs_after_a_primary_success() {
     let mut attempts = Vec::new();
-    run_with_embedded_fallback(|embedded| {
+    run_with_embedded_fallback(DownloadKind::Audio, |embedded| {
       attempts.push(embedded);
       async { Ok(()) }
     })
@@ -1066,13 +1309,19 @@ mod tests {
   #[tokio::test]
   async fn download_retries_exactly_once_through_the_embedded_clients() {
     let mut attempts = Vec::new();
-    run_with_embedded_fallback(|embedded| {
+    run_with_embedded_fallback(DownloadKind::Audio, |embedded| {
       attempts.push(embedded);
       async move {
         if embedded {
           Ok(())
         } else {
-          Err(anyhow!("HTTP Error 403"))
+          Err(
+            YtdlpExitError {
+              message: "HTTP Error 403".into(),
+              retry_embedded: true,
+            }
+            .into(),
+          )
         }
       }
     })
@@ -1083,16 +1332,290 @@ mod tests {
 
   #[tokio::test]
   async fn double_download_failure_surfaces_the_primary_error() {
-    let err = run_with_embedded_fallback::<(), _, _>(|embedded| async move {
-      Err(anyhow!(if embedded {
-        "format not available"
-      } else {
-        "HTTP Error 403"
-      }))
+    let err = run_with_embedded_fallback::<(), _, _>(DownloadKind::Audio, |embedded| async move {
+      Err(
+        YtdlpExitError {
+          message: if embedded {
+            "format not available"
+          } else {
+            "HTTP Error 403"
+          }
+          .into(),
+          retry_embedded: true,
+        }
+        .into(),
+      )
     })
     .await
     .unwrap_err();
     assert!(err.to_string().contains("403"), "got: {err}");
+  }
+
+  #[tokio::test]
+  async fn a_timeout_does_not_start_an_embedded_client_retry() {
+    let mut attempts = Vec::new();
+    let error = run_with_embedded_fallback::<(), _, _>(DownloadKind::Audio, |embedded| {
+      attempts.push(embedded);
+      async { Err(anyhow!("yt-dlp timed out")) }
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(attempts, [false]);
+    assert_eq!(error.to_string(), "yt-dlp timed out");
+  }
+
+  #[test]
+  fn embedded_retry_requires_a_matching_error_line() {
+    let retry = |stderr: &str| ytdlp_exit_detail(stderr, "").1;
+    for detail in [
+      "A PO Token is required",
+      "A PO-token is required",
+      "HTTP Error 403: Forbidden",
+      "403 Forbidden",
+      "Requested format is not available. Use --list-formats",
+      "The downloaded file is empty",
+      "Did not get any data blocks",
+      "fragment 7 not found, unable to continue",
+      "fragment not found, unable to continue",
+    ] {
+      assert!(retry(&format!(
+        "ERROR: [youtube] {detail}\ninfo 1\ninfo 2\ninfo 3\ninfo 4\n"
+      )));
+    }
+    assert!(retry("\x1b[0;31mERROR:\x1b[0m HTTP Error 403: Forbidden"));
+    for stderr in [
+      "curl: (22) The requested URL returned error: 403\nERROR: curl exited with code 22",
+      "The response status is not successful. status=403\nERROR: aria2c exited with code 22",
+      "[https @ 0x0] HTTP error 403 Forbidden\nERROR: ffmpeg exited with code 1",
+    ] {
+      assert!(retry(stderr), "{stderr}");
+    }
+    for stderr in [
+      "WARNING: PO Token is missing\nERROR: This video is unavailable",
+      "ERROR: HTTP Error 403: Forbidden\nERROR: No space left on device",
+      "ERROR: HTTP Error 503: Service Unavailable",
+      "ERROR: Temporary failure in name resolution",
+      "ERROR: fragment downloader not found",
+      "ERROR: [generic] video: No video formats found!",
+      "ERROR: [youtube] video: This video is DRM protected",
+      "WARNING: HTTP Error 403: Forbidden\nERROR: wget exited with code 8",
+      "ERROR: HTTP Error 403: Forbidden\nERROR: wget exited with code 8",
+      "12:34:56 ERROR 403: Forbidden.\n12:34:57 ERROR 503: Service Unavailable.\nERROR: wget exited with code 8",
+      "12:34:56 ERROR 403: Forbidden.\nERROR: unknown exited with code 8",
+    ] {
+      assert!(!retry(stderr), "{stderr}");
+    }
+  }
+
+  #[test]
+  fn wget_and_default_downloader_ignore_stdout_on_failure() {
+    for (stderr, stdout) in [
+      (
+        "ERROR: wget exited with code 8",
+        "12:34:56 ERROR 403: Forbidden.",
+      ),
+      (
+        "ERROR: unable to download video data",
+        "ERROR: HTTP Error 403: Forbidden",
+      ),
+    ] {
+      assert_eq!(
+        ytdlp_exit_detail(stderr, stdout),
+        (stderr.to_owned(), false)
+      );
+    }
+  }
+
+  #[test]
+  fn axel_error_prefix_requires_a_three_digit_http_status() {
+    for (code, expected) in [
+      ("22", None),
+      ("299", None),
+      ("300", Some(300)),
+      ("599", Some(599)),
+      ("600", None),
+      ("0403", None),
+    ] {
+      let diagnostic = format!("error {code}: download failed");
+      assert_eq!(
+        external_http_status("axel", &diagnostic),
+        expected,
+        "{diagnostic}"
+      );
+    }
+  }
+
+  #[cfg(unix)]
+  async fn run_fake_download(primary: &str, fallback: &str) -> (Vec<bool>, Result<String>) {
+    let (_primary_dir, primary) = config_isolation::fake_ytdlp(primary);
+    let (_fallback_dir, fallback) = config_isolation::fake_ytdlp(fallback);
+    let mut attempts = Vec::new();
+    let result = run_with_embedded_fallback(DownloadKind::Audio, |embedded| {
+      attempts.push(embedded);
+      let source = if embedded { &fallback } else { &primary };
+      async move { source.run(&[], Duration::from_secs(5)).await }
+    })
+    .await;
+    (attempts, result)
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn double_download_failure_keeps_the_primary_error_above_the_stderr_tail() {
+    let (attempts, result) = run_fake_download(
+      "printf '%s\\n' 'ERROR: HTTP Error 403: Forbidden' one two three four >&2; exit 1",
+      "echo 'ERROR: Requested format is not available' >&2; exit 1",
+    )
+    .await;
+    assert_eq!(attempts, [false, true]);
+    assert!(result
+      .unwrap_err()
+      .to_string()
+      .ends_with("ERROR: HTTP Error 403: Forbidden"));
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn youtube_no_formats_retries_through_the_embedded_clients() {
+    let (attempts, result) = run_fake_download(
+      "echo 'ERROR: [youtube] 5NV6Rdv1a3I: No video formats found!; please report this issue' >&2; exit 1",
+      "printf audio",
+    )
+    .await;
+    assert_eq!(attempts, [false, true], "{result:?}");
+    assert_eq!(result.unwrap(), "audio");
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn wget_media_403_retries_and_keeps_the_primary_diagnostic() {
+    let (attempts, result) = run_fake_download(
+      "printf '%s\\n' '12:34:56 ERROR 403: Forbidden.' '' '' 'ERROR: wget exited with code 8' one two three four >&2; exit 1",
+      "echo 'ERROR: Requested format is not available' >&2; exit 1",
+    )
+    .await;
+    let error = result.unwrap_err().to_string();
+    assert_eq!(attempts, [false, true], "{error}");
+    assert!(error.contains("ERROR 403: Forbidden."), "{error}");
+    assert!(error.contains("wget exited with code 8"), "{error}");
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn ffmpeg_media_403_from_download_args_triggers_embedded_retry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("yt-dlp");
+    std::fs::write(
+      &script,
+      format!(
+        r#"#!/bin/sh
+quiet=yes # --print implies quiet unless explicitly overridden.
+for arg do
+  case "$arg" in
+    --quiet) quiet=yes ;;
+    --no-quiet) quiet=no ;;
+    "{EMBEDDED_PLAYER_CLIENTS}")
+      printf 'retried\n' > "$0.retried"
+      printf '%s\n' 'ERROR: Requested format is not available' >&2
+      exit 1 ;;
+  esac
+done
+if [ "$quiet" = no ]; then
+  printf '%s\n' '[https @ 0x0] HTTP error 403 Forbidden' >&2
+fi
+printf '%s\n' 'ERROR: ffmpeg exited with code 1' >&2
+exit 1
+"#
+      ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let source = YouTubeSource::new(Some(script.to_str().unwrap().into()));
+    let error = source
+      .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
+      .await
+      .unwrap_err()
+      .to_string();
+    assert!(dir.path().join("yt-dlp.retried").is_file(), "{error}");
+    assert!(error.contains("HTTP error 403 Forbidden"), "{error}");
+    assert!(error.contains("ffmpeg exited with code 1"), "{error}");
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn wget_media_503_keeps_the_diagnostic_without_retrying() {
+    let (attempts, result) = run_fake_download(
+      "printf '%s\\n' '12:34:56 ERROR 503: Service Unavailable.' '' '' 'ERROR: wget exited with code 8' >&2; exit 1",
+      "echo 'ERROR: Requested format is not available' >&2; exit 1",
+    )
+    .await;
+    let error = result.unwrap_err().to_string();
+    assert_eq!(attempts, [false], "{error}");
+    assert!(error.contains("ERROR 503: Service Unavailable."), "{error}");
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn download_does_not_retry_an_http_503_exit() {
+    let (attempts, result) = run_fake_download(
+      "echo 'ERROR: unable to download video data: HTTP Error 503: Service Unavailable' >&2; exit 1",
+      "echo 'ERROR: Requested format is not available' >&2; exit 1",
+    )
+    .await;
+    let error = result.unwrap_err().to_string();
+    assert_eq!(attempts, [false], "{error}");
+    assert!(
+      error.contains("HTTP Error 503: Service Unavailable"),
+      "{error}"
+    );
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn download_retries_after_a_matching_error_above_the_display_tail() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("yt-dlp");
+    std::fs::write(
+      &script,
+      format!(
+        r#"#!/bin/sh
+case "$*" in
+  *"{EMBEDDED_PLAYER_CLIENTS}"*)
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = "-o" ]; then
+        shift
+        printf audio > "$1"
+      fi
+      shift
+    done
+    printf '{{"id":"5NV6Rdv1a3I","title":"Vid\351o","duration":1}}\n'
+    ;;
+  *)
+    printf 'ERROR: Vid\351o: HTTP Error 403: Forbidden\n' >&2
+    printf '%s\n' 'info 1' 'info 2' 'info 3' 'info 4' >&2
+    exit 1
+    ;;
+esac
+"#
+      ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let source = YouTubeSource::new(Some(script.to_str().unwrap().into()));
+    let dest = dir.path().join("audio.m4a");
+    let track = source
+      .download_audio("5NV6Rdv1a3I", &dest)
+      .await
+      .unwrap()
+      .unwrap();
+    assert_eq!(track.name, "Vid\u{fffd}o");
+    assert_eq!(std::fs::read(dest).unwrap(), b"audio");
   }
 
   #[tokio::test]
@@ -1168,7 +1691,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    fn fake_ytdlp(body: &str) -> (tempfile::TempDir, YouTubeSource) {
+    pub(super) fn fake_ytdlp(body: &str) -> (tempfile::TempDir, YouTubeSource) {
       let dir = tempfile::tempdir().unwrap();
       let script = dir.path().join("yt-dlp");
       std::fs::write(
@@ -1195,6 +1718,333 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
 "#;
+
+    // Console records captured from aria2c 1.37.0 against a loopback server.
+    const ARIA2C_FORBIDDEN: &str = concat!(
+      "12/23 18:23:56 [\x1b[1;31mERROR\x1b[0m] CUID#7 - Download aborted. URI=http://127.0.0.1:57698/403\n",
+      "Exception: [AbstractCommand.cc:351] errorCode=22 URI=http://127.0.0.1:57698/403\n",
+      "  -> [HttpSkipResponseCommand.cc:240] errorCode=22 The response status is not successful. status=403",
+    );
+    const ARIA2C_MISSING: &str = concat!(
+      "12/23 18:23:56 [\x1b[1;31mERROR\x1b[0m] CUID#7 - Download aborted. URI=http://127.0.0.1:57698/404\n",
+      "Exception: [AbstractCommand.cc:351] errorCode=3 URI=http://127.0.0.1:57698/404\n",
+      "  -> [HttpSkipResponseCommand.cc:219] errorCode=3 Resource not found",
+    );
+    const ARIA2C_REFUSED: &str = concat!(
+      "12/23 18:24:16 [\x1b[1;31mERROR\x1b[0m] CUID#7 - Download aborted. URI=http://127.0.0.1:57701/refused\n",
+      "Exception: [AbstractCommand.cc:856] errorCode=1 Failed to establish connection, cause: Connection refused",
+    );
+
+    #[test]
+    fn aria2c_colored_404_displays_the_missing_resource() {
+      let (detail, retry) = ytdlp_exit_detail("ERROR: aria2c exited with code 3", ARIA2C_MISSING);
+      assert!(detail.contains("Resource not found"), "{detail}");
+      assert!(!detail.contains('\x1b'), "{detail:?}");
+      assert!(!retry);
+    }
+
+    #[test]
+    fn a_later_aria2c_not_found_supersedes_a_forbidden_response() {
+      let stdout = format!("{ARIA2C_FORBIDDEN}\n\n{ARIA2C_MISSING}");
+      let (detail, retry) = ytdlp_exit_detail("ERROR: aria2c exited with code 3", &stdout);
+      assert!(detail.contains("Resource not found"), "{detail}");
+      assert!(!detail.contains("status=403"), "{detail}");
+      assert!(!retry);
+    }
+
+    #[test]
+    fn aria2c_colored_connection_error_displays_the_root_cause() {
+      let alternate = ARIA2C_REFUSED
+        .replace("\x1b[1;31m", "\x1b[38:5:9m")
+        .replace("\x1b[0m", "\x1b[m");
+      for record in [ARIA2C_REFUSED, &alternate] {
+        let (detail, retry) = ytdlp_exit_detail("ERROR: aria2c exited with code 1", record);
+        assert!(detail.contains("Connection refused"), "{detail}");
+        assert!(detail.contains("[ERROR]"), "{detail}");
+        assert!(!detail.contains('\x1b'), "{detail:?}");
+        assert!(!retry);
+      }
+    }
+
+    #[tokio::test]
+    async fn download_errors_remove_url_credentials_and_queries() {
+      let record = ARIA2C_MISSING.replace(
+        "http://127.0.0.1:57698/404",
+        "https://fixture-user:fixture-password@media.example/audio?sig=fixture-signature&expire=123",
+      );
+      let (dir, source) = fake_ytdlp(&format!(
+        r#"
+printf '%s\n' '{record}'
+printf '%s\n' 'ERROR: aria2c exited with code 3' >&2
+exit 1
+"#
+      ));
+      let error = source
+        .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
+        .await
+        .unwrap_err();
+      let detail = format!("{error:#}");
+      assert!(detail.contains("Resource not found"), "{detail}");
+      assert!(
+        detail.contains("URI=https://media.example/audio"),
+        "{detail}"
+      );
+      for secret in ["fixture-user", "fixture-password", "sig=", "expire="] {
+        assert!(!detail.contains(secret), "{detail}");
+      }
+    }
+
+    #[test]
+    fn diagnostic_urls_keep_the_host_and_path_beside_the_error() {
+      let detail =
+        "<HTTPS://alice:pw@[::1]:443/at@path?q=token> refused \"http://bob@host?key=value\"";
+      assert_eq!(
+        redact_diagnostic_urls(detail),
+        "<HTTPS://[::1]:443/at@path> refused \"http://host\""
+      );
+    }
+
+    #[test]
+    fn diagnostic_urls_redact_comma_separated_addresses() {
+      assert_eq!(
+        redact_diagnostic_urls("URI=https://alice:pw@one/a?sig=one,http://bob:pw@two/b?sig=two"),
+        "URI=https://one/a,http://two/b"
+      );
+    }
+
+    #[test]
+    fn diagnostic_urls_redact_forwarded_addresses() {
+      assert_eq!(
+        redact_diagnostic_urls("http://proxy/https://user:pw@host/media?sig=token"),
+        "http://proxy/https://host/media"
+      );
+    }
+
+    #[tokio::test]
+    async fn downloads_request_english_diagnostics_without_changing_lc_all() {
+      const TEST_LOCALE: &str = "SPOTATUI_TEST_YTDLP_EXPECTED_LC_ALL";
+      if let Ok(lc_all) = std::env::var(TEST_LOCALE) {
+        let (dir, source) = fake_ytdlp(
+          r#"printf 'ERROR: LANGUAGE=%s LC_ALL=%s\n' "${LANGUAGE-unset}" "${LC_ALL-unset}" >&2; exit 1"#,
+        );
+        let audio_error = source
+          .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
+          .await
+          .unwrap_err()
+          .to_string();
+        let expected = format!("LANGUAGE=en LC_ALL={lc_all}");
+
+        #[cfg(feature = "youtube-video")]
+        {
+          use crate::core::video::{VideoClass, VideoFailure, VideoFetchOutcome};
+          let (_keep_alive, cancel) = tokio::sync::watch::channel(());
+          let video = video::download_video(
+            &source,
+            "youtube:5NV6Rdv1a3I",
+            1000,
+            VideoClass::Cells,
+            cancel,
+          )
+          .await;
+          let Some(VideoFetchOutcome::Failed(VideoFailure::YtdlpFailed(video_error))) = video
+          else {
+            panic!("expected a video downloader diagnostic, got {video:?}");
+          };
+          assert!(
+            video_error.contains(&expected),
+            "video: {video_error}\naudio: {audio_error}"
+          );
+        }
+        assert!(audio_error.contains(&expected), "audio: {audio_error}");
+        return;
+      }
+
+      let test = concat!(
+        module_path!(),
+        "::downloads_request_english_diagnostics_without_changing_lc_all"
+      );
+      let (_, test) = test.split_once("::").unwrap();
+      for lc_all in [None, Some("zh_CN.UTF-8")] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+          .args(["--exact", test, "--nocapture"])
+          .env("LANGUAGE", "zh_CN")
+          .env(TEST_LOCALE, lc_all.unwrap_or("unset"))
+          .env_remove("LC_ALL");
+        if let Some(lc_all) = lc_all {
+          child.env("LC_ALL", lc_all);
+        }
+        let output = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+          output.status.success() && stdout.contains("1 passed"),
+          "{stdout}\n{}",
+          String::from_utf8_lossy(&output.stderr)
+        );
+      }
+    }
+
+    #[test]
+    fn aria2c_non_http_errors_keep_the_latest_stdout_diagnostic() {
+      let error =
+        "12/10 16:00:00 [ERROR] CUID#7 - Download aborted. URI=https://media.example/audio";
+      let exception =
+        "Exception: [AbstractCommand.cc:351] errorCode=19 URI=https://media.example/audio";
+      let cause = "  -> [NameResolver.cc:60] errorCode=19 Failed to resolve the hostname media.example, cause: Name or service not known";
+      let summary = "ERROR: aria2c exited with code 19";
+      let stdout = [
+        "12/10 15:59:59 [ERROR] earlier error",
+        "Exception: [Earlier.cc:1] errorCode=19 Earlier failure",
+        "[#123456 0B/0B CN:1 DL:0B]\r",
+        error,
+        exception,
+        cause,
+        "[#123456 0B/0B CN:1 DL:0B]\r\nDownload Results:",
+        r#"{"title": "a [ERROR] song"}"#,
+      ]
+      .join("\n");
+      assert_eq!(
+        ytdlp_exit_detail(summary, &stdout),
+        ([error, exception, cause.trim(), summary].join(" | "), false)
+      );
+    }
+
+    #[tokio::test]
+    async fn aria2c_download_uses_stdout_for_its_latest_http_status() {
+      let response = "The response status is not successful. status=";
+      for (diagnostics, latest) in [
+        (ARIA2C_FORBIDDEN.to_owned(), Some(403)),
+        (format!("{response}403\n{response}503"), Some(503)),
+        (format!("{response}403\r{response}503"), Some(503)),
+        (String::new(), None),
+      ] {
+        let (dir, mut source) = fake_ytdlp(&format!(
+          r#"
+for arg do
+  if [ "$arg" = "{EMBEDDED_PLAYER_CLIENTS}" ]; then
+    {WRITE_AUDIO}
+    exit 0
+  fi
+done
+printf '%s\r%s\n' '[#123456 0B/0B CN:1 DL:0B]' '{{"id":"5NV6Rdv1a3I","title":"{response}403","duration":1}}'
+printf '%s\n' '{diagnostics}'
+printf '%s\n' 'ERROR: aria2c exited with code 22' >&2
+exit 1
+"#
+        ));
+        source.extra_args = Some(r#"["--downloader","aria2c"]"#.into());
+
+        let dest = dir.path().join("audio.m4a");
+        let result = source.download_audio("5NV6Rdv1a3I", &dest).await;
+        let argv = std::fs::read_to_string(dir.path().join("yt-dlp.args")).unwrap();
+        assert!(argv.contains("--downloader\naria2c\n"), "{argv}");
+        let retried = argv.lines().any(|arg| arg == EMBEDDED_PLAYER_CLIENTS);
+        assert_eq!(retried, latest == Some(403), "{result:?}");
+        if retried {
+          assert_eq!(result.unwrap().unwrap().name, "Song");
+          assert_eq!(std::fs::read(&dest).unwrap(), b"audio");
+        } else {
+          let error = result.unwrap_err().to_string();
+          assert!(error.contains("aria2c exited with code 22"), "{error}");
+          if let Some(status) = latest {
+            assert!(error.contains(&format!("{response}{status}")), "{error}");
+          }
+        }
+      }
+    }
+
+    #[tokio::test]
+    async fn axel_download_uses_the_latest_http_status_to_decide_whether_to_retry() {
+      let forbidden = "HTTP/1.1 403 Forbidden";
+      let unavailable = "HTTP/1.1 503 Service Unavailable";
+      for (first, latest) in [
+        (forbidden, None),
+        (forbidden, Some(unavailable)),
+        ("ERROR 403: Forbidden.", None),
+        (forbidden, Some("ERROR 503: Service Unavailable.")),
+        ("ERROR 403: Forbidden.", Some(unavailable)),
+      ] {
+        let (dir, mut source) = fake_ytdlp(&format!(
+          r#"
+for arg do
+  if [ "$arg" = "{EMBEDDED_PLAYER_CLIENTS}" ]; then
+    {WRITE_AUDIO}
+    exit 0
+  fi
+done
+"${{0%/*}}/axel" >&2
+code=$?
+printf 'ERROR: axel exited with code %s\n' "$code" >&2
+exit "$code"
+"#
+        ));
+        let axel = dir.path().join("axel");
+        let diagnostics = format!("{first}\n{}", latest.unwrap_or_default());
+        std::fs::write(
+          &axel,
+          format!("#!/bin/sh\nprintf '%s\\n' '{diagnostics}'\nexit 7\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&axel, std::fs::Permissions::from_mode(0o700)).unwrap();
+        source.extra_args = Some(r#"["--downloader","axel"]"#.into());
+
+        let dest = dir.path().join("audio.m4a");
+        let result = source.download_audio("5NV6Rdv1a3I", &dest).await;
+        let argv = std::fs::read_to_string(dir.path().join("yt-dlp.args")).unwrap();
+        assert!(argv.contains("--downloader\naxel\n"), "{argv}");
+        let retried = argv.lines().any(|arg| arg == EMBEDDED_PLAYER_CLIENTS);
+        assert_eq!(retried, latest.is_none(), "{result:?}");
+        if let Some(final_status) = latest {
+          let error = result.unwrap_err().to_string();
+          assert!(error.contains(final_status), "{error}");
+          assert!(error.contains("axel exited with code 7"), "{error}");
+        } else {
+          assert_eq!(result.unwrap().unwrap().name, "Song");
+          assert_eq!(std::fs::read(&dest).unwrap(), b"audio");
+        }
+      }
+    }
+
+    #[tokio::test]
+    async fn httpie_download_uses_the_latest_http_status_to_decide_whether_to_retry() {
+      for (earlier, latest, code, retry) in [
+        ("503 Service Unavailable", "403 Forbidden", 4, true),
+        ("403 Forbidden", "503 Service Unavailable", 5, false),
+      ] {
+        let (dir, mut source) = fake_ytdlp(&format!(
+          r#"
+for arg do
+  if [ "$arg" = "{EMBEDDED_PLAYER_CLIENTS}" ]; then
+    printf 'retried\n' > "$0.retried"
+    printf '%s\n' 'ERROR: Requested format is not available' >&2
+    exit 1
+  fi
+done
+printf '%s\n' 'http: warning: HTTP {earlier}' 'http: warning: HTTP {latest}' >&2
+printf '%s\n' 'ERROR: httpie exited with code {code}' >&2
+exit 1
+"#
+        ));
+        source.extra_args = Some(r#"["--downloader","httpie"]"#.into());
+        let error = source
+          .download_audio("5NV6Rdv1a3I", &dir.path().join("audio.m4a"))
+          .await
+          .unwrap_err()
+          .to_string();
+        let argv = std::fs::read_to_string(dir.path().join("yt-dlp.args")).unwrap();
+        assert!(argv.contains("--downloader\nhttpie\n"), "{argv}");
+        assert_eq!(
+          dir.path().join("yt-dlp.retried").is_file(),
+          retry,
+          "{error}"
+        );
+        assert!(error.contains(&format!("HTTP {latest}")), "{error}");
+        assert!(
+          error.contains(&format!("httpie exited with code {code}")),
+          "{error}"
+        );
+      }
+    }
 
     #[tokio::test]
     async fn a_timeout_does_not_include_the_configuration_hint() {
@@ -1249,13 +2099,21 @@ printf '%s\n' '{"id":"5NV6Rdv1a3I","title":"Song","duration":1}'
     #[tokio::test]
     async fn a_successful_exit_without_audio_retries_with_embedded_clients() {
       let script = format!(
-        "case \" $* \" in\n  *\" {EMBEDDED_PLAYER_CLIENTS} \"*) ;;\n  *) exit 0 ;;\nesac\n{WRITE_AUDIO}"
+        r#"case " $* " in
+  *" --extractor-args {EMBEDDED_PLAYER_CLIENTS} "*) printf 'embedded\n' >> "$0.attempts" ;;
+  *) printf 'default\n' >> "$0.attempts"; exit 0 ;;
+esac
+{WRITE_AUDIO}"#
       );
       let (dir, source) = fake_ytdlp(&script);
       let dest = dir.path().join("audio.m4a");
 
       let track = source.download_audio("5NV6Rdv1a3I", &dest).await.unwrap();
 
+      assert_eq!(
+        std::fs::read_to_string(dir.path().join("yt-dlp.attempts")).unwrap(),
+        "default\nembedded\n"
+      );
       assert_eq!(track.unwrap().name, "Song");
       assert_eq!(std::fs::read(dest).unwrap(), b"audio");
     }
@@ -1306,7 +2164,7 @@ while [ "$#" -gt 0 ]; do
   fi
   shift
 done
-printf '%s\n' 'ERROR: primary download failed' >&2
+printf '%s\n' 'ERROR: HTTP Error 403: Forbidden' >&2
 exit 1
 "#,
       );
@@ -1316,7 +2174,9 @@ exit 1
         .download_audio("5NV6Rdv1a3I", &dest)
         .await
         .expect_err("a fragment must not count as audio");
-      assert!(error.to_string().contains("ERROR: primary download failed"));
+      assert!(error
+        .to_string()
+        .contains("ERROR: HTTP Error 403: Forbidden"));
       let args = std::fs::read_to_string(dir.path().join("yt-dlp.args")).unwrap();
       assert!(args.lines().any(|arg| arg == EMBEDDED_PLAYER_CLIENTS));
       assert_eq!(std::fs::metadata(dest).unwrap().len(), 0);
