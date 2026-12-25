@@ -690,30 +690,43 @@ pub(crate) struct SourcePlaylists {
 }
 
 impl SourcePlaylists {
-  // Stations are checked separately when publishing the channel.
+  // Every field is named, so a new one with covers cannot skip this check.
   fn public_images(&self) -> bool {
+    let Self {
+      spotify,
+      pinned: _,
+      local,
+      subsonic,
+      qobuz,
+      youtube,
+      apple_music,
+      apple_music_uncounted: _,
+      // Stations are checked separately when publishing the channel.
+      radio: _,
+      saved_albums,
+      saved_albums_has_more: _,
+      followed_artists,
+      followed_artists_has_more: _,
+      saved_shows,
+      saved_shows_has_more: _,
+      saved_show_ids: _,
+      editable: _,
+      folders: _,
+      playlist_sidebar_order: _,
+    } = self;
     let public = CoverLinks::public_image;
-    [
-      &self.spotify,
-      &self.local,
-      &self.subsonic,
-      &self.qobuz,
-      &self.youtube,
-      &self.apple_music,
-    ]
-    .into_iter()
-    .flatten()
-    .all(|p| public(Some(&p.uri), p.image_url.as_deref()))
-      && self.saved_albums.iter().all(|album| {
+    [spotify, local, subsonic, qobuz, youtube, apple_music]
+      .into_iter()
+      .flatten()
+      .all(|p| public(Some(&p.uri), p.image_url.as_deref()))
+      && saved_albums.iter().all(|album| {
         public(album.uri.as_deref(), album.image_url.as_deref())
           && CoverLinks::all_public(&album.tracks)
       })
-      && self
-        .followed_artists
+      && followed_artists
         .iter()
         .all(|artist| public(artist.uri.as_deref(), artist.image_url.as_deref()))
-      && self
-        .saved_shows
+      && saved_shows
         .iter()
         .all(|show| public(show.uri.as_deref(), show.image_url.as_deref()))
   }
