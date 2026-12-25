@@ -387,11 +387,16 @@ enum IdlePollAction {
 #[cfg(feature = "streaming")]
 fn idle_poll_action(
   handed_off: bool,
+  queue_slot: bool,
   recovery: &mut NativeIdleRecoveryState,
   now: Instant,
 ) -> IdlePollAction {
   if handed_off {
     IdlePollAction::LeaveHandedOff
+  } else if queue_slot {
+    // A direct-loaded queue slot can look idle to Connect. Transferring
+    // the old context here replaces the queued song behind the UI's back.
+    IdlePollAction::Register
   } else if recovery.should_attempt_idle_recovery(now) {
     IdlePollAction::Reclaim
   } else {
@@ -411,9 +416,7 @@ fn reconcile_native_idle_device_if_preferred(
   player: &crate::infra::player::StreamingPlayer,
   recovery: &mut NativeIdleRecoveryState,
 ) {
-  // A direct-loaded queue slot can look idle to Connect. Transferring
-  // the old context here replaces the queued song behind the UI's back.
-  if !player.is_connected() || !app.native_context_should_drive() {
+  if !player.is_connected() || !app.native_should_drive() {
     return;
   }
 
@@ -432,7 +435,12 @@ fn reconcile_native_idle_device_if_preferred(
   };
 
   let now = Instant::now();
-  match idle_poll_action(app.native_handed_off(), recovery, now) {
+  match idle_poll_action(
+    app.native_handed_off(),
+    app.queue_owns_playback(),
+    recovery,
+    now,
+  ) {
     IdlePollAction::LeaveHandedOff => {
       log::debug!("idle playback poll: native device was handed off; not reclaiming playback");
       return;
@@ -4179,7 +4187,7 @@ mod tests {
       recovery.observe_player_instance(Some(instance));
       let at = started_at + NATIVE_IDLE_RECOVERY_RETRY_INTERVAL * instance as u32;
       assert_eq!(
-        idle_poll_action(true, &mut recovery, at),
+        idle_poll_action(true, false, &mut recovery, at),
         IdlePollAction::LeaveHandedOff
       );
     }
@@ -4193,11 +4201,28 @@ mod tests {
     let started_at = Instant::now();
 
     assert_eq!(
-      idle_poll_action(true, &mut recovery, started_at),
+      idle_poll_action(true, false, &mut recovery, started_at),
       IdlePollAction::LeaveHandedOff
     );
     assert_eq!(
-      idle_poll_action(false, &mut recovery, started_at),
+      idle_poll_action(false, false, &mut recovery, started_at),
+      IdlePollAction::Reclaim
+    );
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn an_idle_poll_registers_the_device_under_a_queue_slot_without_a_transfer() {
+    let mut recovery = NativeIdleRecoveryState::default();
+    recovery.observe_player_instance(Some(1));
+    let now = Instant::now();
+    assert_eq!(
+      idle_poll_action(false, true, &mut recovery, now),
+      IdlePollAction::Register
+    );
+    // The slot used no attempt.
+    assert_eq!(
+      idle_poll_action(false, false, &mut recovery, now),
       IdlePollAction::Reclaim
     );
   }
@@ -4210,11 +4235,16 @@ mod tests {
     let started_at = Instant::now();
 
     assert_eq!(
-      idle_poll_action(false, &mut recovery, started_at),
+      idle_poll_action(false, false, &mut recovery, started_at),
       IdlePollAction::Reclaim
     );
     assert_eq!(
-      idle_poll_action(false, &mut recovery, started_at + Duration::from_millis(1)),
+      idle_poll_action(
+        false,
+        false,
+        &mut recovery,
+        started_at + Duration::from_millis(1)
+      ),
       IdlePollAction::Register
     );
   }
@@ -4286,7 +4316,7 @@ mod tests {
     recovery.settle_current_episode(1, now);
     recovery.observe_player_instance(Some(1));
     assert_eq!(
-      idle_poll_action(false, &mut recovery, now),
+      idle_poll_action(false, false, &mut recovery, now),
       IdlePollAction::Register
     );
   }
