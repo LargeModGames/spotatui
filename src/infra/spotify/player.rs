@@ -118,6 +118,7 @@ impl Observer {
         && (current.active_device_id != next.active_device_id
           || !current.device.contains_key(&next.active_device_id)
           || current.player_state.track.uri != next.player_state.track.uri
+          || current.player_state.playback_id != next.player_state.playback_id
           || current.player_state.is_playing != next.player_state.is_playing
           || current.player_state.is_paused != next.player_state.is_paused)
       {
@@ -141,8 +142,11 @@ impl Observer {
 
   /// A device that just got a transfer or a targeted command is active, before
   /// the dealer pushes the cluster that says so.
-  fn assume_active(&self, device_id: &str, playing: Option<bool>) {
+  fn assume_active(&self, device_id: &str, playing: Option<bool>, only_if_idle: bool) {
     self.cluster.send_if_modified(|snapshot| {
+      if only_if_idle && !snapshot.active_device_id.is_empty() {
+        return false;
+      }
       if snapshot.active_device_id == device_id && playing.is_none() {
         return false;
       }
@@ -299,9 +303,21 @@ fn context_json(cluster: &Cluster) -> Option<Value> {
 }
 
 /// `GET me/player`: no body when no device is active, as the Web API answers 204.
-pub async fn playback_state(session: &SpotifySession) -> anyhow::Result<Value> {
+pub async fn playback_state(
+  session: &SpotifySession,
+  query: &[(&str, String)],
+) -> anyhow::Result<Value> {
+  use crate::infra::network::playback::ALLOW_ACTIVE_DEVICE_ID;
+
   let observer = observer(session).await?;
   let cluster = observer.cluster();
+  if requires_idle_device(query)
+    && query_value(query, ALLOW_ACTIVE_DEVICE_ID)
+      .is_some_and(|id| !id.is_empty() && id == cluster.active_device_id)
+  {
+    return Ok(Value::Null);
+  }
+  check_idle_device(&cluster, query)?;
   let Some(device) = cluster.device.get(&cluster.active_device_id) else {
     return Ok(Value::Null);
   };
@@ -322,6 +338,7 @@ pub async fn playback_state(session: &SpotifySession) -> anyhow::Result<Value> {
     "shuffle_state": state.options.shuffling_context,
     "context": context,
     "timestamp": state.timestamp,
+    "_spotatui_playback_id": state.playback_id,
     "progress_ms": progress_ms(&cluster, chrono::Utc::now().timestamp_millis()),
     "is_playing": state.is_playing && !state.is_paused,
     "item": item,
@@ -486,20 +503,61 @@ fn no_active_device() -> anyhow::Error {
   )
 }
 
+fn playback_target_changed() -> anyhow::Error {
+  api_error(
+    StatusCode::CONFLICT,
+    crate::infra::network::playback::PLAYBACK_TARGET_CHANGED,
+  )
+}
+
+/// An active ID still owns playback while its device details are being loaded.
+fn check_idle_device(cluster: &Cluster, query: &[(&str, String)]) -> anyhow::Result<()> {
+  if requires_idle_device(query) && !cluster.active_device_id.is_empty() {
+    return Err(playback_target_changed());
+  }
+  Ok(())
+}
+
+fn requires_idle_device(query: &[(&str, String)]) -> bool {
+  use crate::infra::network::playback::REQUIRE_IDLE_DEVICE;
+  query_value(query, REQUIRE_IDLE_DEVICE) == Some("true")
+}
+
 /// The device a command goes to: `device_id` from the query, else the active one.
 fn target(cluster: &Cluster, query: &[(&str, String)]) -> anyhow::Result<String> {
-  match query_value(query, "device_id") {
+  check_idle_device(cluster, query)?;
+  let device = query_value(query, "device_id");
+  if query_value(query, "expected_playback_id")
+    .is_some_and(|id| cluster.active_device_id.is_empty() || id != cluster.player_state.playback_id)
+  {
+    return Err(playback_target_changed());
+  }
+  if requires_active_device(query) {
+    let state = &cluster.player_state;
+    let item_matches = query_value(query, "expected_item_uri")
+      .is_none_or(|uri| uri == state.track.uri.as_str())
+      && query_value(query, "expected_item_timestamp")
+        .is_none_or(|timestamp| timestamp.parse::<i64>().ok() == Some(state.timestamp));
+    if !item_matches || !device.is_some_and(|id| !id.is_empty() && id == cluster.active_device_id) {
+      return Err(playback_target_changed());
+    }
+  }
+  match device {
     Some(id) if !id.is_empty() => Ok(id.to_string()),
     _ if !cluster.active_device_id.is_empty() => Ok(cluster.active_device_id.clone()),
     _ => Err(no_active_device()),
   }
 }
 
+fn requires_active_device(query: &[(&str, String)]) -> bool {
+  query_value(query, "require_active_device") == Some("true")
+}
+
 async fn send_command(
   session: &SpotifySession,
   observer: &Observer,
   to: &str,
-  explicit_device: bool,
+  query: &[(&str, String)],
   command: Value,
 ) -> anyhow::Result<Value> {
   session
@@ -508,8 +566,8 @@ async fn send_command(
     .send_player_command(to, command)
     .await
     .map_err(command_error)?;
-  if explicit_device {
-    observer.assume_active(to, None);
+  if query_value(query, "device_id").is_some() && !requires_active_device(query) {
+    observer.assume_active(to, None, requires_idle_device(query));
   }
   Ok(Value::Null)
 }
@@ -521,14 +579,7 @@ async fn command(
 ) -> anyhow::Result<Value> {
   let observer = observer(session).await?;
   let to = target(&observer.cluster(), query)?;
-  send_command(
-    session,
-    &observer,
-    &to,
-    query_value(query, "device_id").is_some(),
-    command,
-  )
-  .await
+  send_command(session, &observer, &to, query, command).await
 }
 
 fn is_playing_on(cluster: &Cluster, device_id: &str) -> bool {
@@ -609,13 +660,14 @@ pub async fn play(
   query: &[(&str, String)],
   body: Option<&Value>,
 ) -> anyhow::Result<Value> {
+  use crate::infra::network::playback::RESUMED_DEVICE_FIELD;
+
   let observer = observer(session).await?;
   let cluster = observer.cluster();
   let to = target(&cluster, query)?;
-  let explicit_device = query_value(query, "device_id").is_some();
   let soloist = is_soloist_device(&cluster, &to);
   match play_command(body, soloist) {
-    PlayAction::Play(play) => send_command(session, &observer, &to, explicit_device, play).await,
+    PlayAction::Play(play) => send_command(session, &observer, &to, query, play).await,
     PlayAction::Resume => {
       if is_playing_on(&cluster, &to) {
         return Ok(Value::Null);
@@ -624,10 +676,14 @@ pub async fn play(
         session,
         &observer,
         &to,
-        explicit_device,
+        query,
         json!({ "endpoint": "resume" }),
       )
-      .await
+      .await?;
+      if requires_idle_device(query) {
+        return Ok(json!({ (RESUMED_DEVICE_FIELD): to }));
+      }
+      Ok(Value::Null)
     }
     PlayAction::Noop => Ok(Value::Null),
   }
@@ -765,7 +821,7 @@ pub async fn transfer(session: &SpotifySession, body: Option<&Value>) -> anyhow:
     .transfer(&from, to, Some(&request))
     .await
     .map_err(command_error)?;
-  observer.assume_active(to, Some(play));
+  observer.assume_active(to, Some(play), false);
   Ok(Value::Null)
 }
 
@@ -1051,7 +1107,7 @@ mod tests {
       let state = cluster.player_state.mut_or_insert_default();
       state.track.mut_or_insert_default().uri = "spotify:track:0000000000000000000004".into();
       observer.update(cluster);
-      playback_state(&session().unwrap()).await.unwrap();
+      playback_state(&session().unwrap(), &[]).await.unwrap();
 
       let tick = |app: &mut crate::core::app::App| {
         app.update_on_tick(Duration::from_millis(100));
@@ -1111,21 +1167,24 @@ mod tests {
     cluster.player_state.mut_or_insert_default().is_paused = true;
     observer.update(cluster.clone());
     assert!(observer.take_playback_change());
-    cluster
-      .player_state
-      .mut_or_insert_default()
-      .track
-      .mut_or_insert_default()
-      .uri = "spotify:track:new".into();
+    let state = cluster.player_state.mut_or_insert_default();
+    state.track.mut_or_insert_default().uri = "spotify:track:new".into();
+    state.playback_id = "first-play".into();
     observer.update(cluster.clone());
     assert!(observer.take_playback_change());
+    cluster.player_state.mut_or_insert_default().playback_id = "second-play".into();
+    observer.update(cluster.clone());
+    assert!(
+      observer.take_playback_change(),
+      "a repeated track should wake the poll"
+    );
     cluster.active_device_id = "speaker".into();
     cluster
       .device
       .insert("speaker".into(), device("Room", DeviceType::SPEAKER, false));
     observer.update(cluster);
     assert!(observer.take_playback_change());
-    observer.assume_active("phone", Some(true));
+    observer.assume_active("phone", Some(true), false);
     assert!(observer.take_playback_change());
   }
 
@@ -1263,6 +1322,84 @@ mod tests {
   }
 
   #[test]
+  fn an_idle_resume_refuses_an_active_device_even_without_its_record() {
+    use crate::infra::network::playback::{PLAYBACK_TARGET_CHANGED, REQUIRE_IDLE_DEVICE};
+    use crate::infra::network::requests::SpotifyApiError;
+
+    let mut cluster = Cluster::new();
+    let idle_probe = [(REQUIRE_IDLE_DEVICE, "true".to_string())];
+    let retry = [
+      (REQUIRE_IDLE_DEVICE, "true".to_string()),
+      ("device_id", "saved".to_string()),
+    ];
+    assert!(check_idle_device(&cluster, &idle_probe).is_ok());
+    assert_eq!(target(&cluster, &retry).unwrap(), "saved");
+
+    cluster.active_device_id = "speaker".to_string();
+    assert!(cluster.device.is_empty());
+    for rejected in [
+      check_idle_device(&cluster, &idle_probe).unwrap_err(),
+      target(&cluster, &idle_probe).unwrap_err(),
+      target(&cluster, &retry).unwrap_err(),
+    ] {
+      let error = rejected.downcast_ref::<SpotifyApiError>().unwrap();
+      assert_eq!(error.status, StatusCode::CONFLICT);
+      assert_eq!(error.body, PLAYBACK_TARGET_CHANGED);
+    }
+  }
+
+  #[test]
+  fn a_bound_command_requires_its_device_to_still_be_active() {
+    let mut cluster = Cluster::new();
+    cluster.active_device_id = "speaker".into();
+    let query = [
+      ("device_id", "phone".to_string()),
+      ("require_active_device", "true".to_string()),
+    ];
+
+    assert!(target(&cluster, &query).is_err());
+    cluster.active_device_id = "phone".into();
+    assert_eq!(target(&cluster, &query).unwrap(), "phone");
+  }
+
+  #[test]
+  fn a_bound_seek_requires_its_item_on_the_active_device() {
+    let mut cluster = Cluster::new();
+    cluster.active_device_id = "phone".into();
+    let query = [
+      ("device_id", "phone".to_string()),
+      ("require_active_device", "true".to_string()),
+      ("expected_item_uri", "spotify:track:old".to_string()),
+    ];
+    let state = cluster.player_state.mut_or_insert_default();
+    state.track.mut_or_insert_default().uri = "spotify:track:new".into();
+    assert!(target(&cluster, &query).is_err());
+    let state = cluster.player_state.mut_or_insert_default();
+    state.track.mut_or_insert_default().uri = "spotify:track:old".into();
+    assert_eq!(target(&cluster, &query).unwrap(), "phone");
+  }
+
+  #[test]
+  fn a_skip_distinguishes_adjacent_plays_of_the_same_uri() {
+    let mut cluster = Cluster::new();
+    cluster.active_device_id = "phone".into();
+    let query = [
+      ("device_id", "phone".to_owned()),
+      ("require_active_device", "true".to_owned()),
+      ("expected_item_uri", "spotify:track:same".to_owned()),
+      ("expected_playback_id", "first".to_owned()),
+    ];
+    let state = cluster.player_state.mut_or_insert_default();
+    state.track.mut_or_insert_default().uri = "spotify:track:same".into();
+    state.playback_id = "first".into();
+    assert_eq!(target(&cluster, &query).unwrap(), "phone");
+    cluster.player_state.mut_or_insert_default().timestamp += 1000;
+    assert_eq!(target(&cluster, &query).unwrap(), "phone");
+    cluster.player_state.mut_or_insert_default().playback_id = "second".into();
+    assert!(target(&cluster, &query).is_err());
+  }
+
+  #[test]
   fn only_an_unpaused_player_on_the_device_is_playing() {
     let mut cluster = Cluster::new();
     cluster.active_device_id = "phone".into();
@@ -1319,11 +1456,11 @@ mod tests {
   #[test]
   fn an_assumed_device_is_active_before_the_dealer_says_so() {
     let observer = Observer::new(Cluster::new());
-    observer.assume_active("phone", Some(false));
+    observer.assume_active("phone", Some(false), false);
     let cluster = observer.cluster();
     assert_eq!(cluster.active_device_id, "phone");
     assert!(!is_playing_on(&cluster, "phone"), "a paused transfer");
-    observer.assume_active("phone", Some(true));
+    observer.assume_active("phone", Some(true), false);
     assert!(is_playing_on(&observer.cluster(), "phone"));
   }
 }

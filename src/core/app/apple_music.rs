@@ -201,7 +201,7 @@ impl App {
     self.apple_music.observed_at = Some(Instant::now());
     self.song_progress_ms = position_ms as u128;
     self.seek_ms = None;
-    self.pending_source_seek = Some(position_ms);
+    self.pending_source_seek = Some(seek::SourceSeek::Position(position_ms));
     self.flush_apple_music_seek();
   }
 
@@ -210,7 +210,7 @@ impl App {
     if self.apple_music.switching {
       return;
     }
-    let Some(position_ms) = self.pending_source_seek else {
+    let Some(seek) = self.pending_source_seek else {
       return;
     };
     if self
@@ -219,9 +219,7 @@ impl App {
     {
       return;
     }
-    self.pending_source_seek = None;
-    self.last_source_seek = Some(Instant::now());
-    self.dispatch(IoEvent::Seek(position_ms));
+    self.execute_source_seek(seek);
   }
 
   /// Music took a start or a resume and did not begin playing. The usual
@@ -293,7 +291,7 @@ impl App {
     self.apple_music.quit_seen = None;
     self.cancel_volume_change();
     self.cancel_apple_music_volume();
-    self.pending_api_seek = None;
+    self.api_seek = None;
     self.pending_source_seek = None;
     self.seek_ms = None;
     #[cfg(feature = "streaming")]
@@ -1103,7 +1101,7 @@ mod tests {
       let mut app = App::default();
       let generation = app.claim_apple_music();
       app.apple_music.pending_volume = Some(42);
-      app.pending_source_seek = Some(1_000);
+      app.pending_source_seek = Some(seek::SourceSeek::Position(1_000));
       assert!(app.apple_music_failed(generation, error));
       assert!(!app.apple_music_owns_playback());
       assert!(!app.apple_music_is_playing());
@@ -1780,7 +1778,10 @@ mod tests {
     // Only the first went out at once; the rest wait for the throttle.
     assert!(matches!(rx.try_recv(), Ok(IoEvent::Seek(p)) if p == 10_000 + step));
     assert!(rx.try_recv().is_err());
-    assert_eq!(app.pending_source_seek, Some(10_000 + 3 * step));
+    assert_eq!(
+      app.pending_source_seek,
+      Some(seek::SourceSeek::Position(10_000 + 3 * step))
+    );
     // Past the end clamps to the track.
     app.seek_to(500_000);
     assert_eq!(app.apple_music_position_ms(), 100_000);

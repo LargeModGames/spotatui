@@ -1333,10 +1333,14 @@ impl StreamingPlayer {
     }
   }
 
-  /// Seek to a position in the current track (in milliseconds)
-  pub fn seek(&self, position_ms: u32) {
-    if let Err(error) = self.route_command(DeferredPlayerCommand::Seek(position_ms)) {
-      warn!("native seek failed: {error}");
+  /// Whether the player accepted a seek to the given position in milliseconds.
+  pub fn seek(&self, position_ms: u32) -> bool {
+    match self.route_command(DeferredPlayerCommand::Seek(position_ms)) {
+      Ok(()) => true,
+      Err(error) => {
+        warn!("native seek failed: {error}");
+        false
+      }
     }
   }
 
