@@ -380,7 +380,8 @@ impl App {
   /// A failed poll brings no position. Without this, the tick restarts the clock at the last answer.
   pub(crate) fn hold_position_after_failed_poll(&mut self) {
     // Then the clock belongs to a song that is not in the cached context.
-    if self.playback_owner().owns_local_sink() {
+    let owner = self.playback_owner();
+    if owner.owns_local_sink() || owner == PlaybackOwner::AppleMusic {
       return;
     }
     if let Some(context) = &mut self.current_playback_context {
@@ -1618,6 +1619,17 @@ mod tests {
     assert!(!PlaybackOwner::NativeSpotify.owns_local_sink());
     assert!(!PlaybackOwner::Spotify.owns_local_sink());
     assert!(!PlaybackOwner::None.owns_local_sink());
+  }
+
+  #[test]
+  fn a_failed_poll_keeps_the_apple_music_position_out_of_the_spotify_context() {
+    let mut app = App::default();
+    app.current_playback_context = Some(make_external_context());
+    app.claim_apple_music();
+    app.song_progress_ms = 90_000;
+    app.hold_position_after_failed_poll();
+    let context = app.current_playback_context.as_ref().unwrap();
+    assert_eq!(context.progress, None);
   }
 
   #[test]
