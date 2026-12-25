@@ -3254,7 +3254,7 @@ mod tests {
   }
 
   #[test]
-  fn populate_liked_song_ids_from_saved_tracks_uses_raw_track_ids() {
+  fn a_stored_saved_tracks_page_marks_its_raw_track_ids_as_liked() {
     let page = saved_tracks_page(0, 20, false);
     let mut app = App::default();
     app.store_saved_tracks_page(crate::infra::network::mapping::map_page(&page, |st| {
