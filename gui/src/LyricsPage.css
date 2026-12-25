@@ -44,11 +44,11 @@
 }
 
 .lyrics-lines li.past {
-  color: rgb(255 255 255 / 70%);
+  color: var(--lyrics-past, rgb(255 255 255 / 70%));
 }
 
 .lyrics-lines li.future {
-  color: rgb(0 0 0 / 55%);
+  color: var(--lyrics-future, rgb(0 0 0 / 55%));
 }
 
 .lyrics-lines li[aria-current="true"] {
