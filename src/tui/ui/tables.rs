@@ -843,25 +843,6 @@ mod tests {
   use crate::core::plugin_api::PlaylistInfo;
   use ratatui::{backend::TestBackend, Terminal};
 
-  #[test]
-  #[ignore = "offline performance benchmark"]
-  fn perf_scroll() {
-    use crate::core::app::TrackTableContext;
-    use crate::core::test_helpers::{measure, perf_tracks};
-
-    let mut app = App::default();
-    let rows = perf_tracks(20_000);
-    app
-      .liked_song_ids_set_mut()
-      .extend(rows.iter().filter_map(|row| row.id.clone()));
-    app.set_track_table(rows, TrackTableContext::SavedTracks);
-    let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
-    measure("scroll_20k", 1, || {
-      app.view.track_table_index += 1;
-      term.draw(|f| draw_song_table(f, &app, f.area())).unwrap();
-    });
-  }
-
   fn rendered(app: &App, area: Rect) -> String {
     rendered_with(app, area, draw_local_browser)
   }

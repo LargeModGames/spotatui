@@ -200,16 +200,6 @@ fn select_device_and_config(
 
 impl SpotatuiSink {
   fn open(requested: Option<String>, format: AudioFormat) -> Result<Self, String> {
-    Self::open_with(requested, format, |mixer| {
-      packet_queue(mixer, MAX_QUEUED + SWITCH_RESERVE + 1)
-    })
-  }
-
-  fn open_with(
-    requested: Option<String>,
-    format: AudioFormat,
-    attach: impl FnOnce(&rodio::mixer::Mixer) -> PcmQueue + Send + 'static,
-  ) -> Result<Self, String> {
     let lost = Arc::new(AtomicBool::new(false));
     let on_error = {
       let lost = Arc::clone(&lost);
@@ -265,7 +255,7 @@ impl SpotatuiSink {
             // Its drop warning goes to stderr by default.
             stream.log_on_drop(false);
             debug!("Opened streaming audio output: {:?}", stream.config());
-            let queue = attach(stream.mixer());
+            let queue = packet_queue(stream.mixer(), MAX_QUEUED + SWITCH_RESERVE + 1);
             if init_tx.send(Ok(queue)).is_err() {
               return;
             }
@@ -517,88 +507,9 @@ mod tests {
   }
 
   #[test]
-  #[ignore = "offline performance benchmark"]
-  fn perf_windows_mixer() {
-    // One second split across packets, including a partial final packet.
-    let samples = [0.25, -0.5].repeat(SAMPLE_RATE as usize);
-    for hz in [44100, 48000] {
-      let (mixer, mut output) = rodio::mixer::mixer(
-        ChannelCount::new(2).unwrap(),
-        std::num::NonZero::new(hz).unwrap(),
-      );
-      let mut queue = packet_queue(&mixer, 64);
-      let mut converter = Converter::new(None);
-      crate::core::test_helpers::measure(&format!("stereo_mixer_{hz}"), 1, || {
-        for packet in samples.chunks(2048) {
-          queue.append(packet, &mut converter).unwrap();
-        }
-        for _ in 0..2 * hz {
-          std::hint::black_box(output.next().unwrap());
-        }
-      });
-    }
-  }
-
-  #[test]
-  #[ignore = "offline performance benchmark"]
-  fn perf_windows_packet() {
-    let mut converter = Converter::new(None);
-    let samples = std::hint::black_box([0.3; 2048]);
-    crate::core::test_helpers::measure("convert_stereo_1024", 1000, || {
-      converter.f64_to_f32(&samples)
-    });
-  }
-
-  #[test]
   fn an_unopenable_device_sink_fails_start_instead_of_panicking() {
     let mut sink = UnavailableSink("gone".into());
     assert!(sink.start().is_err());
-  }
-
-  #[test]
-  #[ignore = "opens the default Windows output and sends only silence"]
-  fn measure_windows_output_open_and_first_mixer_pull() {
-    use std::sync::atomic::AtomicU64;
-
-    let mut opens = Vec::new();
-    let mut pulls = Vec::new();
-    for i in 0..34 {
-      let start = Instant::now();
-      let first = Arc::new(AtomicU64::new(0));
-      let stamp = Arc::clone(&first);
-      let mut sink = SpotatuiSink::open_with(None, AudioFormat::default(), move |mixer| {
-        let (queue, read) = PcmQueue::pair(MAX_QUEUED + 1);
-        // Distinguish the first submitted sample from keep-alive silence. Send
-        // only positive zero to the output, including at the marker.
-        mixer.add(Stereo(read.map(move |sample| {
-          if sample.is_sign_negative() {
-            stamp.store(start.elapsed().as_nanos() as u64, Ordering::Release);
-          }
-          0.0
-        })));
-        queue
-      })
-      .unwrap();
-      let opened = start.elapsed().as_nanos();
-      sink.start().unwrap();
-      let mut silence = vec![0.0; 2048];
-      silence[0] = -0.0;
-      sink
-        .queue
-        .append(&silence, &mut Converter::new(None))
-        .unwrap();
-      sink.stop().unwrap();
-      let pulled = first.load(Ordering::Acquire);
-      assert!(u128::from(pulled) >= opened);
-      if i >= 3 {
-        opens.push(opened);
-        pulls.push(pulled);
-      }
-      drop(sink);
-      std::thread::sleep(Duration::from_millis(100));
-    }
-    println!("perf windows_output_open batch=1 ns={opens:?}");
-    println!("perf windows_first_mixer_pull batch=1 ns={pulls:?}");
   }
 
   #[test]

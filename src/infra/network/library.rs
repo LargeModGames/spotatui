@@ -4194,33 +4194,3 @@ mod rootlist_only_tests {
     assert_eq!(folder.name.as_deref(), Some("C++ Hits"));
   }
 }
-
-#[cfg(test)]
-#[test]
-#[ignore = "offline performance benchmark"]
-fn perf_rootlist_refresh() {
-  use crate::core::test_helpers::{measure, perf_playlist_tree};
-  let (rows, nodes) = perf_playlist_tree();
-  measure("rootlist_structured_5k", 1, || {
-    structurize_playlist_folders(&nodes, &rows)
-  });
-  let mut app = App::default();
-  app.runtime_state.community_pin_prompt_shown = true;
-  let publish = |app: &mut App, stale: bool| {
-    let generation = app.playlist_refresh_generation + u64::from(stale);
-    publish_playlists_refresh(
-      app,
-      rows.clone(),
-      Some(nodes.clone()),
-      true,
-      Some("listener"),
-      generation,
-      (None, 0, None),
-      (None, 0, None),
-    );
-  };
-  publish(&mut app, false);
-  assert_eq!(app.all_playlists().len(), rows.len());
-  measure("rootlist_publish_5k", 1, || publish(&mut app, false));
-  measure("rootlist_obsolete_5k", 1, || publish(&mut app, true));
-}

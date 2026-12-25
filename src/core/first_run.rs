@@ -382,29 +382,6 @@ mod tests {
   use crate::core::test_helpers::ScriptedOnboarding;
 
   #[test]
-  #[ignore = "offline performance benchmark"]
-  fn perf_startup_state() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("state.yml");
-    for count in [0, 100] {
-      let state = PersistedRuntimeState {
-        first_run_complete: Some(true),
-        volume_percent: Some(53),
-        shuffle_enabled: Some(true),
-        seen_announcement_ids: Some((0..count).map(|i| format!("announcement-{i}")).collect()),
-        ..Default::default()
-      };
-      std::fs::write(&path, serde_yaml::to_string(&state).unwrap()).unwrap();
-      crate::core::test_helpers::measure(&format!("startup_state_{count}"), 10, || {
-        let (loaded, first) = load_startup_state(&path, None).unwrap();
-        assert!(!first);
-        assert_eq!(loaded.volume_percent, Some(53));
-        loaded
-      });
-    }
-  }
-
-  #[test]
   fn the_first_run_picker_offers_the_same_sources_as_the_d_picker() {
     let compiled = compiled_in_sources();
     assert_eq!(

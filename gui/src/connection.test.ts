@@ -53,46 +53,6 @@ const hello = (token: string | null) =>
   });
 
 describe("Connection", () => {
-  it.runIf(import.meta.env.VITE_PERF)(
-    "benchmarks incoming bridge messages",
-    () => {
-      const { connection, sockets } = harness("abc");
-      const receive = sockets[0].handlers.message;
-      receive(hello("t1"));
-      let updates = 0;
-      connection.subscribe(() => updates++);
-      const tick = JSON.stringify({ kind: "tick", payload: 12000 });
-      for (let i = 0; i < 240; i++) receive(tick);
-      console.log("paused updates", updates);
-      const tracks = Array.from({ length: 20000 }, (_, i) => ({
-        uri: `spotify:track:${i}`,
-        name: `Track ${i}`,
-        artists: ["Test artist"],
-        artist_refs: [{ name: "Test artist", id: "artist" }],
-        album: "Album",
-        image_url: `https://i.scdn.co/image/${i}`,
-        duration_ms: 180000,
-      }));
-      const table = JSON.stringify({
-        kind: "track_table",
-        rev: 1,
-        payload: { tracks },
-      });
-      for (let i = 0; i < 3; i++) receive(table);
-      const times = Array.from({ length: 31 }, () => {
-        const start = performance.now();
-        receive(table);
-        return performance.now() - start;
-      });
-      console.log("receive ms", JSON.stringify(times));
-      times.sort((a, b) => a - b);
-      console.log("receive median", times[15], "p95", times[29]);
-      expect(
-        connection.getState().channels.track_table?.payload.tracks,
-      ).toHaveLength(20000);
-    },
-  );
-
   it("drops an action sent before the hello", () => {
     const { connection, sockets } = harness("abc");
     connection.send({ type: "quit" });

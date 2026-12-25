@@ -140,32 +140,6 @@ describe("createTrackFilter", () => {
     expect(match("")).toBe(rows);
     expect(filtered("clarity")).toEqual([0]);
   });
-
-  it.runIf(import.meta.env.VITE_PERF)(
-    "benchmarks typing into a 20,000-track list including index construction",
-    () => {
-      const sorted = sortTracks(
-        Array.from({ length: 20_000 }, (_, i) =>
-          track(`Song ${i}`, ["Björk", "Zedd"], `Album ${i % 130}`, 180000),
-        ),
-        parseSort("name"),
-      );
-      const query = "song 19999";
-      const run = () => {
-        const start = performance.now();
-        const find = createTrackFilter(sorted);
-        let hits = 0;
-        for (let i = 1; i <= query.length; i++) {
-          hits = find(query.slice(0, i)).length;
-        }
-        const elapsed = performance.now() - start;
-        expect(hits).toBe(1);
-        return elapsed;
-      };
-      for (let i = 0; i < 3; i++) run();
-      console.log("filter ms", JSON.stringify(Array.from({ length: 31 }, run)));
-    },
-  );
 });
 
 describe("removeAction", () => {

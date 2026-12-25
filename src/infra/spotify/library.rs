@@ -411,42 +411,6 @@ mod tests {
   }
 
   #[test]
-  #[ignore = "offline performance benchmark"]
-  fn perf_collection_window() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-      .enable_all()
-      .build()
-      .unwrap();
-    let _guard = runtime.enter();
-    let session = SpotifySession::disconnected_for_test();
-    let rows = (0..20_000)
-      .map(|i| Entry {
-        uri: format!("spotify:track:{i:022}"),
-        added_at: 20_000 - i,
-      })
-      .collect();
-    *session.collections.slot("collection").blocking_lock() = Some(CachedSet {
-      entries: Arc::new(rows),
-      fetched: Instant::now(),
-    });
-    let paging = Paging {
-      offset: 12_000,
-      limit: 50,
-    };
-    crate::core::test_helpers::measure("collection_window_20k", 1, || {
-      let collection = runtime.block_on(entries(&session, "collection")).unwrap();
-      let tracks = with_prefix(&collection, "spotify:track:");
-      let uris: Vec<_> = paging
-        .window(&tracks)
-        .iter()
-        .map(|row| row.uri.clone())
-        .collect();
-      assert_eq!(uris.len(), 50);
-      uris
-    });
-  }
-
-  #[test]
   fn each_uri_kind_maps_to_its_collection_set() {
     assert_eq!(set_for("spotify:track:x"), Some("collection"));
     assert_eq!(set_for("spotify:album:x"), Some("collection"));

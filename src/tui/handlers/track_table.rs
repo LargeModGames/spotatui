@@ -505,26 +505,6 @@ mod tests {
   }
 
   #[test]
-  #[ignore = "offline performance benchmark"]
-  fn perf_saved_transport() {
-    use crate::core::test_helpers::{measure, perf_tracks, recv_start_playback, set_test_user};
-    let (mut app, rx) = app_with_saved_tracks();
-    set_test_user(&mut app, "listener");
-    app.set_track_table(perf_tracks(20_000), TrackTableContext::SavedTracks);
-    app.view.track_table_index = 17_000;
-    for (name, select) in [
-      ("saved_enter_20k", on_enter as fn(&mut App)),
-      ("saved_random_20k", play_random_song),
-    ] {
-      measure(name, 10, || {
-        select(&mut app);
-        let (context, tracks, offset) = recv_start_playback(&rx);
-        assert!(context.is_some() && tracks.unwrap().len() == 1 && offset == Some(0));
-      });
-    }
-  }
-
-  #[test]
   fn saved_tracks_playback_request_uses_page_zero_selection() {
     let (mut app, _rx) = app_with_saved_tracks();
     let page = saved_tracks_page(

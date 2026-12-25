@@ -11,57 +11,6 @@ pub(crate) fn perf_tracks(n: usize) -> Vec<TrackInfo> {
     .collect()
 }
 
-pub(crate) fn perf_playlist_tree() -> (Vec<PlaylistInfo>, Vec<crate::core::app::PlaylistFolderNode>)
-{
-  use crate::core::app::{PlaylistFolderNode, PlaylistFolderNodeType};
-
-  let count = 5000;
-  let rows: Vec<_> = (0..count)
-    .map(|i| {
-      let name = format!("Mix {:05}", i * 7919 % count);
-      playlist_info(&format!("{i:022}"), &name, "listener", false)
-    })
-    .collect();
-  let mut nodes = Vec::new();
-  for (i, chunk) in rows.chunks(100).enumerate() {
-    let children = chunk[..98].iter().map(|p| PlaylistFolderNode {
-      name: Some(p.name.clone()),
-      node_type: PlaylistFolderNodeType::Playlist,
-      uri: p.uri.clone(),
-      children: Vec::new(),
-    });
-    if i % 2 == 0 {
-      nodes.push(PlaylistFolderNode {
-        name: Some(format!("Folder {i}")),
-        node_type: PlaylistFolderNodeType::Folder,
-        uri: format!("spotify:start-group:{i}"),
-        children: children.collect(),
-      });
-    } else {
-      nodes.extend(children);
-    }
-  }
-  (rows, nodes)
-}
-
-/// Run explicitly with --ignored --nocapture --test-threads=1 in an optimized build.
-pub(crate) fn measure<T>(name: &str, batch: usize, mut run: impl FnMut() -> T) {
-  for _ in 0..3 {
-    std::hint::black_box(run());
-  }
-  let mut times = [0u128; 31];
-  for time in &mut times {
-    let start = std::time::Instant::now();
-    for _ in 0..batch {
-      std::hint::black_box(run());
-    }
-    *time = start.elapsed().as_nanos() / batch as u128;
-  }
-  println!("perf {name} batch={batch} ns={times:?}");
-  times.sort_unstable();
-  println!("perf {name} median={} p95={} ns", times[15], times[29]);
-}
-
 #[cfg(feature = "tui")]
 use crate::core::app::App;
 use crate::core::app::{DiscoverPlaylist, DiscoverShelf, UserInfo};

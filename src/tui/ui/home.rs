@@ -391,30 +391,6 @@ mod tests {
   use ratatui::{backend::TestBackend, Terminal};
 
   #[test]
-  #[ignore = "offline performance benchmark"]
-  fn perf_home() {
-    let mut app = App::default();
-    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
-    let changelog = crate::core::changelog::changelog();
-    crate::core::test_helpers::measure("home_layout_96", 1, || {
-      build_changelog_lines(
-        changelog,
-        &app.user_config.theme,
-        96,
-        "example.log",
-        &app.strings().screens,
-      )
-    });
-    for (name, gradient) in [("home_static", false), ("home_animated", true)] {
-      app.user_config.behavior.banner_gradient = gradient;
-      crate::core::test_helpers::measure(name, 20, || {
-        app.view.animation_tick += 1;
-        terminal.draw(|f| draw_home(f, &app, f.area())).unwrap();
-      });
-    }
-  }
-
-  #[test]
   fn wrapped_bullets_borrow_their_runs_and_keep_emphasis_across_lines() {
     let style = Style::default();
     let parts = parse_markdown_inline("alpha   beta **bold face** tail", style);

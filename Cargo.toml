@@ -23,13 +23,8 @@ exclude = [
     "/gui/",
     "/mobile/",
     "/assets/",
-    # Offline benchmark fixtures and drivers are repo-only.
-    "/tools/perf*.py",
-    "/tools/perf_android/",
-    "/tools/perf_windows/",
     "/tools/test_gui_assets.py",
     "/tools/test_mobile_perf.cjs",
-    "/tools/test_perf.py",
 ]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

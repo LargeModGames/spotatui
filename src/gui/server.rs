@@ -1076,47 +1076,6 @@ mod tests {
   }
 
   #[tokio::test]
-  #[ignore = "offline performance benchmark"]
-  async fn perf_gui_sync() {
-    let (link, _inbox) = test_link();
-    let (port, access) = spawn_listener(PAGE, link).await.unwrap();
-    let mut sync = Vec::new();
-    let mut burst = Vec::new();
-    for round in 0..34 {
-      let code = access.issue(Instant::now()).unwrap();
-      let start = Instant::now();
-      let mut socket = connect(
-        port,
-        &format!("http://127.0.0.1:{port}"),
-        Some(&format!("{CODE_PROTOCOL}{code}")),
-      )
-      .await
-      .unwrap();
-      while next_json(&mut socket).await["kind"] != "welcome" {}
-      let initial = start.elapsed();
-      // Send two small reads together. Measure receipt of both replies.
-      let start = Instant::now();
-      for _ in 0..2 {
-        socket
-          .feed(WsMessage::text(r#"{"type":"refresh_liked"}"#))
-          .await
-          .unwrap();
-      }
-      socket.flush().await.unwrap();
-      for _ in 0..2 {
-        assert_eq!(next_json(&mut socket).await["kind"], "liked");
-      }
-      if round >= 3 {
-        sync.push(initial.as_nanos());
-        burst.push(start.elapsed().as_nanos());
-      }
-      socket.close(None).await.unwrap();
-    }
-    println!("perf gui_sync batch=1 ns={sync:?}");
-    println!("perf gui_burst batch=1 ns={burst:?}");
-  }
-
-  #[tokio::test]
   async fn a_launch_code_connect_gets_hello_then_every_channel() {
     let (port, code, mut inbox) = start(PAGE).await;
     let mut socket = connect(

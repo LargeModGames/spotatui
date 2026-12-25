@@ -222,23 +222,6 @@ mod tests {
     }
   }
 
-  #[test]
-  #[ignore = "offline performance benchmark"]
-  fn perf_lyrics() {
-    let mut app = app_with_lyrics();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    for lines in [100, 5000] {
-      let lyrics = (0..lines)
-        .map(|i| (i * 2000, format!("Test lyric line {i}")))
-        .collect();
-      app.set_lyrics(LyricsStatus::Found, Some(lyrics), true);
-      app.view.lyrics_view.scroll_pos = lines as f64 / 2.0;
-      crate::core::test_helpers::measure(&format!("lyrics_{lines}"), 20, || {
-        terminal.draw(|f| draw_lyrics_view(f, &app)).unwrap();
-      });
-    }
-  }
-
   fn buffer_text(buffer: &Buffer) -> String {
     (0..buffer.area().height)
       .map(|y| {

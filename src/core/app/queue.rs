@@ -1062,28 +1062,3 @@ mod tests {
     assert_eq!(app.spotify_queue_guard_reloads, 0);
   }
 }
-
-#[cfg(all(test, any(feature = "gui", feature = "tui")))]
-#[test]
-#[ignore = "offline performance benchmark"]
-fn perf_native_queue() {
-  use crate::core::test_helpers::{measure, perf_tracks};
-  for size in [500, 20_000] {
-    let mut app = App::default();
-    app.restore_native_queue(perf_tracks(size));
-    app.note_display_changes();
-    measure(&format!("queue_idle_{size}"), 512, || {
-      app.note_display_changes()
-    });
-    let first = app.native_queue[0].uri.clone().unwrap();
-    let mut from = 0;
-    measure(&format!("queue_reorder_{size}"), 100, || {
-      let rev = app.display_revisions().get(DisplayDomain::Queue);
-      app.move_queue_item(&first, from, 1 - from);
-      from = 1 - from;
-      app.note_display_changes();
-      assert_eq!(app.native_queue[from].uri.as_ref(), Some(&first));
-      assert_ne!(app.display_revisions().get(DisplayDomain::Queue), rev);
-    });
-  }
-}

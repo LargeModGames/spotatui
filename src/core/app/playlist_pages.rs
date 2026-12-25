@@ -609,24 +609,6 @@ impl App {
 mod tests {
 
   #[test]
-  #[ignore = "offline performance benchmark"]
-  fn perf_playlist_pages() {
-    let mut app = App::default();
-    app.track_table.context = Some(TrackTableContext::MyPlaylists);
-    for offset in (0..10_000).step_by(50) {
-      let ids: Vec<_> = (offset..offset + 50).map(|i| format!("{i:022}")).collect();
-      let refs: Vec<_> = ids.iter().map(String::as_str).collect();
-      app
-        .playlist_track_pages
-        .upsert_page_by_offset(playlist_page(offset, 10_000, &refs, offset < 9950));
-    }
-    crate::core::test_helpers::measure("playlist_prefix_10k", 1, || {
-      app.set_playlist_tracks_to_table_continuous();
-      assert_eq!(app.track_table.tracks.len(), 10_000);
-    });
-  }
-
-  #[test]
   fn clearing_a_stale_playlist_filter_reports_the_refetch_in_the_selected_language() {
     use crate::core::i18n::Language;
     for language in [Language::En, Language::ZhHans, Language::ZhHant] {

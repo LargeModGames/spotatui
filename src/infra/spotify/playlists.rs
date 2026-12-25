@@ -640,45 +640,6 @@ pub async fn unlist(session: &SpotifySession, uri: &str) -> anyhow::Result<()> {
 mod tests {
   use super::*;
 
-  #[test]
-  #[ignore = "offline performance benchmark"]
-  fn perf_rootlist_page() {
-    use crate::core::test_helpers::measure;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-      .enable_all()
-      .build()
-      .unwrap();
-    let session = runtime.block_on(async { SpotifySession::disconnected_for_test() });
-    for count in [40usize, 5000, 20000] {
-      let mut list = SelectedListContent::new();
-      let contents = list.contents.mut_or_insert_default();
-      for i in 0..count {
-        let uri = format!("spotify:playlist:{i:022}");
-        contents.items.push(item(&uri, false, None));
-        let mut meta = MetaItem::new();
-        meta.set_status_code(if i % 20 == 1 { 403 } else { 200 });
-        meta
-          .attributes
-          .mut_or_insert_default()
-          .set_name(format!("List {i}"));
-        contents.meta_items.push(meta);
-      }
-      let snapshot = Arc::new(Rootlist {
-        content: list,
-        fetched: Instant::now(),
-        visible: Default::default(),
-      });
-      *runtime.block_on(session.rootlist.lock()) = Some(snapshot);
-      let offset = (count / 2).saturating_sub(20);
-      let query = [("limit", "50".to_owned()), ("offset", offset.to_string())];
-      measure(&format!("rootlist_page_{count}"), 4, || {
-        let value = runtime.block_on(user_playlists(&session, &query)).unwrap();
-        assert_eq!(value["total"], count - count / 20);
-        value
-      });
-    }
-  }
-
   #[tokio::test]
   async fn sidebar_pages_share_the_folder_snapshot_and_keep_original_metadata_slots() {
     let session = SpotifySession::disconnected_for_test();
