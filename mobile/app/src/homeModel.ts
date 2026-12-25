@@ -65,14 +65,14 @@ export function madeForYou(discover: DiscoverPayload | null): DiscoverPlaylist[]
     .filter((playlist) => !seen.has(playlist.uri) && seen.add(playlist.uri));
 }
 
-/** Home and Library both lead with Liked Songs, followed by the user's playlists. */
-export function playlistRows(playlists: PlaylistInfo[], context?: string | null, likedTotal?: number) {
+/** Home leads with Liked Songs, followed by the user's playlists. */
+export function playlistRows(playlists: PlaylistInfo[], context?: string | null) {
   return [
     {
       id: 'liked',
       image: null,
       title: 'Liked Songs',
-      subtitle: likedTotal ? `Playlist · ${songCount(likedTotal)}` : 'Playlist',
+      subtitle: 'Playlist',
       playing: !!context?.includes(':collection'),
     },
     ...playlists.map((playlist) => ({
