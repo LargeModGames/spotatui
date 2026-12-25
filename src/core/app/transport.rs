@@ -109,14 +109,6 @@ impl App {
       self.toggle_apple_music();
       return;
     }
-    #[cfg(feature = "youtube")]
-    if matches!(
-      self.queue_now.as_ref(),
-      Some(crate::infra::queue::QueueNowPlaying::Decoded(slot)) if slot.retry_youtube_config
-    ) {
-      self.dispatch(IoEvent::StartPlayback(None, None, None));
-      return;
-    }
     // The native queue slot owns the sink: toggle its player directly (covers the
     // idle-app case where no per-source context is set).
     #[cfg(feature = "audio-decode-queue")]
