@@ -852,6 +852,11 @@ ol.windowed > li {
   inset-inline: 0;
 }
 
+/* The rows below sit at fixed offsets, so a tall font must not grow this one. */
+ol.windowed .queue-row {
+  height: 56px;
+}
+
 .queue-panel li:hover .queue-row {
   background: var(--hover);
 }
