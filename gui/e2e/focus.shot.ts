@@ -118,6 +118,27 @@ test("the queue keeps the selected item mounted across a long scroll and a remov
   await expect(list.getByRole("option")).toHaveCount(2);
 });
 
+test("a queued song stays in view while J moves it", async ({ page }) => {
+  let native = Array.from({ length: 40 }, (_, i) =>
+    lateTrack(`Queued ${i}`, String(i), "Artist"),
+  );
+  const send = await openLive(page, [...playing, ...library, queue(2, native)]);
+  await page.locator(".playerbar .progress").waitFor();
+  await page.keyboard.press("Shift+Q");
+  const list = page.locator(".queue-panel").getByRole("listbox");
+  await expect(list).toBeFocused();
+  const moved = list.locator('[aria-selected="true"]');
+  for (let to = 1; to <= 20; to++) {
+    await page.keyboard.press("J");
+    native = [...native];
+    native.splice(to, 0, ...native.splice(to - 1, 1));
+    send([queue(2 + to, native)]);
+    await expect(list.getByRole("option").nth(to)).toContainText("Queued 0");
+  }
+  await expect(moved).toContainText("Queued 0");
+  await expect(moved).toBeInViewport({ ratio: 0.9 });
+});
+
 for (const [view, key] of [
   ["session", "4"],
   ["party", "6"],
@@ -146,9 +167,17 @@ for (const [view, key] of [
     await expect(current).toContainText("Queued 0");
     expect(await list.getByRole("option").count()).toBeLessThan(80);
     await last.click();
-    await list.press("ArrowUp");
+    for (let i = 0; i < 30; i++) await page.keyboard.press("ArrowUp");
+    await expect(current).toContainText("Queued 969");
+    await expect(current).toBeInViewport();
+    // A song change shifts the row index, but the page stays where the user scrolled it.
+    await screen.evaluate((node) => (node.scrollTop = 1500));
+    send([queue(3, native.slice(1))]);
+    await expect(list.locator('[aria-setsize="999"]').first()).toBeAttached();
+    expect(await screen.evaluate((node) => node.scrollTop)).toBe(1500);
+    for (let i = 0; i < 29; i++) await page.keyboard.press("ArrowDown");
     await expect(current).toContainText("Queued 998");
-    send([queue(3, [native[998], native[999]])]);
+    send([queue(4, [native[998], native[999]])]);
     await expect(list.getByRole("option")).toHaveCount(2);
     await expect(current).toContainText("Queued 998");
     await expect(current).toBeInViewport();

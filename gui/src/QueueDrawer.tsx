@@ -16,7 +16,7 @@ import {
 } from "./queueModel";
 import { SourceBadge } from "./SourceBadge";
 import { Cover } from "./ui";
-import { useListWindow } from "./useRowWindow";
+import { showCursor, useListWindow } from "./useRowWindow";
 
 /** The docked queue panel: the native queue can be played, moved and removed; Spotify's is read-only. */
 export function QueueDrawer({
@@ -52,7 +52,12 @@ export function QueueDrawer({
     list: listProps,
     indices,
     row,
-  } = useListWindow(native.length, cursor, ".panel-body");
+  } = useListWindow(
+    native.length,
+    cursor,
+    cursor === want.index && want,
+    ".panel-body",
+  );
   const list = listProps.ref;
   const panel = useRef<HTMLElement>(null);
   // The panel takes the keyboard when it opens, and hands it to the list once the queue arrives,
@@ -60,15 +65,13 @@ export function QueueDrawer({
   const hasList = native.length > 0;
   const opened = useRef(!grab);
   useLayoutEffect(() => {
-    if (!opened.current || document.activeElement === panel.current)
-      (list.current ?? panel.current)?.focus();
+    if (!opened.current || document.activeElement === panel.current) {
+      // Chromium centers a tall list on focus, which hides the first row in a low pane.
+      (list.current ?? panel.current)?.focus({ preventScroll: true });
+      showCursor(list.current);
+    }
     opened.current = true;
   }, [hasList, list]);
-  useLayoutEffect(() => {
-    list.current
-      ?.querySelector('[aria-selected="true"]')
-      ?.scrollIntoView({ block: "nearest" });
-  }, [cursor, list]);
 
   const now = queue?.now ?? null;
   return (

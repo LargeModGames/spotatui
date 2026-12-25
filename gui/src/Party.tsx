@@ -196,6 +196,7 @@ function Room({
   const upcoming = useListWindow(
     room.host ? native.length : 0,
     cursor,
+    cursor === want.index && want,
     ".party",
   );
 

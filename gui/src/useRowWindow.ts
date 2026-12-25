@@ -55,10 +55,26 @@ export function useRowWindow(
   return { windowed, indices };
 }
 
+export function showCursor(list: HTMLElement | null) {
+  list
+    ?.querySelector('[aria-selected="true"]')
+    ?.scrollIntoView({ block: "nearest" });
+}
+
 /** Queue and history listboxes share the same fixed row height and ARIA positions. */
-export function useListWindow(count: number, cursor: number, page: ListPage) {
+export function useListWindow(
+  count: number,
+  cursor: number,
+  move: unknown,
+  page: ListPage,
+) {
   const ref = useRef<HTMLOListElement>(null);
   const { indices, windowed } = useRowWindow(ref, count, cursor, page);
+  // `move` is the user's own last move, or false until its row is in place.
+  // A song change shifts `cursor` too, and must not scroll the page.
+  useLayoutEffect(() => {
+    if (move && document.activeElement === ref.current) showCursor(ref.current);
+  }, [move]);
   return {
     indices,
     list: {

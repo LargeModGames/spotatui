@@ -94,8 +94,18 @@ export function Session({
     if (play) setEarlierAt(play.started_at_ms);
   };
   const next = queueRow(native, nextWant);
-  const past = useListWindow(newestFirst.length, earlier, ".session");
-  const upcoming = useListWindow(native.length, next, ".session");
+  const past = useListWindow(
+    newestFirst.length,
+    earlier,
+    earlierAt,
+    ".session",
+  );
+  const upcoming = useListWindow(
+    native.length,
+    next,
+    next === nextWant.index && nextWant,
+    ".session",
+  );
 
   const onEarlierKey = (event: KeyboardEvent<HTMLOListElement>) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
