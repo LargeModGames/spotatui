@@ -1,12 +1,25 @@
 #![cfg(test)]
 
+#[cfg(any(feature = "tui", feature = "gui", feature = "local-files"))]
+pub(crate) fn perf_tracks(n: usize) -> Vec<TrackInfo> {
+  (0..n)
+    .map(|i| {
+      let mut track = TrackInfo::from(&full_track(&format!("{i:022}"), &format!("Song {i}")));
+      track.image_url = Some(format!("https://i.scdn.co/image/{i:040}"));
+      track
+    })
+    .collect()
+}
+
 #[cfg(feature = "tui")]
 use crate::core::app::App;
 use crate::core::app::{DiscoverPlaylist, DiscoverShelf, UserInfo};
 use crate::core::plugin_api::PlaylistInfo;
 #[cfg(any(
+  feature = "tui",
+  feature = "gui",
   feature = "streaming",
-  all(feature = "local-files", feature = "internet-radio")
+  feature = "local-files"
 ))]
 use crate::core::plugin_api::TrackInfo;
 use chrono::Duration;
@@ -59,6 +72,7 @@ pub fn in_isolated_process(test_name: &str, config_home: &str) -> bool {
 
 /// A queue-slot [`TrackInfo`] with only its `uri` and `name` set.
 #[cfg(any(
+  feature = "gui",
   feature = "streaming",
   all(feature = "local-files", feature = "internet-radio")
 ))]
@@ -253,10 +267,10 @@ pub fn app_with_playbar(position: &str) -> App {
 #[cfg(feature = "tui")]
 pub fn play_elsewhere_with_queue(app: &mut App, queue: Vec<crate::core::plugin_api::PlayableInfo>) {
   app.current_playback_context = Some(playing_with_art("a", "u"));
-  app.queue = Some(crate::core::app::QueueState {
+  app.set_spotify_queue(Some(crate::core::app::QueueState {
     currently_playing: None,
     queue,
-  });
+  }));
 }
 
 /// A Spotify track playing on another device, its album art at `image_url`.

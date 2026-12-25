@@ -1,5 +1,6 @@
 import { EN, type GuiStrings } from "./i18n";
 import type { Action } from "./bindings/Action";
+import type { PlaybackWindow } from "./bindings/PlaybackWindow";
 import type { Source } from "./bindings/Source";
 import type { TrackInfo } from "./bindings/TrackInfo";
 import { listPlayRequest, playRequest } from "./libraryModel";
@@ -99,26 +100,37 @@ export function sortTracks(tracks: TrackInfo[], sort: Sort): ShownRow[] {
   return rows.sort(sort.desc ? (a, b) => by(b, a) : by);
 }
 
-/** The rows whose name, album and artists hold every whitespace-separated term. */
-export function filterTracks(rows: ShownRow[], query: string): ShownRow[] {
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (terms.length === 0) return rows;
-  return rows.filter(({ track }) => {
-    const haystack =
-      `${track.name} ${track.album} ${track.artists.join(" ")}`.toLowerCase();
-    return terms.every((term) => haystack.includes(term));
-  });
+/** Index names, albums and artists once for the lifetime of a nonempty filter. */
+export function createTrackFilter(rows: ShownRow[]) {
+  const values = rows.map(({ track }) =>
+    `${track.name} ${track.album} ${track.artists.join(" ")}`.toLowerCase(),
+  );
+  return (query: string) => {
+    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return rows;
+    return rows.filter((_, index) => {
+      for (const term of terms) if (!values[index].includes(term)) return false;
+      return true;
+    });
+  };
 }
 
-/** Row keys that survive a sort or filter: the uri and its occurrence count, else the index. */
-export function rowKeys(tracks: TrackInfo[]): string[] {
+/** Count earlier copies of a URI only as far as the mounted rows.
+ * A new page can leave thousands of rows below the current window. */
+export function rowKeyAt(tracks: TrackInfo[]) {
+  const occurrences: number[] = [];
   const seen = new Map<string, number>();
-  return tracks.map((track, index) => {
-    if (!track.uri) return `@${index}`;
-    const count = seen.get(track.uri) ?? 0;
-    seen.set(track.uri, count + 1);
-    return `${track.uri}#${count}`;
-  });
+  return (index: number) => {
+    while (occurrences.length <= index) {
+      const uri = tracks[occurrences.length].uri;
+      const count = uri ? (seen.get(uri) ?? 0) : 0;
+      if (uri) seen.set(uri, count + 1);
+      occurrences.push(count);
+      if (occurrences.length === tracks.length) seen.clear();
+    }
+    const uri = tracks[index].uri;
+    return uri ? `${uri}#${occurrences[index]}` : `@${index}`;
+  };
 }
 
 /** The remove action for a row of a list: an editable Spotify playlist or a YouTube one. */
@@ -156,16 +168,18 @@ export function shownPlayRequest(
   reordered: boolean,
   shown: TrackInfo[],
   index: number,
+  window?: PlaybackWindow,
 ): Action | null {
   return list && !reordered
     ? listPlayRequest(list.source, list.uri, shown, index)
-    : playRequest(shown, index);
+    : playRequest(shown, index, window);
 }
 
 /** Play the shown rows that have a URI, in a random order; null when none has one. */
 export function shufflePlayRequest(
   shown: TrackInfo[],
   random: () => number = Math.random,
+  window?: PlaybackWindow,
 ): Action | null {
   const uris = shown.flatMap((track) => (track.uri ? [track.uri] : []));
   if (uris.length === 0) return null;
@@ -173,5 +187,6 @@ export function shufflePlayRequest(
     const j = Math.floor(random() * (i + 1));
     [uris[i], uris[j]] = [uris[j], uris[i]];
   }
+  if (window && uris.length > window.size) uris.length = window.size;
   return { PlayUris: { uris, offset: 0 } };
 }

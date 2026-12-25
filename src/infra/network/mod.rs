@@ -541,9 +541,9 @@ impl IoEvent {
   }
 
   /// A request that decides what plays next. Dispatching one discards a
-  /// startup radio restore that has not taken the sink yet.
-  #[cfg(feature = "internet-radio")]
-  pub(crate) fn supersedes_radio_restore(&self) -> bool {
+  /// pending startup radio or queue restore.
+  #[cfg(any(feature = "internet-radio", feature = "streaming"))]
+  pub(crate) fn supersedes_startup_restore(&self) -> bool {
     matches!(
       self,
       IoEvent::StartPlayback(..)
@@ -818,6 +818,7 @@ impl Network {
         }
         if is_playback_poll {
           app.is_fetching_current_playback = false;
+          app.instant_since_last_current_playback_poll = std::time::Instant::now();
         }
         if matches!(io_event, IoEvent::GetMadeForYou) {
           app.end_discover_fetch(None);
@@ -1873,11 +1874,22 @@ impl Network {
     }
   }
 
-  pub async fn process_party_messages(&mut self) {
+  /// Only the cancellation-safe receive belongs inside the pump's select.
+  /// Handle a dropped relay reader like a close frame, rather than polling EOF.
+  pub(crate) async fn next_party_message(&mut self) -> sync::SyncMessage {
+    if self.spotify.is_some() {
+      if let Some(rx) = &mut self.party_incoming_rx {
+        return rx.recv().await.unwrap_or(sync::SyncMessage::RoomClosed);
+      }
+    }
+    sync::SyncMessage::RoomClosed
+  }
+
+  pub(crate) async fn process_party_messages(&mut self, first: Option<sync::SyncMessage>) {
     // Every relay handler below drives the Spotify client; without a session
     // there is nothing to sync and `spotify()` would panic the pump. Close the
     // party instead of returning, so an unread receiver cannot grow without a
-    // bound. The guard keeps the common no-party drain to one comparison.
+    // bound.
     if self.spotify.is_none() {
       if self.party_connection.is_some() || self.party_incoming_rx.is_some() {
         self.leave_party().await;
@@ -1896,18 +1908,13 @@ impl Network {
       }
       return;
     }
-    let messages: Vec<sync::SyncMessage> = {
-      match &mut self.party_incoming_rx {
-        Some(rx) => {
-          let mut msgs = Vec::new();
-          while let Ok(msg) = rx.try_recv() {
-            msgs.push(msg);
-          }
-          msgs
-        }
-        None => return,
-      }
+    let Some(rx) = &mut self.party_incoming_rx else {
+      return;
     };
+    let mut messages: Vec<_> = first.into_iter().collect();
+    while let Ok(msg) = rx.try_recv() {
+      messages.push(msg);
+    }
 
     let mut latest_state = None;
     for msg in messages {
@@ -1964,6 +1971,7 @@ impl Network {
         }
         sync::SyncMessage::RoomClosed => {
           self.party_connection = None;
+          self.party_incoming_rx = None;
           let mut app = self.app.lock().await;
           app.set_party_status(sync::PartyStatus::Disconnected);
           app.set_party_session(None);
@@ -2388,6 +2396,13 @@ mod tests {
 
     let mut app = app.lock().await;
     assert!(!app.is_fetching_current_playback);
+    app.update_on_tick(Duration::from_millis(250));
+    assert!(
+      !io_rx
+        .try_iter()
+        .any(|event| matches!(event, IoEvent::GetCurrentPlayback)),
+      "the next tick should wait for the configured interval"
+    );
     assert!(tick_polls(&mut app), "the tick polls again after the drop");
   }
 
@@ -2989,7 +3004,8 @@ mod tests {
       app.set_party_session(Some(party_session(sync::PartyRole::Host)));
     }
 
-    network.process_party_messages().await;
+    let first = network.next_party_message().await;
+    network.process_party_messages(Some(first)).await;
 
     assert!(network.party_incoming_rx.is_none());
     let app = app.lock().await;
@@ -3029,7 +3045,8 @@ mod tests {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     tx.send(message).unwrap();
     network.party_incoming_rx = Some(rx);
-    network.process_party_messages().await;
+    let first = network.next_party_message().await;
+    network.process_party_messages(Some(first)).await;
   }
 
   const HOST_TRACK: &str = "spotify:track:0000000000000000000001";
@@ -3083,6 +3100,19 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_closed_party_reader_disconnects_and_retires_its_receiver() {
+    let (app, _rx) = app_with_a_session();
+    let mut network = party_network(&app, sync::PartyRole::Guest).await;
+    let (tx, incoming) = tokio::sync::mpsc::unbounded_channel();
+    network.party_incoming_rx = Some(incoming);
+    drop(tx);
+    let first = network.next_party_message().await;
+    network.process_party_messages(Some(first)).await;
+    assert!(network.party_incoming_rx.is_none());
+    assert!(app.lock().await.party_session().is_none());
+  }
+
+  #[tokio::test]
   async fn two_host_states_in_one_drain_start_the_track_once() {
     let (app, rx) = app_with_a_session();
     let mut network = party_network(&app, sync::PartyRole::Guest).await;
@@ -3095,7 +3125,8 @@ mod tests {
     }
     tx.send(newest).unwrap();
     network.party_incoming_rx = Some(incoming);
-    network.process_party_messages().await;
+    let first = network.next_party_message().await;
+    network.process_party_messages(Some(first)).await;
 
     assert!(matches!(
       rx.try_recv(),

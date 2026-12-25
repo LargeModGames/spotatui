@@ -240,21 +240,20 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
         player.pause();
       }
       let mut guard = app.lock().await;
-      guard.native_is_playing = Some(false);
-      // Teardown overwrites `native_is_playing`; the slot's own desired state
-      // must survive a full recovery so replay doesn't restart a paused track.
-      guard.queue_slot_desired_playing = false;
-      guard.set_native_playback_intent(false);
+      guard.set_spotify_slot_intent(false);
       Some(true)
     }
     IoEvent::StartPlayback(None, None, None) => {
+      if app.lock().await.refuse_resume_after_unavailable_halt() {
+        return Some(true);
+      }
       if let Some(player) = app.lock().await.streaming_player.clone() {
+        // A song restored as paused loads without a claim on the Connect device.
+        player.activate();
         player.play();
       }
       let mut guard = app.lock().await;
-      guard.native_is_playing = Some(true);
-      guard.queue_slot_desired_playing = true;
-      guard.set_native_playback_intent(true);
+      guard.set_spotify_slot_intent(true);
       // After a failed reacquire the parked slot has no player: Space retries.
       guard.reacquire_parked_backend_for_queue_slot();
       Some(true)
@@ -271,13 +270,12 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
       }
       let mut resumed = false;
       if let Some(player) = app.lock().await.streaming_player.clone() {
+        player.activate();
         player.play();
         resumed = true;
       }
       let mut guard = app.lock().await;
-      guard.native_is_playing = Some(true);
-      guard.queue_slot_desired_playing = true;
-      guard.set_native_playback_intent(true);
+      guard.set_spotify_slot_intent(true);
       guard.reacquire_parked_backend_for_queue_slot();
       // With a player the press is delivered; clear it so it cannot re-dispatch
       // or block native restore. Without one, the request is the only thing
@@ -295,9 +293,11 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
       Some(true)
     }
     IoEvent::PreviousTrack | IoEvent::ForcePreviousTrack => {
-      if let Some(player) = app.lock().await.streaming_player.clone() {
+      let mut guard = app.lock().await;
+      if let Some(player) = guard.streaming_player.clone() {
         player.seek(0);
       }
+      guard.record_native_seek(0);
       Some(true)
     }
     _ => None,
@@ -343,8 +343,7 @@ async fn clear_queue_playback(app: &Arc<Mutex<App>>) {
 /// a status message (bounded by the queue length — never unbounded recursion).
 /// When the queue drains, resume the suspended context (or finish).
 async fn advance_native_queue<'a>(app: &'a Arc<Mutex<App>>, mut guard: MutexGuard<'a, App>) {
-  while !guard.native_queue.is_empty() {
-    let track = guard.native_queue.remove(0);
+  while let Some(track) = guard.pop_native_queue() {
     drop(guard);
     if try_play_queued(app, &track).await {
       return; // now playing this track
@@ -399,7 +398,7 @@ async fn try_play_queued(app: &Arc<Mutex<App>>, track: &TrackInfo) -> bool {
     #[cfg(feature = "youtube")]
     QueueItemSource::YouTube => play_queued_youtube(app, track, &uri).await,
     #[cfg(feature = "streaming")]
-    QueueItemSource::Spotify => play_queued_spotify(app, track, &uri).await,
+    QueueItemSource::Spotify => play_queued_spotify(app, track, &uri, false).await,
     // `add_track_to_native_queue` refuses these; a hand-edited session file
     // is the only other way in.
     QueueItemSource::AppleMusic => {
@@ -552,9 +551,15 @@ async fn play_queued_youtube(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &str
 /// `player.load` (no Spirc context), publishing a Spotify queue slot. With a
 /// parked backend the slot is published and the rebuild replays it; with no
 /// player at all the item is skipped like any other unplayable one. Any decoded
-/// audio is silenced first so librespot doesn't play over it.
+/// audio is silenced first so librespot doesn't play over it. A `replay` loads
+/// the published slot again, at the position a startup restore still waits for.
 #[cfg(feature = "streaming")]
-async fn play_queued_spotify(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &str) -> bool {
+async fn play_queued_spotify(
+  app: &Arc<Mutex<App>>,
+  track: &TrackInfo,
+  uri: &str,
+  replay: bool,
+) -> bool {
   let playable = {
     let guard = app.lock().await;
     guard.native_backend_parked()
@@ -594,36 +599,29 @@ async fn play_queued_spotify(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &str
   // are classified correctly: the stray-playback guard sees a Spotify slot and
   // lets this track start, and a Spirc self-advance racing the load is caught
   // by the reload guard instead of slipping through an empty slot.
-  let player = {
-    use crate::infra::queue::QueueNowPlaying;
+  let (player, position) = {
     let mut guard = app.lock().await;
-    guard.queue_now = Some(QueueNowPlaying::Spotify {
-      track: track.clone(),
-    });
-    // Fresh slot: reset the Spirc self-advance retry budget.
-    guard.spotify_queue_guard_reloads = 0;
-    // A fresh slot always starts playing; pause/resume flip this afterwards.
-    guard.queue_slot_desired_playing = true;
-    guard.native_is_playing = Some(true);
+    let position = if replay {
+      guard.replay_spotify_queue_slot(track.clone())
+    } else {
+      guard.start_spotify_queue_slot(track.clone(), 0, true);
+      0
+    };
     let player = guard.streaming_player.clone().filter(|p| p.is_available());
     if player.is_none() {
       // A parked start would replay before the slot, and its start clears it.
       guard.pending_start_playback = None;
       guard.reacquire_parked_backend_for_queue_slot();
     }
-    player
+    (player, position)
   };
   let Some(player) = player else {
     return true;
   };
   player.activate();
-  if let Err(e) = player.play_uri(uri).await {
+  if let Err(e) = player.load_uri_at(uri, true, position) {
     // Unpublish so the failed slot can't shadow the next item (or the resume).
-    {
-      let mut guard = app.lock().await;
-      guard.queue_now = None;
-      guard.native_is_playing = Some(false);
-    }
+    app.lock().await.drop_failed_spotify_slot();
     set_status(
       app,
       crate::infra::app_strings(app)
@@ -660,18 +658,22 @@ pub async fn replay_published_spotify_slot(app: &Arc<Mutex<App>>) -> bool {
   let slot = {
     let guard = app.lock().await;
     match guard.queue_now.as_ref() {
-      Some(QueueNowPlaying::Spotify { track }) => track
-        .uri
-        .clone()
-        .map(|uri| (track.clone(), uri, guard.queue_slot_desired_playing)),
+      Some(QueueNowPlaying::Spotify { track }) => track.uri.clone().map(|uri| {
+        (
+          track.clone(),
+          uri,
+          guard.queue_slot_desired_playing,
+          guard.queue_slot_load_position(),
+        )
+      }),
       _ => None,
     }
   };
-  let Some((track, uri, desired_playing)) = slot else {
+  let Some((track, uri, desired_playing, position)) = slot else {
     return false;
   };
   if desired_playing {
-    return play_queued_spotify(app, &track, &uri).await;
+    return play_queued_spotify(app, &track, &uri, true).await;
   }
   // The slot was paused when the backend was replaced: reload it without
   // starting playback so resume works against a loaded track.
@@ -687,7 +689,8 @@ pub async fn replay_published_spotify_slot(app: &Arc<Mutex<App>>) -> bool {
     return false;
   };
   player.activate();
-  if let Err(e) = player.load_uri_paused(&uri).await {
+  if let Err(e) = player.load_uri_at(&uri, false, position) {
+    app.lock().await.requeue_restored_song();
     set_status(
       app,
       crate::infra::app_strings(app)
@@ -711,8 +714,8 @@ pub async fn replay_published_spotify_slot(app: &Arc<Mutex<App>>) -> bool {
 /// caller already holds. A decoded slot never warms the next track: that is
 /// librespot traffic while another source plays.
 #[cfg(feature = "streaming")]
-fn preload_next_queued_spotify(app: &App) {
-  let Some(uri) = app.native_queue.first().and_then(|t| t.uri.clone()) else {
+pub(crate) fn preload_next_queued_spotify(app: &App) {
+  let Some(uri) = app.native_queue().first().and_then(|t| t.uri.clone()) else {
     return;
   };
   if queue_item_source(&uri) != QueueItemSource::Spotify {
@@ -1627,7 +1630,7 @@ mod tests {
     {
       let mut guard = app.lock().await;
       guard.seed_native_parked();
-      guard.native_queue.push(track("spotify:track:next", "Next"));
+      guard.push_test_native_queue_track(track("spotify:track:next", "Next"));
     }
     finish_decoded_fetch(
       &app,
@@ -1644,7 +1647,7 @@ mod tests {
     assert!(
       matches!(guard.queue_now.as_ref(), Some(crate::infra::queue::QueueNowPlaying::Decoded(slot)) if slot.fetch_id == new_fetch_id)
     );
-    assert_eq!(guard.native_queue.len(), 1);
+    assert_eq!(guard.native_queue().len(), 1);
   }
 
   /// A queued item whose source feature is off in this build must be skipped
@@ -1658,13 +1661,12 @@ mod tests {
     app
       .lock()
       .await
-      .native_queue
-      .push(track("qobuz:track:1", "Unplayable"));
+      .push_test_native_queue_track(track("qobuz:track:1", "Unplayable"));
 
     assert!(route_queue_event(&app, &IoEvent::AdvanceNativeQueue).await);
 
     let guard = app.lock().await;
-    assert!(guard.native_queue.is_empty(), "the item is consumed");
+    assert!(guard.native_queue().is_empty(), "the item is consumed");
     assert!(
       guard
         .status_message()
@@ -1681,13 +1683,12 @@ mod tests {
     app
       .lock()
       .await
-      .native_queue
-      .push(track("subsonic:track:1", "Unplayable"));
+      .push_test_native_queue_track(track("subsonic:track:1", "Unplayable"));
 
     assert!(route_queue_event(&app, &IoEvent::AdvanceNativeQueue).await);
 
     let guard = app.lock().await;
-    assert!(guard.native_queue.is_empty(), "the item is consumed");
+    assert!(guard.native_queue().is_empty(), "the item is consumed");
     assert!(
       guard
         .status_message()
@@ -1703,7 +1704,7 @@ mod tests {
   async fn advance_on_empty_queue_is_a_noop() {
     let app = test_app();
     assert!(route_queue_event(&app, &IoEvent::AdvanceNativeQueue).await);
-    assert!(app.lock().await.native_queue.is_empty());
+    assert!(app.lock().await.native_queue().is_empty());
   }
 
   /// A plugin's `set_repeat` while the queue slot owns playback must be
@@ -2054,7 +2055,7 @@ mod tests {
       guard.status_message(),
       Some(guard.strings().status.infra.radio_uri_invalid)
     );
-    assert_eq!(guard.track_table.tracks, vec![browsed]);
+    assert_eq!(guard.track_table.tracks.as_ref(), &[browsed]);
     assert!(!guard.decoded_sink_claimed());
   }
 
@@ -2323,7 +2324,8 @@ mod tests {
       play_queued_spotify(
         &app,
         &track("spotify:track:queued", "Queued"),
-        "spotify:track:queued"
+        "spotify:track:queued",
+        false
       )
       .await
     );
@@ -2335,6 +2337,45 @@ mod tests {
     assert!(recovery_rx
       .try_recv()
       .is_ok_and(|request| request.restore_playback && !request.reacquire));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn a_replay_keeps_the_position_of_a_restored_song_and_a_new_song_starts_at_zero() {
+    use crate::core::persisted_playback::{SessionQueue, SpotifyQueueResume};
+    use crate::core::user_config::StartupBehavior;
+    let app = test_app();
+    let restored = track("spotify:track:restored", "Restored");
+    {
+      let mut guard = app.lock().await;
+      guard.set_native_account("listener".into());
+      guard.restore_session_queue(SessionQueue {
+        waiting: Arc::new(vec![restored.clone()]),
+        resume: Some(SpotifyQueueResume {
+          account: "listener".into(),
+          position_ms: 700,
+          paused: false,
+          context_uri: None,
+          resume_track_uri: None,
+        }),
+        ..Default::default()
+      });
+      assert!(guard.resume_saved_queue(StartupBehavior::Play, |_, _, _| Ok(())));
+      guard.seed_native_parked();
+    }
+
+    assert!(replay_published_spotify_slot(&app).await);
+    {
+      let guard = app.lock().await;
+      assert_eq!(guard.queue_slot_load_position(), 700);
+      assert_eq!(guard.song_progress_ms, 700);
+    }
+
+    let next = track("spotify:track:next", "Next");
+    assert!(play_queued_spotify(&app, &next, "spotify:track:next", false).await);
+    let guard = app.lock().await;
+    assert_eq!(guard.queue_slot_load_position(), 0);
+    assert_eq!(guard.song_progress_ms, 0);
   }
 
   #[cfg(feature = "streaming")]
@@ -2359,6 +2400,13 @@ mod tests {
     assert!(recovery_rx
       .try_recv()
       .is_ok_and(|request| request.restore_playback && !request.reacquire));
+
+    // A song that could not load has nothing to resume.
+    app.lock().await.halt_native_after_unavailable("blocked");
+    assert!(route_queue_event(&app, &IoEvent::StartPlayback(None, None, None)).await);
+    let guard = app.lock().await;
+    assert_eq!(guard.native_is_playing, Some(false));
+    assert_eq!(guard.status_message(), Some("blocked"));
   }
 
   #[cfg(feature = "streaming")]
@@ -2476,7 +2524,7 @@ mod tests {
       .clone();
     app.lock().await.open_source_playlist_tracks(playlist_uri);
     assert!(route_subsonic_event(&app, &rx.try_recv().unwrap()).await);
-    let tracks: Vec<TrackInfo> = app.lock().await.track_table.tracks.clone();
+    let tracks = app.lock().await.track_table.tracks.clone();
     assert!(tracks.len() >= 3, "need a multi-track playlist");
     let uris: Vec<String> = tracks.iter().filter_map(|t| t.uri.clone()).collect();
 
@@ -2487,7 +2535,7 @@ mod tests {
     // (as an end-of-track suspension would).
     {
       let mut guard = app.lock().await;
-      guard.native_queue.push(tracks[2].clone());
+      guard.push_test_native_queue_track(tracks[2].clone());
       guard.queue_suspended = Some(crate::core::queue::SuspendedContext::Subsonic {
         resume_index: crate::infra::queue::next_index(0, tracks.len()),
         resume_position_ms: 0,

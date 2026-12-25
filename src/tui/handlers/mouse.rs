@@ -2166,7 +2166,8 @@ mod tests {
     app.track_table.tracks = vec![
       crate::core::plugin_api::TrackInfo::from(&full_track("0000000000000000000001", "Track 1")),
       crate::core::plugin_api::TrackInfo::from(&full_track("0000000000000000000002", "Track 2")),
-    ];
+    ]
+    .into();
     app.view.track_table_index = 0;
 
     let areas = main_layout_areas(&app).expect("layout areas");

@@ -1,9 +1,11 @@
-import type { PointerEvent, WheelEvent } from "react";
+import type { PointerEvent, Ref, WheelEvent } from "react";
 import { EN, type GuiStrings, fmt } from "./i18n";
 import type { Action } from "./bindings/Action";
 import type { NowPlaying } from "./bindings/NowPlaying";
+import type { Position } from "./connection";
 import { clock } from "./format";
 import { Glyph } from "./Icon";
+import { fillTransform, usePosition } from "./usePosition";
 
 /** Shuffle, previous, play or pause, next and repeat for the playing item. */
 export function Transport({
@@ -78,17 +80,33 @@ export function Transport({
   );
 }
 
+/** Keep clock updates local to the text, even beside a large queue. */
+export function ElapsedTime({
+  position,
+  active,
+  item,
+}: {
+  position: Position | null;
+  active: boolean;
+  item: NowPlaying;
+}) {
+  const ms = usePosition(position, active && item.is_playing);
+  return clock(Math.min(ms, item.duration_ms || ms));
+}
+
 /** The elapsed time, the seek slider and the length of the playing item. */
 export function Progress({
   s = EN,
   item,
   elapsed,
+  fill,
   connected,
   send,
 }: {
   s?: GuiStrings;
   item: NowPlaying | null;
   elapsed: number;
+  fill?: Ref<HTMLDivElement>;
   connected: boolean;
   send: (action: Action) => void;
 }) {
@@ -100,6 +118,7 @@ export function Progress({
       <span>{clock(ms)}</span>
       <Meter
         label={s.seek}
+        fill={fill}
         ratio={duration ? ms / duration : 0}
         text={fmt(s.seek_position, { position: clock(ms), length })}
         disabled={!connected || !duration}
@@ -128,6 +147,7 @@ export function Meter({
   text,
   disabled,
   onPick,
+  fill,
   onStep,
   onWheelStep,
 }: {
@@ -136,9 +156,11 @@ export function Meter({
   text: string;
   disabled: boolean;
   onPick: (ratio: number) => void;
+  fill?: Ref<HTMLDivElement>;
   onStep: (up: boolean) => void;
   onWheelStep?: (up: boolean) => void;
 }) {
+  const style = { transform: fillTransform(clamp(ratio)) };
   return (
     <div
       className="meter"
@@ -176,7 +198,10 @@ export function Meter({
         if (!disabled && onWheelStep) wheel(event, onWheelStep);
       }}
     >
-      <div style={{ width: `${clamp(ratio) * 100}%` }} />
+      <div className="meter-track">
+        <div ref={fill} style={style} />
+      </div>
+      <div ref={fill} className="meter-thumb" style={style} />
     </div>
   );
 }

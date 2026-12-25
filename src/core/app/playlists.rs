@@ -30,17 +30,30 @@ pub enum PlaylistPickerRow<'a> {
   Playlist(&'a PlaylistInfo),
 }
 
-/// Whether every whitespace-separated term occurs in `name`. Matching is
-/// case-insensitive unless the term contains an uppercase character.
-fn playlist_name_matches(name: &str, terms: &[&str]) -> bool {
-  let lowered = name.to_lowercase();
-  terms.iter().all(|term| {
-    if term.chars().any(char::is_uppercase) {
-      name.contains(term)
-    } else {
-      lowered.contains(&term.to_lowercase())
+/// An uppercase term is literal. Prepare the other terms once and reuse
+/// the lowercase buffer across ASCII names without changing Unicode folding.
+fn playlist_name_matcher(query: &str) -> impl FnMut(&str) -> bool + '_ {
+  let (literal, other): (Vec<_>, Vec<_>) = query
+    .split_whitespace()
+    .partition(|term| term.chars().any(char::is_uppercase));
+  let folded: Vec<_> = other.into_iter().map(str::to_lowercase).collect();
+  let mut lower = String::new();
+  move |name| {
+    if !literal.iter().all(|term| name.contains(term)) {
+      return false;
     }
-  })
+    if folded.is_empty() {
+      return true;
+    }
+    if name.is_ascii() {
+      lower.clear();
+      lower.push_str(name);
+      lower.make_ascii_lowercase();
+    } else {
+      lower = name.to_lowercase();
+    }
+    folded.iter().all(|term| lower.contains(term))
+  }
 }
 
 /// Which stage of the "Create Playlist" form we are on
@@ -172,38 +185,21 @@ impl App {
   /// A non-empty `playlist_picker_filter` replaces the folder view with a flat
   /// list of the matching destinations from every folder.
   pub fn playlist_picker_items(&self) -> Vec<PlaylistPickerRow<'_>> {
-    let terms: Vec<&str> = self
-      .view
-      .playlist_picker_filter
-      .split_whitespace()
-      .collect();
-    if !terms.is_empty() {
-      let candidates = if self.active_source == Source::YouTube {
-        self.youtube_playlists.iter().collect()
+    let query = self.view.playlist_picker_filter.trim();
+    let youtube = self.active_source == Source::YouTube;
+    // Search all folders. Without a filter the YouTube list and a Spotify
+    // library still waiting for its folders both use the same flat order.
+    if !query.is_empty() || youtube || self.playlist_folder_items.is_empty() {
+      let mut matches = playlist_name_matcher(query);
+      let candidates = if youtube {
+        &self.youtube_playlists
       } else {
-        self.editable_playlists()
+        &self.all_playlists
       };
       return candidates
-        .into_iter()
-        .filter(|playlist| playlist_name_matches(&playlist.name, &terms))
-        .map(PlaylistPickerRow::Playlist)
-        .collect();
-    }
-
-    if self.active_source == Source::YouTube {
-      return self
-        .youtube_playlists
         .iter()
-        .map(PlaylistPickerRow::Playlist)
-        .collect();
-    }
-
-    // Fallback: folder items never built (rootlist fetch failed, streaming
-    // disabled, …) — flat editable list, same as the pre-folder behavior.
-    if self.playlist_folder_items.is_empty() {
-      return self
-        .editable_playlists()
-        .into_iter()
+        .filter(|playlist| youtube || self.playlist_is_editable(playlist))
+        .filter(|playlist| query.is_empty() || matches(&playlist.name))
         .map(PlaylistPickerRow::Playlist)
         .collect();
     }
@@ -579,11 +575,12 @@ impl App {
 
     let terms: Vec<String> = query.split_whitespace().map(|s| s.to_lowercase()).collect();
 
+    let mut matches_row = playlist_track_matcher(&terms);
     let mut matches = Vec::new();
     for page in &self.playlist_track_pages.pages {
       for (position, item) in &page.items {
         if let PlayableInfo::Track(track) = item {
-          if playlist_track_info_matches_terms(track, &terms) {
+          if matches_row(track) {
             matches.push((track.clone(), *position as usize));
           }
         }
@@ -618,10 +615,26 @@ impl App {
   }
 }
 
-pub fn playlist_track_info_matches_terms(track: &TrackInfo, terms: &[String]) -> bool {
-  let haystack =
-    format!("{} {} {}", track.name, track.album, track.artists.join(" "),).to_lowercase();
-  terms.iter().all(|term| haystack.contains(term))
+/// Reuse one search buffer across a page walk. Keep Unicode lowercasing on
+/// the whole string so context-sensitive mappings still match.
+pub(crate) fn playlist_track_matcher(terms: &[String]) -> impl FnMut(&TrackInfo) -> bool + '_ {
+  let mut fields = String::new();
+  move |track| {
+    fields.clear();
+    fields.push_str(&track.name);
+    fields.push(' ');
+    fields.push_str(&track.album);
+    for artist in &track.artists {
+      fields.push(' ');
+      fields.push_str(artist);
+    }
+    if fields.is_ascii() {
+      fields.make_ascii_lowercase();
+    } else {
+      fields = fields.to_lowercase();
+    }
+    terms.iter().all(|term| fields.contains(term))
+  }
 }
 
 #[cfg(test)]
@@ -656,6 +669,19 @@ mod tests {
     assert_eq!(pending.track_id, "spotify:track:queued");
     assert_eq!(pending.track_name, "Queued");
     assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn playlist_picker_folds_lowercase_terms_and_preserves_literal_uppercase_terms() {
+    let mut matches = playlist_name_matcher("  Mix    café τέλος  ");
+    assert!(matches("CAFÉ ΤΈΛΟΣ Mix"));
+    assert!(!matches("CAFÉ ΤΈΛΟΣ MIX"));
+    assert!(!matches("Mix Cafe ΤΈΛΟΣ"));
+    let mut matches = playlist_name_matcher("mix 2026");
+    assert!(matches("2026 Samples MIX"));
+    assert!(!matches("2026"));
+    assert!(!matches("MiX"));
+    assert!(matches("MIX 2026"));
   }
 
   #[test]
@@ -784,6 +810,17 @@ mod tests {
   }
 
   #[test]
+  fn reused_search_buffer_preserves_unicode_and_clears_previous_artists() {
+    let terms = ["ος".to_owned(), "björk".to_owned()];
+    let mut matches = playlist_track_matcher(&terms);
+    let mut track = TrackInfo::from(&crate::core::test_helpers::full_track("t1", "ΟΣ"));
+    track.artists = vec!["Guest".into(), "BJÖRK".into()];
+    assert!(matches(&track));
+    track.artists.clear();
+    assert!(!matches(&track));
+  }
+
+  #[test]
   fn playlist_track_matcher_matches_case_insensitively_across_fields() {
     let track = TrackInfo {
       generated_name: None,
@@ -805,15 +842,15 @@ mod tests {
 
     // Match on track title
     let terms = vec!["never".to_string(), "gonna".to_string()];
-    assert!(playlist_track_info_matches_terms(&track, &terms));
+    assert!(playlist_track_matcher(&terms)(&track));
 
     // Match across artist and album
     let terms = vec!["astley".to_string(), "whenever".to_string()];
-    assert!(playlist_track_info_matches_terms(&track, &terms));
+    assert!(playlist_track_matcher(&terms)(&track));
 
     // Miss on nonexistent term
     let terms = vec!["astley".to_string(), "metallica".to_string()];
-    assert!(!playlist_track_info_matches_terms(&track, &terms));
+    assert!(!playlist_track_matcher(&terms)(&track));
   }
 
   #[test]

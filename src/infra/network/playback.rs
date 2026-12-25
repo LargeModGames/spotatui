@@ -27,7 +27,8 @@ use librespot_connect::{
 };
 use std::sync::Arc;
 
-const MAX_API_PLAYBACK_URIS: usize = 100;
+pub(crate) const MAX_API_PLAYBACK_URIS: usize = 100;
+pub(crate) const API_PLAYBACK_HISTORY: usize = MAX_API_PLAYBACK_URIS / 5;
 
 /// Playback polls that must fail 401 back-to-back before the full-screen error
 /// route is shown. Below the threshold the poll simply tries again on its next
@@ -105,8 +106,7 @@ fn trim_api_playback_uris(
   }
 
   let selected_index = offset.unwrap_or(0).min(track_uris.len().saturating_sub(1));
-  let preferred_history = MAX_API_PLAYBACK_URIS / 5;
-  let mut start = selected_index.saturating_sub(preferred_history);
+  let mut start = selected_index.saturating_sub(API_PLAYBACK_HISTORY);
   let end = (start + MAX_API_PLAYBACK_URIS).min(track_uris.len());
 
   if end - start < MAX_API_PLAYBACK_URIS {
@@ -387,11 +387,16 @@ enum IdlePollAction {
 #[cfg(feature = "streaming")]
 fn idle_poll_action(
   handed_off: bool,
+  queue_slot: bool,
   recovery: &mut NativeIdleRecoveryState,
   now: Instant,
 ) -> IdlePollAction {
   if handed_off {
     IdlePollAction::LeaveHandedOff
+  } else if queue_slot {
+    // A direct-loaded queue slot can look idle to Connect. Transferring
+    // the old context here replaces the queued song behind the UI's back.
+    IdlePollAction::Register
   } else if recovery.should_attempt_idle_recovery(now) {
     IdlePollAction::Reclaim
   } else {
@@ -430,7 +435,12 @@ fn reconcile_native_idle_device_if_preferred(
   };
 
   let now = Instant::now();
-  match idle_poll_action(app.native_handed_off(), recovery, now) {
+  match idle_poll_action(
+    app.native_handed_off(),
+    app.queue_owns_playback(),
+    recovery,
+    now,
+  ) {
     IdlePollAction::LeaveHandedOff => {
       log::debug!("idle playback poll: native device was handed off; not reclaiming playback");
       return;
@@ -1208,6 +1218,13 @@ impl PlaybackNetwork for Network {
 
     let mut app = self.app.lock().await;
 
+    // Even an unexpected response consumes this poll. Otherwise a persistent
+    // error is retried every UI tick, bypassing the configured poll interval.
+    app.instant_since_last_current_playback_poll = Instant::now();
+    if context.is_err() {
+      app.hold_position_after_failed_poll();
+    }
+
     // Cover-art download (network + synchronous image decode) must NOT happen
     // in this handler: art is fetched by the shared track-change detector
     // (see `core/driver/`), which dispatches `IoEvent::FetchCoverArt` off the
@@ -1215,7 +1232,6 @@ impl PlaybackNetwork for Network {
     match context {
       #[allow(unused_mut)]
       Ok(Some(mut c)) => {
-        app.instant_since_last_current_playback_poll = Instant::now();
         self.consecutive_playback_auth_failures = 0;
 
         // Detect whether the native spotatui streaming device is the active Spotify device.
@@ -1407,7 +1423,6 @@ impl PlaybackNetwork for Network {
             &mut self.native_idle_recovery,
           );
         }
-        app.instant_since_last_current_playback_poll = Instant::now();
         // Idle is still a poll the API answered: the session is fine.
         self.consecutive_playback_auth_failures = 0;
       }
@@ -1420,14 +1435,12 @@ impl PlaybackNetwork for Network {
         {
           let strings = app.strings();
           app.set_status_message(strings.status.infra.spotify_rate_retry, 6);
-          app.instant_since_last_current_playback_poll = Instant::now();
           return Err(err);
         }
 
         if current_playback_poll_is_transient(&err) {
           let strings = app.strings();
           app.set_status_message(strings.status.infra.spotify_poll_retry, 5);
-          app.instant_since_last_current_playback_poll = Instant::now();
           return Err(err);
         }
 
@@ -1440,7 +1453,6 @@ impl PlaybackNetwork for Network {
         {
           let strings = app.strings();
           app.set_status_message(strings.status.infra.spotify_server_retry, 10);
-          app.instant_since_last_current_playback_poll = Instant::now();
           return Err(err);
         }
 
@@ -1470,7 +1482,6 @@ impl PlaybackNetwork for Network {
               let strings = app.strings();
               app.set_status_message(strings.status.infra.spotify_poll_rejected.to_string(), 5);
             }
-            app.instant_since_last_current_playback_poll = Instant::now();
             return Err(err);
           }
 
@@ -1493,7 +1504,6 @@ impl PlaybackNetwork for Network {
               &mut self.native_idle_recovery,
             );
           }
-          app.instant_since_last_current_playback_poll = Instant::now();
           app.is_fetching_current_playback = false;
           return Ok(());
         }
@@ -1539,7 +1549,7 @@ impl PlaybackNetwork for Network {
       CoverArtRequest::LocalFile { path, .. } => {
         // Tag read + image decode are blocking; keep them off the async runtime.
         match tokio::task::spawn_blocking(move || {
-          crate::infra::local::extract_embedded_cover(&path)
+          crate::infra::local::extract_embedded_cover(&path).map(crate::core::art::with_palette)
         })
         .await
         {
@@ -1549,19 +1559,12 @@ impl PlaybackNetwork for Network {
       }
     };
 
-    // Dominant-color extraction for the adaptive theme: one pass over a 64x64
-    // thumbnail, but still done here, off the App lock, like the decode above.
-    let palette = result
-      .as_ref()
-      .ok()
-      .and_then(crate::core::cover_theme::extract_palette);
-
     let mut app = self.app.lock().await;
     if app.desired_cover_art_key.as_deref() != Some(key.as_str()) {
       return;
     }
     match result {
-      Ok(img) => {
+      Ok((img, palette)) => {
         app.store_cover_art(key, img, palette);
         app.cover_art.status = CoverArtStatus::Loaded;
       }
@@ -3146,14 +3149,14 @@ impl PlaybackNetwork for Network {
           queue: q.queue.iter().filter_map(mapping::playable_info).collect(),
         };
         let mut app = self.app.lock().await;
-        app.queue = Some(domain_queue);
+        app.set_spotify_queue(Some(domain_queue));
         app
           .plugin_data_generations
           .bump(crate::core::app::PluginDataKind::Queue);
       }
       Err(e) => {
         let mut app = self.app.lock().await;
-        app.queue = None;
+        app.set_spotify_queue(None);
         // Bump on failure too: completion (not success) is what plugin data
         // requests wait on.
         app
@@ -3394,6 +3397,7 @@ mod tests {
 
     let mut app = App::default();
     app.current_playback_context = Some(playing_with_art("a", "https://example.invalid/art"));
+    app.song_progress_ms = 5_000;
     let app = Arc::new(Mutex::new(app));
     let mut network = Network::new(Some(crate::core::auth::SpotifyLogin::new()), &app);
     let _spotify = use_scripted_spotify(|method, path| {
@@ -3411,11 +3415,15 @@ mod tests {
       )
     });
 
+    let started = Instant::now();
     let error = network.get_current_playback().await.unwrap_err();
 
     assert!(is_not_found_error(&error), "{error}");
-    let app = app.lock().await;
+    let mut app = app.lock().await;
+    assert!(app.instant_since_last_current_playback_poll >= started);
     assert!(current_playback_snapshot(&app).is_some());
+    app.update_on_tick(std::time::Duration::from_millis(16));
+    assert!(app.song_progress_ms >= 5_000, "{}", app.song_progress_ms);
     assert!(app.api_error().contains("Playback metadata not found"));
   }
 
@@ -4179,7 +4187,7 @@ mod tests {
       recovery.observe_player_instance(Some(instance));
       let at = started_at + NATIVE_IDLE_RECOVERY_RETRY_INTERVAL * instance as u32;
       assert_eq!(
-        idle_poll_action(true, &mut recovery, at),
+        idle_poll_action(true, false, &mut recovery, at),
         IdlePollAction::LeaveHandedOff
       );
     }
@@ -4193,11 +4201,28 @@ mod tests {
     let started_at = Instant::now();
 
     assert_eq!(
-      idle_poll_action(true, &mut recovery, started_at),
+      idle_poll_action(true, false, &mut recovery, started_at),
       IdlePollAction::LeaveHandedOff
     );
     assert_eq!(
-      idle_poll_action(false, &mut recovery, started_at),
+      idle_poll_action(false, false, &mut recovery, started_at),
+      IdlePollAction::Reclaim
+    );
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn an_idle_poll_registers_the_device_under_a_queue_slot_without_a_transfer() {
+    let mut recovery = NativeIdleRecoveryState::default();
+    recovery.observe_player_instance(Some(1));
+    let now = Instant::now();
+    assert_eq!(
+      idle_poll_action(false, true, &mut recovery, now),
+      IdlePollAction::Register
+    );
+    // The slot used no attempt.
+    assert_eq!(
+      idle_poll_action(false, false, &mut recovery, now),
       IdlePollAction::Reclaim
     );
   }
@@ -4210,11 +4235,16 @@ mod tests {
     let started_at = Instant::now();
 
     assert_eq!(
-      idle_poll_action(false, &mut recovery, started_at),
+      idle_poll_action(false, false, &mut recovery, started_at),
       IdlePollAction::Reclaim
     );
     assert_eq!(
-      idle_poll_action(false, &mut recovery, started_at + Duration::from_millis(1)),
+      idle_poll_action(
+        false,
+        false,
+        &mut recovery,
+        started_at + Duration::from_millis(1)
+      ),
       IdlePollAction::Register
     );
   }
@@ -4286,7 +4316,7 @@ mod tests {
     recovery.settle_current_episode(1, now);
     recovery.observe_player_instance(Some(1));
     assert_eq!(
-      idle_poll_action(false, &mut recovery, now),
+      idle_poll_action(false, false, &mut recovery, now),
       IdlePollAction::Register
     );
   }

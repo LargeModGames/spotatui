@@ -39,6 +39,11 @@ impl App {
   }
 
   pub(crate) fn library_mut(&mut self) -> &mut Library {
+    self.saved_table_rows = std::sync::Weak::new();
+    #[cfg(feature = "gui")]
+    {
+      self.saved_tracks_series = self.saved_tracks_series.wrapping_add(1);
+    }
     self.display_revisions.bump(DisplayDomain::Library);
     &mut self.library
   }
@@ -58,6 +63,7 @@ impl App {
 
   pub(crate) fn all_playlists_mut(&mut self) -> &mut Vec<PlaylistInfo> {
     self.display_revisions.bump(DisplayDomain::Library);
+    self.playlist_display_order.take();
     &mut self.all_playlists
   }
 
@@ -67,6 +73,7 @@ impl App {
 
   pub(crate) fn playlist_folder_items_mut(&mut self) -> &mut Vec<PlaylistFolderItem> {
     self.display_revisions.bump(DisplayDomain::Library);
+    self.playlist_display_order.take();
     &mut self.playlist_folder_items
   }
 
@@ -75,7 +82,13 @@ impl App {
   }
 
   pub(crate) fn liked_song_ids_set_mut(&mut self) -> &mut HashSet<String> {
-    self.display_revisions.bump(DisplayDomain::Library);
+    // Liked IDs appear in Playback, Search and LikedMarks, not in the
+    // sidebar payload. Let note_display_changes publish only affected rows.
+    #[cfg(feature = "gui")]
+    {
+      self.liked_marks_inputs = None;
+    }
+    self.search_liked_inputs = None;
     &mut self.liked_song_ids_set
   }
 
@@ -455,31 +468,38 @@ impl App {
     self.set_stats_period(period);
   }
 
-  /// The saved tracks cached from offset 0 up to the first gap, the index of that
-  /// run's last page, and whether a page follows it.
-  pub(crate) fn saved_tracks_prefix(&self) -> (Vec<TrackInfo>, usize, bool) {
-    let mut tracks = Vec::new();
+  /// Follow only contiguous offsets. Background page arrivals need the index
+  /// even when another table is open and no saved rows need materializing.
+  fn saved_prefix_pages(&self) -> &[Paged<TrackInfo>] {
+    let pages = &self.library.saved_tracks.pages;
     let mut expected_offset = 0;
-    let mut seen_offsets = HashSet::new();
-    let mut active_index = 0;
-    let mut has_more = false;
-
-    for (page_index, page) in self.library.saved_tracks.pages.iter().enumerate() {
-      if page.offset != expected_offset || !seen_offsets.insert(page.offset) {
+    let mut count = 0;
+    for page in pages {
+      if page.offset != expected_offset {
         break;
       }
-
-      tracks.extend(page.items.iter().cloned());
-      expected_offset = expected_offset.saturating_add(page.limit);
-      active_index = page_index;
-      has_more = page.next.is_some();
-
-      if !has_more {
+      count += 1;
+      expected_offset = page.offset.saturating_add(page.limit);
+      if page.next.is_none() || expected_offset == page.offset {
         break;
       }
     }
+    &pages[..count]
+  }
 
-    (tracks, active_index, has_more)
+  /// The saved tracks cached from offset 0 up to the first gap, the index of that
+  /// run's last page, and whether a page follows it.
+  pub(crate) fn saved_tracks_prefix(&self) -> (Vec<TrackInfo>, usize, bool) {
+    let pages = self.saved_prefix_pages();
+    let mut tracks = Vec::with_capacity(pages.iter().map(|page| page.items.len()).sum());
+    for page in pages {
+      tracks.extend_from_slice(&page.items);
+    }
+    (
+      tracks,
+      pages.len().saturating_sub(1),
+      pages.last().is_some_and(|page| page.next.is_some()),
+    )
   }
 
   pub fn saved_artists_prefetch_generation(&self) -> usize {
@@ -492,8 +512,59 @@ impl App {
 
   /// The Liked Songs page cache; a write bumps `LikedSongs`, not `Library`.
   pub(crate) fn saved_tracks_mut(&mut self) -> &mut ScrollableResultPages<Paged<TrackInfo>> {
+    self.saved_table_rows = std::sync::Weak::new();
+    #[cfg(feature = "gui")]
+    {
+      self.saved_tracks_series = self.saved_tracks_series.wrapping_add(1);
+    }
     self.display_revisions.bump(DisplayDomain::LikedSongs);
     &mut self.library.saved_tracks
+  }
+
+  pub(crate) fn store_saved_tracks_page(&mut self, page: Paged<TrackInfo>) -> usize {
+    // Every new ID is visible in this very page. On a strict append we can
+    // update LikedMarks from its rows alone, unlike an arbitrary like edit.
+    self
+      .liked_song_ids_set
+      .extend(page.items.iter().filter_map(|row| row.id.clone()));
+    if self
+      .library
+      .saved_tracks
+      .pages
+      .last()
+      .is_some_and(|last| page.offset > last.offset)
+    {
+      self.display_revisions.bump(DisplayDomain::LikedSongs);
+      self.library.saved_tracks.upsert_page_by_offset(page)
+    } else {
+      self.saved_tracks_mut().upsert_page_by_offset(page)
+    }
+  }
+
+  #[cfg(feature = "gui")]
+  pub(crate) fn saved_pages_for_display(&self) -> (u64, &[Paged<TrackInfo>]) {
+    (self.saved_tracks_series, self.saved_prefix_pages())
+  }
+
+  /// A full wire snapshot can borrow the table while it covers every cached row.
+  #[cfg(feature = "gui")]
+  pub(crate) fn saved_rows_for_display(&self) -> Option<Arc<Vec<TrackInfo>>> {
+    (self.table_is_saved_prefix()
+      && self.track_table.tracks.len()
+        == self
+          .saved_prefix_pages()
+          .iter()
+          .map(|p| p.items.len())
+          .sum::<usize>())
+    .then(|| Arc::clone(&self.track_table.tracks))
+  }
+
+  pub(super) fn table_is_saved_prefix(&self) -> bool {
+    self.track_table.context == Some(TrackTableContext::SavedTracks)
+      && self
+        .saved_table_rows
+        .upgrade()
+        .is_some_and(|rows| Arc::ptr_eq(&rows, &self.track_table.tracks))
   }
 
   pub fn set_saved_tracks_to_table_continuous(&mut self) {
@@ -501,10 +572,29 @@ impl App {
       return;
     }
 
-    let (tracks, active_index, _) = self.saved_tracks_prefix();
-    self.library.saved_tracks.index = active_index;
-    self.replace_track_table_tracks(tracks);
-    self.track_table.context = Some(TrackTableContext::SavedTracks);
+    let prefix = self.saved_prefix_pages();
+    let active_index = prefix.len().saturating_sub(1);
+    let count = prefix.iter().map(|page| page.items.len()).sum::<usize>();
+    let keep = self.track_table.tracks.len();
+    // Only tail appends preserve the marker. A replaced, filtered or
+    // edited table has a different allocation, even if its length matches.
+    if keep > 0 && count > keep && self.table_is_saved_prefix() {
+      let tail = prefix
+        .iter()
+        .flat_map(|page| &page.items)
+        .skip(keep)
+        .cloned()
+        .collect();
+      self.library.saved_tracks.index = active_index;
+      self.saved_table_rows = std::sync::Weak::new();
+      self.append_saved_rows(tail);
+    } else {
+      let (tracks, _, _) = self.saved_tracks_prefix();
+      self.library.saved_tracks.index = active_index;
+      self.replace_track_table_tracks(tracks);
+      self.track_table.context = Some(TrackTableContext::SavedTracks);
+    }
+    self.saved_table_rows = Arc::downgrade(&self.track_table.tracks);
   }
 
   /// Refresh the table from the Liked Songs cache only while the table still shows Liked Songs.
@@ -512,7 +602,7 @@ impl App {
     if self.track_table.context == Some(TrackTableContext::SavedTracks) {
       self.set_saved_tracks_to_table_continuous();
     } else {
-      self.library.saved_tracks.index = self.saved_tracks_prefix().1;
+      self.library.saved_tracks.index = self.saved_prefix_pages().len().saturating_sub(1);
     }
   }
 
@@ -526,7 +616,7 @@ impl App {
     self.saved_tracks_mut().clear();
     self.pending_track_table_selection = None;
     self.view.track_table_index = 0;
-    self.track_table.tracks.clear();
+    self.track_table.tracks = Default::default();
     self.track_table.context = Some(TrackTableContext::SavedTracks);
   }
 
@@ -614,7 +704,7 @@ impl App {
     }
 
     if self.library.saved_tracks.pages.is_empty() {
-      self.track_table.tracks.clear();
+      self.track_table.tracks = Default::default();
       self.view.track_table_index = 0;
       return;
     }
@@ -625,7 +715,7 @@ impl App {
     self.active_saved_track_filter = Some(query);
     self.forget_pending_row_selection();
     self.view.track_table_index = 0;
-    self.track_table.tracks = matches;
+    self.track_table.tracks = matches.into();
   }
 
   pub(crate) fn try_search_saved_tracks_from_cached_pages(&mut self, query: &str) -> bool {
@@ -637,6 +727,7 @@ impl App {
 
     let terms: Vec<String> = query.split_whitespace().map(|s| s.to_lowercase()).collect();
 
+    let mut matches_row = playlist_track_matcher(&terms);
     let mut matches = Vec::new();
     for page in &self.library.saved_tracks.pages {
       for track in &page.items {
@@ -647,7 +738,7 @@ impl App {
           }
         }
 
-        if playlist_track_info_matches_terms(track, &terms) {
+        if matches_row(track) {
           matches.push(track.clone());
         }
       }
@@ -1159,7 +1250,8 @@ mod tests {
     app.track_table.tracks = vec![
       TrackInfo::from(&full_track("0000000000000000000001", "Track 1")),
       TrackInfo::from(&full_track("0000000000000000000002", "Track 2")),
-    ];
+    ]
+    .into();
     app.view.track_table_index = 1;
 
     app.reset_saved_tracks_view();
@@ -1517,6 +1609,22 @@ mod tests {
   }
 
   #[test]
+  fn background_saved_index_stops_when_the_offset_cannot_advance() {
+    let mut app = App::default();
+    for (offset, limit) in [(0, 50), (50, 0), (100, 50)] {
+      app.saved_tracks_mut().upsert_page_by_offset(Paged {
+        offset,
+        limit,
+        next: Some("next".into()),
+        ..Default::default()
+      });
+    }
+    app.refresh_saved_tracks_table();
+    assert_eq!(app.library.saved_tracks.index, 1);
+    assert_eq!(app.saved_tracks_prefix(), (Vec::new(), 1, true));
+  }
+
+  #[test]
   fn saved_tracks_prefix_stops_at_the_first_gap_in_the_cache() {
     let mut app = App::default();
     let page = |offset: u32, ids: &[&str]| Paged {
@@ -1599,6 +1707,88 @@ mod tests {
       .iter()
       .map(|track| track.name.clone())
       .collect()
+  }
+
+  #[test]
+  fn appending_a_saved_page_reuses_the_unshared_table() {
+    let mut app = saved_track_search_app(&[(0, &["0000000000000000000001"], true)]);
+    app.note_display_changes();
+    let before = Arc::as_ptr(&app.track_table.tracks);
+    app.store_saved_tracks_page(saved_track_page(1, &["0000000000000000000002"], false));
+    app.refresh_saved_tracks_table();
+    assert_eq!(Arc::as_ptr(&app.track_table.tracks), before);
+    assert_eq!(app.track_table.tracks.len(), 2);
+    assert!(app.table_is_saved_prefix());
+  }
+
+  #[cfg(feature = "gui")]
+  #[test]
+  fn incremental_liked_marks_ignore_unliked_rows_and_rescan_after_shrink() {
+    let mut app = saved_track_search_app(&[(0, &["0000000000000000000001"], true)]);
+    app.note_display_changes();
+    app
+      .library
+      .saved_tracks
+      .upsert_page_by_offset(saved_track_page(1, &["0000000000000000000002"], false));
+    app.note_liked_marks_changes();
+    assert_eq!(app.liked_marks_view().len(), 1);
+    app.library.saved_tracks.pages.pop();
+    app.note_liked_marks_changes();
+    assert_eq!(app.liked_marks_view().len(), 1);
+  }
+
+  #[test]
+  fn joining_a_gap_keeps_the_published_snapshot_and_resolves_the_parked_cursor() {
+    let mut app = saved_track_search_app(&[
+      (0, &["0000000000000000000001"], true),
+      (2, &["0000000000000000000003"], false),
+    ]);
+    app.note_display_changes();
+    let first = app.track_table_view.tracks.clone();
+    app.select_row_when_next_page_lands(2);
+    app.store_saved_tracks_page(saved_track_page(1, &["0000000000000000000002"], true));
+    app.refresh_saved_tracks_table();
+    app.note_display_changes();
+
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+      cached_track_names(&app),
+      ["Track 0-0", "Track 1-0", "Track 2-0"]
+    );
+    assert_eq!(app.view.track_table_index, 2);
+    assert_eq!(app.library.saved_tracks.index, 2);
+    assert!(Arc::ptr_eq(
+      &app.track_table.tracks,
+      &app.track_table_view.tracks
+    ));
+  }
+
+  #[test]
+  fn appending_saved_tracks_never_reuses_a_different_table_of_the_same_length() {
+    let mut app = saved_track_search_app(&[(0, &["0000000000000000000001"], true)]);
+    assert!(app.table_is_saved_prefix());
+    Arc::make_mut(&mut app.track_table.tracks)[0].name = "Edited table".into();
+    assert!(!app.table_is_saved_prefix());
+    app.store_saved_tracks_page(saved_track_page(1, &["0000000000000000000002"], false));
+    app.refresh_saved_tracks_table();
+    assert_eq!(cached_track_names(&app), ["Track 0-0", "Track 1-0"]);
+    assert!(app.table_is_saved_prefix());
+    app.library_mut().saved_tracks.pages[0].items[0].name = "Corrected".into();
+    assert!(!app.table_is_saved_prefix());
+    app.refresh_saved_tracks_table();
+    assert_eq!(cached_track_names(&app), ["Corrected", "Track 1-0"]);
+  }
+
+  #[test]
+  fn growing_a_replaced_saved_page_refreshes_existing_row_metadata() {
+    let mut app = saved_track_search_app(&[(0, &["0000000000000000000001"], true)]);
+    app.note_display_changes();
+    let mut first = saved_track_page(0, &["0000000000000000000001"], true);
+    first.items[0].name = "Corrected".into();
+    app.store_saved_tracks_page(first);
+    app.store_saved_tracks_page(saved_track_page(1, &["0000000000000000000002"], false));
+    app.refresh_saved_tracks_table();
+    assert_eq!(cached_track_names(&app), ["Corrected", "Track 1-0"]);
   }
 
   #[test]
@@ -1756,7 +1946,8 @@ mod tests {
     app.track_table.tracks = vec![TrackInfo::from(&full_track(
       "0000000000000000000002",
       "Track 0-1",
-    ))];
+    ))]
+    .into();
 
     app.open_library_section(LibraryTarget::LikedSongs);
 

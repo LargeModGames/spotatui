@@ -398,8 +398,7 @@ fn context_preview_lines(app: &App, max: usize) -> Vec<String> {
   // The Spotify Web-API mirror's upcoming list (native or external context).
   let spotify_mirror = |max: usize| -> Vec<String> {
     app
-      .queue
-      .as_ref()
+      .spotify_queue()
       .map(|q| {
         q.queue
           .iter()
@@ -461,7 +460,7 @@ fn context_preview_lines(app: &App, max: usize) -> Vec<String> {
 
   // 2. Queued items pending over a still-playing context: preview what resumes
   //    after them (the context's upcoming tracks, from the next index on).
-  if !app.native_queue.is_empty() {
+  if !app.native_queue().is_empty() {
     #[cfg(feature = "local-files")]
     if let Some(s) = app.local_playback.as_ref() {
       return local_rows(&s.queue, s.index + 1, max);
@@ -505,8 +504,7 @@ pub fn draw_queue_in(f: &mut Frame<'_>, app: &App, area: Rect) {
     .queue_now_display()
     .or_else(|| {
       app
-        .queue
-        .as_ref()
+        .spotify_queue()
         .and_then(|q| q.currently_playing.as_ref())
         .map(|item| queue_item_line(item, app.strings()))
     })
@@ -522,14 +520,29 @@ pub fn draw_queue_in(f: &mut Frame<'_>, app: &App, area: Rect) {
     .style(style),
   );
 
+  // ListState starts at the top on every draw. Keep the header and at
+  // most one screen of tracks around the selection. Ratatui can still
+  // scroll the header and any multi-line titles out of the way.
+  let height = usize::from(area.height.saturating_sub(2));
+  let window = |len| {
+    let first = app
+      .view
+      .queue_selected_index
+      .min(len)
+      .saturating_sub(height);
+    first..len.min(first + height)
+  };
+  let mut skipped = 0;
   // The native queue is the selectable list.
-  if app.native_queue.is_empty() {
+  if app.native_queue().is_empty() {
     // With an empty native queue, fall back to displaying the legacy Spotify
     // mirror only when controlling an external Connect device (the queue there
     // lives Spotify-side). Otherwise show a hint.
     if app.spotify_external_device_active() {
-      if let Some(q) = app.queue.as_ref() {
-        for item in &q.queue {
+      if let Some(q) = app.spotify_queue() {
+        let rows = window(q.queue.len());
+        skipped = rows.start;
+        for item in &q.queue[rows] {
           items.push(ListItem::new(queue_item_line(item, app.strings())).style(style));
         }
       }
@@ -547,7 +560,9 @@ pub fn draw_queue_in(f: &mut Frame<'_>, app: &App, area: Rect) {
       );
     }
   } else {
-    for track in &app.native_queue {
+    let rows = window(app.native_queue().len());
+    skipped = rows.start;
+    for track in &app.native_queue()[rows] {
       let source = crate::core::queue::queue_item_source(track.uri.as_deref().unwrap_or(""));
       let label = if source == crate::core::queue::QueueItemSource::LocalFile {
         app.strings().popups.source_local
@@ -587,13 +602,8 @@ pub fn draw_queue_in(f: &mut Frame<'_>, app: &App, area: Rect) {
   }
 
   let mut state = ListState::default();
-  let len = items.len();
-  let selected = if len == 0 {
-    None
-  } else {
-    Some(app.view.queue_selected_index.min(len.saturating_sub(1)))
-  };
-  state.select(selected);
+  let selected = app.view.queue_selected_index.saturating_sub(skipped);
+  state.select(Some(selected.min(items.len() - 1)));
   let list = List::new(items)
     .block(
       Block::default()
@@ -896,6 +906,24 @@ mod queue_tests {
   use ratatui::{backend::TestBackend, Terminal};
 
   #[test]
+  fn queue_scrolls_to_the_selected_track_with_the_header_out_of_view() {
+    use crate::core::test_helpers::perf_tracks;
+    let mut app = App::default();
+    let mut queue = perf_tracks(120);
+    queue[118].name = "selected-row".to_owned();
+    queue[119].name = "next-row".to_owned();
+    app.restore_native_queue(queue);
+    app.view.queue_selected_index = 119;
+    let mut term = Terminal::new(TestBackend::new(60, 6)).unwrap();
+    term.draw(|f| draw_queue_in(f, &app, f.area())).unwrap();
+    let line: String = (0..60)
+      .map(|x| term.backend().buffer()[(x, 4)].symbol())
+      .collect();
+    assert!(line.contains("▶ selected-row"), "{line}");
+    assert!(!line.contains("next-row"));
+  }
+
+  #[test]
   fn empty_queue_hint_names_the_configured_add_key() {
     let mut app = App::default_connected();
     app.user_config.keys.add_item_to_queue = Key::Char('a');
@@ -1175,7 +1203,13 @@ fn draw_add_track_to_playlist_picker_dialog(f: &mut Frame<'_>, app: &App) {
           .as_ref()
           .is_some_and(|user| Some(user.id.as_str()) == playlist.owner_id.as_deref())
     };
-    let items: Vec<ListItem> = picker_rows
+    let selected = app
+      .view
+      .playlist_picker_selected_index
+      .min(picker_rows.len() - 1);
+    let height = usize::from(vchunks[2].height);
+    let first = (selected + 1).saturating_sub(height);
+    let items: Vec<ListItem> = picker_rows[first..picker_rows.len().min(first + height)]
       .iter()
       .map(|row| {
         let label = match row {
@@ -1204,11 +1238,7 @@ fn draw_add_track_to_playlist_picker_dialog(f: &mut Frame<'_>, app: &App) {
         ListItem::new(Span::raw(label))
       })
       .collect();
-    let selected = app
-      .view
-      .playlist_picker_selected_index
-      .min(picker_rows.len() - 1);
-    list_state.select(Some(selected));
+    list_state.select(Some(selected.saturating_sub(first)));
 
     let list = List::new(items)
       .style(app.user_config.theme.base_style())

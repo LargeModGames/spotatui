@@ -37,6 +37,7 @@ async function openPanes(
   page: Page,
   layout: GuiLayout,
   keys: Partial<PaneKeys> = {},
+  extra: ServerMessage[] = [],
 ): Promise<(GuiLayout | null)[]> {
   const sent: (GuiLayout | null)[] = [];
   await page.routeWebSocket("**/ws", (ws) => {
@@ -49,6 +50,7 @@ async function openPanes(
       ...library,
       ...room,
       paneLayout(layout, keys),
+      ...extra,
     ])
       ws.send(JSON.stringify(message));
   });
@@ -56,6 +58,37 @@ async function openPanes(
   await page.getByText("Set Fire to the Rain").first().waitFor();
   return sent;
 }
+
+test("the queue opens at its first row in a low pane", async ({ page }) => {
+  const queue = playing.find((message) => message.kind === "queue")!;
+  const [track] = queue.payload.native;
+  const native = Array.from({ length: 1_000 }, (_, i) => ({
+    ...track,
+    uri: `spotify:track:${i}`,
+  }));
+  await openPanes(
+    page,
+    {
+      tree: {
+        axis: "vertical",
+        percent: 75,
+        first: "main",
+        second: "now_playing",
+      },
+      floating: [],
+      bars: [
+        { bar: "top", edge: "top" },
+        { bar: "player", edge: "bottom" },
+      ],
+    },
+    {},
+    [{ ...queue, rev: 9, payload: { ...queue.payload, native } }],
+  );
+  await page.keyboard.press("Shift+Q");
+  const list = page.locator(".queue-panel").getByRole("listbox");
+  await expect(list).toBeFocused();
+  await expect(list.locator('[aria-selected="true"]')).toBeInViewport();
+});
 
 test("lyrics beside the page with the player bar on the left", async ({
   page,

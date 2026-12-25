@@ -9,12 +9,12 @@ fn main() {
   if env::var_os("CARGO_FEATURE_GUI").is_none() {
     return;
   }
-  let dist = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
-    .join("gui")
-    .join("dist");
-  // Watched also when missing: the script then reruns on every build until the
-  // frontend is built, so a later `npm run build` is never missed.
-  println!("cargo:rerun-if-changed={}", dist.display());
+  let gui = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("gui");
+  let dist = gui.join("dist");
+  // A missing watch path makes every Cargo invocation rebuild the crate.
+  // Watch its parent until the first frontend build creates the directory.
+  let watch = if dist.is_dir() { &dist } else { &gui };
+  println!("cargo:rerun-if-changed={}", watch.display());
   let mut files = Vec::new();
   collect(&dist, &dist, &mut files);
   files.sort();

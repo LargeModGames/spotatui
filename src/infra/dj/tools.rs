@@ -1266,7 +1266,7 @@ fn history_result(
 
 async fn now_playing_outcome(app: &Arc<Mutex<App>>) -> ToolOutcome {
   let app = app.lock().await;
-  let queue_depth = app.native_queue.len();
+  let queue_depth = app.native_queue().len();
   // One snapshot for both the label and the transport state: it is the
   // source-agnostic view (Spotify, local, Subsonic, YouTube, radio), so this
   // works whatever is actually producing sound.
@@ -1316,14 +1316,14 @@ async fn now_playing_outcome(app: &Arc<Mutex<App>>) -> ToolOutcome {
 
 async fn queue_outcome(app: &Arc<Mutex<App>>) -> ToolOutcome {
   let app = app.lock().await;
-  if app.native_queue.is_empty() {
+  if app.native_queue().is_empty() {
     return ToolOutcome::data_localized(
       |strings| strings.status.tools.queue_empty,
       json!({"tracks": []}),
     );
   }
   let labels = app
-    .native_queue
+    .native_queue()
     .iter()
     .map(|track| format!("{} — {}", track.name, track.artists.join(", ")))
     .collect::<Vec<_>>();

@@ -8,6 +8,7 @@ use ratatui::{
   widgets::{Block, BorderType, Borders, Paragraph, Wrap},
   Frame,
 };
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex, OnceLock};
 use unicode_width::UnicodeWidthStr;
 
@@ -79,17 +80,23 @@ pub fn draw_home(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   // Banner gradient is recomputed each frame for animation. When disabled,
   // the banner uses the theme's banner color directly so ANSI palettes
   // (e.g. pywal with the Terminal preset) restyle it live (#336).
-  let banner_text = if app.user_config.behavior.banner_gradient {
-    Text::from(build_banner_gradient_lines(
+  if app.user_config.behavior.banner_gradient {
+    draw_banner_gradient(
+      f.buffer_mut(),
+      banner_area,
       &app.user_config.theme,
       app.view.animation_tick,
-    ))
+    );
   } else {
-    Text::styled(
+    let banner = Text::styled(
       BANNER,
       Style::default().fg(app.user_config.theme.banner.into()),
-    )
-  };
+    );
+    f.render_widget(
+      Paragraph::new(banner).style(app.user_config.theme.base_style()),
+      banner_area,
+    );
+  }
   let base_changelog_lines = get_changelog_cache(
     &app.user_config.theme,
     changelog_area.width,
@@ -97,14 +104,8 @@ pub fn draw_home(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     &app.strings().screens,
   );
 
-  // Contains the banner
-  let top_text = Paragraph::new(banner_text)
-    .style(app.user_config.theme.base_style())
-    .block(Block::default());
-  f.render_widget(top_text, banner_area);
-
   // Prepend global counter status to the changelog view
-  let mut changelog_lines = Vec::with_capacity(base_changelog_lines.len() + 4);
+  let mut changelog_lines = Vec::with_capacity(4);
 
   // Listening streak strip (cache read only; populated by the history collector)
   if let Some((streak, note)) = app.welcome_streak() {
@@ -255,10 +256,12 @@ fn build_banner_gradient(theme: &crate::core::user_config::Theme) -> colorgrad::
     .unwrap()
 }
 
-fn build_banner_gradient_lines(
+fn draw_banner_gradient(
+  buffer: &mut ratatui::buffer::Buffer,
+  area: Rect,
   theme: &crate::core::user_config::Theme,
   animation_tick: u64,
-) -> Vec<Line<'static>> {
+) {
   // Only the phase changes per frame; the gradient itself depends solely on
   // the three theme colors, so rebuild it only when those change.
   let key = (theme.banner, theme.hovered, theme.active);
@@ -278,189 +281,106 @@ fn build_banner_gradient_lines(
   // Phase offset scrolls the gradient over time (~4 seconds per full cycle at 62 FPS)
   let phase = animation_tick as f64 * 0.004;
 
-  BANNER
-    .lines()
+  // Every banner glyph occupies one cell. Write only the visible cells,
+  // leaving the foreground of spaces stable across animation frames.
+  for (row, line) in BANNER.lines().take(area.height.into()).enumerate() {
+    let line_len = line.chars().count();
+    for (col, ch) in line.chars().take(area.width.into()).enumerate() {
+      let Some(cell) = buffer.cell_mut((area.x + col as u16, area.y + row as u16)) else {
+        continue;
+      };
+      cell.set_char(ch);
+      if ch != ' ' {
+        let t = ((col as f64 / line_len as f64) + (row as f64 * 0.08) + phase) % 1.0;
+        let [r, g, b, _] = grad.at(t as f32).to_rgba8();
+        cell.set_fg(Color::Rgb(r, g, b));
+      }
+    }
+  }
+}
+
+fn parse_markdown_inline(text: &'static str, base_style: Style) -> Vec<Span<'static>> {
+  text
+    .split("**")
     .enumerate()
-    .map(|(row, line)| {
-      let line_len = line.chars().count().max(1);
-      let spans: Vec<Span<'static>> = line
-        .char_indices()
-        .enumerate()
-        .map(|(col, (byte_idx, ch))| {
-          // Diagonal gradient: combine column position and row offset
-          let t = ((col as f64 / line_len as f64) + (row as f64 * 0.08) + phase) % 1.0;
-          let [r, g, b, _] = grad.at(t as f32).to_rgba8();
-          Span::styled(
-            // Slice of the static banner text: no String allocation per glyph
-            &line[byte_idx..byte_idx + ch.len_utf8()],
-            Style::default().fg(ratatui::style::Color::Rgb(r, g, b)),
-          )
-        })
-        .collect();
-      Line::from(spans)
+    .filter(|(_, text)| !text.is_empty())
+    .map(|(index, text)| {
+      let style = if index % 2 == 0 {
+        base_style
+      } else {
+        base_style.add_modifier(Modifier::BOLD)
+      };
+      Span::styled(text, style)
     })
     .collect()
 }
 
-#[derive(Clone)]
-struct StyledSegment {
-  text: String,
-  style: Style,
-}
-
-fn parse_markdown_inline(text: &str, base_style: Style) -> Vec<StyledSegment> {
-  let mut segments: Vec<StyledSegment> = Vec::new();
-  let mut buffer = String::new();
-  let mut chars = text.chars().peekable();
-  let mut is_bold = false;
-
-  while let Some(ch) = chars.next() {
-    if ch == '*' && chars.peek() == Some(&'*') {
-      if !buffer.is_empty() {
-        let style = if is_bold {
-          base_style.add_modifier(Modifier::BOLD)
-        } else {
-          base_style
-        };
-        segments.push(StyledSegment {
-          text: std::mem::take(&mut buffer),
-          style,
-        });
-      }
-      chars.next();
-      is_bold = !is_bold;
-    } else {
-      buffer.push(ch);
-    }
-  }
-
-  if !buffer.is_empty() {
-    let style = if is_bold {
-      base_style.add_modifier(Modifier::BOLD)
-    } else {
-      base_style
-    };
-    segments.push(StyledSegment {
-      text: buffer,
-      style,
-    });
-  }
-
-  segments
-}
-
-fn segments_to_spans(segments: Vec<StyledSegment>) -> Vec<Span<'static>> {
-  segments
-    .into_iter()
-    .map(|segment| Span::styled(segment.text, segment.style))
-    .collect()
-}
-
-fn split_segments_by_whitespace(segments: &[StyledSegment]) -> Vec<StyledSegment> {
-  let mut tokens = Vec::new();
-
-  for segment in segments {
-    let mut buffer = String::new();
-    let mut buffer_is_whitespace: Option<bool> = None;
-
-    for ch in segment.text.chars() {
-      let is_whitespace = ch.is_whitespace();
-      match buffer_is_whitespace {
-        Some(current_state) if current_state == is_whitespace => buffer.push(ch),
-        Some(_) => {
-          tokens.push(StyledSegment {
-            text: std::mem::take(&mut buffer),
-            style: segment.style,
-            // Assuming this is fine for now; might need adjustment if logic changes
-          });
-          buffer.push(ch);
-          buffer_is_whitespace = Some(is_whitespace);
-        }
-        None => {
-          buffer.push(ch);
-          buffer_is_whitespace = Some(is_whitespace);
-        }
-      }
-    }
-
-    if !buffer.is_empty() {
-      tokens.push(StyledSegment {
-        text: buffer,
-        style: segment.style,
-      });
-    }
-  }
-
-  tokens
-}
-
 fn wrap_segments_with_indent(
-  segments: &[StyledSegment],
+  segments: &[Span<'static>],
   max_width: usize,
-  prefix: &str,
+  prefix: &'static str,
   prefix_style: Style,
-  indent: &str,
+  indent: &'static str,
   indent_style: Style,
 ) -> Vec<Line<'static>> {
-  let prefix_width = UnicodeWidthStr::width(prefix);
-  let indent_width = UnicodeWidthStr::width(indent);
-  let mut lines: Vec<Line<'static>> = Vec::new();
-  let tokens = split_segments_by_whitespace(segments);
-  let mut current: Vec<StyledSegment> = Vec::new();
-  let mut current_width = 0;
-  let mut is_first_line = true;
-
-  for token in tokens {
-    let token_width = UnicodeWidthStr::width(token.text.as_str());
-    let is_whitespace = token.text.chars().all(char::is_whitespace);
-    let available_width = if is_first_line {
-      max_width.saturating_sub(prefix_width)
-    } else {
-      max_width.saturating_sub(indent_width)
+  let mut available = max_width.saturating_sub(prefix.width());
+  let continuation = max_width.saturating_sub(indent.width());
+  // Most rows hold a prefix and one run of text.
+  let start_line = |label: &'static str, style| {
+    let mut row = Vec::with_capacity(2);
+    row.push(Span::styled(label, style));
+    row
+  };
+  let mut lines = Vec::new();
+  let mut current = start_line(prefix, prefix_style);
+  let mut width = 0;
+  for segment in segments {
+    // The embedded changelog lives for the whole run. Only formatted
+    // values such as the log location need owned text in the cache.
+    let span = |range: std::ops::Range<usize>| match &segment.content {
+      Cow::Borrowed(text) => Span::styled(&text[range], segment.style),
+      Cow::Owned(text) => Span::styled(text[range].to_owned(), segment.style),
     };
-
-    if current_width == 0 && is_whitespace {
-      continue;
-    }
-
-    if current_width + token_width > available_width && current_width > 0 {
-      let prefix_to_use = if is_first_line { prefix } else { indent };
-      let style_to_use = if is_first_line {
-        prefix_style
-      } else {
-        indent_style
-      };
-      let mut spans = Vec::with_capacity(current.len() + 1);
-      spans.push(Span::styled(prefix_to_use.to_string(), style_to_use));
-      spans.extend(segments_to_spans(current));
-      lines.push(Line::from(spans));
-
-      current = Vec::new();
-      current_width = 0;
-      is_first_line = false;
-
-      if is_whitespace {
+    let text = segment.content.as_ref();
+    let ascii = text.is_ascii();
+    let mut start = 0;
+    let mut pos = 0;
+    while let Some(first) = text[pos..].chars().next() {
+      let space = first.is_whitespace();
+      let len = text[pos..]
+        .find(|c: char| c.is_whitespace() != space)
+        .unwrap_or(text.len() - pos);
+      let token_width = text[pos..pos + len].width();
+      if width > 0 && width + token_width > available {
+        if start < pos {
+          current.push(span(start..pos));
+        }
+        lines.push(Line::from(current));
+        current = start_line(indent, indent_style);
+        available = continuation;
+        width = 0;
+        start = pos;
+      }
+      pos += len;
+      if width == 0 && space {
+        start = pos;
         continue;
       }
+      // Preserve token boundaries where adjacent text could form a new
+      // grapheme. Plain ASCII can stay in a single span up to the wrap.
+      if !ascii {
+        current.push(span(start..pos));
+        start = pos;
+      }
+      width += token_width;
     }
-
-    current_width += token_width;
-    current.push(token);
+    if start < pos {
+      current.push(span(start..pos));
+    }
   }
-
-  if !current.is_empty() || lines.is_empty() {
-    let prefix_to_use = if is_first_line { prefix } else { indent };
-    let style_to_use = if is_first_line {
-      prefix_style
-    } else {
-      indent_style
-    };
-    let mut spans = Vec::with_capacity(current.len() + 1);
-    spans.push(Span::styled(prefix_to_use.to_string(), style_to_use));
-    spans.extend(segments_to_spans(current));
-    lines.push(Line::from(spans));
+  if current.len() > 1 || lines.is_empty() {
+    lines.push(Line::from(current));
   }
-
   lines
 }
 
@@ -469,6 +389,34 @@ mod tests {
   use super::*;
   use crate::core::app::App;
   use ratatui::{backend::TestBackend, Terminal};
+
+  #[test]
+  fn wrapped_bullets_borrow_their_runs_and_keep_emphasis_across_lines() {
+    let style = Style::default();
+    let parts = parse_markdown_inline("alpha   beta **bold face** tail", style);
+    let lines = wrap_segments_with_indent(&parts, 14, "  • ", style, "    ", style);
+    let rows = lines.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(rows, ["  • alpha   ", "    beta bold ", "    face tail"]);
+    assert_eq!(lines[0].spans.len(), 2);
+    assert!(matches!(
+      lines[0].spans[1].content,
+      Cow::Borrowed("alpha   ")
+    ));
+    let bold = style.add_modifier(Modifier::BOLD);
+    assert_eq!(lines[1].spans[2].style, bold);
+    assert_eq!(lines[2].spans[1].style, bold);
+    assert_eq!(lines[2].spans[2].style, style);
+  }
+
+  #[test]
+  fn wrapping_keeps_unicode_whitespace_separate_from_combining_marks() {
+    let style = Style::default();
+    let parts = parse_markdown_inline("  文字 \u{301}x", style);
+    let lines = wrap_segments_with_indent(&parts, 20, "", style, "", style);
+    assert_eq!(lines[0].to_string(), "文字 \u{301}x");
+    assert_eq!(lines[0].spans[2].content, " ");
+    assert_eq!(lines[0].spans[3].content, "\u{301}x");
+  }
 
   // draw_home layout at 100x40: margin 2 -> inner rows 2..38, banner rows
   // 2..9, changelog rows 9..38. Row strings exclude the outer border columns.
@@ -504,6 +452,48 @@ mod tests {
         y + 3
       );
     }
+  }
+
+  #[test]
+  fn the_animated_banner_uses_one_cell_per_glyph_and_clips_at_the_margin() {
+    let app = App::default();
+    let area = Rect::new(1, 1, 9, 3);
+    let mut buffer = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 12, 6));
+    draw_banner_gradient(&mut buffer, area, &app.user_config.theme, 3);
+    for (row, line) in BANNER.lines().enumerate() {
+      assert_eq!(line.width(), line.chars().count());
+      if row < area.height as usize {
+        let visible = (0..area.width)
+          .map(|x| buffer[(x + 1, row as u16 + 1)].symbol())
+          .collect::<String>();
+        assert_eq!(
+          visible.trim_end(),
+          line.chars().take(9).collect::<String>().trim_end()
+        );
+      }
+    }
+    assert_eq!(buffer[(10, 2)].symbol(), " ");
+    assert_eq!(buffer[(3, 4)].symbol(), " ");
+  }
+
+  #[test]
+  fn banner_spaces_stay_stable_while_the_glyphs_animate() {
+    let app = App::default();
+    let area = Rect::new(0, 0, 68, 7);
+    let mut first = ratatui::buffer::Buffer::empty(area);
+    let mut next = first.clone();
+    draw_banner_gradient(&mut first, area, &app.user_config.theme, 0);
+    draw_banner_gradient(&mut next, area, &app.user_config.theme, 50);
+    let mut changed = false;
+    for (a, b) in first.content.iter().zip(&next.content) {
+      assert_eq!(a.symbol(), b.symbol());
+      if a.symbol() == " " {
+        assert_eq!(a.style(), b.style());
+      } else {
+        changed |= a.style() != b.style();
+      }
+    }
+    assert!(changed);
   }
 
   #[test]
@@ -552,7 +542,7 @@ mod tests {
 }
 
 fn build_changelog_lines(
-  changelog: &str,
+  changelog: &'static str,
   theme: &crate::core::user_config::Theme,
   max_width: u16,
   log_path: &str,
@@ -564,7 +554,7 @@ fn build_changelog_lines(
   // Every line is wrapped to max_width here so that one cached line is one
   // rendered row: draw_home slices this list by the scroll offset instead of
   // paying Paragraph's per-frame wrap composition over everything above it.
-  let push_wrapped = |lines: &mut Vec<Line<'static>>, segments: &[StyledSegment]| {
+  let push_wrapped = |lines: &mut Vec<Line<'static>>, segments: &[Span<'static>]| {
     lines.extend(wrap_segments_with_indent(
       segments,
       max_width,
@@ -577,18 +567,18 @@ fn build_changelog_lines(
 
   push_wrapped(
     &mut lines,
-    &[StyledSegment {
-      text: strings.log_location(log_path),
-      style: Style::default().fg(theme.hint.into()),
-    }],
+    &[Span::styled(
+      strings.log_location(log_path),
+      Style::default().fg(theme.hint.into()),
+    )],
   );
 
   push_wrapped(
     &mut lines,
-    &[StyledSegment {
-      text: strings.report_bugs.to_string(),
-      style: Style::default().fg(theme.hint.into()),
-    }],
+    &[Span::styled(
+      strings.report_bugs,
+      Style::default().fg(theme.hint.into()),
+    )],
   );
   lines.push(Line::from(""));
 
@@ -597,13 +587,12 @@ fn build_changelog_lines(
       let content = line.trim_start_matches("- ");
       let segments = parse_markdown_inline(content, Style::default().fg(theme.text.into()));
       let bullet_prefix = "  • ";
-      let indent = " ".repeat(UnicodeWidthStr::width(bullet_prefix));
       lines.extend(wrap_segments_with_indent(
         &segments,
         max_width,
         bullet_prefix,
         Style::default().fg(theme.inactive.into()),
-        &indent,
+        "    ",
         Style::default().fg(theme.text.into()),
       ));
       continue;
@@ -612,22 +601,22 @@ fn build_changelog_lines(
     if line.starts_with("# ") {
       push_wrapped(
         &mut lines,
-        &[StyledSegment {
-          text: line.trim_start_matches("# ").to_string(),
-          style: Style::default()
+        &[Span::styled(
+          line.trim_start_matches("# "),
+          Style::default()
             .fg(theme.banner.into())
             .add_modifier(Modifier::BOLD),
-        }],
+        )],
       );
     } else if line.starts_with("## [") {
       push_wrapped(
         &mut lines,
-        &[StyledSegment {
-          text: format!("═══ {} ═══", line.trim_start_matches("## ")),
-          style: Style::default()
+        &[Span::styled(
+          format!("═══ {} ═══", line.trim_start_matches("## ")),
+          Style::default()
             .fg(theme.active.into())
             .add_modifier(Modifier::BOLD),
-        }],
+        )],
       );
     } else {
       let segments = parse_markdown_inline(line, Style::default().fg(theme.text.into()));
@@ -635,6 +624,7 @@ fn build_changelog_lines(
     }
   }
 
+  lines.shrink_to_fit();
   lines
 }
 

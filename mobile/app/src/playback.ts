@@ -1,5 +1,6 @@
+import { useIsFocused, useSegments } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import type { GestureResponderEvent, LayoutChangeEvent } from 'react-native';
+import { AppState, type AppStateStatus, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
 
 import type { NowPlaying } from '@gui/bindings/NowPlaying';
 import { shownAt, type State } from '@gui/connection';
@@ -67,19 +68,38 @@ function onTick(read: () => void): () => void {
 /** `select` over the interpolated position; the caller re-renders only when its result changes, so pass a stable `select`. */
 export function usePositionSelect<T extends number | string | boolean | null>(select: (ms: number | null) => T): T {
   const connection = useConnection();
+  // A form sheet can leave the preceding screen visible underneath.
+  const focused = useIsFocused();
+  const top = useSegments().at(-1);
+  const visible = focused || top === 'menu' || top === 'devices';
   const playing = useCoreSelect(isPlaying);
   const [value, setValue] = useState(() => select(elapsedAt(connection.getState(), performance.now())));
   useEffect(() => {
+    if (!visible) return;
     const read = () => setValue(select(elapsedAt(connection.getState(), performance.now())));
-    read();
-    const unsubscribe = connection.subscribe(read);
-    if (!playing) return unsubscribe;
-    const stop = onTick(read);
-    return () => {
-      unsubscribe();
-      stop();
+    // The native media session keeps running. Only the visible UI needs
+    // interpolation, and its first foreground read uses the latest anchor.
+    let unsubscribe: (() => void) | undefined;
+    let stop: (() => void) | undefined;
+    const sync = (state: AppStateStatus) => {
+      if (state === 'background') {
+        unsubscribe?.();
+        stop?.();
+        unsubscribe = stop = undefined;
+      } else if (!unsubscribe) {
+        read();
+        unsubscribe = connection.subscribe(read);
+        if (playing) stop = onTick(read);
+      }
     };
-  }, [connection, select, playing]);
+    const subscription = AppState.addEventListener('change', sync);
+    sync(AppState.currentState);
+    return () => {
+      subscription.remove();
+      unsubscribe?.();
+      stop?.();
+    };
+  }, [connection, select, playing, visible]);
   return value;
 }
 

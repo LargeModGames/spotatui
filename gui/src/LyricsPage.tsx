@@ -6,9 +6,8 @@ import type { NowPlaying } from "./bindings/NowPlaying";
 import { scrollBehavior } from "./motion";
 import type { Position } from "./connection";
 import "./LyricsPage.css";
-import { LyricText } from "./LyricText";
-import { activeLyric } from "./roomModel";
-import { usePosition } from "./usePosition";
+import { LyricRows } from "./LyricText";
+import { useCurrentLyric } from "./usePosition";
 
 /** The lyrics of the playing track in the main view. */
 export function LyricsPage({
@@ -28,11 +27,13 @@ export function LyricsPage({
   connected: boolean;
   send: (action: Action) => void;
 }) {
-  // A hidden page keeps no animation frame running.
-  const ms = usePosition(position, (item?.is_playing ?? false) && active);
   const synced = lyrics?.synced ?? false;
   const lines = lyrics?.lines ?? [];
-  const current = synced ? activeLyric(lines, ms) : -1;
+  const current = useCurrentLyric(
+    position,
+    !!item?.is_playing && active,
+    lyrics,
+  );
   const page = useRef<HTMLDivElement>(null);
   // The page scrolls itself, so the current line can sit in its middle.
   useLayoutEffect(() => {
@@ -64,27 +65,13 @@ export function LyricsPage({
             <p className="lyrics-page-unsynced">{s.lyrics_not_synced}</p>
           )}
           <ol className={synced ? "lyrics-lines synced" : "lyrics-lines"}>
-            {lines.map((line, row) => (
-              <li
-                key={`${row}-${line.at_ms}`}
-                aria-current={row === current ? "true" : undefined}
-                className={
-                  !synced || row === current
-                    ? undefined
-                    : row < current
-                      ? "past"
-                      : "future"
-                }
-              >
-                <LyricText
-                  line={line}
-                  synced={synced}
-                  tabStop={row === Math.max(current, 0)}
-                  connected={connected}
-                  send={send}
-                />
-              </li>
-            ))}
+            <LyricRows
+              lines={lines}
+              current={current}
+              synced={synced}
+              connected={connected}
+              send={send}
+            />
           </ol>
         </>
       )}

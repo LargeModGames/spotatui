@@ -1,0 +1,1 @@
+- **Rapid skips no longer send the player through a string of silent tracks**. Librespot waits briefly for your last choice during a burst of skips to unprepared songs. If Spotify blocks a load, the player stops and reports the error. A failed preload leaves the current song playing.

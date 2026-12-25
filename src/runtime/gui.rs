@@ -373,7 +373,7 @@ async fn serve_until_quit(
         if let Some(loaded) = look.as_mut().and_then(|(path, file)| file.check(path)) {
           let mut app = app.lock().await;
           app.apply_visualizer_look(loaded);
-          publisher.publish(&app);
+          publisher.publish(app, None);
         }
       }
       _ = ticks.tick() => {
@@ -409,10 +409,10 @@ async fn serve_until_quit(
           now,
         );
         last_tick = now;
-        publisher.publish(&app);
-        publisher.tick(&app, now);
         send_media(media_state.as_ref(), &app, &mut media_sent_at);
-        if !hosted && publisher.abandoned(now, plays_here(&app)) {
+        let playing = plays_here(&app);
+        publisher.publish(app, Some(now));
+        if !hosted && publisher.abandoned(now, playing) {
           log::info!("no page connected and nothing played here for a minute; quitting");
           break;
         }
@@ -446,7 +446,7 @@ async fn serve_until_quit(
         Some(status) => {
           let mut app = app.lock().await;
           app.set_update_status(status);
-          publisher.publish(&app);
+          publisher.publish(app, None);
         }
         // The shell dropped its updater.
         None => update_status = None,
@@ -461,8 +461,8 @@ async fn serve_until_quit(
           let mut app = app.lock().await;
           if app.user_config.behavior.enable_media_keys {
             app.apply(media_action(command));
-            publisher.publish(&app);
             send_media(media_state.as_ref(), &app, &mut media_sent_at);
+            publisher.publish(app, None);
           }
         }
         None => media_commands = None,
@@ -470,15 +470,14 @@ async fn serve_until_quit(
       // A page that asked for something sees the answer when the pump has it.
       _ = super::pump::events_handled().notified() => {
         let app = app.lock().await;
-        publisher.publish(&app);
         send_media(media_state.as_ref(), &app, &mut media_sent_at);
+        publisher.publish(app, None);
       }
       message = inbox.recv() => match message {
         Some(ClientMessage::Action { action }) => {
           let mut app = app.lock().await;
           crate::gui::protocol::apply_page_action(&mut app, *action);
           driver.run_pending_script_commands(&mut app);
-          publisher.publish(&app);
           // A click on the bar changes the visualizer's mode at once.
           visualizer.note(
             &app,
@@ -492,12 +491,15 @@ async fn serve_until_quit(
             last_check = Some(check);
             ask_updater(check);
           }
+          publisher.publish(app, None);
         }
         // The socket answers these itself; boot is over by now.
         Some(
           ClientMessage::Onboarding { .. }
           | ClientMessage::Visualizer { .. }
           | ClientMessage::VisualizerScreen { .. }
+          | ClientMessage::RefreshLikedMarks
+          | ClientMessage::RefreshLiked
           | ClientMessage::Changelog,
         ) => {}
         Some(ClientMessage::Update { ask }) => match ask {
@@ -522,7 +524,7 @@ async fn serve_until_quit(
         Some(ClientMessage::PaneLayout { layout }) => {
           let mut app = app.lock().await;
           if app.set_gui_pane_layout(layout) {
-            publisher.publish(&app);
+            publisher.publish(app, None);
           }
         }
         Some(ClientMessage::Quit) | None => break,

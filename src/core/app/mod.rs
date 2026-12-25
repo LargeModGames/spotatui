@@ -38,10 +38,6 @@ use rspotify::{
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-// Bare `Arc` here is only ever named by the streaming player, the MPRIS manager,
-// and the decoded queue-slot accessors below (whose gate is the queueable
-// sources, not `audio-decode` — a radio-only build has no queue slot).
-#[cfg(any(feature = "queue", all(feature = "mpris", target_os = "linux")))]
 use std::sync::Arc;
 use std::{
   cmp::{max, min},
@@ -249,11 +245,20 @@ pub struct App {
   #[allow(dead_code)]
   pub pending_stop_after_track: bool,
   devices: Option<DevicePayload>,
-  pub queue: Option<QueueState>,
+  queue: Option<QueueState>,
   /// The native cross-source playback queue (FIFO). Unlike [`Self::queue`]
   /// (a read-only mirror of Spotify's Web-API queue), this is owned by the app
   /// and holds tracks from any source.
-  pub native_queue: Vec<TrackInfo>,
+  native_queue: Arc<Vec<TrackInfo>>,
+  /// The first queue row was playing at shutdown. Valid only until an edit of
+  /// that row, a newer playback request or a startup check of the Connect devices.
+  #[cfg(feature = "streaming")]
+  pending_queue_resume: Option<crate::core::persisted_playback::SpotifyQueueResume>,
+  /// Keep the original checkpoint until the player confirms the restored slot.
+  #[cfg(feature = "streaming")]
+  loading_queue_resume: Option<crate::core::persisted_playback::SpotifyQueueResume>,
+  #[cfg(feature = "streaming")]
+  native_account: String,
   /// How to resume the underlying per-source context after the native queue
   /// drains. Populated when a track is queued over an active context.
   pub queue_suspended: Option<crate::core::queue::SuspendedContext>,
@@ -482,19 +487,19 @@ pub struct App {
   native_handed_off: bool,
   /// The unavailable-track guard stopped librespot; only a new load plays again
   #[cfg(feature = "streaming")]
-  native_unavailable_halt: bool,
+  native_unavailable_halt: Option<&'static str>,
   /// A bare resume already tried to pull the handed-off playback back
   #[cfg(feature = "streaming")]
   native_handoff_resume_tried: bool,
   /// Spotify's Made For You page; `None` until the first fetch lands.
-  discover_shelves: Option<Vec<DiscoverShelf>>,
+  discover_shelves: Option<Arc<Vec<DiscoverShelf>>>,
   discover_loading: bool,
   discover_view: DiscoverView,
   /// Spotify's "Browse all" tiles; `None` until the first fetch lands.
-  browse_categories: Option<Vec<BrowseCategory>>,
+  browse_categories: Option<Arc<Vec<BrowseCategory>>>,
   browse_categories_loading: bool,
   /// The browse page of the last fetch that landed.
-  browse_page: Option<BrowsePage>,
+  browse_page: Option<Arc<BrowsePage>>,
   /// The uri of the browse page a fetch runs for.
   browse_page_loading: Option<String>,
   /// The uri of the browse page whose last fetch failed; a new open clears it.
@@ -504,9 +509,15 @@ pub struct App {
   browse_view: BrowseView,
   /// The liked marks the Search revision last counted.
   search_liked_view: Vec<String>,
+  /// Last checked search revision and liked count. Arbitrary like edits invalidate both.
+  search_liked_inputs: Option<(u64, usize)>,
   /// The liked marks the LikedMarks revision last counted.
-  #[cfg_attr(not(feature = "gui"), allow(dead_code))]
-  liked_marks_view: Vec<String>,
+  #[cfg(feature = "gui")]
+  liked_marks_view: std::collections::BTreeSet<String>,
+  #[cfg(feature = "gui")]
+  liked_marks_added: Vec<String>,
+  #[cfg(feature = "gui")]
+  liked_marks_inputs: Option<LikedMarksInputs>,
   /// The desktop shell's updater; `None` without one.
   #[cfg(feature = "gui")]
   update_status: Option<crate::core::update::UpdateStatus>,
@@ -565,6 +576,7 @@ pub struct App {
   _playlist_folder_nodes: Option<Vec<PlaylistFolderNode>>,
   /// Flattened folder+playlist items for display navigation
   playlist_folder_items: Vec<PlaylistFolderItem>,
+  playlist_display_order: std::cell::RefCell<Option<PlaylistDisplayOrder>>,
   /// Latest local listen per playlist context, maintained by the history collector.
   playlist_last_listens: PlaylistLastListens,
   /// Backing storage for the injected community-playlist pin so display methods
@@ -577,6 +589,11 @@ pub struct App {
   pub playlist_refresh_generation: u64,
   /// Incremented every time the saved tracks view is reloaded to guard stale prefetch tasks
   pub saved_tracks_prefetch_generation: u64,
+  /// Unchanged while the saved pages are only growing at the tail.
+  #[cfg(feature = "gui")]
+  saved_tracks_series: u64,
+  /// Identifies table rows copied from the uninterrupted saved page prefix.
+  saved_table_rows: std::sync::Weak<Vec<TrackInfo>>,
   pub saved_tracks_prefetch_in_flight: HashSet<u32>,
   /// Incremented every time the playlist track table is reloaded to guard stale prefetch tasks
   pub playlist_tracks_prefetch_generation: u64,
@@ -778,8 +795,8 @@ pub struct App {
   display_revisions: DisplayRevisions,
   /// The playback view the Playback revision last counted.
   playback_view: PlaybackView,
-  /// The queue view the Queue revision last counted: the Spotify mirror, the native queue, the playing slot.
-  queue_view: (Option<QueueState>, Vec<TrackInfo>, Option<TrackInfo>),
+  /// The playing slot the Queue revision last counted.
+  queue_track_view: Option<TrackInfo>,
   /// Retained content of plugin-registered custom screens, keyed by screen
   /// name. Written by script effects; read by the draw loop.
   pub plugin_screens:
@@ -817,9 +834,13 @@ impl App {
   fn try_dispatch(&mut self, action: IoEvent) -> bool {
     // `is_loading` will be set to false again after the async action has finished in network.rs
     self.is_loading = true;
-    #[cfg(feature = "internet-radio")]
-    if action.supersedes_radio_restore() {
-      self.invalidate_radio_restore();
+    #[cfg(any(feature = "internet-radio", feature = "streaming"))]
+    if action.supersedes_startup_restore() {
+      #[cfg(feature = "streaming")]
+      if matches!(action, IoEvent::AdvanceNativeQueue) {
+        self.keep_saved_context();
+      }
+      self.invalidate_startup_restore();
     }
     let Some(io_tx) = &self.io_tx else {
       return false;

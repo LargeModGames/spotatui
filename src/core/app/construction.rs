@@ -26,7 +26,13 @@ impl Default for App {
       browse_page_generation: 0,
       browse_view: BrowseView::default(),
       search_liked_view: Vec::new(),
-      liked_marks_view: Vec::new(),
+      search_liked_inputs: None,
+      #[cfg(feature = "gui")]
+      liked_marks_view: Default::default(),
+      #[cfg(feature = "gui")]
+      liked_marks_added: Vec::new(),
+      #[cfg(feature = "gui")]
+      liked_marks_inputs: None,
       #[cfg(feature = "gui")]
       update_status: None,
       #[cfg(feature = "gui")]
@@ -86,7 +92,13 @@ impl Default for App {
       pending_stop_after_track: false,
       devices: None,
       queue: None,
-      native_queue: Vec::new(),
+      native_queue: Arc::default(),
+      #[cfg(feature = "streaming")]
+      pending_queue_resume: None,
+      #[cfg(feature = "streaming")]
+      loading_queue_resume: None,
+      #[cfg(feature = "streaming")]
+      native_account: String::new(),
       queue_suspended: None,
       #[cfg(feature = "queue")]
       queue_now: None,
@@ -168,7 +180,7 @@ impl Default for App {
       #[cfg(feature = "streaming")]
       native_handed_off: false,
       #[cfg(feature = "streaming")]
-      native_unavailable_halt: false,
+      native_unavailable_halt: None,
       #[cfg(feature = "streaming")]
       native_handoff_resume_tried: false,
       // Sort menu defaults
@@ -193,10 +205,14 @@ impl Default for App {
       all_playlists: Vec::new(),
       _playlist_folder_nodes: None,
       playlist_folder_items: Vec::new(),
+      playlist_display_order: Default::default(),
       playlist_last_listens: PlaylistLastListens::new(),
       current_playlist_folder_id: 0,
       playlist_refresh_generation: 0,
       saved_tracks_prefetch_generation: 0,
+      #[cfg(feature = "gui")]
+      saved_tracks_series: 0,
+      saved_table_rows: std::sync::Weak::new(),
       saved_tracks_prefetch_in_flight: HashSet::new(),
       playlist_tracks_prefetch_generation: 0,
       pending_playlist_open: None,
@@ -300,7 +316,7 @@ impl Default for App {
       plugin_data_generations: PluginDataGenerations::default(),
       display_revisions: DisplayRevisions::default(),
       playback_view: (None, 0, None, false, None, None),
-      queue_view: Default::default(),
+      queue_track_view: None,
       plugin_screens: std::collections::BTreeMap::new(),
       pending_plugin_screen_keys: Vec::new(),
       plugin_playbar_segments: std::collections::BTreeMap::new(),

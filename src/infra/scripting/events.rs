@@ -75,7 +75,7 @@ pub(super) const SEEK_FORWARD_MS: i64 = 6500;
 pub(super) fn queue_uris(app: &App) -> Vec<String> {
   use crate::core::plugin_api::PlayableInfo;
 
-  let Some(queue) = app.queue.as_ref() else {
+  let Some(queue) = app.spotify_queue() else {
     return Vec::new();
   };
 

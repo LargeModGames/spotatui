@@ -5,7 +5,17 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
 import { songCount } from '@gui/libraryModel';
 import { lengthLine } from '@gui/pagesModel';
-import { filterTracks, isDefaultSort, parseSort, removeAction, shownPlayRequest, SORT_OPTIONS, sortTracks, sortValue, type Sort } from '@gui/sortModel';
+import {
+  createTrackFilter,
+  isDefaultSort,
+  parseSort,
+  removeAction,
+  shownPlayRequest,
+  SORT_OPTIONS,
+  sortTracks,
+  sortValue,
+  type Sort,
+} from '@gui/sortModel';
 
 import type { CollectionParams } from '@/collections';
 import { Collection } from '@/components/Collection';
@@ -51,17 +61,21 @@ export default function PlaylistScreen() {
   const mine = !!uri && !!library?.editable.includes(uri) && !info?.collaborative;
   const playsHere = liked ? !!item?.context_uri?.includes(':collection') : !!uri && item?.context_uri === uri;
   const list = uri ? { source: 'Spotify' as const, uri } : null;
-  const rows = useMemo(() => filterTracks(sortTracks(tracks, sort), query), [tracks, sort, query]);
+  const ordered = useMemo(() => sortTracks(tracks, sort), [tracks, sort]);
+  const filtering = query.trim() !== '';
+  const match = useMemo(() => (filtering ? createTrackFilter(ordered) : null), [filtering, ordered]);
+  const rows = useMemo(() => match?.(query) ?? ordered, [match, ordered, query]);
   const sorted = !isDefaultSort(sort);
-  const reordered = sorted || query.trim() !== '';
+  const reordered = sorted || filtering;
   const more = hasMore ? (liked ? 'SavedTracks' : 'PlaylistTracks') : null;
   // A find or a sort needs every row, so the other pages are loaded.
   useEffect(() => {
     if (reordered && more) send({ LoadMore: more });
   }, [reordered, more, tracks.length, send]);
   const playAt = (index: number) => {
-    const shown = rows.map((row) => row.track);
-    const action = shownPlayRequest(list, reordered, shown, index);
+    const shown = reordered ? rows.map((row) => row.track) : tracks;
+    const window = liked ? likedSongs?.playback_window : table?.playback_window;
+    const action = shownPlayRequest(list, reordered, shown, index, window);
     if (action) send(action);
   };
   const playAll = () => {
@@ -82,7 +96,7 @@ export default function PlaylistScreen() {
     });
   const owner = mine ? 'Your playlist' : info?.owner;
   const meta = hasMore || tracks.length === 0 ? (total ? songCount(total) : 'Loading…') : lengthLine(tracks);
-  const noMatch = query.trim() !== '' && rows.length === 0 && !hasMore;
+  const noMatch = filtering && rows.length === 0 && !hasMore;
   const field = (
     <SearchField
       compact

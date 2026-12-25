@@ -1,5 +1,16 @@
-import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
-import { Animated, FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View, type ListRenderItem } from 'react-native';
+import { useEffect, useState, type ReactElement, type ReactNode, type Ref } from 'react';
+import {
+  Animated,
+  FlatList,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+  type FlatListProps,
+  type ListRenderItem,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CoverHero, GlassScreen } from '@/components/Backdrop';
@@ -14,13 +25,21 @@ import { TermCollection } from '@/terminal/Collection';
 import { useTerminal } from '@/terminal/term';
 import { colors, fonts } from '@/theme';
 
-/** `Animated.FlatList` loses the row type of a generic caller. */
-const AnimatedList = Animated.FlatList as unknown as typeof FlatList;
+// Animated inspects arrays and nested objects for animated values. Let the
+// FlatList read the rows after that pass, forwarding its native scroll ref.
+type RowsProps<T> = Omit<FlatListProps<T>, 'data'> & { getRows: () => T[]; ref?: Ref<FlatList<T>> };
+function Rows<T>({ getRows, ...props }: RowsProps<T>) {
+  return <FlatList {...props} data={getRows()} />;
+}
+const AnimatedList = Animated.createAnimatedComponent(Rows) as typeof Rows;
 
 /** The gap between the glass sheet and the screen edges before a scroll. */
 const INSET = 10;
 /** How far the sheet goes above the screen after a scroll, so its round corners are out of view. */
 const LIFT = 44;
+// Android can reuse the panel as one layer while it moves. Include the
+// shadow outside its bounds or the layer clips the top and side fades.
+const SHADOW = Platform.OS === 'android' ? 72 : 0;
 
 export interface CollectionProps<T> {
   image: string | null;
@@ -76,11 +95,12 @@ function GlassCollection<T>({
       <View style={styles.shade} pointerEvents="none" />
       <Animated.View
         pointerEvents="none"
-        style={[styles.sheet, { height: height + LIFT, transform: [{ translateY: sheetY }, { scaleX: sheetX }] }]}>
+        renderToHardwareTextureAndroid
+        style={[styles.sheet, { height: height + LIFT + 2 * SHADOW, transform: [{ translateY: sheetY }, { scaleX: sheetX }] }]}>
         <Glass style={styles.glass} />
       </Animated.View>
       <AnimatedList
-        data={data}
+        getRows={() => data}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
         onEndReached={onEndReached}
@@ -158,7 +178,7 @@ const styles = StyleSheet.create({
     height: 120,
     experimental_backgroundImage: 'linear-gradient(180deg, rgba(16,17,28,0.5), rgba(16,17,28,0))',
   },
-  sheet: { position: 'absolute', top: 0, left: 0, right: 0 },
+  sheet: { position: 'absolute', top: -SHADOW, left: -SHADOW, right: -SHADOW, padding: SHADOW },
   glass: { flex: 1, borderTopLeftRadius: 36, borderTopRightRadius: 36 },
   head: { paddingHorizontal: INSET + 20, paddingTop: 22, paddingBottom: 8, gap: 6 },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },

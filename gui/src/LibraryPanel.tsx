@@ -656,18 +656,72 @@ export const PlaylistRows = memo(function PlaylistRows({
   playingContext?: string | null;
 }) {
   const filtering = needle.trim() !== "";
-  const tree =
-    !filtering && playlists && source === "Spotify" && playlists.folders
-      ? libraryTree(
-          playlists.folders,
-          playlists.spotify,
-          expanded,
-          new Set(playlists.pinned),
-        )
-      : null;
-  const rows = (
-    playlists && source ? playlistsFor(playlists, source) : []
-  ).filter((row) => matchesFilter(needle, row.name));
+  const tree = useMemo(
+    () =>
+      !filtering && playlists && source === "Spotify" && playlists.folders
+        ? libraryTree(
+            playlists.folders,
+            playlists.spotify,
+            expanded,
+            new Set(playlists.pinned),
+          )
+        : null,
+    [expanded, filtering, playlists, source],
+  );
+  const all = useMemo(
+    () => (!tree && playlists && source ? playlistsFor(playlists, source) : []),
+    [tree, playlists, source],
+  );
+  // The navigation callback captures history. Keep clicks current without
+  // changing every button when the selected or playing URI moves.
+  const openLatest = useRef(open);
+  useLayoutEffect(() => {
+    openLatest.current = open;
+  }, [open]);
+  const pick = useCallback(
+    (row: SidebarRow) => {
+      if (!source) return;
+      if (source === "Radio") {
+        const action = openRow(source, row);
+        if (action) send(action);
+        return;
+      }
+      openLatest.current({
+        page: "playlist",
+        uri: row.uri,
+        name: row.name,
+        source,
+      });
+    },
+    [send, source],
+  );
+  const removable =
+    playlists && (source === "YouTube" || (source === "Spotify" && !loggedOut));
+  const showMenu = useCallback(
+    (row: SidebarRow, at: Point, opener: HTMLElement) => {
+      const pinsEditable =
+        source === "Spotify" && row.uri.startsWith("spotify:playlist:");
+      // Ownership checks scan the library. Only the opened row needs them.
+      const removal = removable
+        ? playlistRemoval(source, row, playlists, s)
+        : null;
+      onMenu(
+        {
+          uri: row.uri,
+          name: row.name,
+          pinned: row.pinned,
+          pinsEditable,
+          removal: removal ? removalTarget(removal) : null,
+        },
+        at,
+        opener,
+      );
+    },
+    [onMenu, playlists, removable, s, source],
+  );
+  const rows = filtering
+    ? all.filter((row) => matchesFilter(needle, row.name))
+    : all;
 
   const showLiked = matchesFilter(needle, s.liked_songs);
   const showRecent =
@@ -695,56 +749,24 @@ export const PlaylistRows = memo(function PlaylistRows({
     occurrences.set(path, occurrence + 1);
     return `${path}:${occurrence}`;
   };
-  const pick = (row: SidebarRow) => {
-    if (!source) return;
-    if (source === "Radio") {
-      const action = openRow(source, row);
-      if (action) send(action);
-      return;
-    }
-    open({ page: "playlist", uri: row.uri, name: row.name, source });
-  };
-  const playlistRow = (row: SidebarRow, key: string, depth = 0) => {
-    const removal =
-      playlists && !(source === "Spotify" && loggedOut)
-        ? playlistRemoval(source, row, playlists, s)
-        : null;
-    const pinsEditable =
-      source === "Spotify" && row.uri.startsWith("spotify:playlist:");
-    const target: PlaylistMenuTarget = {
-      uri: row.uri,
-      name: row.name,
-      pinned: row.pinned,
-      pinsEditable,
-      removal: removal ? removalTarget(removal) : null,
-    };
-    return (
-      <Row
-        s={s}
-        key={key}
-        cover={<Cover src={row.image} size={48} />}
-        title={row.name}
-        playlistUri={row.uri}
-        subline={
-          source === "Radio"
-            ? s.radio_station
-            : row.count === null
-              ? s.playlist
-              : fmt(s.playlist_count, { count: songCount(row.count, s) })
-        }
-        current={view.page === "playlist" && view.uri === row.uri}
-        playing={playsFrom(row.uri, playingContext)}
-        pinned={row.pinned}
-        depth={depth}
-        onClick={() => pick(row)}
-        onMenu={
-          removal || pinsEditable
-            ? (at, opener) => onMenu(target, at, opener)
-            : undefined
-        }
-      />
-    );
-  };
+  const playlistRow = (row: SidebarRow, key: string, depth = 0) => (
+    <PlaylistButton
+      s={s}
+      key={key}
+      row={row}
+      depth={depth}
+      radio={source === "Radio"}
+      current={view.page === "playlist" && view.uri === row.uri}
+      playing={playsFrom(row.uri, playingContext)}
+      pick={pick}
+      menu={
+        removable ||
+        (source === "Spotify" && row.uri.startsWith("spotify:playlist:"))
+          ? showMenu
+          : undefined
+      }
+    />
+  );
   return (
     <>
       {showLiked && (
@@ -816,6 +838,48 @@ export const PlaylistRows = memo(function PlaylistRows({
 
 const indent = (depth: number) =>
   depth > 0 ? { paddingLeft: 8 + depth * 16 } : undefined;
+
+const PlaylistButton = memo(function PlaylistButton({
+  s,
+  row,
+  depth,
+  radio,
+  current,
+  playing,
+  pick,
+  menu,
+}: {
+  s: GuiStrings;
+  row: SidebarRow;
+  depth: number;
+  radio: boolean;
+  current: boolean;
+  playing: boolean;
+  pick: (row: SidebarRow) => void;
+  menu?: (row: SidebarRow, at: Point, opener: HTMLElement) => void;
+}) {
+  return (
+    <Row
+      s={s}
+      cover={<Cover src={row.image} size={48} />}
+      title={row.name}
+      playlistUri={row.uri}
+      subline={
+        radio
+          ? s.radio_station
+          : row.count === null
+            ? s.playlist
+            : fmt(s.playlist_count, { count: songCount(row.count, s) })
+      }
+      current={current}
+      playing={playing}
+      pinned={row.pinned}
+      depth={depth}
+      onClick={() => pick(row)}
+      onMenu={menu ? (at, opener) => menu(row, at, opener) : undefined}
+    />
+  );
+});
 
 /** A playlist folder: a disclosure button; the arrow keys open and close it too. */
 function FolderRow({

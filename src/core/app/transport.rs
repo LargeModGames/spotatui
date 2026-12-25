@@ -101,7 +101,7 @@ impl App {
   }
 
   pub fn toggle_playback(&mut self) {
-    self.invalidate_radio_restore();
+    self.invalidate_startup_restore();
     if self.relay_party_toggle() {
       return;
     }
@@ -807,7 +807,7 @@ mod tests {
       snapshot.current_track_uri = Some("spotify:track:0000000000000000000001".to_string());
     }
     app
-      .native_queue
+      .native_queue_mut()
       .push(queue_track(Some("spotify:track:queued"), "Queued"));
 
     app.next_track();
@@ -965,7 +965,7 @@ mod tests {
   fn resume_is_refused_while_the_unavailable_track_guard_holds() {
     let (tx, _rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    app.halt_native_after_unavailable();
+    app.halt_native_after_unavailable(app.strings().status.infra.native_many_unavailable);
 
     app.resume_native_playback();
 

@@ -13,11 +13,12 @@ import { clock, sourceOf } from "./format";
 import { Glyph } from "./Icon";
 import "./ListPage.css";
 import type { OpenView } from "./nav";
-import { rowKeys } from "./sortModel";
+import { rowKeyAt } from "./sortModel";
 import { SourceBadge } from "./SourceBadge";
 import { TrackActionsContext, TrackMenu, type TrackActions } from "./TrackMenu";
 import { spotifyTrack, trackMenu, type RowContext } from "./trackMenuModel";
 import { Cover, inRow, stop } from "./ui";
+import { ROW_HEIGHT, useRowWindow } from "./useRowWindow";
 
 /** The `# / Title / Album / duration` table; the cursor row is `aria-selected`. */
 export const TrackTable = memo(function TrackTable({
@@ -65,7 +66,13 @@ export const TrackTable = memo(function TrackTable({
     if (track)
       setMenu({ index, at, track, context: rowContext?.(track, index) });
   };
-  const keys = useMemo(() => rowKeys(tracks), [tracks]);
+  const keyAt = useMemo(() => rowKeyAt(tracks), [tracks]);
+  const { windowed, indices } = useRowWindow(
+    list,
+    tracks.length,
+    cursor,
+    ".screen",
+  );
   const cursorTrack = tracks[cursor];
   // The cursor row follows a key press, a page that lands under the cursor, and a reorder.
   useLayoutEffect(() => {
@@ -88,7 +95,8 @@ export const TrackTable = memo(function TrackTable({
       </div>
       <div
         ref={list}
-        className="track-rows"
+        className={windowed ? "track-rows windowed" : "track-rows"}
+        style={windowed ? { height: tracks.length * ROW_HEIGHT } : undefined}
         role="listbox"
         aria-label={label}
         aria-activedescendant={
@@ -112,14 +120,21 @@ export const TrackTable = memo(function TrackTable({
           onKeyDown(event);
         }}
       >
-        {tracks.map((track, index) => {
+        {indices.map((index) => {
+          const track = tracks[index];
           const now = playingUri !== null && track.uri === playingUri;
           const source = sourceOf(track.uri);
           return (
             <div
-              key={keys[index]}
+              key={keyAt(index)}
               id={`${idPrefix}-${index}`}
               role="option"
+              style={{
+                height: ROW_HEIGHT,
+                top: windowed ? index * ROW_HEIGHT : undefined,
+              }}
+              aria-setsize={windowed ? tracks.length : undefined}
+              aria-posinset={windowed ? index + 1 : undefined}
               className={now ? "track-row now" : "track-row"}
               aria-selected={index === cursor}
               onClick={() => onPick(index)}

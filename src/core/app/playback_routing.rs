@@ -232,8 +232,10 @@ impl App {
     self.playback_requests
   }
 
-  /// Make a pending startup radio restore yield to a newer playback intent.
-  pub(crate) fn invalidate_radio_restore(&mut self) {
+  /// A newer playback intent supersedes a pending session restore.
+  pub(crate) fn invalidate_startup_restore(&mut self) {
+    #[cfg(feature = "streaming")]
+    self.cancel_queue_restore();
     #[cfg(feature = "internet-radio")]
     {
       self.playback_requests = self.playback_requests.wrapping_add(1);
@@ -373,6 +375,19 @@ impl App {
     };
     let progress_ms = context.progress?.num_milliseconds();
     u128::try_from(duration_ms.saturating_sub(progress_ms)).ok()
+  }
+
+  /// A failed poll brings no position. Without this, the tick restarts the clock at the last answer.
+  pub(crate) fn hold_position_after_failed_poll(&mut self) {
+    // Then the clock belongs to a song that is not in the cached context.
+    let owner = self.playback_owner();
+    if owner.owns_local_sink() || owner == PlaybackOwner::AppleMusic {
+      return;
+    }
+    if let Some(context) = &mut self.current_playback_context {
+      let position = i64::try_from(self.song_progress_ms).unwrap_or(i64::MAX);
+      context.progress = chrono::TimeDelta::try_milliseconds(position);
+    }
   }
 
   /// The id of the item the cached playback names. The cached context deliberately, not
@@ -1050,15 +1065,8 @@ impl App {
       self.display_revisions.bump(DisplayDomain::Playback);
     }
 
-    if self.queue_view.0 != self.queue
-      || self.queue_view.1 != self.native_queue
-      || self.queue_view.2.as_ref() != self.queue_now_track()
-    {
-      self.queue_view = (
-        self.queue.clone(),
-        self.native_queue.clone(),
-        self.queue_now_track().cloned(),
-      );
+    if self.queue_track_view.as_ref() != self.queue_now_track() {
+      self.queue_track_view = self.queue_now_track().cloned();
       self.display_revisions.bump(DisplayDomain::Queue);
     }
     self.note_discover_changes();
@@ -1614,6 +1622,17 @@ mod tests {
   }
 
   #[test]
+  fn a_failed_poll_keeps_the_apple_music_position_out_of_the_spotify_context() {
+    let mut app = App::default();
+    app.current_playback_context = Some(make_external_context());
+    app.claim_apple_music();
+    app.song_progress_ms = 90_000;
+    app.hold_position_after_failed_poll();
+    let context = app.current_playback_context.as_ref().unwrap();
+    assert_eq!(context.progress, None);
+  }
+
+  #[test]
   fn a_claimed_decoded_sink_owns_playback_without_a_session() {
     let mut app = make_app_simple();
     app.claim_decoded_sink(Source::YouTube);
@@ -1631,7 +1650,7 @@ mod tests {
     app.note_display_changes();
     let rev = app.display_revisions().get(DisplayDomain::Queue);
 
-    app.native_queue.push(TrackInfo::from(&full_track(
+    app.push_test_native_queue_track(TrackInfo::from(&full_track(
       "0000000000000000000001",
       "Queued",
     )));

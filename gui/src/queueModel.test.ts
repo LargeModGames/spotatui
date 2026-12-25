@@ -102,6 +102,14 @@ describe("itemLine", () => {
 });
 
 describe("queueRow", () => {
+  it("finds the nearest duplicate, preferring the earlier row on a tie", () => {
+    const copies = [track("a"), track("b"), track("a"), track("c")];
+    expect(queueRow(copies, { index: 1, uri: "a" })).toBe(0);
+    expect(queueRow(copies, { index: 12, uri: "a" })).toBe(2);
+    expect(queueRow(copies, { index: 3, uri: null })).toBe(3);
+    expect(queueRow([], { index: 3, uri: "a" })).toBe(-1);
+  });
+
   it("keeps a moved track under the cursor until the queue update lands", () => {
     const moved = queueKey("J", 0, native)!.cursor;
     expect(queueRow(native, moved)).toBe(0);

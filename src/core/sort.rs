@@ -221,13 +221,36 @@ impl SidebarPlaylistOrder {
 /// maintained as the history collector appends records.
 pub type PlaylistLastListens = BTreeMap<String, DateTime<Utc>>;
 
-/// Loaded pins, in pin order, without unknown or duplicate URIs.
-pub fn present_pins(pins: &[String], known: impl Fn(&str) -> bool) -> Vec<&str> {
-  let mut seen = std::collections::HashSet::new();
+/// Match loaded pins in a single pass, keeping the first occurrence of
+/// each URI and returning it once in the saved pin order.
+pub fn present_pins<'a, 'b, T>(
+  pins: &'a [String],
+  mut rows: impl Iterator<Item = (&'b str, T)>,
+) -> Vec<(&'a str, T)> {
+  if pins.is_empty() {
+    return Vec::new();
+  }
+  if let [pin] = pins {
+    return rows
+      .find(|(uri, _)| *uri == pin.as_str())
+      .map(|(_, item)| vec![(pin.as_str(), item)])
+      .unwrap_or_default();
+  }
+  let mut wanted: std::collections::HashMap<_, _> =
+    pins.iter().map(|uri| (uri.as_str(), None)).collect();
+  for (uri, item) in rows {
+    if let Some(slot) = wanted.get_mut(uri) {
+      slot.get_or_insert(item);
+    }
+  }
   pins
     .iter()
-    .map(String::as_str)
-    .filter(|uri| known(uri) && seen.insert(*uri))
+    .filter_map(|uri| {
+      wanted
+        .remove(uri.as_str())
+        .flatten()
+        .map(|row| (uri.as_str(), row))
+    })
     .collect()
 }
 
@@ -245,8 +268,8 @@ mod pin_tests {
   fn present_pins_keeps_pin_order_and_drops_unknown_and_duplicate_uris() {
     let pins = ["b", "gone", "a", "b"].map(String::from);
     assert_eq!(
-      present_pins(&pins, |uri| ["a", "b"].contains(&uri)),
-      ["b", "a"]
+      present_pins(&pins, [("a", 1), ("b", 2), ("a", 3)].into_iter()),
+      [("b", 2), ("a", 1)]
     );
   }
 

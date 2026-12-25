@@ -25,7 +25,7 @@ import type { OpenView, View } from "./nav";
 import { copyLink, playlistLink } from "./pagesModel";
 import "./Pages.css";
 import {
-  filterTracks,
+  createTrackFilter,
   isDefaultSort,
   parseSort,
   removeAction,
@@ -125,39 +125,53 @@ export function ListPage({
       ? table.tracks
       : NO_TRACKS
     : (liked?.tracks ?? NO_TRACKS);
+  const playbackWindow = playlist
+    ? table?.playback_window
+    : liked?.playback_window;
   const hasMore = playlist
     ? landed && table.has_more
     : (liked?.has_more ?? false);
-  const sorted = useMemo(
-    () => sortTracks(tracks, parseSort(sortBy)),
-    [tracks, sortBy],
-  );
   const shownFilter = useDeferredValue(filter);
-  const rows = useMemo(
-    () => filterTracks(sorted, shownFilter),
-    [sorted, shownFilter],
-  );
   const filtering = shownFilter.trim() !== "";
+  // In loaded order, the displayed row index is already the original index.
   const reordered = filtering || !isDefaultSort(parseSort(sortBy));
+  const sorted = useMemo(
+    () => (reordered ? sortTracks(tracks, parseSort(sortBy)) : null),
+    [tracks, sortBy, reordered],
+  );
+  const match = useMemo(
+    () => (filtering && sorted ? createTrackFilter(sorted) : null),
+    [filtering, sorted],
+  );
+  const rows = useMemo(
+    () => match?.(shownFilter) ?? sorted,
+    [match, sorted, shownFilter],
+  );
   const shownTracks = useMemo(
-    () => (reordered ? rows.map((row) => row.track) : tracks),
-    [reordered, rows, tracks],
+    () => rows?.map((row) => row.track) ?? tracks,
+    [rows, tracks],
   );
   const cursor = clampCursor(want, shownTracks.length);
 
   const play = useCallback(
     (index: number) => {
-      const action = shownPlayRequest(playlist, reordered, shownTracks, index);
+      const action = shownPlayRequest(
+        playlist,
+        reordered,
+        shownTracks,
+        index,
+        playbackWindow,
+      );
       if (action) send(action);
     },
-    [playlist, reordered, shownTracks, send],
+    [playlist, reordered, shownTracks, playbackWindow, send],
   );
 
   const editable = playlists?.editable ?? NO_URIS;
   const positions = landed ? table.positions : null;
   const rowContext = useCallback(
     (track: TrackInfo, index: number): RowContext => {
-      const original = rows[index]?.index ?? index;
+      const original = rows?.[index]?.index ?? index;
       const remove = removeAction(
         playlist,
         editable,
@@ -253,7 +267,11 @@ export function ListPage({
           aria-label={fmt(s.shuffle_named, { name: title })}
           disabled={first < 0}
           onClick={() => {
-            const action = shufflePlayRequest(shownTracks);
+            const action = shufflePlayRequest(
+              shownTracks,
+              Math.random,
+              playbackWindow,
+            );
             if (action) send(action);
           }}
         >
@@ -282,7 +300,10 @@ export function ListPage({
           <span className="list-count" aria-live="polite">
             {filtering &&
               tracks.length > 0 &&
-              fmt(s.filter_count, { shown: rows.length, total: tracks.length })}
+              fmt(s.filter_count, {
+                shown: shownTracks.length,
+                total: tracks.length,
+              })}
           </span>
           <input
             type="search"

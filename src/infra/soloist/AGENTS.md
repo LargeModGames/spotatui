@@ -22,9 +22,10 @@ under `streaming_device_name`, and spotatui starts no librespot Spirc device.
   current; after, it also needs its link to be the installed one. A
   superseded child still folds WebSocket events into its own link, so a
   device change cancels its queued pause or deactivation.
-- When librespot fails three tracks in a row (the audio-key block), the player
-  event handler calls `App::offer_soloist_setup`: once per run, a modal offers
-  Soloist and opens Settings at the Playback Engine row.
+- When Spotify refuses librespot the audio key two times in a row, or three
+  tracks in a row are unavailable, the player event handler calls
+  `App::offer_soloist_setup`: once per run, a modal offers Soloist and opens
+  Settings at the Playback Engine row.
 - Call sites outside this folder and `core/app/soloist.rs` use only the
   ungated bool predicates
   `soloist_is_target()` and `soloist_engine_installed()`.

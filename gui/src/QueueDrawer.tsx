@@ -16,6 +16,7 @@ import {
 } from "./queueModel";
 import { SourceBadge } from "./SourceBadge";
 import { Cover } from "./ui";
+import { showCursor, useListWindow } from "./useRowWindow";
 
 /** The docked queue panel: the native queue can be played, moved and removed; Spotify's is read-only. */
 export function QueueDrawer({
@@ -47,22 +48,30 @@ export function QueueDrawer({
   const [want, setWant] = useState<QueueCursor>({ index: 0, uri: null });
   const cursor = queueRow(native, want);
 
-  const list = useRef<HTMLOListElement>(null);
+  const {
+    list: listProps,
+    indices,
+    row,
+  } = useListWindow(
+    native.length,
+    cursor,
+    cursor === want.index && want,
+    ".panel-body",
+  );
+  const list = listProps.ref;
   const panel = useRef<HTMLElement>(null);
   // The panel takes the keyboard when it opens, and hands it to the list once the queue arrives,
   // but never pulls it away from another part of the page.
   const hasList = native.length > 0;
   const opened = useRef(!grab);
   useLayoutEffect(() => {
-    if (!opened.current || document.activeElement === panel.current)
-      (list.current ?? panel.current)?.focus();
+    if (!opened.current || document.activeElement === panel.current) {
+      // Chromium centers a tall list on focus, which hides the first row in a low pane.
+      (list.current ?? panel.current)?.focus({ preventScroll: true });
+      showCursor(list.current);
+    }
     opened.current = true;
-  }, [hasList]);
-  useLayoutEffect(() => {
-    list.current
-      ?.querySelector('[aria-selected="true"]')
-      ?.scrollIntoView({ block: "nearest" });
-  }, [cursor]);
+  }, [hasList, list]);
 
   const now = queue?.now ?? null;
   return (
@@ -126,7 +135,7 @@ export function QueueDrawer({
           <p className="panel-empty">{s.nothing_queued}</p>
         ) : (
           <ol
-            ref={list}
+            {...listProps}
             role="listbox"
             aria-label={s.next_in_queue}
             aria-activedescendant={`${ids}queue-${cursor}`}
@@ -141,23 +150,27 @@ export function QueueDrawer({
               if (press.action) send(press.action);
             }}
           >
-            {native.map((track, index) => (
-              <li
-                key={`${index}-${track.uri ?? track.name}`}
-                id={`${ids}queue-${index}`}
-                role="option"
-                aria-selected={index === cursor}
-                onClick={() => setWant({ index, uri: track.uri })}
-                onDoubleClick={() => {
-                  if (track.uri)
-                    send({
-                      PlayQueueItem: { uri: track.uri, position: index },
-                    });
-                }}
-              >
-                <Row s={s} line={trackLine(track)} />
-              </li>
-            ))}
+            {indices.map((index) => {
+              const track = native[index];
+              return (
+                <li
+                  key={`${index}-${track.uri ?? track.name}`}
+                  id={`${ids}queue-${index}`}
+                  role="option"
+                  {...row(index)}
+                  aria-selected={index === cursor}
+                  onClick={() => setWant({ index, uri: track.uri })}
+                  onDoubleClick={() => {
+                    if (track.uri)
+                      send({
+                        PlayQueueItem: { uri: track.uri, position: index },
+                      });
+                  }}
+                >
+                  <Row s={s} line={trackLine(track)} />
+                </li>
+              );
+            })}
           </ol>
         )}
         {mirrored.length > 0 && (

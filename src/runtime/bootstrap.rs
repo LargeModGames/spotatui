@@ -413,7 +413,7 @@ pub(super) struct Boot {
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
   pub(super) restore_playback: Option<crate::core::persisted_playback::PersistedPlayback>,
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
-  pub(super) restore_queue: Vec<crate::core::plugin_api::TrackInfo>,
+  pub(super) restore_queue: crate::core::persisted_playback::SessionQueue,
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
   pub(super) initial_shuffle_enabled: bool,
   #[cfg_attr(not(feature = "tui"), allow(dead_code))]
@@ -477,9 +477,9 @@ pub(super) async fn boot(
   match crate::core::state::default_state_path() {
     Ok(path) => {
       let state_file_exists = path.exists();
-      first_run = crate::core::first_run::is_first_run(&path, legacy_client_path.as_deref());
-      match crate::core::state::load(&path) {
-        Ok(state) => {
+      match crate::core::first_run::load_startup_state(&path, legacy_client_path.as_deref()) {
+        Ok((state, first)) => {
+          first_run = first;
           persisted_state = state;
           runtime_state.apply_persisted(&persisted_state);
           if !state_file_exists {
@@ -571,13 +571,13 @@ pub(super) async fn boot(
   let initial_shuffle_enabled = runtime_state.shuffle_enabled;
   let initial_startup_behavior = user_config.behavior.startup_behavior;
 
-  // Load the persisted non-Spotify playback session so the last song can resume
-  // on launch. The file's mere existence means a non-Spotify source was playing
-  // at the last save: the runner clears it whenever playback stops or switches
-  // to Spotify, so a present file is always something worth resuming — even when
-  // the browse source was later switched to Spotify while the song kept playing
-  // (browse-source and playback-source are deliberately decoupled). A session
-  // whose source feature isn't compiled into this build is a no-op on restore.
+  // Load the persisted session so the last song can resume on launch: non-Spotify
+  // playback, and the native queue with its playing Spotify song. The driver
+  // clears the file when neither is left, so a present file is always worth
+  // resuming, also when the browse source was later switched to Spotify while the
+  // song kept playing (browse-source and playback-source are deliberately
+  // decoupled). A session whose source feature isn't compiled into this build is
+  // a no-op on restore.
   let restore_session: Option<crate::core::persisted_playback::PersistedSession> =
     match crate::core::persisted_playback::default_session_path()
       .and_then(|path| crate::core::persisted_playback::load(&path))
@@ -590,14 +590,10 @@ pub(super) async fn boot(
     };
   // Split the session: the playback (if any) drives the source resume, while the
   // native queue is restored into app state regardless of whether a source is
-  // resumed (a queue-only session must not suppress Spotify's device transfer).
-  let (restore_playback, restore_queue): (
-    Option<crate::core::persisted_playback::PersistedPlayback>,
-    Vec<crate::core::plugin_api::TrackInfo>,
-  ) = match restore_session {
-    Some(s) => (s.playback, s.queue),
-    None => (None, Vec::new()),
-  };
+  // resumed. Only an explicitly marked playing slot may replace a transfer.
+  let session = restore_session.unwrap_or_default();
+  let restore_playback = session.playback;
+  let restore_queue = session.queue;
 
   if let Some(tick_rate) = options.tick_rate {
     user_config.behavior.tick_rate_milliseconds =

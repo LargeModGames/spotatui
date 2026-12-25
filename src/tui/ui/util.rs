@@ -92,20 +92,47 @@ pub fn draw_selectable_list<S>(
 ) where
   S: std::convert::AsRef<str>,
 {
+  draw_selectable_rows(
+    f,
+    app,
+    layout_chunk,
+    title,
+    items.len(),
+    |i| items[i].as_ref(),
+    highlight_state,
+    selected_index,
+    scroll_offset,
+  );
+}
+
+/// Each raw span occupies one list row. Resolve the same viewport Ratatui
+/// would choose before formatting labels or allocating ListItems.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_selectable_rows<'a, S: Into<std::borrow::Cow<'a, str>>>(
+  f: &mut Frame<'_>,
+  app: &App,
+  layout_chunk: Rect,
+  title: &str,
+  len: usize,
+  label: impl Fn(usize) -> S,
+  highlight_state: (bool, bool),
+  selected_index: Option<usize>,
+  scroll_offset: &Cell<usize>,
+) {
   let highlight_state = main_highlight_state(app, highlight_state);
-  let mut state = ListState::default();
-
-  let visible_rows = layout_chunk.height.saturating_sub(2) as usize; // inner area without borders
-  let max_offset = items.len().saturating_sub(visible_rows);
-  let offset = scroll_offset.get().min(max_offset);
-
-  *state.offset_mut() = offset;
-  state.select(selected_index);
-
-  let lst_items: Vec<ListItem> = items
-    .iter()
-    .map(|i| ListItem::new(Span::raw(i.as_ref())))
-    .collect();
+  let height = layout_chunk.height.saturating_sub(2) as usize;
+  let selected = selected_index.filter(|_| len > 0).map(|i| i.min(len - 1));
+  let mut offset = scroll_offset.get().min(len.saturating_sub(height));
+  if let Some(index) = selected {
+    if height > 0 && layout_chunk.width > 2 {
+      offset = offset.clamp((index + 1).saturating_sub(height), index);
+    }
+  } else {
+    offset = 0;
+  }
+  let mut state = ListState::default().with_selected(selected.and_then(|i| i.checked_sub(offset)));
+  let lst_items =
+    (offset..len.min(offset.saturating_add(height))).map(|i| ListItem::new(Span::raw(label(i))));
 
   let block = Block::default()
     .borders(Borders::ALL)
@@ -130,7 +157,7 @@ pub fn draw_selectable_list<S>(
 
   f.render_stateful_widget(list, layout_chunk, &mut state);
 
-  scroll_offset.set(state.offset());
+  scroll_offset.set(offset);
 }
 
 #[cfg(feature = "cover-art")]
@@ -228,6 +255,44 @@ pub fn get_track_progress_percentage(song_progress_ms: u128, track_duration: Dur
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn only_the_visible_list_labels_are_built_and_scroll_remains_global() {
+    use ratatui::{backend::TestBackend, Terminal};
+
+    let app = App::default();
+    let mut term = Terminal::new(TestBackend::new(30, 8)).unwrap();
+    let offset = Cell::new(0);
+    for (selected, expected) in [
+      (Some(4998), 4993),
+      (Some(4997), 4993),
+      (Some(1), 1),
+      (None, 0),
+    ] {
+      let count = Cell::new(0);
+      term
+        .draw(|f| {
+          draw_selectable_rows(
+            f,
+            &app,
+            f.area(),
+            "Playlists",
+            5000,
+            |i| {
+              assert_eq!(i, expected + count.get());
+              count.set(count.get() + 1);
+              i.to_string()
+            },
+            (true, false),
+            selected,
+            &offset,
+          );
+        })
+        .unwrap();
+      assert_eq!(count.get(), 6);
+      assert_eq!(offset.get(), expected);
+    }
+  }
 
   #[test]
   fn truncation_keeps_complete_graphemes_within_the_cell_budget() {

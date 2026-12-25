@@ -308,6 +308,16 @@ pub(super) async fn prepare_frontend(boot: Boot) -> FrontendHandles {
   let soloist_attempted =
     streaming_on && engine == crate::core::user_config::PlaybackEngine::Soloist;
 
+  // Restore before native startup or the first checkpoint can race the pump.
+  if !restore_queue.waiting.is_empty() {
+    let mut guard = app.lock().await;
+    guard.restore_session_queue(restore_queue);
+    #[cfg(feature = "streaming")]
+    if !streaming_attempted || restore_playback.is_some() {
+      guard.cancel_queue_restore();
+    }
+  }
+
   // Create shared atomic for real-time position updates from native player
   // This avoids lock contention - the player event handler can update position
   // without needing to acquire the app mutex
@@ -662,11 +672,6 @@ pub(super) async fn prepare_frontend(boot: Boot) -> FrontendHandles {
     // startup behavior for its own play/pause decision. Otherwise fall back to
     // the Spotify startup play behavior. Continue is passive and must not
     // transfer devices, change shuffle, or otherwise activate Spotatui.
-    // Restore the persisted native queue into app state before the runner
-    // starts, independent of whether a source playback is resumed.
-    if !restore_queue.is_empty() {
-      network.app.lock().await.native_queue = restore_queue;
-    }
     let radio_restore = RadioRestore::new();
     #[cfg(feature = "internet-radio")]
     let mut radio_restore = radio_restore;
@@ -814,17 +819,14 @@ pub(super) async fn shutdown_frontend(
   history_collector: crate::infra::history::HistoryCollectorHandle,
   restore_frontend: impl FnOnce(&mut Driver),
 ) {
-  // Capture the exact final position of a non-Spotify session on a graceful
-  // quit (the throttled in-loop save is up to a few seconds stale). Done
-  // synchronously before teardown so the player is still alive to read from.
-  {
-    let session = app.lock().await.current_persisted_session();
-    if let Some(session) = session {
-      if let Ok(path) = crate::core::persisted_playback::default_session_path() {
-        if let Err(e) = crate::core::persisted_playback::save(&path, &session) {
-          log::warn!("[session] failed to persist playback session on exit: {e}");
-        }
-      }
+  // Snapshot before tearing down the player, then wait outside the App lock.
+  let final_write = driver.checkpoint_session(
+    &*app.lock().await,
+    crate::core::persisted_playback::Checkpoint::Exit,
+  );
+  if let Some(task) = final_write {
+    if let Err(error) = task.await {
+      log::warn!("[session] final checkpoint task failed: {error}");
     }
   }
 
@@ -1001,7 +1003,7 @@ async fn restore_playback_session(
         return;
       }
       // Seed the browse table so the start path's snapshot resolves metadata.
-      app.lock().await.track_table.tracks = tracks;
+      app.lock().await.track_table.tracks = tracks.into();
       crate::infra::subsonic::dispatch::route_subsonic_event(
         app,
         &IoEvent::StartPlayback(None, Some(uris), Some(index)),
@@ -1037,7 +1039,7 @@ async fn restore_playback_session(
         return;
       }
       // Seed the browse table so the start path's snapshot resolves metadata.
-      app.lock().await.track_table.tracks = tracks;
+      app.lock().await.track_table.tracks = tracks.into();
       // The download runs off the pump; the seek and pause apply when it plays.
       let resume = crate::infra::qobuz::ResumePoint {
         position_ms,
@@ -1067,7 +1069,7 @@ async fn restore_playback_session(
       if uris.is_empty() {
         return;
       }
-      app.lock().await.track_table.tracks = tracks;
+      app.lock().await.track_table.tracks = tracks.into();
       crate::infra::youtube::dispatch::route_youtube_event(
         app,
         &IoEvent::StartPlayback(None, Some(uris), Some(index)),

@@ -49,233 +49,157 @@ pub fn draw_playlist_block(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     )
   };
 
-  // Local Files: the sidebar Playlists panel lists the local folders for the
-  // active source instead of Spotify playlists (no write, so no "Add Playlist").
-  if app.active_source == Source::Local {
-    let items: Vec<String> = if app.local_playlists().is_empty() {
-      vec![strings.empty_local(&app.user_config.keys.manage_devices.to_string())]
-    } else {
-      app
-        .local_playlists()
-        .iter()
-        .map(|p| format!("{FOLDER_ICON} {}", p.display_name(app.strings())))
-        .collect()
-    };
-    draw_selectable_list(
+  let mut draw = |title: &str, count: usize, label: &dyn Fn(usize) -> String| {
+    super::util::draw_selectable_rows(
       f,
       app,
       layout_chunk,
-      strings.local_files,
-      &items,
+      title,
+      count,
+      label,
       highlight_state,
       app.view.selected_playlist_index,
       &app.view.playlist_scroll_offset,
     );
-    return;
-  }
-
-  // Apple Music: "All songs" first, then the Music playlists, each opening
-  // the shared track table. Read-only, so no "Add Playlist".
-  if app.active_source == Source::AppleMusic {
-    let items: Vec<String> = if app.apple_music_playlists().is_empty() {
-      vec![strings.empty_apple_music(&app.user_config.keys.manage_devices.to_string())]
-    } else {
-      app
-        .apple_music_playlists()
-        .iter()
-        .map(|p| {
-          format!(
+  };
+  let key = || app.user_config.keys.manage_devices.to_string();
+  match app.active_source {
+    Source::Local => {
+      let folders = app.local_playlists();
+      draw(
+        strings.local_files,
+        folders.len().max(1),
+        &|i| match folders.get(i) {
+          Some(p) => format!("{FOLDER_ICON} {}", p.display_name(app.strings())),
+          None => strings.empty_local(&key()),
+        },
+      );
+    }
+    Source::AppleMusic => {
+      let rows = app.apple_music_playlists();
+      draw(
+        strings.apple_music,
+        rows.len().max(1),
+        &|i| match rows.get(i) {
+          Some(p) => format!(
             "\u{1F3B5} {}",
             strings.playlist_label(Source::AppleMusic, &p.uri, &p.name)
-          )
-        })
-        .collect()
-    };
-    draw_selectable_list(
-      f,
-      app,
-      layout_chunk,
-      strings.apple_music,
-      &items,
-      highlight_state,
-      app.view.selected_playlist_index,
-      &app.view.playlist_scroll_offset,
-    );
-    return;
-  }
-
-  // Subsonic: the sidebar Playlists panel lists the server's playlists (no
-  // local-write support, so no "Add Playlist").
-  if app.active_source == Source::Subsonic {
-    let items: Vec<String> = if app.subsonic_playlists().is_empty() {
-      vec![strings.empty_subsonic(&app.user_config.keys.manage_devices.to_string())]
-    } else {
-      app
-        .subsonic_playlists()
-        .iter()
-        .map(|p| format!("\u{1F3B5} {}", p.name))
-        .collect()
-    };
-    draw_selectable_list(
-      f,
-      app,
-      layout_chunk,
-      strings.subsonic,
-      &items,
-      highlight_state,
-      app.view.selected_playlist_index,
-      &app.view.playlist_scroll_offset,
-    );
-    return;
-  }
-
-  // Qobuz: the sidebar Playlists panel lists the favorites row, the user's
-  // playlists, and the favorite albums, each opening the shared track table.
-  if app.active_source == Source::Qobuz {
-    let items: Vec<String> = if app.qobuz_playlists().is_empty() {
-      vec![strings.empty_qobuz(&app.user_config.keys.manage_devices.to_string())]
-    } else {
-      app
-        .qobuz_playlists()
-        .iter()
-        .map(|p| {
-          strings
-            .playlist_label(Source::Qobuz, &p.uri, &p.name)
-            .to_string()
-        })
-        .collect()
-    };
-    draw_selectable_list(
-      f,
-      app,
-      layout_chunk,
-      strings.qobuz,
-      &items,
-      highlight_state,
-      app.view.selected_playlist_index,
-      &app.view.playlist_scroll_offset,
-    );
-    return;
-  }
-
-  // Internet Radio: the sidebar Playlists panel lists the configured stations.
-  // A station is a leaf — Enter plays it directly instead of drilling in.
-  if app.active_source == Source::Radio {
-    let items: Vec<String> = if app.radio_stations().is_empty() {
-      vec![strings.empty_radio.to_string()]
-    } else {
-      app
-        .radio_stations()
-        .iter()
-        .map(|s| format!("\u{1F4FB} {}", s.name))
-        .collect()
-    };
-
-    draw_selectable_list(
-      f,
-      app,
-      layout_chunk,
-      strings.radio_stations,
-      &items,
-      highlight_state,
-      app.view.selected_playlist_index,
-      &app.view.playlist_scroll_offset,
-    );
-    return;
-  }
-
-  // YouTube: the sidebar Playlists panel lists the user's *local* YouTube
-  // playlists (youtube_playlists.yml — no Google account), plus a create
-  // entry. Videos are found via search and added with `w`.
-  if app.active_source == Source::YouTube {
-    let mut items: Vec<String> = app
-      .youtube_playlists()
-      .iter()
-      .map(|p| format!("\u{1F4FC} {} ({})", p.name, p.track_count))
-      .collect();
-    items.push(strings.new_playlist.to_string());
-    draw_selectable_list(
-      f,
-      app,
-      layout_chunk,
-      strings.youtube_playlists,
-      &items,
-      highlight_state,
-      app.view.selected_playlist_index,
-      &app.view.playlist_scroll_offset,
-    );
-    return;
-  }
-
-  let display_items = app.get_playlist_display_items();
-
-  let playlist_items: Vec<String> = if app.playlist_folder_items().is_empty() {
-    // Fallback only when folder-aware items are not initialized yet. Keep the
-    // pin at row 0 so this branch stays consistent with the display-item count
-    // (which injects the pin) and the Enter/click index math.
-    let mut names: Vec<String> = Vec::new();
-    if app.community_pin_visible() {
-      names.push(community_pin_label(app));
+          ),
+          None => strings.empty_apple_music(&key()),
+        },
+      );
     }
-    if let Some(p) = app.playlists() {
-      names.extend(p.items.iter().map(|item| item.name.to_owned()));
+    Source::Subsonic => {
+      let rows = app.subsonic_playlists();
+      draw(
+        strings.subsonic,
+        rows.len().max(1),
+        &|i| match rows.get(i) {
+          Some(p) => format!("\u{1F3B5} {}", p.name),
+          None => strings.empty_subsonic(&key()),
+        },
+      );
     }
-    names
-  } else {
-    display_items
-      .iter()
-      .map(|item| match item {
-        crate::core::app::PlaylistFolderItem::Folder(folder) => {
-          let name = folder.display_name(app.strings());
-          if name.starts_with('\u{2190}') {
-            // Back entry (already has arrow prefix)
-            name.into_owned()
-          } else {
-            format!("{FOLDER_ICON} {}", name)
-          }
+    Source::Qobuz => {
+      let rows = app.qobuz_playlists();
+      draw(strings.qobuz, rows.len().max(1), &|i| match rows.get(i) {
+        Some(p) => strings
+          .playlist_label(Source::Qobuz, &p.uri, &p.name)
+          .to_string(),
+        None => strings.empty_qobuz(&key()),
+      });
+    }
+    Source::Radio => {
+      let rows = app.radio_stations();
+      draw(
+        strings.radio_stations,
+        rows.len().max(1),
+        &|i| match rows.get(i) {
+          Some(s) => format!("\u{1F4FB} {}", s.name),
+          None => strings.empty_radio.to_string(),
+        },
+      );
+    }
+    Source::YouTube => {
+      let rows = app.youtube_playlists();
+      draw(
+        strings.youtube_playlists,
+        rows.len() + 1,
+        &|i| match rows.get(i) {
+          Some(p) => format!("\u{1F4FC} {} ({})", p.name, p.track_count),
+          None => strings.new_playlist.to_string(),
+        },
+      );
+    }
+    Source::Spotify => {
+      let order = match app.runtime_state.playlist_sidebar_order {
+        crate::core::sort::SidebarPlaylistOrder::Spotify => app.strings().popups.sort_spotify,
+        crate::core::sort::SidebarPlaylistOrder::RecentlyPlayed => {
+          app.strings().popups.sort_recently_played
         }
-        crate::core::app::PlaylistFolderItem::Playlist { index, .. } => app
-          .all_playlists()
-          .get(*index)
-          .map(|p| {
-            if app.is_playlist_pinned(&p.uri) {
-              format!("📌 {}", p.name)
+        crate::core::sort::SidebarPlaylistOrder::Name => app.strings().popups.sort_name,
+      };
+      let title = format!("{} · {}", strings.playlists, order);
+      // Before folder data arrives, show the current page with the same pin.
+      let fallback = app.playlist_folder_items().is_empty();
+      let pin = usize::from(fallback && app.community_pin_visible());
+      let page = app
+        .playlists()
+        .as_ref()
+        .map_or(&[][..], |p| p.items.as_slice());
+      let len = if fallback {
+        page.len() + pin
+      } else {
+        app.get_playlist_display_count()
+      };
+      // The last row when disconnected is a hint, outside the cursor range.
+      draw(
+        &title,
+        1 + len + usize::from(!app.spotify_connected),
+        &|i| {
+          if i == 0 {
+            return strings.add_playlist.to_string();
+          }
+          if i > len {
+            return strings.empty_spotify(&key());
+          }
+          let row = i - 1;
+          if fallback {
+            return if row < pin {
+              community_pin_label(app)
             } else {
-              p.name.clone()
+              page[row - pin].name.clone()
+            };
+          }
+          match app
+            .get_playlist_display_item_at(row)
+            .expect("row inside playlist level")
+          {
+            crate::core::app::PlaylistFolderItem::Folder(folder) => {
+              let name = folder.display_name(app.strings());
+              if name.starts_with('\u{2190}') {
+                name.into_owned()
+              } else {
+                format!("{FOLDER_ICON} {}", name)
+              }
             }
-          })
-          .unwrap_or_else(|| strings.unknown.to_string()),
-        crate::core::app::PlaylistFolderItem::CommunityPin => community_pin_label(app),
-      })
-      .collect()
-  };
-
-  // "+ Add Playlist" is the leading row (row 0), above the display items.
-  let mut display_list = vec![strings.add_playlist.to_string()];
-  display_list.extend(playlist_items);
-  // Past the selectable rows, so the cursor and clicks never reach it.
-  if !app.spotify_connected {
-    display_list.push(strings.empty_spotify(&app.user_config.keys.manage_devices.to_string()));
-  }
-
-  let order = match app.runtime_state.playlist_sidebar_order {
-    crate::core::sort::SidebarPlaylistOrder::Spotify => app.strings().popups.sort_spotify,
-    crate::core::sort::SidebarPlaylistOrder::RecentlyPlayed => {
-      app.strings().popups.sort_recently_played
+            crate::core::app::PlaylistFolderItem::Playlist { index, .. } => app
+              .all_playlists()
+              .get(*index)
+              .map(|p| {
+                if app.is_playlist_pinned(&p.uri) {
+                  format!("📌 {}", p.name)
+                } else {
+                  p.name.clone()
+                }
+              })
+              .unwrap_or_else(|| strings.unknown.to_string()),
+            crate::core::app::PlaylistFolderItem::CommunityPin => community_pin_label(app),
+          }
+        },
+      );
     }
-    crate::core::sort::SidebarPlaylistOrder::Name => app.strings().popups.sort_name,
-  };
-  let title = format!("{} · {}", strings.playlists, order);
-  draw_selectable_list(
-    f,
-    app,
-    layout_chunk,
-    &title,
-    &display_list,
-    highlight_state,
-    app.view.selected_playlist_index,
-    &app.view.playlist_scroll_offset,
-  );
+  }
 }
 
 pub fn draw_user_block(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {

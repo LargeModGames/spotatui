@@ -24,7 +24,7 @@ never config:
 | `config.yml` (config dir) | `core/user_config.rs` | hand-editable settings, keys, theme |
 | `client.yml` (config dir) | `core/migrations.rs` (read only) | written by older releases; boot copies its streaming settings and saved device into `config.yml` and `state.yml` |
 | `state.yml` (state dir) | `core/state.rs` | machine-written runtime values |
-| `last_session.yml` (state dir) | `core/persisted_playback.rs` | non-Spotify playback + native queue |
+| `last_session.yml` (state dir) | `core/persisted_playback.rs` | non-Spotify playback, the native queue and the resume point of its playing Spotify song |
 | `playlist_sync.yml` (state dir) | `core/playlist_sync/store.rs` | playlist links + match cache |
 | `qobuz_credentials.yml` (config dir) | `infra/qobuz/auth.rs` | the Qobuz login token (feature `qobuz`) |
 | `soloist_credentials.yml` (config dir) | `infra/soloist/auth.rs` | the Soloist API key (feature `soloist`), written by the Soloist API Key settings row; `SPOTATUI_SOLOIST_API_KEY` wins over it. Soloist owns its own `<state dir>/soloist/` and `<cache dir>/soloist/`; `infra/soloist/` writes only its playback keys (quality, normalization) in `settings/Users/*/prefs` and two `.spotatui-*` dot-files there. `infra/soloist/download.rs` owns `<state dir>/soloist-bin/`, one folder per build it downloaded from Spotify |

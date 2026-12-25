@@ -1,0 +1,1 @@
+- **Large libraries open faster and use less memory**. The desktop app renders the rows in view, the TUI skips work on unchanged screens and mobile sends fewer copies of each list. The player also drops obsolete audio on manual skips and seeks while keeping the end of each song on natural transitions.
