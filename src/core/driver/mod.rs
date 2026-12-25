@@ -846,9 +846,9 @@ impl Driver {
       }
     }
 
-    // Persist the active non-Spotify session and the native queue.
-    // Throttled to avoid churning the file every tick; a Some -> None
-    // transition (queue ended, or switched to Spotify) clears it instead.
+    // Persist the active non-Spotify session and the native queue with its playing
+    // song. Throttled to avoid churning the file every tick; a Some -> None
+    // transition (queue ended, or switched to a Spotify context) clears it instead.
     let has_session = app.has_persistable_session();
     match plan::session_persist_action(
       has_session,

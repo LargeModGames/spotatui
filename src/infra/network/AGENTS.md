@@ -31,6 +31,11 @@ worth knowing before adding an event:
   and the deadline, and falls back when that call fails.
   The pump also uses the service lane for a read-only `search_tracks` that
   resolves through YouTube because its current Spotify session is absent.
+  A new `GetLyrics` or `FetchCoverArt` aborts the previous one.
+- **Detached playlist reads**: `GetLocalTracks` and `GetSubsonicTracks` run in a
+  task of their own, so a slow folder does not hold up playback commands. They
+  have no order against other events: a new read aborts the previous one, and
+  the table epoch drops a stale result.
 - **Spotify lane**: `IoEvent::runs_on_spotify_lane` lists slow Spotify work (the
   DJ crawl, the DJ tool calls, the sidebar and browse reads) that runs in order
   on one worker beside the pump, without the spinner (`App::dispatch` skips it),

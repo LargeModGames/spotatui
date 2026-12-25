@@ -1,4 +1,4 @@
-//! Persist non-Spotify playback and the native queue across restarts.
+//! Persist non-Spotify playback and the native queue, with its playing Spotify song, across restarts.
 //!
 //! The browse-scope [`Source`](crate::core::source::Source) is already persisted
 //! in `state.yml` (see [`RuntimeState::active_source`](crate::core::state::RuntimeState::active_source)).

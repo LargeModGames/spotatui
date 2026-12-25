@@ -571,13 +571,13 @@ pub(super) async fn boot(
   let initial_shuffle_enabled = runtime_state.shuffle_enabled;
   let initial_startup_behavior = user_config.behavior.startup_behavior;
 
-  // Load the persisted non-Spotify playback session so the last song can resume
-  // on launch. The file's mere existence means a non-Spotify source was playing
-  // at the last save: the runner clears it whenever playback stops or switches
-  // to Spotify, so a present file is always something worth resuming — even when
-  // the browse source was later switched to Spotify while the song kept playing
-  // (browse-source and playback-source are deliberately decoupled). A session
-  // whose source feature isn't compiled into this build is a no-op on restore.
+  // Load the persisted session so the last song can resume on launch: non-Spotify
+  // playback, and the native queue with its playing Spotify song. The driver
+  // clears the file when neither is left, so a present file is always worth
+  // resuming, also when the browse source was later switched to Spotify while the
+  // song kept playing (browse-source and playback-source are deliberately
+  // decoupled). A session whose source feature isn't compiled into this build is
+  // a no-op on restore.
   let restore_session: Option<crate::core::persisted_playback::PersistedSession> =
     match crate::core::persisted_playback::default_session_path()
       .and_then(|path| crate::core::persisted_playback::load(&path))

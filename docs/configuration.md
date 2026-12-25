@@ -268,7 +268,7 @@ Not available for Apple Music songs: the queue, the shuffle and repeat toggles (
 
 ## Resuming the last session
 
-When you quit while a non-Spotify source plays, spotatui restores that track and its position on the next launch, following `behavior.startup_behavior` (`continue`, `play`, or `pause`).
+When you quit while a non-Spotify source plays, spotatui restores that track and its position on the next launch, following `behavior.startup_behavior` (`continue`, `play`, or `pause`). A Spotify song from the spotatui queue that plays through [native streaming](native-streaming.md) with librespot resumes the same way. Other Spotify playback is not saved.
 
 ## Discord Rich Presence
 
@@ -452,7 +452,7 @@ These keys also go under `behavior:`. Defaults below are the built-in values whe
 | `enable_global_song_count` | `true` | Contribute to the anonymous worldwide song counter: an increment after 30 seconds of playback (half the duration for tracks shorter than a minute), or every 2.5 minutes of radio; no personal info, song names or history. Requires `telemetry`. |
 | `enable_discord_rpc` | `true` | Show your current track in Discord. Requires `discord-rpc`. |
 | `discord_rpc_client_id` | Unset | Override the built-in Discord application ID with a string. A blank value counts as unset. Requires `discord-rpc`. |
-| `startup_behavior` | `continue` | Playback state at launch: `continue` preserves Spotify's state and resumes a saved non-Spotify session as it was; `play` always starts; `pause` always pauses. |
+| `startup_behavior` | `continue` | Playback state at launch: `continue` preserves Spotify's state and resumes a saved session (a non-Spotify source or a queued Spotify song) as it was; `play` always starts; `pause` always pauses. |
 | `disable_auto_update` | `false` | Skip the automatic update check on startup; use `spotatui update` to update manually. Requires `self-update`. |
 
 The `discord-rpc`, `telemetry` and `self-update` features are in the default build. Every release binary includes cover art, but a plain `cargo run` does not; build with `--features cover-art` for the cover-art keys above.

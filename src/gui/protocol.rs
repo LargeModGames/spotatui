@@ -1,6 +1,6 @@
 //! The JSON the server and the page exchange over the socket. A page ignores
-//! older revisions. Only Liked Songs can reuse an unchanged prefix, and only
-//! on live updates. Connecting or falling behind always sends full snapshots.
+//! older revisions. Only Liked Songs and its marks send live additions alone.
+//! Connecting or falling behind always sends full snapshots.
 
 pub(crate) mod mobile_home;
 
