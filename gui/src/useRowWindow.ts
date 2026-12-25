@@ -72,8 +72,12 @@ export function useListWindow(
   const { indices, windowed } = useRowWindow(ref, count, cursor, page);
   // `move` is the user's own last move, or false until its row is in place.
   // A song change shifts `cursor` too, and must not scroll the page.
+  const handled = useRef<unknown>(null);
   useLayoutEffect(() => {
-    if (move && document.activeElement === ref.current) showCursor(ref.current);
+    // Another client can take the row away and bring it back: that is no new move.
+    if (!move || move === handled.current) return;
+    handled.current = move;
+    if (document.activeElement === ref.current) showCursor(ref.current);
   }, [move]);
   return {
     indices,

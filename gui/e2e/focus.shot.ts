@@ -170,14 +170,22 @@ for (const [view, key] of [
     for (let i = 0; i < 30; i++) await page.keyboard.press("ArrowUp");
     await expect(current).toContainText("Queued 969");
     await expect(current).toBeInViewport();
-    // A song change shifts the row index, but the page stays where the user scrolled it.
+    // The page stays where the user scrolled it when another client moves the row away and back.
     await screen.evaluate((node) => (node.scrollTop = 1500));
-    send([queue(3, native.slice(1))]);
+    const away = [...native];
+    away.splice(970, 0, ...away.splice(969, 1));
+    send([queue(3, away)]);
+    await expect(current).toHaveAttribute("aria-posinset", "971");
+    send([queue(4, native)]);
+    await expect(current).toHaveAttribute("aria-posinset", "970");
+    expect(await screen.evaluate((node) => node.scrollTop)).toBe(1500);
+    // A song change shifts the row index too.
+    send([queue(5, native.slice(1))]);
     await expect(list.locator('[aria-setsize="999"]').first()).toBeAttached();
     expect(await screen.evaluate((node) => node.scrollTop)).toBe(1500);
     for (let i = 0; i < 29; i++) await page.keyboard.press("ArrowDown");
     await expect(current).toContainText("Queued 998");
-    send([queue(4, [native[998], native[999]])]);
+    send([queue(6, [native[998], native[999]])]);
     await expect(list.getByRole("option")).toHaveCount(2);
     await expect(current).toContainText("Queued 998");
     await expect(current).toBeInViewport();
