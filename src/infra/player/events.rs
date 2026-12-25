@@ -1159,6 +1159,8 @@ async fn handle_player_events(
           let mut app = app.lock().await;
           app.native_is_playing = Some(false);
           app.confirm_native_shuffle_start(app::base62_id_of(&track_uri));
+          // Only a loaded track pauses, so a resume works again.
+          app.clear_native_unavailable_halt();
           app.observe_native_position(position_ms, false);
           let restore_confirmed = app.observe_native_playback_state(track_uri, position_ms, false);
           if app.native_restore_pending.is_none() {
@@ -1661,6 +1663,11 @@ async fn handle_player_events(
           app.halt_native_after_unavailable(message);
           progress_watchdog_armed = false;
           pending_end_of_track = None;
+        } else {
+          app
+            .lock()
+            .await
+            .skip_unavailable_queue_song(&track_id.to_string());
         }
 
         // Emit on the threshold transitions only (== not >=) so we don't spam the

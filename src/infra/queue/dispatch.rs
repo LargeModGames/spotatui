@@ -244,6 +244,9 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
       Some(true)
     }
     IoEvent::StartPlayback(None, None, None) => {
+      if app.lock().await.refuse_resume_after_unavailable_halt() {
+        return Some(true);
+      }
       if let Some(player) = app.lock().await.streaming_player.clone() {
         // A song restored as paused loads without a claim on the Connect device.
         player.activate();
@@ -2397,6 +2400,13 @@ mod tests {
     assert!(recovery_rx
       .try_recv()
       .is_ok_and(|request| request.restore_playback && !request.reacquire));
+
+    // A song that could not load has nothing to resume.
+    app.lock().await.halt_native_after_unavailable("blocked");
+    assert!(route_queue_event(&app, &IoEvent::StartPlayback(None, None, None)).await);
+    let guard = app.lock().await;
+    assert_eq!(guard.native_is_playing, Some(false));
+    assert_eq!(guard.status_message(), Some("blocked"));
   }
 
   #[cfg(feature = "streaming")]

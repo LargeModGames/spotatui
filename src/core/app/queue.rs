@@ -598,6 +598,23 @@ impl App {
     false
   }
 
+  /// Spirc has no next track for a queued song, so one that cannot play advances the queue here.
+  /// A paused one stays, and play says why it cannot resume.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn skip_unavailable_queue_song(&mut self, uri: &str) {
+    if self.spotify_queue_uri() != Some(uri) {
+      return;
+    }
+    self.loading_queue_resume = None;
+    if self.queue_slot_desired_playing {
+      self.handle_native_spotify_track_end();
+    } else {
+      let message = self.strings().status.infra.native_load_blocked;
+      self.halt_native_after_unavailable(message);
+      self.set_error_status_message(message, 20);
+    }
+  }
+
   /// Spirc self-advance guard for the native-Spotify queue slot.
   ///
   /// A queued Spotify track plays via a direct `player.load` (no Spirc context),
@@ -1184,5 +1201,26 @@ mod tests {
     other.set_native_account("someone else".into());
     other.play_queue_item("spotify:track:queued", 0);
     assert!(other.queue_suspended.is_none());
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn an_unavailable_queued_song_advances_the_queue_only_while_it_plays() {
+    let uri = "spotify:track:queued";
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.start_spotify_queue_slot(queue_track(Some(uri), "Queued"), 0, false);
+    app.skip_unavailable_queue_song(uri);
+    assert!(app.queue_now_is_spotify());
+    assert!(app.refuse_resume_after_unavailable_halt());
+
+    app.set_spotify_slot_intent(true);
+    app.skip_unavailable_queue_song("spotify:track:other");
+    assert!(app.queue_now_is_spotify());
+    assert!(rx.try_recv().is_err());
+
+    app.skip_unavailable_queue_song(uri);
+    assert!(!app.queue_owns_playback());
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::AdvanceNativeQueue)));
   }
 }

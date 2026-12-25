@@ -251,7 +251,7 @@ impl App {
 
   /// A resume after the guard's stop does nothing in librespot, so say why instead.
   #[cfg(feature = "streaming")]
-  pub(super) fn refuse_resume_after_unavailable_halt(&mut self) -> bool {
+  pub(crate) fn refuse_resume_after_unavailable_halt(&mut self) -> bool {
     let Some(message) = self.native_unavailable_halt else {
       return false;
     };
