@@ -1770,9 +1770,10 @@ fn reissue_published_queue_slot(
 
 /// An old report can still be queued when the next slot resets its clock.
 fn report_is_from_another_song(app: &App, track: &librespot_core::SpotifyUri) -> bool {
-  app
-    .spotify_queue_uri()
-    .is_some_and(|uri| uri != track.to_string())
+  !app.queue_guard_gave_up()
+    && app
+      .spotify_queue_uri()
+      .is_some_and(|uri| uri != track.to_string())
 }
 
 fn apply_position_report(
@@ -3843,6 +3844,11 @@ mod tests {
     assert_eq!(app.native_position_ms(Instant::now()), Some(0));
     assert!(super::apply_position_report(&mut app, &current, 3_000));
     assert!(app.native_position_ms(Instant::now()).unwrap() >= 3_000);
+    // The guard stopped its reloads, so the other song is the audible one.
+    for _ in 0..3 {
+      app.spotify_queue_guard_reload_uri("0000000000000000000001");
+    }
+    assert!(super::apply_position_report(&mut app, &old, 60_000));
   }
 
   #[test]

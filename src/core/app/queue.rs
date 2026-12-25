@@ -8,6 +8,10 @@ pub struct QueueState {
   pub queue: Vec<PlayableInfo>,
 }
 
+/// Reloads of a queue slot that Spirc moved away from, before it is left alone.
+#[cfg(feature = "streaming")]
+const MAX_RELOADS: u8 = 2;
+
 impl App {
   pub(crate) fn spotify_queue(&self) -> Option<&QueueState> {
     self.queue.as_ref()
@@ -617,12 +621,14 @@ impl App {
       self.spotify_queue_guard_reloads = 0;
       return None;
     }
-    const MAX_RELOADS: u8 = 2;
-    if self.spotify_queue_guard_reloads >= MAX_RELOADS {
-      return None;
-    }
-    self.spotify_queue_guard_reloads += 1;
-    Some(queued_uri)
+    self.spotify_queue_guard_reloads = (self.spotify_queue_guard_reloads + 1).min(MAX_RELOADS + 1);
+    (!self.queue_guard_gave_up()).then_some(queued_uri)
+  }
+
+  /// Another song keeps the player although the slot was reloaded, so its reports are the real clock.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn queue_guard_gave_up(&self) -> bool {
+    self.spotify_queue_guard_reloads > MAX_RELOADS
   }
 }
 
@@ -1098,8 +1104,10 @@ mod tests {
       app.spotify_queue_guard_reload_uri("other").as_deref(),
       Some("spotify:track:queued")
     );
+    assert!(!app.queue_guard_gave_up());
     assert_eq!(app.spotify_queue_guard_reload_uri("other"), None);
-    assert_eq!(app.spotify_queue_guard_reloads, 2);
+    assert_eq!(app.spotify_queue_guard_reload_uri("other"), None);
+    assert!(app.queue_guard_gave_up());
 
     // The queued track being confirmed playing again resets the budget.
     assert_eq!(app.spotify_queue_guard_reload_uri("queued"), None);
