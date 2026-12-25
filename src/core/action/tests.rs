@@ -3804,6 +3804,30 @@ fn play_queue_item_falls_back_to_the_uri_when_the_position_is_stale() {
   assert!(matches!(rx.try_recv(), Ok(IoEvent::AdvanceNativeQueue)));
 }
 
+#[cfg(feature = "queue")]
+#[test]
+fn play_queue_item_plays_a_track_from_any_source_after_a_pause() {
+  for uri in [
+    "file:///music/b.flac",
+    "subsonic:track:b",
+    "qobuz:track:1",
+    "youtube:b",
+    "spotify:track:b",
+  ] {
+    let (mut app, rx) = app_with_channel();
+    app.native_queue = vec![queued("spotify:track:a", "A"), queued(uri, "B")];
+    app.queue_slot_desired_playing = false;
+
+    app.apply(Action::PlayQueueItem {
+      uri: uri.to_string(),
+      position: 1,
+    });
+
+    assert!(app.queue_slot_desired_playing, "{uri} would load paused");
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::AdvanceNativeQueue)));
+  }
+}
+
 #[test]
 fn queue_actions_on_an_unknown_uri_are_noops() {
   let (mut app, rx) = app_with_three_queued();

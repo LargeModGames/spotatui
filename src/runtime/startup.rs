@@ -1198,7 +1198,7 @@ async fn handle_mpris_events(
         {
           let mut app_lock = app.lock().await;
           if local_player_takes_play_key(&app_lock, &shared_is_playing) {
-            app_lock.pause_native_playback();
+            app_lock.pause_native_playback_from_transport();
             continue;
           }
         }
@@ -1216,7 +1216,7 @@ async fn handle_mpris_events(
         {
           let mut app_lock = app.lock().await;
           if local_player_takes_play_key(&app_lock, &shared_is_playing) {
-            app_lock.pause_native_playback();
+            app_lock.pause_native_playback_from_transport();
             continue;
           }
         }
@@ -1683,7 +1683,7 @@ fn press_local_play_key(app: &mut App, play: Option<bool>, shared_is_playing: bo
   if play_key_resumes(play, app.native_is_playing, shared_is_playing) {
     app.resume_native_playback();
   } else {
-    app.pause_native_playback();
+    app.pause_native_playback_from_transport();
   }
 }
 
@@ -1825,7 +1825,7 @@ async fn handle_windows_media_events(
         if play {
           app_lock.resume_native_playback();
         } else {
-          app_lock.pause_native_playback();
+          app_lock.pause_native_playback_from_transport();
         }
       } else if play {
         app_lock.dispatch_spotify_fallback(IoEvent::StartPlayback(None, None, None));

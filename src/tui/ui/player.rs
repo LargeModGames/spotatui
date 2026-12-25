@@ -2164,9 +2164,8 @@ mod tests {
     // `current_playback_context`'s item, i.e. the suspended Spotify track rather
     // than the queued one on screen. Both suspended-context shapes must agree.
     //
-    // Prev/Next stay: unlike radio, the queue *can* honour them (`next_track`
-    // dispatches AdvanceNativeQueue, `previous_track` restarts the queued track),
-    // so dropping them would hide controls that work.
+    // The queue honours Prev/Next: `next_track` dispatches a manual queue skip
+    // and `previous_track` restarts the queued track.
     let over_spotify = playbar_supported_controls_for(true, false, false);
     let over_decoded = playbar_supported_controls_for(true, true, false);
     let expected = vec![

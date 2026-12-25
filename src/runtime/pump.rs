@@ -284,9 +284,13 @@ pub(super) async fn start_tokio(
         // the pump took first meets the request count in `finish_radio`.
         radio_restore = RadioRestore::new();
       }
-      // A new explicit start can overtake a local startup restore off the pump.
+      // A new playback or queue start can overtake a local startup restore.
       #[cfg(any(feature = "local-files", feature = "internet-radio"))]
-      if start_playback_uri(&io_event).is_some() || matches!(io_event, IoEvent::AdvanceNativeQueue)
+      if start_playback_uri(&io_event).is_some()
+        || matches!(
+          io_event,
+          IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue(_)
+        )
       {
         network.app.lock().await.begin_decoded_start();
       }
@@ -1101,6 +1105,16 @@ exec sleep 30"#,
       assert!(app.queue_now_is_spotify());
       assert!(app.queue_suspended.is_some());
       assert_eq!(app.native_is_playing, Some(true));
+    }
+
+    #[tokio::test]
+    async fn a_manual_queue_start_supersedes_an_in_flight_decoded_start() {
+      let mut app = App::default();
+      let restore = app.begin_decoded_start();
+
+      let app = run_events(app, [IoEvent::SkipToNativeQueue(0)]).await;
+
+      assert!(!app.lock().await.decoded_start_is_current(restore));
     }
 
     #[cfg(any(feature = "tui", feature = "gui"))]

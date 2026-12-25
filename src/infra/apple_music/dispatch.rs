@@ -231,7 +231,10 @@ impl Router {
             app.set_status_message(strings.status.infra.music_shuffle_repeat, 4);
             return None;
           }
-          IoEvent::AdvanceNativeQueue | IoEvent::FinishNativeQueue | IoEvent::AddItemToQueue(_) => {
+          IoEvent::AdvanceNativeQueue
+          | IoEvent::SkipToNativeQueue(_)
+          | IoEvent::FinishNativeQueue
+          | IoEvent::AddItemToQueue(_) => {
             let strings = app.strings();
             app.set_status_message(strings.status.infra.music_queue_unsupported, 4);
             return None;
@@ -740,6 +743,27 @@ mod tests {
 
   fn apple_start() -> IoEvent {
     IoEvent::StartPlayback(None, Some(vec!["applemusic:0123456789ABCDEF".into()]), None)
+  }
+
+  #[tokio::test]
+  async fn apple_music_refuses_native_queue_starts_without_sending_a_command() {
+    let app = Arc::new(Mutex::new(App::default()));
+    let (tx, mut rx) = mpsc::channel(1);
+    let router = Router {
+      app: Arc::clone(&app),
+      tx,
+    };
+    app.lock().await.claim_apple_music();
+
+    for event in [IoEvent::AdvanceNativeQueue, IoEvent::SkipToNativeQueue(0)] {
+      assert!(router.route_apple_music_event(event).await.is_none());
+      let guard = app.lock().await;
+      assert_eq!(
+        guard.status_message(),
+        Some(guard.strings().status.infra.music_queue_unsupported)
+      );
+    }
+    assert!(rx.try_recv().is_err());
   }
 
   #[derive(Clone, Copy)]
