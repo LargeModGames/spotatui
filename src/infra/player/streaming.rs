@@ -837,17 +837,6 @@ pub(super) async fn init_cache(
     .map_err(anyhow::Error::msg)
 }
 
-/// Player state for tracking playback
-#[allow(dead_code)]
-#[derive(Clone, Debug, Default)]
-pub struct PlayerState {
-  pub is_playing: bool,
-  pub track_id: Option<String>,
-  pub position_ms: u32,
-  pub duration_ms: u32,
-  pub volume: u16,
-}
-
 /// Streaming player that wraps librespot functionality
 ///
 /// This player registers as a Spotify Connect device and handles
@@ -860,8 +849,6 @@ pub struct StreamingPlayer {
   #[allow(dead_code)]
   mixer: Arc<SoftMixer>,
   config: StreamingConfig,
-  #[allow(dead_code)]
-  state: std::sync::Mutex<PlayerState>,
   shutdown_requested: Arc<AtomicBool>,
   shutdown_tx: tokio::sync::watch::Sender<bool>,
   connection_state_tx: tokio::sync::watch::Sender<StreamingConnectionState>,
@@ -1154,7 +1141,6 @@ impl StreamingPlayer {
       player,
       mixer,
       config,
-      state: std::sync::Mutex::new(PlayerState::default()),
       shutdown_requested,
       shutdown_tx,
       connection_state_tx,
@@ -1258,11 +1244,6 @@ impl StreamingPlayer {
       .map(|raw| backend_error_status(&raw, strings))
   }
 
-  /// Play a track by its Spotify URI (e.g., "spotify:track:xxxx")
-  pub async fn play_uri(&self, uri: &str) -> Result<()> {
-    self.load_uri_at(uri, true, 0)
-  }
-
   /// Send the position with the direct load. A separate seek could run
   /// during decoder startup or expose the beginning of a resumed track.
   pub(crate) fn load_uri_at(&self, uri: &str, playing: bool, position_ms: u32) -> Result<()> {
@@ -1272,16 +1253,7 @@ impl StreamingPlayer {
       spotify_uri,
       playing,
       position_ms,
-    ))?;
-
-    let mut state = self
-      .state
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner);
-    state.is_playing = playing;
-    state.track_id = Some(uri.to_string());
-    state.position_ms = position_ms;
-    Ok(())
+    ))
   }
 
   /// Load a new playback context/tracks via Spotify Connect (Spirc).
@@ -1292,14 +1264,8 @@ impl StreamingPlayer {
     self.route_command(DeferredPlayerCommand::Load(request))
   }
 
-  /// Play a track by its Spotify ID (will be converted to URI)
-  pub async fn play_track(&self, track_id: &str) -> Result<()> {
-    let uri = format!("spotify:track:{}", track_id);
-    self.play_uri(&uri).await
-  }
-
   /// Hint the player to prefetch a track's audio so a subsequent
-  /// [`play_uri`](Self::play_uri) starts near-instantly. Used by the native
+  /// [`load_uri_at`](Self::load_uri_at) starts near-instantly. Used by the native
   /// queue to warm its next Spotify item, matching the preloading Spirc does
   /// within a context. Best-effort: an unparseable URI is silently ignored.
   pub fn preload_uri(&self, uri: &str) {
@@ -1443,15 +1409,6 @@ impl StreamingPlayer {
   pub fn get_volume(&self) -> u8 {
     let volume_u16 = self.mixer.volume();
     ((volume_u16 as f64 / 65535.0) * 100.0).round() as u8
-  }
-
-  /// Get the current player state
-  pub async fn get_state(&self) -> PlayerState {
-    self
-      .state
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner)
-      .clone()
   }
 
   /// Check if the player is invalid (e.g., session disconnected)
