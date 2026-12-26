@@ -2440,12 +2440,12 @@ mod in_tui {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_dj_turn_that_only_sets_a_vibe_does_not_report_queueing() {
-      let (mut network, rx, _stub) = refill_stub(
-        r#"prompt=$(cat)
-case "$prompt" in
-  *"Tools you have already run"*) echo '{"tool_calls":[]}' ;;
-  *) echo '{"tool_calls":[{"name":"set_dj_vibe","arguments":{"vibe":"quiet focus"}}]}' ;;
-esac"#,
+      let (mut network, rx, stub) = refill_stub(
+        r#"if [ "$(wc -l < "$(dirname "$0")/calls")" -eq 1 ]; then
+  echo '{"tool_calls":[{"name":"set_dj_vibe","arguments":{"vibe":"quiet focus"}}]}'
+else
+  echo '{"say":"Done.","tool_calls":[]}'
+fi"#,
       );
       let (generation, turn_seq) = {
         let mut app = network.app.lock().await;
@@ -2471,6 +2471,12 @@ esac"#,
       );
       assert!(app.status_message_is_error());
       assert!(rx.try_recv().is_err());
+      // The model ends the turn on its second answer. The step limit is also
+      // two, so the call count alone does not show that.
+      let calls = std::fs::read_to_string(stub.path().join("calls")).unwrap();
+      assert_eq!(calls.lines().count(), 2);
+      let stopped = app.strings().status.infra.dj_steps_exhausted(2);
+      assert!(app.dj.transcript.iter().all(|line| line.text != stopped));
     }
 
     #[cfg(unix)]
