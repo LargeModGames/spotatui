@@ -2439,6 +2439,42 @@ mod in_tui {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_dj_turn_that_only_sets_a_vibe_does_not_report_queueing() {
+      let (mut network, rx, _stub) = refill_stub(
+        r#"prompt=$(cat)
+case "$prompt" in
+  *"Tools you have already run"*) echo '{"tool_calls":[]}' ;;
+  *) echo '{"tool_calls":[{"name":"set_dj_vibe","arguments":{"vibe":"quiet focus"}}]}' ;;
+esac"#,
+      );
+      let (generation, turn_seq) = {
+        let mut app = network.app.lock().await;
+        let seq = app.dj.begin_turn(TurnKind::Ask);
+        (app.dj.generation, seq)
+      };
+
+      network
+        .ask_dj(AskDjRequest {
+          extra_instruction: None,
+          generation,
+          must_act: true,
+          vibe_on_success: None,
+          turn_seq,
+        })
+        .await;
+
+      let app = network.app.lock().await;
+      assert_eq!(app.dj.vibe.as_deref(), Some("quiet focus"));
+      assert_eq!(
+        app.status_message(),
+        Some(app.strings().status.infra.dj_nothing_queued)
+      );
+      assert!(app.status_message_is_error());
+      assert!(rx.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_dispatched_dj_refill_waits_for_a_new_spotify_rate_limit_window() {
       use std::time::Duration;
 
