@@ -961,16 +961,10 @@ pub async fn execute_app_only(
       if turn.is_some_and(|turn| !turn.is_current(&app)) {
         return Some(ToolOutcome::dropped());
       }
-      // A guest can control the host without a local track. A loading queue
-      // slot can be skipped too. An old Spotify snapshot alone is insufficient.
-      if !app.relays_party_transport()
-        && !app.queue_owns_playback()
-        && (app.playback_owner() == crate::core::app::PlaybackOwner::None
-          || crate::infra::media_metadata::tracking_playback_snapshot(&app).is_none())
-      {
-        return Some(ToolOutcome::error_localized(|strings| {
-          strings.status.app.nothing_playing
-        }));
+      // `next_track` does not report whether it acted, so ask before the skip.
+      let has_track = crate::infra::media_metadata::tracking_playback_snapshot(&app).is_some();
+      if let Some(refusal) = app.next_track_refusal(has_track) {
+        return Some(ToolOutcome::error_localized(refusal));
       }
       // Through the shared vocabulary, so `App::next_track`'s ownership routing
       // (queue slot, decoded sources, suspend-to-queue, native shuffle
@@ -1772,6 +1766,88 @@ mod tests {
       .unwrap();
     assert!(outcome.is_error);
     assert!(rx.try_recv().is_err());
+  }
+
+  /// From the state `setup` makes, a skip must report `refusal` and send
+  /// nothing, until an item waits in the queue and can take the sink.
+  async fn assert_skip_needs_a_waiting_item(setup: impl Fn(&mut App), refusal: &str) {
+    use crate::infra::network::IoEvent;
+
+    for queued in [false, true] {
+      let (tx, rx) = std::sync::mpsc::channel();
+      let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+      setup(&mut app);
+      if queued {
+        app
+          .native_queue
+          .push(crate::core::test_helpers::queued_track(
+            "subsonic:1",
+            "Next",
+          ));
+      }
+      let app = Arc::new(Mutex::new(app));
+
+      let outcome = execute_app_only(&app, &DjToolCall::SkipTrack, None)
+        .await
+        .unwrap();
+
+      assert_eq!(outcome.is_error, !queued, "{}", outcome.text);
+      if queued {
+        assert!(matches!(rx.try_recv(), Ok(IoEvent::AdvanceNativeQueue)));
+      } else {
+        assert_eq!(outcome.text, refusal);
+        assert!(rx.try_recv().is_err());
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn skip_track_hands_a_loading_source_to_the_waiting_queue() {
+    // The first download claims the sink before it publishes a session.
+    assert_skip_needs_a_waiting_item(
+      |app| app.claim_decoded_sink(crate::core::source::Source::Subsonic),
+      "Nothing is playing",
+    )
+    .await;
+  }
+
+  #[cfg(feature = "internet-radio")]
+  #[tokio::test]
+  async fn skip_track_on_radio_needs_a_waiting_item() {
+    use crate::infra::radio::{config_station_to_track_info, RadioPlaybackState};
+
+    assert_skip_needs_a_waiting_item(
+      |app| {
+        app.claim_decoded_sink(crate::core::source::Source::Radio);
+        app.radio_playback = Some(RadioPlaybackState {
+          player: Arc::new(crate::infra::audio::LocalPlayer::without_audio_device()),
+          station: config_station_to_track_info("Station", "https://station.invalid/live"),
+          now_playing: Arc::default(),
+        });
+      },
+      "Live radio: no track skipping",
+    )
+    .await;
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn skip_track_on_a_parked_device_needs_a_waiting_item() {
+    assert_skip_needs_a_waiting_item(
+      |app| {
+        app.spotify_connected = true;
+        app.seed_native_parked();
+        // The park keeps the track that was playing.
+        let context = crate::core::test_helpers::playing_with_art(
+          "4uLU6hMCjMI75M1A2tKUQC",
+          "https://example.invalid/art",
+        );
+        app.native_device_id = context.device.id.clone();
+        app.current_playback_context = Some(context);
+      },
+      "Press play to resume Spotify",
+    )
+    .await;
   }
 
   #[tokio::test]

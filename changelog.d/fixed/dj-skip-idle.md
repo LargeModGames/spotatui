@@ -1,1 +1,1 @@
-- The `skip_track` tool reports that nothing is playing when there is no track to skip.
+- The `skip_track` tool reports why a skip does nothing: nothing plays, live radio has no next track, or Spotify needs a press of play first.

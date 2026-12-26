@@ -481,6 +481,52 @@ impl App {
     self.dispatch_spotify_fallback(IoEvent::NextTrack);
   }
 
+  /// Why [`Self::next_track`] would do nothing now, as the message to show, or
+  /// `None` when it acts. The checks follow the arms of `next_track` in order.
+  /// `has_track` says whether the playback snapshot names a track.
+  #[cfg_attr(not(feature = "dj-core"), allow(dead_code))]
+  pub(crate) fn next_track_refusal(
+    &self,
+    has_track: bool,
+  ) -> Option<fn(&crate::core::i18n::Strings) -> &'static str> {
+    if self.relays_party_transport() {
+      return None;
+    }
+    if self.apple_music_owns_playback() {
+      if self.apple_music.switching {
+        return Some(|strings| strings.status.app.music_wait_pause);
+      }
+      return None;
+    }
+    if self.queue_owns_playback() {
+      return None;
+    }
+    // Waiting items take the sink, also from a source that is still loading.
+    let decoded = self.active_decoded_source();
+    #[cfg(feature = "streaming")]
+    let native = self.is_native_streaming_active_for_playback() || self.native_parked_here();
+    #[cfg(not(feature = "streaming"))]
+    let native = false;
+    if (decoded || native) && !self.native_queue.is_empty() {
+      return None;
+    }
+    #[cfg(feature = "internet-radio")]
+    if decoded && self.radio_playback.is_some() {
+      return Some(|strings| strings.status.infra.radio_no_skip);
+    }
+    #[cfg(feature = "streaming")]
+    if self.native_parked_here() {
+      if self.native_backend_pending {
+        return Some(|strings| strings.status.app.native_reconnecting);
+      }
+      return Some(|strings| strings.status.app.spotify_parked);
+    }
+    if has_track && self.playback_owner() != PlaybackOwner::None {
+      return None;
+    }
+    Some(|strings| strings.status.app.nothing_playing)
+  }
+
   /// Start playback of an explicit list of playable URIs, optionally from an
   /// offset into that list. The single place the shared action vocabulary
   /// builds a URI-list `StartPlayback`; ownership routing happens in the
@@ -797,6 +843,23 @@ mod tests {
 
     assert!(rx.try_recv().is_err());
     assert_eq!(app.status_message(), Some("Press play to resume Spotify"));
+  }
+
+  #[test]
+  fn the_parked_refusal_is_the_message_next_track_shows() {
+    for reconnecting in [false, true] {
+      let (mut app, rx, _recovery_rx) = parked_native_app();
+      app.native_backend_pending = reconnecting;
+      let refusal = app
+        .next_track_refusal(true)
+        .expect("a parked device refuses");
+      let message = refusal(app.strings());
+
+      app.next_track();
+
+      assert!(rx.try_recv().is_err());
+      assert_eq!(app.status_message(), Some(message));
+    }
   }
 
   #[test]

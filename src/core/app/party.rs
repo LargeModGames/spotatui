@@ -88,7 +88,7 @@ impl App {
   }
 
   /// A shared-control guest can send transport commands before a local snapshot arrives.
-  pub(crate) fn relays_party_transport(&self) -> bool {
+  pub(super) fn relays_party_transport(&self) -> bool {
     self.party_session().is_some_and(|session| {
       session.role == PartyRole::Guest
         && session.control_mode == ControlMode::SharedControl
