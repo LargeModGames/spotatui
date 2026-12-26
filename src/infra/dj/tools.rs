@@ -961,6 +961,17 @@ pub async fn execute_app_only(
       if turn.is_some_and(|turn| !turn.is_current(&app)) {
         return Some(ToolOutcome::dropped());
       }
+      // A guest can control the host without a local track. A loading queue
+      // slot can be skipped too. An old Spotify snapshot alone is insufficient.
+      if !app.relays_party_transport()
+        && !app.queue_owns_playback()
+        && (app.playback_owner() == crate::core::app::PlaybackOwner::None
+          || crate::infra::media_metadata::tracking_playback_snapshot(&app).is_none())
+      {
+        return Some(ToolOutcome::error_localized(|strings| {
+          strings.status.app.nothing_playing
+        }));
+      }
       // Through the shared vocabulary, so `App::next_track`'s ownership routing
       // (queue slot, decoded sources, suspend-to-queue, native shuffle
       // bookkeeping) applies; the old raw `IoEvent::NextTrack` dispatch missed
@@ -1686,6 +1697,81 @@ mod tests {
     // a live stream" from "this build never says".
     assert_eq!(data.get("is_live"), Some(&json!(false)));
     assert_eq!(data.get("queue_depth"), Some(&json!(0)));
+  }
+
+  #[tokio::test]
+  async fn skip_track_reports_an_error_when_nothing_is_playing() {
+    for connected in [false, true] {
+      let (tx, rx) = std::sync::mpsc::channel();
+      let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+      app.spotify_connected = connected;
+      let app = Arc::new(Mutex::new(app));
+
+      let outcome = execute_app_only(&app, &DjToolCall::SkipTrack, None)
+        .await
+        .unwrap();
+
+      assert!(outcome.is_error, "{}", outcome.text);
+      assert_eq!(outcome.text, "Nothing is playing");
+      assert!(rx.try_recv().is_err());
+    }
+  }
+
+  #[tokio::test]
+  async fn a_guest_can_skip_on_the_host_without_a_local_track() {
+    use crate::infra::network::sync::{ControlMode, PartyRole, PartySession, PlaybackAction};
+    use crate::infra::network::IoEvent;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+    app.spotify_connected = true;
+    app.set_party_session(Some(PartySession {
+      role: PartyRole::Guest,
+      control_mode: ControlMode::SharedControl,
+      code: "ABC123".into(),
+      guests: vec![],
+      host_name: "Host".into(),
+      host_state_at: Some(std::time::Instant::now()),
+    }));
+    let app = Arc::new(Mutex::new(app));
+    let outcome = execute_app_only(&app, &DjToolCall::SkipTrack, None)
+      .await
+      .unwrap();
+    assert!(!outcome.is_error, "{}", outcome.text);
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::PartyPlaybackCommand(PlaybackAction::NextTrack))
+    ));
+  }
+
+  #[tokio::test]
+  async fn skip_track_dispatches_for_a_paused_track() {
+    use crate::infra::network::IoEvent;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+    app.spotify_connected = true;
+    let mut context = crate::core::test_helpers::playing_with_art(
+      "4uLU6hMCjMI75M1A2tKUQC",
+      "https://example.invalid/art",
+    );
+    context.is_playing = false;
+    app.current_playback_context = Some(context);
+    let app = Arc::new(Mutex::new(app));
+
+    let outcome = execute_app_only(&app, &DjToolCall::SkipTrack, None)
+      .await
+      .unwrap();
+
+    assert!(!outcome.is_error, "{}", outcome.text);
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::NextTrack)));
+
+    app.lock().await.spotify_connected = false;
+    let outcome = execute_app_only(&app, &DjToolCall::SkipTrack, None)
+      .await
+      .unwrap();
+    assert!(outcome.is_error);
+    assert!(rx.try_recv().is_err());
   }
 
   #[tokio::test]

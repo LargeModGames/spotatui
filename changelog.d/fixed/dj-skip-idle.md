@@ -1,0 +1,1 @@
+- The `skip_track` tool reports that nothing is playing when there is no track to skip.
