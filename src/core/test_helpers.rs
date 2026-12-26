@@ -6,6 +6,7 @@ use crate::core::app::{DiscoverPlaylist, DiscoverShelf, UserInfo};
 use crate::core::plugin_api::PlaylistInfo;
 #[cfg(any(
   feature = "streaming",
+  feature = "dj-core",
   all(feature = "local-files", feature = "internet-radio")
 ))]
 use crate::core::plugin_api::TrackInfo;
