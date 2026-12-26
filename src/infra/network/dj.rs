@@ -2439,6 +2439,48 @@ mod in_tui {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_dj_turn_that_only_sets_a_vibe_does_not_report_queueing() {
+      let (mut network, rx, stub) = refill_stub(
+        r#"if [ "$(wc -l < "$(dirname "$0")/calls")" -eq 1 ]; then
+  echo '{"tool_calls":[{"name":"set_dj_vibe","arguments":{"vibe":"quiet focus"}}]}'
+else
+  echo '{"say":"Done.","tool_calls":[]}'
+fi"#,
+      );
+      let (generation, turn_seq) = {
+        let mut app = network.app.lock().await;
+        let seq = app.dj.begin_turn(TurnKind::Ask);
+        (app.dj.generation, seq)
+      };
+
+      network
+        .ask_dj(AskDjRequest {
+          extra_instruction: None,
+          generation,
+          must_act: true,
+          vibe_on_success: None,
+          turn_seq,
+        })
+        .await;
+
+      let app = network.app.lock().await;
+      assert_eq!(app.dj.vibe.as_deref(), Some("quiet focus"));
+      assert_eq!(
+        app.status_message(),
+        Some(app.strings().status.infra.dj_nothing_queued)
+      );
+      assert!(app.status_message_is_error());
+      assert!(rx.try_recv().is_err());
+      // The model ends the turn on its second answer. The step limit is also
+      // two, so the call count alone does not show that.
+      let calls = std::fs::read_to_string(stub.path().join("calls")).unwrap();
+      assert_eq!(calls.lines().count(), 2);
+      let stopped = app.strings().status.infra.dj_steps_exhausted(2);
+      assert!(app.dj.transcript.iter().all(|line| line.text != stopped));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_dispatched_dj_refill_waits_for_a_new_spotify_rate_limit_window() {
       use std::time::Duration;
 
