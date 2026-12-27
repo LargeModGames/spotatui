@@ -55,7 +55,7 @@ pub async fn route_queue_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
     // Keep the slot check and the first dequeue under the same lock.
     if targets_current_slot && !guard.apple_music_owns_playback() {
       let skip_origin = if let IoEvent::SkipDecodedQueueTrack(origin, _) = event {
-        guard.queue_slot_desired_playing = true;
+        guard.request_queue_successor_playback(Some(*origin));
         Some(*origin)
       } else {
         None
@@ -91,14 +91,14 @@ pub async fn route_queue_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
     if matches!(event, IoEvent::SkipToNativeQueue(epoch) if *epoch != guard.queue_output_epoch()) {
       return true;
     }
-    #[cfg(feature = "queue")]
-    if matches!(event, IoEvent::SkipToNativeQueue(_)) {
-      guard.queue_slot_desired_playing = true;
-    }
     // Only a manual Next carries an earlier skip's origin into its successor.
     let skip_origin = match event {
-      #[cfg(feature = "audio-decode-queue")]
-      IoEvent::SkipToNativeQueue(_) => guard.queue_skip_origin(),
+      #[cfg(feature = "queue")]
+      IoEvent::SkipToNativeQueue(_) => {
+        let origin = guard.queue_skip_origin();
+        guard.request_queue_successor_playback(origin);
+        origin
+      }
       _ => None,
     };
     advance_native_queue(app, guard, skip_origin).await;
@@ -238,8 +238,8 @@ async fn route_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -> Option
     // skip while paused plays the next item, like the Spotify slot.
     IoEvent::NextTrack => {
       drop(player);
-      guard.queue_slot_desired_playing = true;
       let skip_origin = guard.queue_skip_origin();
+      guard.request_queue_successor_playback(skip_origin);
       advance_native_queue(app, guard, skip_origin).await;
       Some(true)
     }
@@ -1729,6 +1729,95 @@ mod tests {
       assert!(load.await);
       mixer.abort();
       assert!(player.is_paused(), "selecting B started local A");
+    }
+
+    async fn assert_skip_during_staging(during_skip: impl FnOnce(&mut App), should_play: bool) {
+      use std::future::Future;
+      use std::task::{Context, Wake, Waker};
+
+      struct Staged(tokio::sync::Notify);
+      impl Wake for Staged {
+        fn wake(self: Arc<Self>) {
+          self.0.notify_one();
+        }
+      }
+
+      let (app, rx) = test_app_with_rx();
+      let (player, mut output) = LocalPlayer::playing_for_test();
+      let id = publish_pending_decoded(&app, &player, &track("youtube:A", "A"), None).await;
+      assert!(route_queue_event(&app, &IoEvent::PausePlayback).await);
+      let file = tempfile::NamedTempFile::new().unwrap();
+      write_wav(file.path(), 44_100, 44_100);
+      let dir = tempfile::tempdir().unwrap();
+      let path = dir.path().join("B.wav");
+      write_wav(&path, 44_100, 44_100);
+      let uri = url::Url::from_file_path(path).unwrap();
+
+      // Wait for the blocking stage to wake the fetch without letting it finalize.
+      let ready = Arc::new(Staged(tokio::sync::Notify::new()));
+      let waker = Waker::from(Arc::clone(&ready));
+      let mut fetch = Box::pin(finish_decoded_fetch(&app, id, Ok((file, None)), "A"));
+      assert!(fetch
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+      let mut guard = app.lock().await;
+      guard.native_queue.push(track(uri.as_str(), "B"));
+      guard.next_track();
+      let next = rx.try_recv().unwrap();
+      let mut skip = Box::pin(route_queue_event(&app, &next));
+      assert!(futures::poll!(&mut skip).is_pending());
+      let mixer = tokio::spawn(async move {
+        loop {
+          output.by_ref().take(512).for_each(drop);
+          tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+      });
+      tokio::time::timeout(Duration::from_secs(5), ready.0.notified())
+        .await
+        .unwrap();
+
+      // Queue the lock requests in order so we can inspect the player after
+      // Next removes B and A finishes, but before the pump publishes B.
+      assert!(futures::poll!(&mut fetch).is_pending());
+      let mut inspect = Box::pin(app.lock());
+      assert!(futures::poll!(&mut inspect).is_pending());
+      drop(guard);
+      assert!(futures::poll!(&mut skip).is_pending());
+      fetch.await;
+      {
+        let mut guard = inspect.await;
+        assert!(guard.native_queue.is_empty());
+        assert_eq!(guard.queue_now_display().as_deref(), Some("A - Artist"));
+        assert!(player.is_paused(), "Next restarted the paused download");
+        assert!(guard.queue_slot_desired_playing);
+        guard.next_track();
+        assert!(
+          matches!(rx.try_recv(), Ok(IoEvent::SkipDecodedQueueTrack(origin, _)) if origin == id)
+        );
+        during_skip(&mut guard);
+      }
+      assert!(skip.await);
+      mixer.abort();
+      let guard = app.lock().await;
+      assert_eq!(guard.queue_now_display().as_deref(), Some("B - Artist"));
+      assert_eq!(guard.queue_skip_origin(), Some(id));
+      assert_eq!(!player.is_paused(), should_play);
+    }
+
+    #[tokio::test]
+    async fn next_plays_the_successor_without_resuming_the_paused_download() {
+      assert_skip_during_staging(|_| {}, true).await;
+    }
+
+    #[tokio::test]
+    async fn a_pause_after_next_dequeues_the_successor_keeps_it_paused() {
+      assert_skip_during_staging(|app| app.set_queue_slot_playing(false), false).await;
+    }
+
+    #[tokio::test]
+    async fn output_removal_after_next_dequeues_the_successor_keeps_it_paused() {
+      assert_skip_during_staging(App::pause_queue_after_output_removal, false).await;
     }
   }
 
