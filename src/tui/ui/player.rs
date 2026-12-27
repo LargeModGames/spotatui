@@ -1254,8 +1254,7 @@ fn render_local_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect, view: 
 
   draw_playbar_controls(f, app, playbar_areas.controls_area);
 
-  // A live stream has no duration: never feed the zero into the percentage
-  // math (division by zero); render a full bar with elapsed time instead.
+  // Recordings can lack a duration too. Only live streams get a full bar.
   let (perc, song_progress_label) = if view.live {
     (
       100,
@@ -1264,6 +1263,8 @@ fn render_local_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect, view: 
         .screens
         .live_elapsed(&super::util::millis_to_minutes(view.position_ms)),
     )
+  } else if view.duration_ms == 0 {
+    (0, super::util::millis_to_minutes(view.position_ms))
   } else {
     let duration_std = std::time::Duration::from_millis(view.duration_ms);
     (
@@ -2357,7 +2358,7 @@ mod tests {
 
   /// Collect every rendered cell symbol in `area` into one string for substring
   /// assertions.
-  #[cfg(any(feature = "local-files", feature = "qobuz"))]
+  #[cfg(any(feature = "local-files", feature = "qobuz", feature = "youtube"))]
   fn rendered_text(app: &App, area: Rect, view: &LocalPlaybarView) -> String {
     use ratatui::{backend::TestBackend, Terminal};
 
@@ -2576,6 +2577,28 @@ mod tests {
         "cell at x={x} should be blank, badge should not partially render"
       );
     }
+  }
+
+  #[cfg(feature = "youtube")]
+  #[test]
+  fn an_unknown_length_recording_shows_only_elapsed_time() {
+    let view = LocalPlaybarView {
+      source_label: "YouTube",
+      name: "Concert".to_string(),
+      artists: "Band".to_string(),
+      is_playing: true,
+      position_ms: 83_000,
+      duration_ms: 0,
+      volume_percent: 80,
+      queue_position: None,
+      live: false,
+      show_modes: true,
+      quality: None,
+    };
+    let text = rendered_text(&App::default(), Rect::new(0, 0, 160, 6), &view);
+    assert!(text.contains("1:23"), "{text}");
+    assert!(!text.contains("1:23/") && !text.contains("(-"), "{text}");
+    assert!(!text.contains("LIVE"), "{text}");
   }
 
   /// A live (radio) view must render the station, the ICY subtitle and a LIVE
