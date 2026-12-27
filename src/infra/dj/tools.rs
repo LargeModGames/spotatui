@@ -1770,6 +1770,7 @@ mod tests {
 
   /// From the state `setup` makes, a skip must report `refusal` and send
   /// nothing, until an item waits in the queue and can take the sink.
+  #[cfg(feature = "internet-radio")]
   async fn assert_skip_needs_a_waiting_item(setup: impl Fn(&mut App), refusal: &str) {
     use crate::infra::network::IoEvent;
 
@@ -1802,13 +1803,34 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn skip_track_hands_a_loading_source_to_the_waiting_queue() {
-    // The first download claims the sink before it publishes a session.
-    assert_skip_needs_a_waiting_item(
-      |app| app.claim_decoded_sink(crate::core::source::Source::Subsonic),
-      "Nothing is playing",
-    )
-    .await;
+  async fn skip_track_reaches_a_source_that_is_still_loading() {
+    use crate::infra::network::IoEvent;
+
+    for queued in [false, true] {
+      let (tx, rx) = std::sync::mpsc::channel();
+      let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+      app.claim_decoded_sink(crate::core::source::Source::Subsonic);
+      if queued {
+        app
+          .native_queue
+          .push(crate::core::test_helpers::queued_track(
+            "subsonic:1",
+            "Next",
+          ));
+      }
+      let app = Arc::new(Mutex::new(app));
+
+      let outcome = execute_app_only(&app, &DjToolCall::SkipTrack, None)
+        .await
+        .unwrap();
+
+      assert!(!outcome.is_error, "{}", outcome.text);
+      match rx.try_recv() {
+        Ok(IoEvent::AdvanceNativeQueue) => assert!(queued),
+        Ok(IoEvent::NextTrack) => assert!(!queued),
+        _ => panic!("expected a skip"),
+      }
+    }
   }
 
   #[cfg(feature = "internet-radio")]

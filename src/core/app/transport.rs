@@ -521,8 +521,11 @@ impl App {
       }
       return Some(|strings| strings.status.app.spotify_parked);
     }
+    // A source claims the sink before its first track has loaded. The pump runs
+    // the skip once that start returns.
     if (has_track && self.playback_owner() != PlaybackOwner::None)
       || self.soloist_has_current_item()
+      || self.decoded_sink_claimed()
     {
       return None;
     }
