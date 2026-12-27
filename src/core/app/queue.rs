@@ -121,11 +121,8 @@ impl App {
         self.suspend_native_spotify_context_mid_track();
       }
     }
-    // Picking an item asks for playback, even when the queue was paused.
     #[cfg(feature = "queue")]
-    {
-      self.queue_slot_desired_playing = true;
-    }
+    self.request_queue_successor_playback(None);
     self.dispatch(IoEvent::AdvanceNativeQueue);
   }
 
@@ -173,6 +170,27 @@ impl App {
     {
       false
     }
+  }
+
+  #[cfg(feature = "audio-decode-queue")]
+  pub(crate) fn next_queue_fetch_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static QUEUE_FETCH_SEQ: AtomicU64 = AtomicU64::new(0);
+    QUEUE_FETCH_SEQ.fetch_add(1, Ordering::Relaxed)
+  }
+
+  /// The outgoing slot still owns the player until its replacement is published.
+  /// Its pending load must not resume it using the next item's play request.
+  #[cfg(feature = "queue")]
+  pub(crate) fn request_queue_successor_playback(&mut self, skip_origin: Option<u64>) {
+    #[cfg(feature = "audio-decode-queue")]
+    if let Some(QueueNowPlaying::Decoded(slot)) = self.queue_now.as_mut() {
+      if slot.advancing {
+        slot.fetch_id = Self::next_queue_fetch_id();
+      }
+    }
+    self.set_queue_skip_origin(skip_origin);
+    self.queue_slot_desired_playing = true;
   }
 
   /// The ID shared by a decoded queue item and its automatic advance events.

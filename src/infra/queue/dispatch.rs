@@ -770,15 +770,6 @@ fn preload_next_queued_spotify(app: &App) {
   }
 }
 
-/// Monotonic source for [`DecodedQueuePlayback::fetch_id`] stamps.
-#[cfg(feature = "audio-decode-queue")]
-static QUEUE_FETCH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-#[cfg(feature = "audio-decode-queue")]
-fn next_fetch_id() -> u64 {
-  QUEUE_FETCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
 /// Publish the queue slot for `track` *before* its (possibly multi-second)
 /// download or decode, marked `advancing` so the runner tick doesn't read the
 /// still-empty sink as end-of-track. From this instant `queue_owns_playback()`
@@ -796,7 +787,7 @@ async fn publish_pending_decoded(
   skip_origin: Option<u64>,
 ) -> u64 {
   use crate::infra::queue::{DecodedQueuePlayback, QueueNowPlaying};
-  let fetch_id = next_fetch_id();
+  let fetch_id = App::next_queue_fetch_id();
   let mut guard = app.lock().await;
   guard.queue_now = Some(QueueNowPlaying::Decoded(DecodedQueuePlayback {
     player: Arc::clone(player),
@@ -1631,17 +1622,9 @@ mod tests {
   }
 
   fn test_app() -> Arc<Mutex<App>> {
-    let (tx, _rx) = channel();
-    Arc::new(Mutex::new(App::new(
-      tx,
-      UserConfig::new(),
-      Some(SystemTime::now()),
-    )))
+    test_app_with_rx().0
   }
 
-  /// Like [`test_app`] but keeps the receiver so a test can inspect the events
-  /// the drain path dispatches.
-  #[cfg(feature = "streaming")]
   fn test_app_with_rx() -> (Arc<Mutex<App>>, std::sync::mpsc::Receiver<IoEvent>) {
     let (tx, rx) = channel();
     (
@@ -1652,6 +1635,101 @@ mod tests {
       ))),
       rx,
     )
+  }
+
+  #[cfg(all(
+    feature = "queue-download",
+    feature = "local-files",
+    feature = "internet-radio"
+  ))]
+  mod pending_loads {
+    use super::*;
+    use crate::core::action::Action;
+    use crate::infra::audio::write_wav;
+
+    #[tokio::test]
+    async fn a_paused_download_stays_silent_even_after_selecting_another_item() {
+      use std::io::{Seek, SeekFrom, Write};
+
+      for media_pause in [true, false] {
+        for select_next in [false, true] {
+          let (app, rx) = test_app_with_rx();
+          let (player, mut output) = LocalPlayer::playing_for_test();
+          output.by_ref().take(88_200).for_each(drop);
+          assert!(player.is_finished());
+          let id = publish_pending_decoded(&app, &player, &track("youtube:A", "A"), None).await;
+          if media_pause {
+            assert!(route_queue_event(&app, &IoEvent::PausePlayback).await);
+          } else {
+            app.lock().await.apply(Action::TogglePlayback);
+          }
+          assert!(player.is_paused());
+          {
+            let mut guard = app.lock().await;
+            guard.runtime_state.volume_percent = 100;
+            guard.native_queue.push(track("youtube:B", "B"));
+            if select_next {
+              guard.apply(Action::PlayQueueItem {
+                uri: "youtube:B".into(),
+                position: 0,
+              });
+              assert!(matches!(rx.try_recv(), Ok(IoEvent::AdvanceNativeQueue)));
+            }
+          }
+
+          // Mark A's first sample and finish before the pump handles the selection.
+          let mut file = tempfile::NamedTempFile::new().unwrap();
+          write_wav(file.path(), 44_100, 44_100);
+          file.seek(SeekFrom::Start(44)).unwrap();
+          file.write_all(&16_384i16.to_le_bytes()).unwrap();
+          finish_decoded_fetch(&app, id, Ok((file, None)), "A").await;
+          assert_eq!(output.take(44_100).find(|v| *v != 0.0), None);
+          assert_eq!(player.is_finished(), select_next);
+          assert_eq!(app.lock().await.queue_slot_desired_playing, select_next);
+        }
+      }
+    }
+
+    #[tokio::test]
+    async fn selecting_another_item_during_local_staging_preserves_the_outgoing_pause() {
+      let (app, rx) = test_app_with_rx();
+      let (player, mut output) = LocalPlayer::playing_for_test();
+      let dir = tempfile::tempdir().unwrap();
+      let path = dir.path().join("A.wav");
+      write_wav(&path, 44_100, 44_100);
+      let id = publish_pending_decoded(&app, &player, &track("youtube:X", "X"), None).await;
+      {
+        let mut guard = app.lock().await;
+        guard.claim_decoded_sink(Source::YouTube);
+        guard.native_queue.extend([
+          track(url::Url::from_file_path(path).unwrap().as_str(), "A"),
+          track("youtube:B", "B"),
+        ]);
+      }
+      // A inherits the pause before the pump starts staging the local file.
+      assert!(route_queue_event(&app, &IoEvent::PausePlayback).await);
+      finish_decoded_fetch(&app, id, Err(anyhow::anyhow!("failed")), "X").await;
+      let failure = rx.try_recv().unwrap();
+      let mut load = Box::pin(route_queue_event(&app, &failure));
+      assert!(futures::poll!(&mut load).is_pending());
+      {
+        let mut guard = app.lock().await;
+        assert_eq!(guard.queue_now_display().as_deref(), Some("A - Artist"));
+        assert!(!guard.queue_slot_desired_playing && player.is_paused());
+        guard.play_queue_item("youtube:B", 0);
+        assert!(matches!(rx.try_recv(), Ok(IoEvent::AdvanceNativeQueue)));
+      }
+      // Let the audio callback clear the old buffer so staging can finish.
+      let mixer = tokio::spawn(async move {
+        loop {
+          output.by_ref().take(512).for_each(drop);
+          tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+      });
+      assert!(load.await);
+      mixer.abort();
+      assert!(player.is_paused(), "selecting B started local A");
+    }
   }
 
   #[cfg(all(
