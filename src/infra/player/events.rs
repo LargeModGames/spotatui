@@ -2554,9 +2554,11 @@ mod tests {
     assert!(app.command_poll_at().is_some());
   }
 
-  /// Spotify still names our device after its connection died. Press Space then,
-  /// let the rebuild finish, and return the play state it is asked to restore.
-  async fn rebuild_after_a_pause(native_device_id: Option<&str>) -> Option<bool> {
+  /// Spotify can still name our disconnected device or report a phone that took over.
+  async fn assert_rebuild_stays_paused(
+    native_device_id: Option<&str>,
+    pause_phone: Option<fn(&mut App)>,
+  ) {
     use crate::core::{
       action::Action, auth::SpotifyLogin, test_helpers::playing_with_art, user_config::UserConfig,
     };
@@ -2573,16 +2575,32 @@ mod tests {
     app.set_polled_playback(ours, Instant::now());
     app.prepare_native_playback_recovery(42_000, true).unwrap();
     let generation = app.begin_native_recovery();
-    app.apply(Action::TogglePlayback);
+    if let Some(pause) = pause_phone {
+      app.set_polled_playback(
+        playing_with_art("0000000000000000000002", ""),
+        Instant::now(),
+      );
+      pause(&mut app);
+    } else {
+      app.apply(Action::TogglePlayback);
+    }
     let pause = rx.try_recv().unwrap();
 
     let app = Arc::new(tokio::sync::Mutex::new(app));
-    let _fake = use_scripted_spotify(|_, path, _, _| {
+    let _fake = use_scripted_spotify(move |_, path, query, _| {
       assert_eq!(path, "me/player/pause");
+      if pause_phone.is_some() {
+        assert!(query.contains(&("device_id", "external".into())));
+      }
       Ok(serde_json::Value::Null)
     });
     let mut network = Network::new(Some(SpotifyLogin::new()), &app);
     network.handle_network_event(pause).await;
+    if pause_phone.is_some() {
+      let app = app.lock().await;
+      assert_eq!(app.cached_playback_device_id(), Some("external"));
+      assert!(!app.spotify_playing_elsewhere());
+    }
 
     let (ctx, request_tx) = recovery_context(Arc::clone(&app));
     request_tx.send(restore_request(generation)).unwrap();
@@ -2591,26 +2609,51 @@ mod tests {
     });
     run_recovery_handler_until_parked(handle_streaming_recovery(ctx, backend)).await;
 
-    let app = app.lock().await;
+    let mut app = app.lock().await;
     let restored = rx.try_iter().find_map(|event| match event {
       IoEvent::RestoreNativePlayback(generation, _) => Some(generation),
       _ => None,
     });
-    assert!(restored.is_some(), "the rebuild restores the snapshot");
-    assert_eq!(restored, app.native_playback_restore_generation());
-    app.native_playback_intent()
+    let snapshot = app
+      .begin_native_playback_restore(restored.expect("the rebuild queues a restore"))
+      .expect("the restore still refers to the interrupted song");
+    assert_eq!(
+      snapshot.expected_track_uri(),
+      Some("spotify:track:0000000000000000000001")
+    );
+    assert_eq!(snapshot.restore_position_ms(), 42_000);
+    assert!(!snapshot.desired_playing);
   }
 
   /// A player that failed to reconnect stays installed while its buffer plays.
   #[tokio::test(start_paused = true)]
   async fn a_pause_before_the_dead_player_is_replaced_survives_the_rebuild() {
-    assert_eq!(rebuild_after_a_pause(Some("our-device")).await, Some(false));
+    assert_rebuild_stays_paused(Some("our-device"), None).await;
   }
 
   /// The teardown forgets the device ID, and the next poll still reports it.
   #[tokio::test(start_paused = true)]
   async fn a_pause_during_the_rebuild_survives_it() {
-    assert_eq!(rebuild_after_a_pause(None).await, Some(false));
+    assert_rebuild_stays_paused(None, None).await;
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_confirmed_phone_pause_keeps_the_interrupted_song_paused_after_rebuild() {
+    use crate::core::action::Action;
+    use crate::infra::network::IoEvent;
+
+    let pauses: [fn(&mut App); 3] = [
+      |app| {
+        app.apply(Action::Pause);
+      },
+      |app| {
+        app.apply(Action::TogglePlayback);
+      },
+      |app| app.dispatch_spotify_fallback(IoEvent::PausePlayback),
+    ];
+    for pause in pauses {
+      assert_rebuild_stays_paused(None, Some(pause)).await;
+    }
   }
 
   #[tokio::test(start_paused = true)]

@@ -102,6 +102,8 @@ pub(crate) struct SpotifyControlRequest {
   pub(crate) enabled: bool,
   sequence: u64,
   pressed_at: Instant,
+  #[cfg(feature = "streaming")]
+  native_generation: Option<u64>,
   target: SpotifyControlTarget,
 }
 
@@ -604,6 +606,8 @@ impl App {
       enabled,
       sequence: self.spotify_control_sequence,
       pressed_at,
+      #[cfg(feature = "streaming")]
+      native_generation: self.native_playback_restore_generation(),
       target,
     });
     if self.try_dispatch(IoEvent::SpotifyControl(Arc::clone(&request))) {
@@ -744,7 +748,14 @@ impl App {
     *confirmed = request.sequence;
 
     #[cfg(feature = "streaming")]
-    let is_current = self.spotify_control_is_current(request);
+    let pause_native = request.control == SpotifyControl::Playing
+      && !request.enabled
+      && self.spotify_control_is_current(request)
+      && request.native_generation == self.native_playback_restore_generation()
+      && self
+        .pending_start_playback
+        .as_ref()
+        .is_none_or(|start| start.pressed_at <= request.pressed_at);
     let seek_holds_progress = self.api_seek_holds_progress();
     let duration_ms = self.playing_duration_ms();
     let Some(context) = self.current_playback_context.as_mut() else {
@@ -775,9 +786,10 @@ impl App {
         }
         context.is_playing = request.enabled;
         #[cfg(feature = "streaming")]
-        if !request.enabled && is_current {
+        if pause_native {
           self.pending_start_playback = None;
           self.native_load_watchdog = None;
+          self.set_native_playback_intent(false);
           if let Some(player) = &self.streaming_player {
             player.cancel_play_after_transfer();
           }
@@ -2123,6 +2135,45 @@ mod tests {
 
     assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(request))
       if request.device_id() == Some("external") && !request.enabled));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_late_phone_pause_preserves_a_newer_play() {
+    use crate::core::{action::Action, test_helpers::playing_with_art};
+
+    let plays: [fn(&mut App); 5] = [
+      |app| app.set_native_playback_intent(true),
+      |app| app.park_start_playback(None, None, None, None),
+      |app| app.park_start_playback(Some("spotify:playlist:new".into()), None, None, None),
+      App::resume_native_playback,
+      |app| {
+        app.apply(Action::Play);
+      },
+    ];
+    for play in plays {
+      let (mut app, rx, _recovery_rx) = parked_native_app();
+      app.set_native_playback_intent(true);
+      app.set_polled_playback(
+        playing_with_art("0000000000000000000002", ""),
+        Instant::now(),
+      );
+      app.apply(Action::Pause);
+      let Ok(IoEvent::SpotifyControl(pause)) = rx.try_recv() else {
+        panic!("expected a phone pause");
+      };
+
+      play(&mut app);
+      let generation = app.native_playback_restore_generation();
+      let start = app.pending_start_playback.clone();
+      app.native_load_watchdog = Some(Instant::now());
+      app.apply_spotify_control_result(&pause);
+
+      assert_eq!(app.native_playback_intent(), Some(true));
+      assert_eq!(app.native_playback_restore_generation(), generation);
+      assert_eq!(app.pending_start_playback, start);
+      assert!(app.native_load_watchdog.is_some());
+    }
   }
 
   #[cfg(feature = "streaming")]

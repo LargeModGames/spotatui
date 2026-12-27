@@ -50,6 +50,10 @@ impl App {
       self.dispatch(IoEvent::StartPlayback(None, None, None));
       return;
     }
+    // A direct resume can supersede a bound Pause without changing the snapshot generation.
+    self
+      .pending_spotify_playing
+      .take_if(|request| !request.enabled && request.device_id().is_some());
     self.arm_native_play_intent();
     if let Some(player) = &self.streaming_player {
       player.play();

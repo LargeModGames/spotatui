@@ -3290,6 +3290,11 @@ mod tests {
     let (app, rx) = app_with_a_session_and_channel();
     {
       let mut app = app.lock().await;
+      #[cfg(feature = "streaming")]
+      {
+        app.last_track_id = Some("spotify:track:0000000000000000000002".into());
+        app.prepare_native_playback_recovery(42_000, true).unwrap();
+      }
       app.set_polled_playback(
         playing_with_art("0000000000000000000001", ""),
         std::time::Instant::now(),
@@ -3306,6 +3311,8 @@ mod tests {
     network.handle_network_event(rx.try_recv().unwrap()).await;
 
     let app = app.lock().await;
+    #[cfg(feature = "streaming")]
+    assert_eq!(app.native_playback_intent(), Some(true));
     assert!(
       app.api_error().is_empty(),
       "a disconnected device should only trigger a refresh: {}",
@@ -3337,7 +3344,13 @@ mod tests {
     use crate::core::action::Action;
 
     let (app, rx) = remote_playback_with_a_parked_start();
-    app.lock().await.apply(Action::Pause);
+    {
+      let mut app = app.lock().await;
+      let earlier = app.pending_start_playback.clone().unwrap();
+      app.apply(Action::Pause);
+      // A retry of the earlier press can be parked again while Pause is queued.
+      app.park_start_playback(None, None, None, Some(&earlier));
+    }
     let _fake = requests::fake::use_scripted_spotify(|method, path, query, _| {
       assert_eq!(*method, reqwest::Method::PUT);
       assert_eq!(path, "me/player/pause");
