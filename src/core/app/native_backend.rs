@@ -323,10 +323,27 @@ impl App {
     }
   }
 
+  /// Connect can keep reporting the old player while its replacement starts.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn retire_native_device(&mut self) {
+    let cached_id = self.native_device_id.take();
+    if let Some(snapshot) = &mut self.native_playback_recovery {
+      let id = self
+        .streaming_player
+        .as_ref()
+        .map(|player| player.device_id())
+        .or(cached_id);
+      if let Some(id) = id {
+        snapshot.disconnected_device_id = Some(id);
+      }
+    }
+  }
+
   /// The teardown half of a forced recovery, for a caller that chose the
   /// restore intent itself. `restore_playback` false asks for an idle device.
   #[cfg(feature = "streaming")]
   fn tear_down_native_for_recovery(&mut self, reselect_device: bool, restore_playback: bool) {
+    self.retire_native_device();
     if let Some(player) = self.streaming_player.take() {
       // Stop the old spirc before dropping our reference so the dead session
       // doesn't linger as a ghost Connect device (#297).
@@ -338,7 +355,6 @@ impl App {
     // the replacement player.
     self.is_streaming_active = false;
     self.native_activation_pending = false;
-    self.native_device_id = None;
     self.native_is_playing = Some(false);
     self.native_track_info = None;
     self.native_playback_origin = None;

@@ -1958,12 +1958,12 @@ async fn disconnect_streaming_player(
     app_lock.forget_queue_slot_after_handoff();
   }
 
+  app_lock.retire_native_device();
   app_lock.streaming_player = None;
   // Stop the old Connect session so it doesn't linger as a ghost device (#297).
   player.shutdown();
   app_lock.is_streaming_active = false;
   app_lock.native_activation_pending = false;
-  app_lock.native_device_id = None;
   app_lock.native_is_playing = Some(false);
   app_lock.native_track_info = None;
   app_lock.native_playback_origin = None;

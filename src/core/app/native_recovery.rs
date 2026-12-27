@@ -13,6 +13,7 @@ fn spotify_item_identity(value: &str) -> &str {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativePlaybackRecoverySnapshot {
   pub generation: u64,
+  pub(crate) disconnected_device_id: Option<String>,
   pub context_uri: Option<String>,
   pub uris: Option<Vec<String>>,
   pub offset: Option<usize>,
@@ -193,6 +194,7 @@ impl App {
     });
     self.native_playback_recovery = Some(NativePlaybackRecoverySnapshot {
       generation,
+      disconnected_device_id: None,
       context_uri,
       uris,
       offset,
@@ -335,6 +337,7 @@ impl App {
         let generation = self.next_native_playback_generation();
         self.native_playback_recovery = Some(NativePlaybackRecoverySnapshot {
           generation,
+          disconnected_device_id: None,
           context_uri,
           uris,
           offset: Some(0),

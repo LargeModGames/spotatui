@@ -536,34 +536,17 @@ impl App {
     // A bound request needs a device ID. The ordinary transport can still
     // ask Spotify to use its current device when the report has no ID, and it
     // decides whether a rebuild of our own device comes back playing.
-    self.external_spotify_context().filter(|context| {
-      !self.soloist_is_target()
-        && spotify_device_id(context).is_some()
-        && !self.names_own_device(context)
-    })
-  }
-
-  /// Whether Spotify reports our own device, which can outlive its player. The
-  /// teardown forgets the ID, so the name answers while a restore is waiting.
-  fn names_own_device(&self, context: &CurrentPlaybackContext) -> bool {
+    let context = self.external_spotify_context()?;
+    let device_id = spotify_device_id(context)?;
+    let native_id = self.native_device_id.as_deref();
     #[cfg(feature = "streaming")]
-    {
-      match &self.native_device_id {
-        Some(id) => context.device.id.as_ref() == Some(id),
-        None => {
-          self.native_playback_recovery.is_some()
-            && context
-              .device
-              .name
-              .eq_ignore_ascii_case(&self.user_config.behavior.streaming_device_name)
-        }
-      }
-    }
-    #[cfg(not(feature = "streaming"))]
-    {
-      let _ = context;
-      false
-    }
+    let native_id = native_id.or_else(|| {
+      self
+        .native_playback_recovery
+        .as_ref()
+        .and_then(|snapshot| snapshot.disconnected_device_id.as_deref())
+    });
+    (native_id != Some(device_id) && !self.soloist_is_target()).then_some(context)
   }
 
   fn external_spotify_context(&self) -> Option<&CurrentPlaybackContext> {
@@ -2124,17 +2107,49 @@ mod tests {
 
   #[cfg(feature = "streaming")]
   #[test]
-  fn a_phone_stays_bound_while_our_own_player_is_rebuilt() {
+  fn a_phone_stays_bound_during_a_rebuild_even_if_it_shares_our_device_name() {
     let (mut app, rx, _recovery_rx) = parked_native_app();
-    // Unlike a park, the teardown after a failed reconnect forgets the device ID.
     app.native_parked = false;
-    app.native_device_id = None;
-    app.current_playback_context = Some(make_external_context());
+    let mut phone = make_external_context();
+    phone.device.name = app.user_config.behavior.streaming_device_name.clone();
+    assert_ne!(app.native_device_id, phone.device.id);
+    app.runtime_state.spotify_device_id = phone.device.id.clone();
+
+    app.force_native_streaming_recovery(true);
+    assert!(app.native_backend_pending && app.native_device_id.is_none());
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::GetCurrentPlayback)));
+    app.set_polled_playback(phone, Instant::now());
+    assert_eq!(app.playback_owner(), PlaybackOwner::Spotify);
+    let snapshot = crate::core::plugin_api::playback_state(&app).unwrap();
+    assert!(snapshot.is_playing && !snapshot.shuffle);
 
     app.toggle_playback();
+    app.shuffle();
 
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(request))
-      if request.device_id() == Some("external") && !request.enabled));
+    for (control, enabled) in [
+      (SpotifyControl::Playing, false),
+      (SpotifyControl::Shuffle, true),
+    ] {
+      assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(request))
+        if request.device_id() == Some("external") && request.control == control
+          && request.enabled == enabled && app.spotify_control_is_current(&request)));
+    }
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn the_old_device_id_stays_local_only_while_its_recovery_snapshot_survives() {
+    let (mut app, _rx, _recovery_rx) = parked_native_app();
+    app.native_parked = false;
+    let mut old_device = make_external_context();
+    old_device.device.id = app.native_device_id.clone();
+    app.force_native_streaming_recovery(true);
+    app.set_polled_playback(old_device, Instant::now());
+
+    assert!(app.spotify_control_context().is_none());
+    app.clear_native_playback_recovery();
+    assert!(app.spotify_control_context().is_some());
   }
 
   #[cfg(feature = "streaming")]

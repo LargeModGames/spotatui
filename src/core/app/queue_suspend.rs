@@ -727,6 +727,7 @@ mod tests {
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
     app.native_playback_recovery = Some(NativePlaybackRecoverySnapshot {
       generation: 1,
+      disconnected_device_id: None,
       context_uri: None,
       uris: Some(vec![
         "spotify:track:a".to_string(),

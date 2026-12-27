@@ -4484,6 +4484,7 @@ mod tests {
   fn native_restore_request_preserves_paused_position_and_options() {
     let snapshot = NativePlaybackRecoverySnapshot {
       generation: 7,
+      disconnected_device_id: None,
       context_uri: Some("spotify:playlist:context".to_string()),
       uris: None,
       offset: Some(3),
@@ -4517,6 +4518,7 @@ mod tests {
   fn native_restore_request_clamps_position_to_track_duration() {
     let snapshot = NativePlaybackRecoverySnapshot {
       generation: 8,
+      disconnected_device_id: None,
       context_uri: None,
       uris: Some(vec!["spotify:track:finished".to_string()]),
       offset: Some(0),
