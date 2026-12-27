@@ -521,7 +521,9 @@ impl App {
       }
       return Some(|strings| strings.status.app.spotify_parked);
     }
-    if has_track && self.playback_owner() != PlaybackOwner::None {
+    if (has_track && self.playback_owner() != PlaybackOwner::None)
+      || self.soloist_has_current_item()
+    {
       return None;
     }
     Some(|strings| strings.status.app.nothing_playing)

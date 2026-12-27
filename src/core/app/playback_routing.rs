@@ -607,6 +607,22 @@ impl App {
     }
   }
 
+  /// The device can report an item before the first playback poll supplies a context.
+  pub(super) fn soloist_has_current_item(&self) -> bool {
+    #[cfg(feature = "soloist")]
+    if self.soloist_is_target() {
+      use crate::infra::soloist::protocol::Status;
+      return self.soloist_link.as_ref().is_some_and(|link| {
+        let state = link.snapshot();
+        state.logged_in
+          && state.is_active
+          && state.status != Status::Idle
+          && state.item_uri.is_some_and(|uri| !uri.trim().is_empty())
+      });
+    }
+    false
+  }
+
   /// Write Soloist's live state over the stored context when it is Soloist's,
   /// and restart the tick's position clock from it. A `polled` context always
   /// restarts it (its API item and progress come from one response); nothing

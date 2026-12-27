@@ -1511,6 +1511,60 @@ mod tests {
     (Network::new(None, &app), rx)
   }
 
+  #[cfg(feature = "soloist")]
+  #[tokio::test]
+  async fn dj_skip_reaches_an_active_soloist_before_the_first_poll() {
+    use crate::infra::dj::tools::execute_app_only;
+    use crate::infra::soloist::protocol::{Command, Event, PlaybackState, Status};
+    use crate::infra::soloist::SoloistLink;
+
+    let (mut network, events) = network_with_events();
+    let (session, _fake) = fake_spotify_login("http://127.0.0.1:1/v1/".into());
+    network.spotify = Some(session);
+    let (link, mut commands) = SoloistLink::test_pair("soloist-device");
+    {
+      let mut app = network.app.lock().await;
+      app.spotify_connected = true;
+      app.install_soloist_link(link.clone());
+    }
+    let uri = format!("spotify:track:{TEST_TRACK_ID}");
+    for (status, is_active, item, can_skip) in [
+      (Status::Idle, true, Some(&uri), false),
+      (Status::Playing, false, Some(&uri), false),
+      (Status::Playing, true, None, false),
+      (Status::Playing, true, Some(&uri), true),
+    ] {
+      {
+        let mut app = network.app.lock().await;
+        app.apply_soloist_event(
+          &link,
+          &Event::State(Box::new(PlaybackState {
+            status,
+            item_uri: item.cloned(),
+            is_active,
+            ..Default::default()
+          })),
+        );
+        assert!(app.soloist_is_target());
+        assert!(crate::infra::media_metadata::tracking_playback_snapshot(&app).is_none());
+      }
+      let result = execute_app_only(&network.app, &DjToolCall::SkipTrack, None)
+        .await
+        .unwrap();
+      if !can_skip {
+        assert!(result.is_error);
+        assert_eq!(result.text, "Nothing is playing");
+        assert!(events.try_recv().is_err());
+        continue;
+      }
+      assert!(!result.is_error, "{}", result.text);
+      let event = events.try_recv().unwrap();
+      assert!(matches!(event, IoEvent::NextTrack));
+      network.handle_network_event(event).await;
+      assert_eq!(commands.try_recv().unwrap().command, Command::SkipNext);
+    }
+  }
+
   #[tokio::test]
   async fn play_now_without_a_spotify_session_reports_an_error_without_dispatching() {
     let (mut network, events) = network_with_events();
