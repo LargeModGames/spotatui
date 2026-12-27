@@ -3172,6 +3172,43 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_pause_before_a_device_switch_still_reaches_the_old_device() {
+    use crate::core::{action::Action, test_helpers::playing_with_art};
+    use std::{cell::RefCell, rc::Rc};
+
+    let (app, rx) = app_with_a_session_and_channel();
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    {
+      let mut app = app.lock().await;
+      app.set_polled_playback(
+        playing_with_art("0000000000000000000001", ""),
+        std::time::Instant::now(),
+      );
+      app.apply(Action::Pause);
+      app.apply(Action::TransferPlayback {
+        device_id: "speaker".into(),
+        persist: false,
+      });
+    }
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&calls);
+    let _fake = requests::fake::use_scripted_spotify(move |_, path, _, _| {
+      seen.borrow_mut().push(path.to_owned());
+      match path {
+        "me/player/pause" => Ok(serde_json::Value::Null),
+        "me/player" => Err(player_api_error(
+          reqwest::StatusCode::BAD_REQUEST,
+          "rejected",
+        )),
+        _ => panic!("unexpected request"),
+      }
+    });
+    network.handle_network_event(rx.try_recv().unwrap()).await;
+    network.handle_network_event(rx.try_recv().unwrap()).await;
+    assert_eq!(*calls.borrow(), ["me/player/pause", "me/player"]);
+  }
+
+  #[tokio::test]
   async fn a_queued_pause_still_reaches_spotify_before_a_rejected_next() {
     use crate::core::{action::Action, app::SpotifyControl, test_helpers::playing_with_art};
     use reqwest::{Method, StatusCode};

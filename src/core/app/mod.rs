@@ -826,12 +826,12 @@ impl App {
       self.dispatch_without_spinner(action);
       return;
     }
-    let starts_or_transfers_playback = matches!(
-      action,
-      IoEvent::StartPlayback(Some(_), _, _)
-        | IoEvent::StartPlayback(_, Some(_), _)
-        | IoEvent::TransferPlaybackToDevice(..)
-    );
+    let transfers_playback = matches!(action, IoEvent::TransferPlaybackToDevice(..));
+    let starts_or_transfers_playback = transfers_playback
+      || matches!(
+        action,
+        IoEvent::StartPlayback(Some(_), _, _) | IoEvent::StartPlayback(_, Some(_), _)
+      );
     let invalidates_seek = starts_or_transfers_playback
       || matches!(
         action,
@@ -848,7 +848,12 @@ impl App {
     if replaces_idle_resume {
       self.confirmed_idle_spotify_resume = None;
     }
-    if starts_or_transfers_playback {
+    if transfers_playback {
+      // The switch can fail. A pause already queued for the old device still applies then.
+      self
+        .pending_spotify_playing
+        .take_if(|request| request.enabled);
+    } else if starts_or_transfers_playback {
       self.pending_spotify_playing = None;
     }
   }
