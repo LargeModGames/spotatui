@@ -67,10 +67,8 @@ pub fn placeholder_uri(tracks: &[TrackInfo], index: usize) -> Option<String> {
     .and_then(|t| t.uri.clone())
 }
 
-/// Put the metadata a source resolved for `uri` in place of its placeholder,
-/// only while that placeholder is still the current row (`tracks[index]`). A
-/// lookup that lands after a skip, a new queue, or a row that already has
-/// real metadata changes nothing. The row keeps `uri`, so routing never moves.
+/// Replace a matching placeholder, keeping its routing URI. A YouTube download
+/// can also supply a duration that the original search or playlist lacked.
 /// Returns whether the row changed.
 #[cfg(feature = "queue-download")]
 pub fn apply_resolved(
@@ -82,11 +80,28 @@ pub fn apply_resolved(
   let Some(row) = tracks.get_mut(index) else {
     return false;
   };
-  if !is_placeholder(row) || row.uri.as_deref() != Some(uri) {
+  if row.uri.as_deref() != Some(uri) {
     return false;
+  }
+  if !is_placeholder(row) {
+    return fill_youtube_duration(row, &resolved);
   }
   resolved.uri = Some(uri.to_string());
   *row = resolved;
+  true
+}
+
+#[cfg(feature = "queue-download")]
+fn fill_youtube_duration(row: &mut TrackInfo, resolved: &TrackInfo) -> bool {
+  use crate::core::queue::{queue_item_source, QueueItemSource};
+  if row.duration_ms != 0
+    || resolved.duration_ms == 0
+    || row.uri != resolved.uri
+    || row.uri.as_deref().map(queue_item_source) != Some(QueueItemSource::YouTube)
+  {
+    return false;
+  }
+  row.duration_ms = resolved.duration_ms;
   true
 }
 
@@ -686,6 +701,14 @@ mod tests {
       // Out of range (the session was replaced by a shorter one).
       let late = track("youtube:aaaaaaaaaaa", "First");
       assert!(!apply_resolved(&mut tracks, 5, "youtube:aaaaaaaaaaa", late));
+
+      let mut named = track(&uris[1], "From the playlist");
+      named.duration_ms = 0;
+      tracks[1] = named;
+      let late = track(&uris[0], "First");
+      assert!(!apply_resolved(&mut tracks, 1, &uris[0], late.clone()));
+      assert!(!apply_resolved(&mut tracks, 1, &uris[1], late));
+      assert_eq!(tracks[1].duration_ms, 0);
     }
 
     #[test]

@@ -483,7 +483,7 @@ async fn play_queued_subsonic(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &st
   let handle = tokio::spawn(async move {
     let result = crate::infra::subsonic::dispatch::download_for_queue(&source, &uri)
       .await
-      .map(|tmp| (tmp, None));
+      .map(|tmp| (tmp, None, None));
     finish_decoded_fetch(&app_for_spawn, fetch_id, result, &name).await;
   });
 
@@ -509,7 +509,7 @@ async fn play_queued_qobuz(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &str) 
   let handle = tokio::spawn(async move {
     let result = crate::infra::qobuz::dispatch::download_for_queue(&source, &uri, quality)
       .await
-      .map(|(tmp, label)| (tmp, Some(label)));
+      .map(|(tmp, label)| (tmp, Some(label), None));
     finish_decoded_fetch(&app_for_spawn, fetch_id, result, &name).await;
   });
 
@@ -540,7 +540,7 @@ async fn play_queued_youtube(app: &Arc<Mutex<App>>, track: &TrackInfo, uri: &str
   let handle = tokio::spawn(async move {
     let result = crate::infra::youtube::dispatch::download_for_queue(&source, &uri)
       .await
-      .map(|tmp| (tmp, None));
+      .map(|(tmp, resolved)| (tmp, None, resolved));
     finish_decoded_fetch(&app_for_spawn, fetch_id, result, &name).await;
   });
 
@@ -810,7 +810,7 @@ fn report_fetch_failure(app: &mut App, track_name: &str, err: &anyhow::Error) {
 async fn finish_decoded_fetch(
   app: &Arc<Mutex<App>>,
   fetch_id: u64,
-  result: anyhow::Result<(tempfile::NamedTempFile, Option<String>)>,
+  result: anyhow::Result<(tempfile::NamedTempFile, Option<String>, Option<TrackInfo>)>,
   track_name: &str,
 ) {
   use crate::infra::queue::QueueNowPlaying;
@@ -819,7 +819,7 @@ async fn finish_decoded_fetch(
     Some(QueueNowPlaying::Decoded(d)) if d.fetch_id == fetch_id => Arc::clone(&d.player),
     _ => return, // superseded — the tempfile drops here
   };
-  let (tmp, quality) = match result {
+  let (tmp, quality, resolved) = match result {
     Ok(fetched) => fetched,
     Err(e) => {
       report_fetch_failure(&mut guard, track_name, &e);
@@ -863,6 +863,9 @@ async fn finish_decoded_fetch(
     player.resume();
   }
   if let Some(QueueNowPlaying::Decoded(d)) = guard.queue_now.as_mut() {
+    if let Some(resolved) = resolved {
+      super::fill_youtube_duration(&mut d.track, &resolved);
+    }
     d.tempfile = Some(tmp);
     d.quality = quality;
     d.advancing = false;
@@ -1609,6 +1612,44 @@ mod tests {
       ))),
       rx,
     )
+  }
+
+  #[cfg(all(
+    feature = "youtube",
+    feature = "local-files",
+    feature = "internet-radio"
+  ))]
+  #[tokio::test]
+  async fn a_queued_youtube_download_fills_the_missing_duration_of_the_current_slot() {
+    use crate::core::test_helpers::queued_track;
+    use crate::infra::media_metadata::tracking_playback_snapshot;
+
+    let app = test_app();
+    let player = Arc::new(LocalPlayer::without_audio_device());
+    let mut item = queued_track("youtube:vid2", "Set");
+    item.duration_ms = 0;
+    let old_id = publish_pending_decoded(&app, &player, &item).await;
+    let fetch_id = publish_pending_decoded(&app, &player, &item).await;
+    let download = || {
+      let tmp = tempfile::NamedTempFile::with_suffix(".wav").unwrap();
+      crate::infra::audio::write_wav(tmp.path(), 44_100, 4_410);
+      let resolved = queued_track("youtube:vid2", "Set (video)");
+      Ok((tmp, None, Some(resolved)))
+    };
+
+    finish_decoded_fetch(&app, old_id, download(), &item.name).await;
+    assert_eq!(
+      app.lock().await.current_persisted_session().unwrap().queue,
+      [item.clone()]
+    );
+    finish_decoded_fetch(&app, fetch_id, download(), &item.name).await;
+
+    let guard = app.lock().await;
+    let snapshot = tracking_playback_snapshot(&guard).unwrap();
+    let session = guard.current_persisted_session().unwrap();
+    assert_eq!(snapshot.metadata.duration_ms, 180_000);
+    item.duration_ms = 180_000;
+    assert_eq!(session.queue, [item]);
   }
 
   #[cfg(all(feature = "youtube", feature = "streaming"))]

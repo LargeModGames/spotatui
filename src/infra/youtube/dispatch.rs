@@ -668,9 +668,11 @@ fn download_error_message(
 /// Download the audio for `uri` into a tempfile, for the native queue engine's
 /// off-pump fetch (playing is the queue's job — it re-checks that the queue
 /// slot is still current before touching the shared player).
-pub(crate) async fn download_for_queue(source: &YouTubeSource, uri: &str) -> Result<NamedTempFile> {
-  let video_id = video_id_from_uri(uri)?.to_string();
-  download_audio(source, &video_id).await.map(|(tmp, _)| tmp)
+pub(crate) async fn download_for_queue(
+  source: &YouTubeSource,
+  uri: &str,
+) -> Result<(NamedTempFile, Option<TrackInfo>)> {
+  download_audio(source, video_id_from_uri(uri)?).await
 }
 
 /// Decode-failure hint: without ffmpeg on `$PATH`, yt-dlp leaves the download
@@ -792,7 +794,6 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
       let volume = app.lock().await.runtime_state.volume_percent;
       player.set_volume(volume);
 
-      // An off-screen URI (#716) takes the title the download printed.
       if let Some(track) = resolved {
         apply_resolved(&mut tracks, index, &uri_for_video_id(&video_id), track);
       }
@@ -1175,8 +1176,8 @@ fn row_of(tracks: &[TrackInfo], hint: usize, uri: &str) -> usize {
 /// dropped here, which is safe: the stage already cleared it from the sink.
 /// A stage that a newer change superseded before its claim is committed while
 /// the session waits for that change, because its track is the one in the
-/// sink. `resolved` replaces the row only while that row is the URI's
-/// placeholder (#716).
+/// sink. `resolved` replaces the row while it is the URI's placeholder (#716),
+/// and otherwise only fills a missing duration.
 ///
 /// Returns `false` when nothing was committed: a stale or cancelled stage, or
 /// one that failed with no device recovery to replay it.
@@ -2459,16 +2460,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_download_fills_the_missing_duration_of_a_named_recording() {
+      use crate::core::persisted_playback::PersistedPlayback;
+      use crate::infra::media_metadata::tracking_playback_snapshot;
+      use crate::infra::youtube::{track_from_download_output, video_to_track_info};
+
+      let (app, _player, _output) = fetching_app(0, 1, CURRENT);
+      let flat =
+        serde_json::from_str(r#"{"id":"vid2","title":"Set","channel":"Band","duration":null}"#)
+          .unwrap();
+      app.lock().await.youtube_playback.as_mut().unwrap().tracks[1] = video_to_track_info(&flat);
+      let resolved = track_from_download_output(
+        r#"{"id":"vid2","title":"Set (video)","duration":249}"#,
+        "vid2",
+      );
+      assert_eq!(resolved.as_ref().unwrap().duration_ms, 249_000);
+      finish_fetch(&app, CURRENT, "vid2", Ok((wav_file(), resolved))).await;
+
+      let guard = app.lock().await;
+      let snapshot = tracking_playback_snapshot(&guard).unwrap();
+      assert_eq!(snapshot.metadata.title, "Set");
+      let Some(PersistedPlayback::YouTube { tracks, index, .. }) =
+        guard.current_persisted_playback()
+      else {
+        panic!("expected a saved YouTube session")
+      };
+      assert_eq!(index, 1);
+      assert_eq!(tracks[index].artists, ["Band"]);
+      assert_eq!(
+        (snapshot.metadata.duration_ms, tracks[index].duration_ms),
+        (249_000, 249_000)
+      );
+    }
+
+    #[tokio::test]
     async fn the_current_download_is_staged_and_committed() {
       let (app, player, _output) = fetching_app(0, 1, CURRENT);
       let tmp = wav_file();
       let path = tmp.path().to_path_buf();
 
-      finish_fetch(&app, CURRENT, "vid2", Ok((tmp, None))).await;
+      let mut resolved = video("youtube:vid2", "From the download");
+      resolved.duration_ms = 249_000;
+      finish_fetch(&app, CURRENT, "vid2", Ok((tmp, Some(resolved)))).await;
 
       let guard = app.lock().await;
       let s = guard.youtube_playback.as_ref().unwrap();
       assert_eq!(s.index, 1);
+      assert_eq!(s.tracks[1].duration_ms, 1000);
       assert!(s.file_is_current());
       assert!(!s.advancing);
       assert!(s.fetch.is_none());
@@ -2638,9 +2676,11 @@ mod tests {
     #[tokio::test]
     async fn a_stage_superseded_by_a_newer_change_is_committed_while_that_change_waits() {
       let (app, _player, _output) = fetching_app(0, 1, CURRENT);
+      app.lock().await.youtube_playback.as_mut().unwrap().tracks[1].duration_ms = 0;
       let tmp = wav_file();
       let path = tmp.path().to_path_buf();
-      let track = claim(&app, CURRENT, 1, tmp).await;
+      let mut track = claim(&app, CURRENT, 1, tmp).await;
+      track.resolved = Some(video("youtube:vid2", "From the download"));
       newer_change(&app, 2).await;
 
       assert!(commit_index(&app, track, true).await);
@@ -2648,6 +2688,10 @@ mod tests {
       let guard = app.lock().await;
       let s = guard.youtube_playback.as_ref().unwrap();
       assert_eq!(s.index, 1);
+      assert_eq!(
+        s.tracks[1].duration_ms, 1000,
+        "it plays until the newer change is staged"
+      );
       assert_eq!(s.tempfile.path(), path);
       assert_eq!(s.pending_index, Some(2));
       assert!(s.advancing, "the newer change keeps the latch");
