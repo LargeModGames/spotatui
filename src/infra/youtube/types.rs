@@ -21,10 +21,19 @@ pub struct YtVideo {
   /// some flat rows.
   #[serde(default)]
   pub duration: Option<f64>,
+  /// yt-dlp's explicit live status, when available in the flat search.
+  #[serde(default)]
+  pub live_status: Option<String>,
   #[serde(default)]
   pub view_count: Option<u64>,
   /// Best thumbnail URL. yt-dlp emits a top-level `thumbnail` string; `None`
   /// for sparse flat rows that omit it.
   #[serde(default)]
   pub thumbnail: Option<String>,
+}
+
+impl YtVideo {
+  pub(super) fn is_live_or_upcoming(&self) -> bool {
+    matches!(self.live_status.as_deref(), Some("is_live" | "is_upcoming"))
+  }
 }

@@ -93,6 +93,20 @@ describe("Search", () => {
     expect(html).toMatch(/class="search-row now"[^]*?Playing: <\/span>Stay/);
   });
 
+  it("marks YouTube livestreams while leaving unknown recording durations blank", () => {
+    const recording = {
+      ...track("Recording", "recorded", "youtube:recorded"),
+      duration_ms: 0,
+    };
+    const live = { ...recording, is_playable: false };
+    expect(render({ ...results, tracks: [recording] })).not.toContain(
+      '<span class="time">live</span>',
+    );
+    expect(render({ ...results, tracks: [live] })).toContain(
+      '<span class="time">live</span>',
+    );
+  });
+
   it("offers the filter chips with All pressed and the empty kinds disabled", () => {
     const html = render(results);
     expect(html).toMatch(/aria-pressed="true">All</);

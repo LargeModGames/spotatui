@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use super::{
   discard_partial_download, is_nonempty_file, run_with_embedded_fallback, video_id_from_uri,
-  YouTubeSource, EMBEDDED_PLAYER_CLIENTS,
+  DownloadKind, YouTubeSource, EMBEDDED_PLAYER_CLIENTS,
 };
 use crate::core::app::App;
 use crate::core::video::{
@@ -178,7 +178,7 @@ where
   let total_secs = total_timeout.as_secs();
   let deadline = Instant::now() + total_timeout;
 
-  let work = run_with_embedded_fallback(|embedded| {
+  let work = run_with_embedded_fallback(DownloadKind::Video, |embedded| {
     let args: Vec<String> = video_download_args(dest_str, url, &res_sort, embedded)
       .into_iter()
       .map(str::to_string)
@@ -541,6 +541,31 @@ mod tests {
 
     assert!(matches!(outcome, DownloadResult::NoVideo));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+  }
+
+  #[tokio::test]
+  async fn a_video_retry_can_recover_after_empty_primary_output() {
+    let tmp = NamedTempFile::with_suffix(".mp4").unwrap();
+    let dest = tmp.path();
+    let (_tx, rx) = watch::channel(());
+
+    let outcome = download_video_with(
+      dest,
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      VideoClass::Sixel,
+      Duration::from_secs(180),
+      rx,
+      |args, _| async move {
+        if args.iter().any(|arg| arg == EMBEDDED_PLAYER_CLIENTS) {
+          tokio::fs::write(dest, b"mock video").await?;
+        }
+        Ok("{\"vcodec\":\"avc1\",\"is_live\":false}\n".to_string())
+      },
+    )
+    .await;
+
+    assert!(matches!(outcome, DownloadResult::Ready(_)), "{outcome:?}");
+    assert_eq!(tokio::fs::read(dest).await.unwrap(), b"mock video");
   }
 
   #[tokio::test]

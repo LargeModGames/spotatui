@@ -4,6 +4,7 @@ import type { NowPlaying } from "./bindings/NowPlaying";
 import type { QueuePayload } from "./bindings/QueuePayload";
 import type { TrackInfo } from "./bindings/TrackInfo";
 import { QueueDrawer } from "./QueueDrawer";
+import { EN } from "./i18n";
 
 const track = (name: string, uri: string): TrackInfo => ({
   uri,
@@ -113,6 +114,29 @@ describe("QueueDrawer", () => {
       /<strong>Episode 400<\/strong><span>Lex Fridman Podcast<\/span>/,
     );
     expect(html).toContain("1:00:00");
+  });
+
+  it("leaves unknown YouTube recording durations blank in the queue", () => {
+    const recording = track("Recorded set", "youtube:recorded123");
+    const html = drawer("youtube:recorded123", {
+      ...queue,
+      native: [
+        { ...recording, duration_ms: 0 },
+        {
+          ...track("Live set", "youtube:livestream1"),
+          duration_ms: 0,
+          is_playable: false,
+        },
+        recording,
+        { ...track("Station", "radio:station"), duration_ms: 0 },
+      ],
+    });
+    expect(html.match(/<span class="time">[^<]*<\/span>/g)).toEqual([
+      '<span class="time"></span>',
+      `<span class="time">${EN.live}</span>`,
+      '<span class="time">4:03</span>',
+      `<span class="time">${EN.live}</span>`,
+    ]);
   });
 
   it("hides the Spotify queue while another source plays", () => {

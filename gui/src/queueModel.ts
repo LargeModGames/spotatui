@@ -12,6 +12,7 @@ export interface QueueLine {
   subtitle: string;
   image: string | null;
   duration_ms: number;
+  is_playable: boolean;
 }
 
 export function trackLine(track: TrackInfo): QueueLine {
@@ -21,6 +22,7 @@ export function trackLine(track: TrackInfo): QueueLine {
     subtitle: track.artists.join(", "),
     image: track.image_url,
     duration_ms: track.duration_ms,
+    is_playable: track.is_playable,
   };
 }
 
@@ -38,6 +40,7 @@ export function itemLine(
     subtitle: episode.show_name || s.podcast_episode,
     image: episode.image_url,
     duration_ms: episode.duration_ms,
+    is_playable: episode.is_playable,
   };
 }
 
