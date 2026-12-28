@@ -315,6 +315,7 @@ impl LocalPlayer {
     test,
     any(
       feature = "internet-radio",
+      feature = "local-files",
       feature = "youtube-video",
       all(feature = "subsonic", feature = "dj-core")
     )

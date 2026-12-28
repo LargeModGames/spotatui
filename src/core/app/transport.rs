@@ -481,6 +481,35 @@ impl App {
     self.dispatch_spotify_fallback(IoEvent::NextTrack);
   }
 
+  /// Where a manual Next moves the active decoded queue, or `None` at its end.
+  #[cfg_attr(not(feature = "dj-core"), allow(dead_code))]
+  fn decoded_next_index(&self) -> Option<usize> {
+    #[cfg(feature = "local-files")]
+    if let Some(local) = &self.local_playback {
+      let len = local.queue.len();
+      return crate::infra::queue::advance_index(local.index, len, self.decoded_repeat, true);
+    }
+    #[cfg(feature = "subsonic")]
+    if let Some(subsonic) = &self.subsonic_playback {
+      let len = subsonic.tracks.len();
+      return crate::infra::queue::advance_index(subsonic.index, len, self.decoded_repeat, true);
+    }
+    #[cfg(feature = "qobuz")]
+    if let Some(qobuz) = &self.qobuz_playback {
+      let len = qobuz.tracks.len();
+      return crate::infra::queue::advance_index(qobuz.index, len, self.decoded_repeat, true);
+    }
+    #[cfg(feature = "youtube")]
+    if let Some(youtube) = &self.youtube_playback {
+      let (index, len) = (
+        youtube.pending_index.unwrap_or(youtube.index),
+        youtube.tracks.len(),
+      );
+      return crate::infra::queue::advance_index(index, len, self.decoded_repeat, true);
+    }
+    None
+  }
+
   /// Why [`Self::next_track`] would do nothing now, as the message to show, or
   /// `None` when it acts. The checks follow the arms of `next_track` in order.
   /// `has_track` says whether the playback snapshot names a track.
@@ -521,6 +550,12 @@ impl App {
         return Some(|strings| strings.status.app.native_reconnecting);
       }
       return Some(|strings| strings.status.app.spotify_parked);
+    }
+    if pending.is_none()
+      && self.active_queueable_decoded_source()
+      && self.decoded_next_index().is_none()
+    {
+      return Some(|strings| strings.status.app.no_next_track);
     }
     // The serial pump runs the skip once the first track finishes loading.
     if (has_track && self.playback_owner() != PlaybackOwner::None)
@@ -713,6 +748,52 @@ impl App {
 mod tests {
   use super::*;
   use crate::core::app::test_support::*;
+
+  #[cfg(feature = "local-files")]
+  #[test]
+  fn next_is_refused_on_the_last_decoded_track_unless_repeat_wraps() {
+    use crate::core::source::Source;
+    use crate::infra::{audio::LocalPlayer, local::LocalPlaybackState, queue::RepeatMode};
+
+    for (repeat, refused) in [
+      (RepeatMode::Off, true),
+      (RepeatMode::Track, true),
+      (RepeatMode::Context, false),
+    ] {
+      let mut app = make_app_simple();
+      app.claim_decoded_sink(Source::Local);
+      app.local_playback = Some(LocalPlaybackState {
+        player: std::sync::Arc::new(LocalPlayer::without_audio_device()),
+        queue: vec!["file:///a.wav".into(), "file:///b.wav".into()],
+        index: 1,
+        name: "B".into(),
+        generated_name: None,
+        artists: String::new(),
+        album: String::new(),
+        duration_ms: 1_000,
+        advancing: false,
+        shuffle_backup: None,
+        failed_since_played: Default::default(),
+        resume_at: None,
+      });
+      app.decoded_repeat = repeat;
+
+      let message = app
+        .next_track_refusal(true)
+        .map(|refusal| refusal(app.strings()));
+      assert_eq!(message, refused.then_some("This is the last track"));
+
+      let start = app.claim_decoded_start(Source::Local, Some((0, 2)));
+      assert!(
+        app.next_track_refusal(true).is_none(),
+        "the new queue has a next track"
+      );
+      drop(start);
+
+      app.local_playback.as_mut().unwrap().index = 0;
+      assert!(app.next_track_refusal(true).is_none());
+    }
+  }
 
   #[cfg(all(feature = "soloist", feature = "audio-decode"))]
   #[test]
