@@ -3323,6 +3323,36 @@ exit 1
     );
   }
 
+  #[cfg(all(feature = "local-files", feature = "streaming"))]
+  #[tokio::test]
+  async fn a_queued_next_on_a_staged_track_cannot_skip_a_later_selection() {
+    let (app, rx) = test_app_with_rx();
+    let player = Arc::new(LocalPlayer::without_audio_device());
+    let a = track("file:///music/a.flac", "A");
+    let id = publish_pending_decoded(&app, &player, &a, None).await;
+    finish_local_queue_stage(&app, id).await;
+    {
+      let mut guard = app.lock().await;
+      guard.seed_native_parked();
+      guard
+        .native_queue
+        .extend([track("spotify:track:b", "B"), track("spotify:track:c", "C")]);
+      guard.next_track();
+      guard.play_queue_item("spotify:track:b", 0);
+    }
+
+    let next = rx.try_recv().unwrap();
+    let selection = rx.try_recv().unwrap();
+    assert!(matches!(next, IoEvent::SkipDecodedQueueTrack(origin, _) if origin == id));
+    assert!(matches!(selection, IoEvent::AdvanceNativeQueue));
+    assert!(route_queue_event(&app, &next).await);
+    assert!(route_queue_event(&app, &selection).await);
+
+    let guard = app.lock().await;
+    assert_eq!(guard.queue_now_display().as_deref(), Some("B - Artist"));
+    assert_eq!(guard.native_queue, [track("spotify:track:c", "C")]);
+  }
+
   #[tokio::test]
   async fn device_loss_releases_the_decoded_sink_claim() {
     let app = test_app();

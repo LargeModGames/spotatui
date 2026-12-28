@@ -185,7 +185,8 @@ impl App {
   pub(crate) fn request_queue_successor_playback(&mut self, skip_origin: Option<u64>) {
     #[cfg(feature = "audio-decode-queue")]
     if let Some(QueueNowPlaying::Decoded(slot)) = self.queue_now.as_mut() {
-      if slot.advancing {
+      // A selection also supersedes any Next queued after staging finished.
+      if slot.advancing || skip_origin.is_none() {
         slot.fetch_id = Self::next_queue_fetch_id();
       }
     }
