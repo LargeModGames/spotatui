@@ -1770,7 +1770,7 @@ mod tests {
 
   /// From the state `setup` makes, a skip must report `refusal` and send
   /// nothing, until an item waits in the queue and can take the sink.
-  #[cfg(feature = "internet-radio")]
+  #[cfg(any(feature = "internet-radio", feature = "streaming"))]
   async fn assert_skip_needs_a_waiting_item(setup: impl Fn(&mut App), refusal: &str) {
     use crate::infra::network::IoEvent;
 
