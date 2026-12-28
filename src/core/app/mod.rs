@@ -730,8 +730,8 @@ pub struct App {
   #[cfg(feature = "streaming")]
   native_parked: bool,
   #[cfg(feature = "streaming")]
-  /// The snapshot generation and the time of the original Play press.
-  parked_spotify_resume: Option<(u64, Instant)>,
+  /// The converted Play outlives its pending start while the restore is queued.
+  parked_spotify_resume: Option<(u64, StartPlaybackRequest)>,
   /// Armed when a native load is issued; a Playing/TrackChanged event disarms
   /// it. If it fires, the session is a zombie (passes `is_connected` but
   /// silently drops Spirc commands) and recovery is forced.

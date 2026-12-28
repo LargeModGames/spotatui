@@ -625,9 +625,10 @@ impl App {
   fn parked_spotify_resume_pending(&self) -> bool {
     self
       .parked_spotify_resume
-      .is_some_and(|(generation, pressed_at)| {
-        self.native_playback_restore_generation() == Some(generation)
-          && pressed_at.elapsed() <= max_parked_start_age()
+      .as_ref()
+      .is_some_and(|(generation, start)| {
+        self.native_playback_restore_generation() == Some(*generation)
+          && start.pressed_at.elapsed() <= max_parked_start_age()
       })
       && matches!(
         self.playback_owner(),

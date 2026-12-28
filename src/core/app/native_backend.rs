@@ -597,7 +597,11 @@ impl App {
   #[cfg(feature = "streaming")]
   pub(crate) fn exclude_recovery_time_from_parked_start(&mut self, duration: Duration) {
     self.native_rebuild_started_at = None;
-    let Some(pending) = self.pending_start_playback.as_mut() else {
+    let Some(pending) = self
+      .pending_start_playback
+      .as_mut()
+      .or_else(|| self.parked_spotify_resume.as_mut().map(|(_, start)| start))
+    else {
       return;
     };
     let age = Instant::now().saturating_duration_since(pending.pressed_at);
@@ -609,12 +613,16 @@ impl App {
   /// request the other would still accept.
   #[cfg(feature = "streaming")]
   pub(crate) fn pending_start_is_expired(&self) -> bool {
-    let now = Instant::now();
-    let credit = self.in_flight_recovery_credit(now);
     self
       .pending_start_playback
       .as_ref()
-      .is_some_and(|pending| pending.expired_at(now, credit))
+      .is_some_and(|pending| self.start_is_expired(pending))
+  }
+
+  #[cfg(feature = "streaming")]
+  pub(super) fn start_is_expired(&self, start: &StartPlaybackRequest) -> bool {
+    let now = Instant::now();
+    start.expired_at(now, self.in_flight_recovery_credit(now))
   }
 
   /// Replay a parked StartPlayback through the normal dispatch path. No-op
