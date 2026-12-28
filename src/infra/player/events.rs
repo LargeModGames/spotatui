@@ -2787,6 +2787,15 @@ mod tests {
 
   #[tokio::test(start_paused = true)]
   async fn a_queued_converted_play_expires_after_its_credited_window() {
+    queued_bare_play_expires_after_its_credited_window(true).await;
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_queued_play_that_was_never_converted_expires_after_its_credited_window() {
+    queued_bare_play_expires_after_its_credited_window(false).await;
+  }
+
+  async fn queued_bare_play_expires_after_its_credited_window(converted: bool) {
     use crate::core::{
       app::{max_parked_start_age, parked_start_window},
       auth::SpotifyLogin,
@@ -2809,7 +2818,9 @@ mod tests {
     app.park_start_playback(None, None, None, None);
     let pressed_at = Instant::now() - window - margin;
     app.pending_start_playback.as_mut().unwrap().pressed_at = pressed_at;
-    app.record_parked_spotify_resume(pressed_at);
+    if converted {
+      app.record_parked_spotify_resume(pressed_at);
+    }
     app.exclude_recovery_time_from_parked_start(2 * margin);
 
     let app = Arc::new(tokio::sync::Mutex::new(app));
@@ -2821,8 +2832,10 @@ mod tests {
     run_recovery_handler_until_parked(handle_streaming_recovery(ctx, backend)).await;
     let restore = rx
       .try_iter()
-      .find(|event| matches!(event, IoEvent::RestoreNativePlayback(g, true) if *g == snapshot))
-      .expect("the rebuild credit keeps the converted Play live at dispatch");
+      .find(|event| {
+        matches!(event, IoEvent::RestoreNativePlayback(g, yields) if (*g, *yields) == (snapshot, converted))
+      })
+      .expect("the rebuild credit keeps the Play live at dispatch");
     {
       let mut app = app.lock().await;
       assert!(app.pending_start_playback.is_none());

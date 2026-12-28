@@ -409,16 +409,16 @@ impl App {
       })
   }
 
+  /// Move the bare Play into the queued restore so delivery can still expire its
+  /// press. True means it was converted from an idle Play and yields to another device.
   #[cfg(feature = "streaming")]
   pub(crate) fn consume_bare_start_for_restore(&mut self, generation: u64) -> bool {
     let Some(start) = self.pending_start_playback.take() else {
       return false;
     };
-    if self.converted_spotify_resume_pressed_at(generation) != Some(start.pressed_at) {
-      return false;
-    }
+    let converted = self.converted_spotify_resume_pressed_at(generation) == Some(start.pressed_at);
     self.parked_spotify_resume = Some((generation, start));
-    true
+    converted
   }
 
   #[cfg(feature = "streaming")]
