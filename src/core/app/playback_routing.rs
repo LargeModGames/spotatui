@@ -44,6 +44,14 @@ impl PlaybackOwner {
   }
 }
 
+#[cfg(any(test, feature = "audio-decode"))]
+pub(super) struct DecodedSinkClaim {
+  source: Source,
+  // Only the start future holds a strong reference. Failure or cancellation
+  // ends the pending skip window without giving the sink back to Spotify.
+  pending: std::sync::Weak<()>,
+}
+
 /// The item a track-level action on "what is playing now" can act on.
 pub(super) enum PlayingItem<'a> {
   /// Spotify owns playback and the cached context names the item. Under
@@ -256,7 +264,44 @@ impl App {
   /// before it pauses librespot.
   #[cfg(any(test, feature = "audio-decode"))]
   pub(crate) fn claim_decoded_sink(&mut self, source: Source) {
-    self.decoded_sink_claim = Some(source);
+    self.decoded_sink_claim = Some(DecodedSinkClaim {
+      source,
+      pending: Default::default(),
+    });
+  }
+
+  #[cfg(any(test, feature = "audio-decode"))]
+  pub(crate) fn claim_decoded_start(
+    &mut self,
+    source: Source,
+    queue: Option<(usize, usize)>,
+  ) -> std::sync::Arc<()> {
+    let start = std::sync::Arc::new(());
+    let can_skip = queue.is_some_and(|(index, len)| {
+      let index = if self.decoded_shuffle { 0 } else { index };
+      crate::infra::queue::advance_index(index, len, self.decoded_repeat, true).is_some()
+    });
+    self.decoded_sink_claim = Some(DecodedSinkClaim {
+      source,
+      pending: if can_skip || source == Source::Radio {
+        std::sync::Arc::downgrade(&start)
+      } else {
+        Default::default()
+      },
+    });
+    start
+  }
+
+  pub(super) fn pending_decoded_start(&self) -> Option<Source> {
+    #[cfg(any(test, feature = "audio-decode"))]
+    {
+      let claim = self.decoded_sink_claim.as_ref()?;
+      claim.pending.upgrade().map(|_| claim.source)
+    }
+    #[cfg(not(any(test, feature = "audio-decode")))]
+    {
+      None
+    }
   }
 
   #[cfg(any(feature = "local-files", feature = "internet-radio"))]
@@ -1627,6 +1672,20 @@ mod tests {
     assert!(!PlaybackOwner::NativeSpotify.owns_local_sink());
     assert!(!PlaybackOwner::Spotify.owns_local_sink());
     assert!(!PlaybackOwner::None.owns_local_sink());
+  }
+
+  #[test]
+  fn a_pending_skip_needs_a_next_track_and_a_live_start() {
+    let mut app = make_app_simple();
+    let _last = app.claim_decoded_start(Source::Subsonic, Some((1, 2)));
+    assert!(app.next_track_refusal(false).is_some());
+
+    app.decoded_repeat = RepeatMode::Context;
+    let start = app.claim_decoded_start(Source::Subsonic, Some((1, 2)));
+    assert!(app.next_track_refusal(false).is_none());
+    drop(start);
+    assert!(app.next_track_refusal(false).is_some());
+    assert!(!app.native_should_drive());
   }
 
   #[test]

@@ -1345,6 +1345,7 @@ exec sleep 30"#,
       let result = crate::infra::audio::handoff::prepare_player(
         app.lock().await,
         Source::Local,
+        None,
         old_generation,
         prepared,
         0,

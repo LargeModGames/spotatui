@@ -510,8 +510,9 @@ impl App {
     if (decoded || native) && !self.native_queue.is_empty() {
       return None;
     }
+    let pending = self.pending_decoded_start();
     #[cfg(feature = "internet-radio")]
-    if decoded && self.radio_playback.is_some() {
+    if decoded && (self.radio_playback.is_some() || pending == Some(Source::Radio)) {
       return Some(|strings| strings.status.infra.radio_no_skip);
     }
     #[cfg(feature = "streaming")]
@@ -521,11 +522,10 @@ impl App {
       }
       return Some(|strings| strings.status.app.spotify_parked);
     }
-    // A source claims the sink before its first track has loaded. The pump runs
-    // the skip once that start returns.
+    // The serial pump runs the skip once the first track finishes loading.
     if (has_track && self.playback_owner() != PlaybackOwner::None)
       || self.soloist_has_current_item()
-      || self.decoded_sink_claimed()
+      || pending.is_some_and(|source| source != Source::Radio)
     {
       return None;
     }

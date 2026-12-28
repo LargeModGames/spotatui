@@ -694,7 +694,7 @@ pub struct App {
   /// start takes the sink. Covers the window in which every `*_playback` field
   /// is `None` for a source the user asked for.
   #[cfg(any(test, feature = "audio-decode"))]
-  decoded_sink_claim: Option<Source>,
+  decoded_sink_claim: Option<DecodedSinkClaim>,
   /// Supersedes a prepared start, including a restore running off the pump.
   #[cfg(any(feature = "local-files", feature = "internet-radio"))]
   decoded_start_generation: u64,

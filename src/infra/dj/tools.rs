@@ -1771,13 +1771,13 @@ mod tests {
   /// From the state `setup` makes, a skip must report `refusal` and send
   /// nothing, until an item waits in the queue and can take the sink.
   #[cfg(any(feature = "internet-radio", feature = "streaming"))]
-  async fn assert_skip_needs_a_waiting_item(setup: impl Fn(&mut App), refusal: &str) {
+  async fn assert_skip_needs_a_waiting_item<T>(setup: impl Fn(&mut App) -> T, refusal: &str) {
     use crate::infra::network::IoEvent;
 
     for queued in [false, true] {
       let (tx, rx) = std::sync::mpsc::channel();
       let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None);
-      setup(&mut app);
+      let _state = setup(&mut app);
       if queued {
         app
           .native_queue
@@ -1809,7 +1809,7 @@ mod tests {
     for queued in [false, true] {
       let (tx, rx) = std::sync::mpsc::channel();
       let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None);
-      app.claim_decoded_sink(crate::core::source::Source::Subsonic);
+      let _start = app.claim_decoded_start(crate::core::source::Source::Subsonic, Some((0, 2)));
       if queued {
         app
           .native_queue
@@ -1831,6 +1831,16 @@ mod tests {
         _ => panic!("expected a skip"),
       }
     }
+  }
+
+  #[cfg(feature = "internet-radio")]
+  #[tokio::test]
+  async fn skip_track_before_radio_is_published_needs_a_waiting_item() {
+    assert_skip_needs_a_waiting_item(
+      |app| app.claim_decoded_start(crate::core::source::Source::Radio, None),
+      "Live radio: no track skipping",
+    )
+    .await;
   }
 
   #[cfg(feature = "internet-radio")]

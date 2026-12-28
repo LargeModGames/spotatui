@@ -66,20 +66,28 @@ impl PreparedStart {
   }
 }
 
+pub(crate) struct PreparedPlayer {
+  pub player: Arc<LocalPlayer>,
+  // The caller may still have to wait for the App lock before publishing.
+  _start: Option<Arc<()>>,
+}
+
 pub(crate) async fn prepare_player(
   mut guard: MutexGuard<'_, App>,
   source: Source,
+  queue: Option<(usize, usize)>,
   generation: u64,
   prepared: PreparedStream,
   position_ms: u64,
   open_player: impl FnOnce() -> anyhow::Result<LocalPlayer> + Send + 'static,
-) -> Result<Option<Arc<LocalPlayer>>, StartError> {
+) -> Result<Option<PreparedPlayer>, StartError> {
   if !guard.decoded_start_is_current(generation) {
     return Ok(None);
   }
   let previous = guard
     .active_decoded_player()
     .or_else(|| guard.decoded_context_player());
+  let mut start = None;
   let player = match previous {
     Some(previous) if !previous.device_lost() => {
       let replacement = previous.prepare_replacement(prepared);
@@ -90,7 +98,7 @@ pub(crate) async fn prepare_player(
       if previous.is_none() {
         // With no decoded device to reuse, keep the native ownership rule:
         // claim before parking so native recovery cannot reopen over us.
-        guard.claim_decoded_sink(source);
+        start = Some(guard.claim_decoded_start(source, queue));
         #[cfg(feature = "streaming")]
         guard.release_native_for_decoded();
       }
@@ -112,7 +120,10 @@ pub(crate) async fn prepare_player(
     let _ =
       tokio::task::spawn_blocking(move || target.seek(Duration::from_millis(position_ms))).await;
   }
-  Ok(Some(player))
+  Ok(Some(PreparedPlayer {
+    player,
+    _start: start,
+  }))
 }
 
 #[cfg(feature = "local-files")]

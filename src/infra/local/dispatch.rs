@@ -325,9 +325,10 @@ pub(crate) async fn start_local_queue(
     .map_err(StartError::Task)?
     .map_err(StartError::Playback)?;
 
-    let Some(player) = prepare_player(
+    let Some(prepared) = prepare_player(
       app.lock().await,
       Source::Local,
+      (!restoring).then_some((index, queue.len())),
       generation,
       prepared,
       resume.position_ms,
@@ -340,7 +341,7 @@ pub(crate) async fn start_local_queue(
     let ready = PreparedStart {
       generation,
       source: Source::Local,
-      player,
+      player: prepared.player,
       paused: resume.paused,
       publish: Box::new(move |app, player| {
         let display_name = info.display_name(app.strings()).to_owned();

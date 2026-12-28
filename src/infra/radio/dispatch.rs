@@ -324,14 +324,23 @@ async fn finish_radio_with_player(
   let generation = guard.begin_decoded_start();
   let retuning = guard.radio_playback.is_some();
   guard.set_radio_retuning(retuning);
-  let player = prepare_player(guard, Source::Radio, generation, audio, 0, open_player).await;
+  let player = prepare_player(
+    guard,
+    Source::Radio,
+    None,
+    generation,
+    audio,
+    0,
+    open_player,
+  )
+  .await;
   let mut guard = app.lock().await;
   guard.set_radio_retuning(false);
   // A UI gesture can supersede the restore while an output opens.
   if !restore_is_current(&guard) || !guard.decoded_start_is_current(generation) {
     return;
   }
-  let player = match player {
+  let prepared = match player {
     Ok(Some(player)) => player,
     Ok(None) => return,
     Err(error) => {
@@ -350,7 +359,7 @@ async fn finish_radio_with_player(
   PreparedStart {
     generation,
     source: Source::Radio,
-    player,
+    player: prepared.player,
     paused,
     publish: Box::new(move |app, player| {
       let message = app.strings().status.infra.radio_playing(&station.name);
