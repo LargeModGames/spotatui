@@ -5465,6 +5465,41 @@ mod tests {
 
   #[cfg(feature = "streaming")]
   #[tokio::test]
+  async fn a_retried_play_that_was_never_converted_restores_without_an_idle_probe() {
+    use crate::core::{auth::SpotifyLogin, user_config::UserConfig};
+    use crate::infra::network::requests::fake::use_scripted_spotify;
+    use std::{sync::mpsc::channel, time::SystemTime};
+
+    let (tx, _rx) = channel();
+    let (recovery_tx, mut recovery_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.streaming_recovery_tx = Some(recovery_tx);
+    let generation = app.record_native_playback_request(
+      Some("spotify:playlist:ctx".into()),
+      None,
+      None,
+      true,
+      false,
+      RepeatState::Off,
+    );
+    app.park_start_playback(None, None, None, None);
+    assert!(!app.consume_bare_start_for_restore(generation));
+
+    // A reselect after the first delivery found no connected player yields to
+    // another device, but this Play never came from an idle one.
+    let app = Arc::new(tokio::sync::Mutex::new(app));
+    let _fake = use_scripted_spotify(|method, path, _, _| {
+      panic!("unexpected {method} {path}: only a converted Play is probed")
+    });
+    let mut network = Network::new(Some(SpotifyLogin::new()), &app);
+    network.restore_native_playback(generation, true).await;
+
+    assert!(recovery_rx.try_recv().unwrap().reselect_device);
+    assert_eq!(app.lock().await.native_playback_intent(), Some(true));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
   async fn an_expired_converted_play_is_retired_before_native_load() {
     use crate::core::{app::max_parked_start_age, user_config::UserConfig};
     use std::{sync::mpsc::channel, time::SystemTime};

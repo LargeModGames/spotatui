@@ -597,11 +597,12 @@ impl App {
   #[cfg(feature = "streaming")]
   pub(crate) fn exclude_recovery_time_from_parked_start(&mut self, duration: Duration) {
     self.native_rebuild_started_at = None;
-    let Some(pending) = self
-      .pending_start_playback
-      .as_mut()
-      .or_else(|| self.parked_spotify_resume.as_mut().map(|(_, start)| start))
-    else {
+    let Some(pending) = self.pending_start_playback.as_mut().or_else(|| {
+      self
+        .parked_spotify_resume
+        .as_mut()
+        .map(|resume| &mut resume.start)
+    }) else {
       return;
     };
     let age = Instant::now().saturating_duration_since(pending.pressed_at);

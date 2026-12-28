@@ -623,20 +623,15 @@ impl App {
 
   #[cfg(feature = "streaming")]
   fn parked_spotify_resume_pending(&self) -> bool {
-    self
-      .parked_spotify_resume
-      .as_ref()
-      .is_some_and(|(generation, start)| {
-        self.native_playback_restore_generation() == Some(*generation)
-          && start.pressed_at.elapsed() <= max_parked_start_age()
-      })
-      && matches!(
-        self.playback_owner(),
-        PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify
-      )
-      && (self.native_parked_here()
-        || self.current_playback_context.is_none()
-        || self.playback_owner() == PlaybackOwner::NativeSpotify)
+    self.parked_spotify_resume.as_ref().is_some_and(|resume| {
+      self.native_playback_restore_generation() == Some(resume.generation)
+        && resume.start.pressed_at.elapsed() <= max_parked_start_age()
+    }) && matches!(
+      self.playback_owner(),
+      PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify
+    ) && (self.native_parked_here()
+      || self.current_playback_context.is_none()
+      || self.playback_owner() == PlaybackOwner::NativeSpotify)
   }
 
   pub(crate) fn spotify_control_state(&self, control: SpotifyControl) -> Option<bool> {

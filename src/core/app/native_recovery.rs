@@ -157,6 +157,14 @@ impl NativePlaybackRecoverySnapshot {
 }
 
 #[cfg(feature = "streaming")]
+pub(super) struct ParkedSpotifyResume {
+  pub(super) generation: u64,
+  pub(super) start: StartPlaybackRequest,
+  /// Converted from an idle Play, so it still yields to another device.
+  converted: bool,
+}
+
+#[cfg(feature = "streaming")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativePlaybackRestoreAttempt {
   pub generation: u64,
@@ -388,25 +396,36 @@ impl App {
   pub(crate) fn record_parked_spotify_resume(&mut self, pressed_at: Instant) {
     let mut start = StartPlaybackRequest::pressed(None, None, None);
     start.pressed_at = pressed_at;
-    self.parked_spotify_resume = self
-      .native_playback_restore_generation()
-      .map(|generation| (generation, start));
+    self.parked_spotify_resume =
+      self
+        .native_playback_restore_generation()
+        .map(|generation| ParkedSpotifyResume {
+          generation,
+          start,
+          converted: true,
+        });
   }
 
   #[cfg(all(test, feature = "streaming"))]
   pub(crate) fn age_parked_spotify_resume(&mut self, delay: Duration) {
-    self.parked_spotify_resume.as_mut().unwrap().1.pressed_at -= delay;
+    let resume = self.parked_spotify_resume.as_mut().unwrap();
+    resume.start.pressed_at -= delay;
+  }
+
+  #[cfg(feature = "streaming")]
+  fn parked_spotify_resume_for(&self, generation: u64) -> Option<&ParkedSpotifyResume> {
+    self.parked_spotify_resume.as_ref().filter(|resume| {
+      resume.generation == generation
+        && self.native_playback_restore_generation() == Some(generation)
+    })
   }
 
   #[cfg(feature = "streaming")]
   pub(crate) fn converted_spotify_resume_pressed_at(&self, generation: u64) -> Option<Instant> {
     self
-      .parked_spotify_resume
-      .as_ref()
-      .and_then(|(current, start)| {
-        (*current == generation && self.native_playback_restore_generation() == Some(generation))
-          .then_some(start.pressed_at)
-      })
+      .parked_spotify_resume_for(generation)
+      .filter(|resume| resume.converted)
+      .map(|resume| resume.start.pressed_at)
   }
 
   /// Move the bare Play into the queued restore so delivery can still expire its
@@ -417,7 +436,11 @@ impl App {
       return false;
     };
     let converted = self.converted_spotify_resume_pressed_at(generation) == Some(start.pressed_at);
-    self.parked_spotify_resume = Some((generation, start));
+    self.parked_spotify_resume = Some(ParkedSpotifyResume {
+      generation,
+      start,
+      converted,
+    });
     converted
   }
 
@@ -426,16 +449,19 @@ impl App {
     if self
       .parked_spotify_resume
       .as_ref()
-      .is_some_and(|(current, _)| *current == generation)
+      .is_some_and(|resume| resume.generation == generation)
     {
       self.parked_spotify_resume = None;
     }
   }
 
-  /// Disarm a converted Play while keeping its snapshot available for a fresh press.
+  /// Disarm the parked Play while keeping its snapshot available for a fresh press.
   #[cfg(feature = "streaming")]
   pub(crate) fn abandon_parked_spotify_resume(&mut self, generation: u64) -> bool {
-    let Some(pressed_at) = self.converted_spotify_resume_pressed_at(generation) else {
+    let Some(pressed_at) = self
+      .parked_spotify_resume_for(generation)
+      .map(|resume| resume.start.pressed_at)
+    else {
       return false;
     };
     self.parked_spotify_resume = None;
@@ -453,12 +479,13 @@ impl App {
 
   #[cfg(feature = "streaming")]
   pub(crate) fn retire_expired_parked_spotify_resume(&mut self, generation: u64) -> bool {
-    let Some((current, resume)) = &self.parked_spotify_resume else {
+    let Some(resume) = &self.parked_spotify_resume else {
       return false;
     };
-    if *current != generation {
+    if resume.generation != generation {
       return false;
     }
+    let resume = &resume.start;
     let start = self
       .pending_start_playback
       .as_ref()
