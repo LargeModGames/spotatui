@@ -224,6 +224,18 @@ impl MacMediaManager {
     })
   }
 
+  /// A manager with no media thread; the receiver gets what would be published.
+  #[cfg(test)]
+  pub(crate) fn detached() -> (Self, mpsc::UnboundedReceiver<MacMediaCommand>) {
+    let (command_tx, command_rx) = mpsc::unbounded_channel();
+    let manager = Self {
+      event_rx: std::sync::Mutex::new(None),
+      command_tx,
+      remote_owned: tokio::sync::watch::channel(false).0,
+    };
+    (manager, command_rx)
+  }
+
   /// Suppress every publisher, including an artwork fetch already in flight.
   /// Music owns the system entry while spotatui is its remote.
   pub(crate) fn set_remote_owned(&self, owned: bool) {
