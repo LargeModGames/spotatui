@@ -92,14 +92,12 @@ fn publish_macos_play_state(
   now: std::time::Instant,
 ) {
   let is_current = last.as_ref().is_some_and(|last| {
-    let ran_ms = if last.is_playing {
-      now.saturating_duration_since(last.at).as_millis() as u64
-    } else {
-      0
-    };
-    last.is_playing == is_playing
-      && ran_ms < 1_000
-      && (last.position_ms + ran_ms).abs_diff(position_ms) < 500
+    if !is_playing {
+      return !last.is_playing && last.position_ms == position_ms;
+    }
+    // The app's own clock moves in ticks, so a small difference is no seek.
+    let ran_ms = now.saturating_duration_since(last.at).as_millis() as u64;
+    last.is_playing && ran_ms < 1_000 && (last.position_ms + ran_ms).abs_diff(position_ms) < 500
   });
   if is_current {
     return;
@@ -2092,7 +2090,13 @@ mod macos_now_playing_tests {
 
   #[test]
   fn a_seek_is_published_by_the_next_poll() {
-    for (is_playing, target) in [(true, 47_100), (true, 37_100), (false, 47_000)] {
+    // Paused, macOS runs no clock, so even a short seek counts.
+    for (is_playing, target) in [
+      (true, 47_100),
+      (true, 37_100),
+      (false, 47_000),
+      (false, 42_250),
+    ] {
       let mut poll = Poll::new();
       poll.run(&app_on_a_connect_device(is_playing, 42_000));
       poll.now += Duration::from_millis(100);
