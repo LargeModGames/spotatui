@@ -1,0 +1,1 @@
+- **CLI docs now list the `-f` short flag and default output formats**: `docs/cli.md` documents the default `--format` for `playback`, `play`, `list` and `search`, including how flags such as `--volume` and `--playlist-tracks` change it ([#1046](https://github.com/LargeModGames/spotatui/issues/1046)).

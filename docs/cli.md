@@ -22,7 +22,28 @@ Running `spotatui` with no subcommand starts the terminal UI. `spotatui --help` 
 
 ## Output format
 
-`--format` (on `playback`, `play`, `list` and `search`) takes these placeholders: `%a` artist, `%b` album, `%p` playlist, `%t` track, `%h` show, `%u` URI, `%f` flags, `%s` status, `%v` volume, `%d` device, `%r` progress.
+`-f, --format <FORMAT>` (on `playback`, `play`, `list` and `search`) takes these placeholders: `%a` artist, `%b` album, `%p` playlist, `%t` track, `%h` show, `%u` URI, `%f` flags, `%s` status, `%v` volume, `%d` device, `%r` progress.
+
+When `--format` is not given, each subcommand uses a default format. The default can change with the flags you pass:
+
+| Subcommand | Flags | Default format |
+| --- | --- | --- |
+| `playback` | none | `%f %s %t - %a` |
+| `playback` | `--seek` | `%f %s %t - %a %r` |
+| `playback` | `--volume` | `%v% %f %s %t - %a` |
+| `playback` | `--transfer` | `%f %s %t - %a on %d` |
+| `play` | none | `%f %s %t - %a` |
+| `list` | `--devices` | `%v% %d` |
+| `list` | `--liked` | `%t - %a (%u)` |
+| `list` | `--playlists` | `%p (%u)` |
+| `list` | `--playlist-tracks` | `%t - %a (%u)` |
+| `search` | `--tracks` | `%t - %a (%u)` |
+| `search` | `--playlists` | `%p (%u)` |
+| `search` | `--artists` | `%a (%u)` |
+| `search` | `--albums` | `%b - %a (%u)` |
+| `search` | `--shows` | `%h - %a (%u)` |
+
+For example, `spotatui pb --volume 60` prints `%v% %f %s %t - %a`, while `spotatui pb` prints `%f %s %t - %a`. Use `-f` for short, for example `spotatui pb -s -f 'playing on %d at %v%'`.
 
 ## `playback` (alias `pb`)
 
