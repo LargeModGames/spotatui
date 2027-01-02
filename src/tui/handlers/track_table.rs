@@ -2,7 +2,6 @@ use super::common_key_events;
 use crate::core::action::{Action, ListTarget};
 use crate::core::app::{App, TrackTable, TrackTableContext};
 use crate::tui::event::Key;
-use rspotify::prelude::Id;
 
 pub fn handler(key: Key, app: &mut App) {
   // A row parked by an earlier key follows only that key; the paging arms below re-park.
@@ -384,7 +383,9 @@ fn page_step(app: &App) -> usize {
 
 /// The active playlist's `spotify:playlist:` context URI, for `StartPlayback`.
 fn current_playlist_context_id(app: &App) -> Option<String> {
-  app.current_playlist_track_table_id().map(|id| id.uri())
+  app
+    .current_playlist_track_table_id()
+    .map(|id| crate::core::app::account_uri("playlist", &id))
 }
 
 fn current_playlist_total_tracks(app: &App) -> Option<u32> {
@@ -392,7 +393,13 @@ fn current_playlist_total_tracks(app: &App) -> Option<u32> {
 }
 
 fn saved_tracks_collection_context(app: &App, selected: &str) -> Option<String> {
-  if app.is_saved_track_filter_active() || !selected.starts_with("spotify:") {
+  if app.is_saved_track_filter_active() {
+    return None;
+  }
+  if selected.starts_with("ytmusic:track:") {
+    return Some(crate::core::app::YOUTUBE_MUSIC_LIKED.to_string());
+  }
+  if !selected.starts_with("spotify:") {
     return None;
   }
   app
@@ -423,7 +430,7 @@ mod tests {
   use crate::infra::network::IoEvent;
   use crate::tui::handlers::handle_app;
   use chrono::Utc;
-  use rspotify::model::{idtypes::PlaylistId, page::Page, track::SavedTrack};
+  use rspotify::model::{page::Page, track::SavedTrack};
   use std::sync::mpsc::channel;
   use std::time::SystemTime;
 
@@ -676,9 +683,7 @@ mod tests {
     // Seeded through App methods, not field writes: the handler write counter
     // scans this whole file. The open dispatches the first page fetch.
     app.open_playlist_tracks(
-      PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-        .unwrap()
-        .into_static(),
+      "37i9dQZF1DX4WYpdgoIcn6".to_string(),
       TrackTableContext::MyPlaylists,
     );
     assert!(rx.try_recv().is_ok(), "the open fetched its first page");
@@ -702,11 +707,7 @@ mod tests {
     let (tx, rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
     app.track_table.context = Some(TrackTableContext::MyPlaylists);
-    app.playlist_track_table_id = Some(
-      PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-        .unwrap()
-        .into_static(),
-    );
+    app.playlist_track_table_id = Some("37i9dQZF1DX4WYpdgoIcn6".to_string());
     app.playlist_tracks = Some(Paged {
       items: vec![],
       limit: 2,
@@ -734,9 +735,7 @@ mod tests {
     for key in [Key::Char('q'), Key::Esc] {
       let (tx, _rx) = channel();
       let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-      let playlist_id = PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-        .unwrap()
-        .into_static();
+      let playlist_id = "37i9dQZF1DX4WYpdgoIcn6".to_string();
       let first_page = Paged {
         items: vec![
           playlist_item(0, "0000000000000000000001", "Track 1"),
@@ -879,6 +878,28 @@ mod tests {
   }
 
   #[test]
+  fn youtube_music_liked_songs_play_as_their_playlist_unless_filtered() {
+    use crate::core::test_helpers::{app_on_youtube_music, recv_start_playback};
+    let (mut app, rx) = app_on_youtube_music(true);
+    let track = crate::core::test_helpers::youtube_music_track("song", "Song");
+    let song = track.uri.clone().unwrap();
+    app.set_track_table(vec![track.clone()], TrackTableContext::SavedTracks);
+    for key in [Key::Enter, Key::Char('S')] {
+      handler(key, &mut app);
+      let (context, uris, _) = recv_start_playback(&rx);
+      assert_eq!(context.as_deref(), Some("ytmusic:playlist:LM"));
+      assert_eq!(uris, Some(vec![song.clone()]));
+    }
+
+    app.apply_saved_track_search_results("song".to_string(), vec![track]);
+    for key in [Key::Enter, Key::Char('S')] {
+      handler(key, &mut app);
+      let (context, uris, _) = recv_start_playback(&rx);
+      assert_eq!((context, uris), (None, Some(vec![song.clone()])));
+    }
+  }
+
+  #[test]
   fn enter_on_filtered_saved_tracks_keeps_filtered_uris_even_when_user_known() {
     let (mut app, rx) = app_with_saved_tracks();
     crate::core::test_helpers::set_test_user(&mut app, "alice");
@@ -1007,9 +1028,7 @@ mod tests {
   fn next_page_past_the_loaded_playlist_rows_parks_the_target_and_loads_more() {
     let (tx, rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    let playlist_id = PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static();
+    let playlist_id = "37i9dQZF1DX4WYpdgoIcn6".to_string();
     app.open_playlist_tracks(playlist_id, TrackTableContext::MyPlaylists);
     app.playlist_track_pages.upsert_page_by_offset(Paged {
       items: vec![
@@ -1075,9 +1094,7 @@ mod tests {
   fn next_page_moves_the_playlist_cursor_down_half_a_screen_once_every_page_is_loaded() {
     let (tx, rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    let playlist_id = PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static();
+    let playlist_id = "37i9dQZF1DX4WYpdgoIcn6".to_string();
     app.open_playlist_tracks(playlist_id, TrackTableContext::MyPlaylists);
     app.playlist_track_pages.upsert_page_by_offset(Paged {
       items: (0..30)

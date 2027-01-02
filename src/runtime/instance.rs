@@ -1,7 +1,7 @@
 //! Keeps a second UI launch from running beside the first one.
 
 use anyhow::{Context, Result};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::path::Path;
 
 /// The refusal of a second UI launch: expected, so not reported as a crash.
@@ -40,11 +40,7 @@ pub(super) fn acquire() -> Result<Option<File>> {
 
 fn acquire_in(dir: &Path) -> Result<Option<File>> {
   let opened = crate::core::paths::ensure_private_dir(dir).and_then(|()| {
-    OpenOptions::new()
-      .write(true)
-      .create(true)
-      .truncate(false)
-      .open(dir.join("instance.lock"))
+    crate::core::paths::open_lock_file(&dir.join("instance.lock"))
       .context("opening the instance lock")
   });
   let file = match opened {

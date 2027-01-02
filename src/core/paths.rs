@@ -169,6 +169,21 @@ pub(crate) fn qobuz_credentials_path() -> Option<PathBuf> {
   app_config_dir().map(|dir| dir.join("qobuz_credentials.yml"))
 }
 
+/// The YouTube Music session file: `<config dir>/ytmusic_credentials.yml`.
+#[cfg(feature = "youtube-music")]
+pub(crate) fn ytmusic_credentials_path() -> Option<PathBuf> {
+  app_config_dir().map(|dir| dir.join("ytmusic_credentials.yml"))
+}
+
+/// The lock and the short-lived browser profile of a sign-in: `<state dir>/ytmusic-sign-in`.
+#[cfg(all(
+  feature = "youtube-music",
+  not(any(target_os = "android", target_os = "ios"))
+))]
+pub(crate) fn ytmusic_sign_in_dir() -> Option<PathBuf> {
+  app_state_dir().map(|dir| dir.join("ytmusic-sign-in"))
+}
+
 /// The Soloist API key: `<config dir>/soloist_credentials.yml`.
 #[cfg(feature = "soloist")]
 pub(crate) fn soloist_credentials_path() -> Option<PathBuf> {
@@ -297,6 +312,18 @@ pub(crate) fn ensure_private_dir(dir: &Path) -> Result<()> {
   }
 
   Ok(())
+}
+
+/// Opens an owner-only lock file, and creates it when it is absent.
+pub(crate) fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+  let mut options = std::fs::File::options();
+  options.write(true).create(true).truncate(false);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(0o600);
+  }
+  options.open(path)
 }
 
 fn app_dir_from(

@@ -75,6 +75,14 @@ pub struct TrackTableView {
   pub radio: Option<String>,
 }
 
+/// The last radio request. Its rows land only while no other list opened.
+pub(super) struct RadioRequest {
+  seed: Option<String>,
+  /// The user wants to hear it, and not only to see its rows again.
+  plays: bool,
+  epoch: u64,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum PendingTrackSelection {
   Index(usize),
@@ -153,19 +161,14 @@ impl App {
     }
   }
 
-  /// The Spotify track ids among the search results that are in Liked Songs.
+  /// The track ids among the search results that are in Liked Songs.
   pub(crate) fn search_liked_ids(&self) -> Vec<String> {
     self
       .search_results
       .tracks
       .iter()
       .flat_map(|page| &page.items)
-      .filter(|track| {
-        track
-          .uri
-          .as_deref()
-          .is_some_and(|uri| uri.starts_with("spotify:track:"))
-      })
+      .filter(|track| track.uri.as_deref().is_some_and(is_account_song))
       .filter_map(|track| track.id.as_ref())
       .filter(|id| self.liked_song_ids_set.contains(*id))
       .cloned()
@@ -307,7 +310,10 @@ impl App {
       Some(TrackTableContext::MyPlaylists | TrackTableContext::PlaylistSearch)
         if self.pending_playlist_open.is_none() =>
       {
-        self.playlist_track_table_id.as_ref().map(|id| id.uri())
+        self
+          .playlist_track_table_id
+          .as_deref()
+          .map(|id| account_uri("playlist", id))
       }
       Some(
         TrackTableContext::LocalPlaylist
@@ -375,14 +381,38 @@ impl App {
   }
 
   /// Start a radio request; its rows may land until another list opens in the table.
-  pub(super) fn begin_radio_request(&mut self) {
+  pub(super) fn begin_radio_request(&mut self, seed: Option<String>, plays: bool) {
     self.track_table_epoch = self.track_table_epoch.wrapping_add(1);
-    self.radio_epoch = Some(self.track_table_epoch);
+    self.radio_request = Some(RadioRequest {
+      seed,
+      plays,
+      epoch: self.track_table_epoch,
+    });
   }
 
   /// No other list opened in the track table since the last radio request.
   pub(crate) fn radio_result_is_current(&self) -> bool {
-    self.radio_epoch == Some(self.track_table_epoch)
+    self
+      .radio_request
+      .as_ref()
+      .is_some_and(|request| request.epoch == self.track_table_epoch)
+  }
+
+  /// The radio of `seed` is the last one that the user asked for, and no other list opened since.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  pub(crate) fn radio_is_wanted(&self, seed: &str) -> bool {
+    let request = self.radio_request.as_ref();
+    request.is_some_and(|request| request.seed.as_deref() == Some(seed))
+      && self.radio_result_is_current()
+  }
+
+  /// The last radio request starts the playback too.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  pub(crate) fn radio_plays(&self) -> bool {
+    self
+      .radio_request
+      .as_ref()
+      .is_some_and(|request| request.plays)
   }
 
   pub(crate) fn search_results(&self) -> &SearchResult {

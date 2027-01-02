@@ -59,7 +59,10 @@ pub fn is_placeholder(track: &TrackInfo) -> bool {
 /// knows to look its metadata up. YouTube needs no lookup: its download
 /// prints the metadata.
 #[cfg(feature = "queue-download")]
-#[cfg_attr(not(any(feature = "qobuz", feature = "subsonic")), allow(dead_code))]
+#[cfg_attr(
+  not(any(feature = "progressive-playback", feature = "subsonic")),
+  allow(dead_code)
+)]
 pub fn placeholder_uri(tracks: &[TrackInfo], index: usize) -> Option<String> {
   tracks
     .get(index)
@@ -378,6 +381,34 @@ pub fn toggle_shuffle<T>(
     }
   } else if let Some(b) = backup.take() {
     *index = restore_in_place(items, &b, *index);
+  }
+}
+
+/// Add `more` to a queue that grows while it plays. With `mix`, a shuffled
+/// queue gets them at random places after the track at `index`, and the track
+/// of that place goes to the end.
+#[cfg(feature = "youtube-music")]
+pub fn extend_queue<T>(
+  items: &mut Vec<T>,
+  index: usize,
+  backup: &mut Option<ShuffleBackup>,
+  more: impl IntoIterator<Item = T>,
+  mix: bool,
+) {
+  for item in more {
+    let original = items.len();
+    let place = if mix && backup.is_some() {
+      rand::random_range((index + 1).min(original)..=original)
+    } else {
+      original
+    };
+    items.push(item);
+    items.swap(place, original);
+    // A damaged backup stays damaged: it has no place for the new track.
+    if let Some(backup) = backup.as_mut().filter(|b| b.perm.len() == original) {
+      backup.perm.push(original);
+      backup.perm.swap(place, original);
+    }
   }
 }
 
@@ -946,5 +977,35 @@ mod tests {
     toggle_shuffle(&mut queue, &mut index, &mut backup, false);
     assert_eq!(queue, original);
     assert_eq!(queue[index], played);
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_shuffled_queue_that_grew_still_restores_its_order() {
+    let mut queue = vec![0, 1, 2, 3];
+    let mut index = 2;
+    let mut backup = None;
+    toggle_shuffle(&mut queue, &mut index, &mut backup, true);
+    index = 1;
+    let played = queue[..=index].to_vec();
+    extend_queue(&mut queue, index, &mut backup, 4..40, true);
+    assert_eq!(queue[..=index], played, "a played row moved");
+    assert_ne!(queue[4..], (4..40).collect::<Vec<_>>(), "not mixed");
+    extend_queue(&mut queue, index, &mut backup, 40..42, false);
+    assert_eq!(queue[40..], [40, 41]);
+    toggle_shuffle(&mut queue, &mut index, &mut backup, false);
+    assert_eq!(queue, (0..42).collect::<Vec<_>>());
+    assert_eq!(queue[index], played[1]);
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_queue_with_a_damaged_backup_still_grows() {
+    let mut queue = vec![0, 1, 2, 3];
+    let mut backup = Some(ShuffleBackup { perm: vec![0, 1] });
+    extend_queue(&mut queue, 1, &mut backup, 4..40, true);
+    assert_eq!(queue[..=1], [0, 1]);
+    queue.sort();
+    assert_eq!(queue, (0..40).collect::<Vec<_>>());
   }
 }

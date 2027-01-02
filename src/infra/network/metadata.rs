@@ -1,9 +1,10 @@
 use super::{ids, IoEvent, Network};
 use crate::core::app::{
-  ActiveBlock, AnalysisFetch, App, Artist, ArtistBlock, EpisodeTableContext, RouteId,
+  ActiveBlock, AnalysisFetch, App, Artist, ArtistBlock, EpisodeTableContext, LockLibrary, RouteId,
   SelectedFullShow, SelectedShow,
 };
 use crate::core::plugin_api::{AlbumInfo, ArtistInfo, EpisodeInfo, ShowInfo, TrackInfo};
+use crate::core::source::Source;
 use crate::infra::network::mapping::{self, map_page};
 use crate::infra::network::requests::{
   is_forbidden_error, is_not_found_error, spotify_api_request_json_for, spotify_get_typed_for,
@@ -28,7 +29,7 @@ use tokio::sync::Mutex;
 /// album/artist from a list within the TTL doesn't pay a fresh round trip plus
 /// the pacing tax. Deliberately tiny: no LRU crate, oldest-entry eviction at
 /// capacity, entries expire on read.
-pub(super) struct MetadataTtlCache<T> {
+pub(crate) struct MetadataTtlCache<T> {
   entries: std::collections::HashMap<String, (std::time::Instant, T)>,
 }
 
@@ -48,7 +49,7 @@ impl<T> Default for MetadataTtlCache<T> {
 }
 
 impl<T: Clone> MetadataTtlCache<T> {
-  pub(super) fn get(&mut self, key: &str) -> Option<T> {
+  pub(crate) fn get(&mut self, key: &str) -> Option<T> {
     match self.entries.get(key) {
       Some((stored_at, value)) if stored_at.elapsed() < METADATA_CACHE_TTL => Some(value.clone()),
       Some(_) => {
@@ -59,7 +60,7 @@ impl<T: Clone> MetadataTtlCache<T> {
     }
   }
 
-  pub(super) fn put(&mut self, key: String, value: T) {
+  pub(crate) fn put(&mut self, key: String, value: T) {
     if self.entries.len() >= METADATA_CACHE_CAP && !self.entries.contains_key(&key) {
       if let Some(oldest) = self
         .entries
@@ -320,7 +321,7 @@ impl MetadataNetwork for Network {
       related_artists.iter().map(ArtistInfo::from).collect();
     let domain_top_tracks: Vec<TrackInfo> = top_tracks.iter().map(TrackInfo::from).collect();
 
-    let mut app = self.app.lock().await;
+    let mut app = self.app.lock_library(Source::Spotify).await;
 
     // Check if the top tracks are liked.
     let track_check = ids::track_check_ids(top_tracks.iter().map(|t| t.id.as_ref()));
@@ -424,7 +425,7 @@ impl MetadataNetwork for Network {
               track.release_date = album_info.release_date.clone();
             }
           }
-          let mut app = self.app.lock().await;
+          let mut app = self.app.lock_library(Source::Spotify).await;
           if !track_check.is_empty() {
             app.dispatch(IoEvent::CurrentUserSavedTracksContains(track_check));
           }
@@ -475,7 +476,7 @@ impl MetadataNetwork for Network {
           .album_cache
           .put(album_id.id().to_string(), album.clone());
         let album_info = crate::core::plugin_api::AlbumInfo::from(&album);
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         // Check if these tracks are liked.
         let track_check = ids::track_check_ids(album.tracks.items.iter().map(|t| t.id.as_ref()));
         if !track_check.is_empty() {
@@ -503,7 +504,7 @@ impl MetadataNetwork for Network {
     match fetch_show_episode_page(self, &show_id, Some(0)).await {
       Ok(episodes) => {
         let domain_page = map_page(&episodes, |e| EpisodeInfo::from(e));
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         app.dispatch(IoEvent::CurrentUserSavedShowsContains(vec![show_id
           .id()
           .to_string()]));
@@ -511,7 +512,7 @@ impl MetadataNetwork for Network {
         app.store_show_episodes_page(domain_page, true);
         app.selected_show_simplified = Some(SelectedShow { show: *show });
         app.episode_table_context = EpisodeTableContext::Simplified;
-        if has_episodes {
+        if has_episodes && app.library_is_shown() {
           app.push_navigation_stack(RouteId::PodcastEpisodes, ActiveBlock::EpisodeTable);
         }
       }
@@ -532,7 +533,7 @@ impl MetadataNetwork for Network {
           show: ShowInfo::from(&show),
         };
 
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
 
         app.selected_show_full = Some(selected_show);
 
@@ -542,7 +543,9 @@ impl MetadataNetwork for Network {
         app.clear_show_episodes();
         app.dispatch(IoEvent::GetCurrentShowEpisodes(id.clone(), None));
         app.dispatch(IoEvent::CurrentUserSavedShowsContains(vec![id]));
-        app.push_navigation_stack(RouteId::PodcastEpisodes, ActiveBlock::EpisodeTable);
+        if app.library_is_shown() {
+          app.push_navigation_stack(RouteId::PodcastEpisodes, ActiveBlock::EpisodeTable);
+        }
       }
       Err(e) => {
         self.handle_error(anyhow!(e)).await;
@@ -555,7 +558,7 @@ impl MetadataNetwork for Network {
       Ok(episodes) => {
         let first = offset.unwrap_or(0) == 0;
         let domain_page = map_page(&episodes, |e| EpisodeInfo::from(e));
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         // Another show may have opened while this page was in flight.
         if app.selected_show_id() == Some(show_id.id()) {
           app.store_show_episodes_page(domain_page, first);
@@ -569,7 +572,7 @@ impl MetadataNetwork for Network {
 
   async fn get_followed_artists(&mut self, after: Option<ArtistId<'static>>) {
     let generation = {
-      let app = self.app.lock().await;
+      let app = self.app.lock_library(Source::Spotify).await;
       app.saved_artists_prefetch_generation()
     };
 
@@ -584,30 +587,13 @@ impl MetadataNetwork for Network {
       .await
     {
       Ok(res) => {
-        let mut app = self.app.lock().await;
-        // If user reloaded while in flight, discard
-        if app.saved_artists_prefetch_generation() != generation {
-          return;
-        }
-
-        if let Some(after) = after.as_ref() {
-          // The list was reloaded after this request was queued.
-          if app.next_saved_artists_cursor().as_deref() != Some(after.id()) {
-            return;
-          }
-        }
-
-        let domain_page =
+        let mut app = self.app.lock_library(Source::Spotify).await;
+        let page =
           crate::infra::network::mapping::map_cursor_page(&res.artists, |a| ArtistInfo::from(a));
-        let artists = &mut app.library_mut().saved_artists;
-        if after.is_none() {
-          artists.clear();
-        }
-        artists.add_pages(domain_page);
-        app.set_saved_artists_to_table_continuous();
+        app.store_saved_artists_page(generation, after.as_ref().map(|after| after.id()), page);
       }
       Err(e) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         if app.saved_artists_prefetch_generation() == generation {
           app.clear_saved_artists_in_flight();
         }
@@ -622,7 +608,7 @@ impl MetadataNetwork for Network {
       self.handle_error(e).await;
       return;
     }
-    let mut app = self.app.lock().await;
+    let mut app = self.app.lock_library(Source::Spotify).await;
     let followed = app.followed_artist_ids_set_mut();
     for id in &artist_ids {
       followed.remove(id.id());
@@ -636,7 +622,7 @@ impl MetadataNetwork for Network {
       self.handle_error(e).await;
       return;
     }
-    let mut app = self.app.lock().await;
+    let mut app = self.app.lock_library(Source::Spotify).await;
     let followed = app.followed_artist_ids_set_mut();
     for id in &artist_ids {
       followed.insert(id.id().to_string());
@@ -648,7 +634,7 @@ impl MetadataNetwork for Network {
     let uris: Vec<String> = artist_ids.iter().map(|id| id.uri()).collect();
     match self.library_contains_uris(&uris).await {
       Ok(is_following) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         let followed = app.followed_artist_ids_set_mut();
         for (id, is_following) in artist_ids.iter().zip(is_following) {
           if is_following {
@@ -745,12 +731,39 @@ pub(crate) mod tests {
     with_filtered_pages(network.handle_network_event(IoEvent::GetShowEpisodes(Box::new(show))))
       .await;
 
-    let app = app.lock().await;
+    let app = app.lock_library(Source::Spotify).await;
     let page = app.library().show_episodes.get_results(None).unwrap();
     assert_eq!(app.get_current_route().id, RouteId::PodcastEpisodes);
     assert_eq!(page.offset, 2 * PAGE_SIZE);
     assert_eq!(page.items[0].name, EPISODE_NAME);
     assert!(!page.has_next());
+  }
+
+  #[cfg(feature = "spotify-session")]
+  #[tokio::test]
+  async fn a_late_spotify_show_opens_no_screen_over_youtube_music() {
+    use crate::infra::spotify::paging_tests::{app_with_network, with_filtered_pages, SHOW_ID};
+
+    let (app, mut network, _rx) = app_with_network();
+    let dir = tempfile::tempdir().unwrap();
+    {
+      let mut app = app.lock().await;
+      app.state_path = Some(dir.path().join("state.yml"));
+      app.set_active_source(Source::YouTubeMusic);
+    }
+    let show = ShowInfo {
+      id: Some(SHOW_ID.to_string()),
+      ..Default::default()
+    };
+    with_filtered_pages(network.handle_network_event(IoEvent::GetShowEpisodes(Box::new(show))))
+      .await;
+
+    let mut app = app.lock().await;
+    assert_eq!(app.get_current_route().id, RouteId::Home);
+    assert!(app.selected_show_id().is_none());
+    app.with_library(Source::Spotify, |app| {
+      assert_eq!(app.selected_show_id(), Some(SHOW_ID));
+    });
   }
 
   #[cfg(feature = "spotify-session")]
@@ -765,7 +778,7 @@ pub(crate) mod tests {
     let (app, mut network, rx) = app_with_network();
     let show_id = SHOW_WITH_FIRST_EPISODE_ID;
     {
-      let mut app = app.lock().await;
+      let mut app = app.lock_library(Source::Spotify).await;
       app.selected_show_full = Some(SelectedFullShow {
         show: ShowInfo {
           id: Some(show_id.to_string()),
@@ -780,7 +793,7 @@ pub(crate) mod tests {
         .handle_network_event(IoEvent::GetCurrentShowEpisodes(show_id.to_string(), None))
         .await;
       let next = {
-        let mut app = app.lock().await;
+        let mut app = app.lock_library(Source::Spotify).await;
         let page = app.library().show_episodes.get_results(None).unwrap();
         assert_eq!(page.items[0].name, FIRST_EPISODE_NAME);
         assert!(page.has_next());
@@ -792,7 +805,7 @@ pub(crate) mod tests {
       );
       network.handle_network_event(next).await;
 
-      let mut app = app.lock().await;
+      let mut app = app.lock_library(Source::Spotify).await;
       let page = app.library().show_episodes.get_results(None).unwrap();
       assert_eq!(
         page.offset,
@@ -915,9 +928,7 @@ pub(crate) mod tests {
       let mut network = Network::new(Some(spotify), &app);
 
       let artist_id = ArtistId::from_id("artist").unwrap();
-      let before = app
-        .lock()
-        .await
+      let before = app.lock_library(Source::Spotify).await
         .display_revisions()
         .get(crate::core::app::DisplayDomain::Artist);
 
@@ -927,7 +938,7 @@ pub(crate) mod tests {
 
       server.await.unwrap();
 
-      let app_guard = app.lock().await;
+      let app_guard = app.lock_library(Source::Spotify).await;
 
       let artist = app_guard
         .artist
@@ -1071,7 +1082,7 @@ pub(crate) mod tests {
 
       server.await.unwrap();
 
-      let app_guard = app.lock().await;
+      let app_guard = app.lock_library(Source::Spotify).await;
       assert_eq!(app_guard.get_current_route().id, RouteId::Artist);
       let artist = app_guard
         .artist
@@ -1109,7 +1120,10 @@ pub(crate) mod tests {
       UserConfig::new(),
       Some(std::time::SystemTime::now()),
     )));
-    app.lock().await.want_audio_analysis(Some("track1"));
+    app
+      .lock_library(Source::Spotify)
+      .await
+      .want_audio_analysis(Some("track1"));
     let (_spotify, _fake) = fake_spotify_login(base_url);
 
     fetch_audio_analysis(Arc::clone(&app), "track1".to_string()).await;

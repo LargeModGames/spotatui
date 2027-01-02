@@ -153,7 +153,11 @@ fn handle_recommended_tracks(app: &mut App) {
   let identity =
     selected_album_track(app).and_then(|track| Some((track.id.clone()?, track.name.clone())));
   if let Some((id, name)) = identity {
-    app.apply(Action::RecommendFromTrackId { id, name });
+    app.apply(Action::RecommendFromTrackId {
+      id,
+      name,
+      play: true,
+    });
   }
 }
 

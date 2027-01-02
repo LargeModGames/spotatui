@@ -139,6 +139,32 @@ impl<'de> Deserialize<'de> for SessionQueue {
   }
 }
 
+/// The rows of a playing list, shared with the snapshots of it. An edit copies
+/// the rows only while a snapshot still has them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SharedTracks(std::sync::Arc<Vec<TrackInfo>>);
+
+impl std::ops::Deref for SharedTracks {
+  type Target = Vec<TrackInfo>;
+
+  fn deref(&self) -> &Self::Target {
+    &self.0
+  }
+}
+
+impl std::ops::DerefMut for SharedTracks {
+  fn deref_mut(&mut self) -> &mut Self::Target {
+    std::sync::Arc::make_mut(&mut self.0)
+  }
+}
+
+impl From<Vec<TrackInfo>> for SharedTracks {
+  fn from(tracks: Vec<TrackInfo>) -> Self {
+    Self(tracks.into())
+  }
+}
+
 /// Environment override for users who keep their session elsewhere.
 /// Ignored in tests, which pass temporary paths directly.
 pub const PATH_ENV: &str = "SPOTATUI_LAST_SESSION_PATH";
@@ -184,7 +210,22 @@ pub enum PersistedPlayback {
   },
   /// Qobuz: full track metadata (from the API) plus the queue position.
   Qobuz {
-    tracks: Vec<TrackInfo>,
+    tracks: SharedTracks,
+    index: usize,
+    position_ms: u64,
+    paused: bool,
+    #[serde(default)]
+    repeat: crate::infra::queue::RepeatMode,
+    #[serde(default)]
+    shuffle_on: bool,
+    #[serde(default)]
+    shuffle: Option<crate::infra::queue::ShuffleBackup>,
+  },
+  /// YouTube Music: full track metadata (from the API) plus the queue position.
+  YouTubeMusic {
+    #[serde(default)]
+    context: Option<String>,
+    tracks: SharedTracks,
     index: usize,
     position_ms: u64,
     paused: bool,
@@ -295,47 +336,88 @@ pub(crate) enum Checkpoint {
 #[derive(Default)]
 pub(crate) struct SessionFile {
   last: Option<Checkpoint>,
-  queue: Option<WrittenQueue>,
+  written: Option<(Outline, FileStamp)>,
 }
 
-struct WrittenQueue {
-  waiting: std::sync::Weak<Vec<TrackInfo>>,
-  current: Option<TrackInfo>,
-  resume: Option<SpotifyQueueResume>,
-  observed_ms: u32,
-  stamp: (PathBuf, u64, std::time::SystemTime),
+type FileStamp = (PathBuf, u64, std::time::SystemTime);
+
+/// A session with its rows by address and its position apart, so two are cheap
+/// to compare.
+struct Outline {
+  /// All the rest: here the lists are empty and the position is zero.
+  rest: PersistedSession,
+  rows: [std::sync::Weak<Vec<TrackInfo>>; 2],
+  paused: bool,
+  position_ms: u64,
+  /// The position of the last checkpoint, which can be later than the written one.
+  observed_ms: u64,
 }
 
-impl WrittenQueue {
-  fn position_is_current(&self, checkpoint: Checkpoint, queue: &SessionQueue) -> bool {
-    if queue
-      .resume
-      .as_ref()
-      .is_some_and(|now| now.position_ms < self.observed_ms)
-    {
-      return false;
-    }
-    if self.resume == queue.resume {
-      return true;
-    }
-    // A Spotify slot can have thousands of waiting rows. Avoid rewriting
-    // every row for each three seconds of playback. Pause, a backward seek,
-    // a context change and a clean exit still save the exact new position.
-    let (Some(last), Some(now)) = (&self.resume, &queue.resume) else {
-      return false;
+impl Outline {
+  /// `None` for a playback whose rows have no shared address.
+  fn of(session: &PersistedSession) -> Option<Self> {
+    let mut rest = PersistedSession {
+      playback: match &session.playback {
+        None => None,
+        Some(list @ (PersistedPlayback::Qobuz { .. } | PersistedPlayback::YouTubeMusic { .. })) => {
+          Some(list.clone())
+        }
+        Some(_) => return None,
+      },
+      queue: session.queue.clone(),
     };
-    checkpoint != Checkpoint::Exit
-      && !now.paused
-      && !last.paused
-      && now.account == last.account
-      && now.context_uri == last.context_uri
-      && now.resume_track_uri == last.resume_track_uri
-      && now.position_ms >= last.position_ms
-      && now.position_ms - last.position_ms < 30_000
+    // Arc::make_mut disconnects weak references even for in-place edits.
+    let waiting = std::sync::Arc::downgrade(&std::mem::take(&mut rest.queue.waiting));
+    let mut playing = std::sync::Weak::new();
+    let (mut position, mut is_paused) = (0, false);
+    if let Some(resume) = &mut rest.queue.resume {
+      position = std::mem::take(&mut resume.position_ms).into();
+      is_paused = resume.paused;
+    }
+    if let Some(
+      PersistedPlayback::Qobuz {
+        tracks,
+        position_ms,
+        paused,
+        ..
+      }
+      | PersistedPlayback::YouTubeMusic {
+        tracks,
+        position_ms,
+        paused,
+        ..
+      },
+    ) = &mut rest.playback
+    {
+      playing = std::sync::Arc::downgrade(&std::mem::take(tracks).0);
+      position = std::mem::take(position_ms);
+      is_paused = *paused;
+    }
+    Some(Self {
+      rest,
+      rows: [waiting, playing],
+      paused: is_paused,
+      position_ms: position,
+      observed_ms: position,
+    })
+  }
+
+  /// Whether the written session can stand for `now`. A list can have thousands
+  /// of rows, so plain progress waits up to 30 seconds. A pause, a backward seek,
+  /// another track or context and a clean exit save the exact position at once.
+  fn is_current(&self, checkpoint: Checkpoint, now: &Self) -> bool {
+    let mut rows = self.rows.iter().zip(&now.rows);
+    now.position_ms >= self.observed_ms
+      && rows.all(|(last, now)| last.ptr_eq(now))
+      && self.rest == now.rest
+      && (self.position_ms == now.position_ms
+        || (checkpoint != Checkpoint::Exit
+          && !now.paused
+          && now.position_ms - self.position_ms < 30_000))
   }
 }
 
-fn file_stamp(path: &Path) -> Option<(PathBuf, u64, std::time::SystemTime)> {
+fn file_stamp(path: &Path) -> Option<FileStamp> {
   let target = crate::core::auth::resolve_file_target(path).ok()?;
   let meta = std::fs::metadata(&target).ok()?;
   Some((target, meta.len(), meta.modified().ok()?))
@@ -354,40 +436,20 @@ impl SessionFile {
     let Some(session) = session else {
       clear(path)?;
       self.last = Some(checkpoint);
-      self.queue = None;
+      self.written = None;
       return Ok(true);
     };
-    // Only a queue without a decoded context can use this shortcut.
-    // Arc::make_mut disconnects weak references even for in-place edits.
-    let waiting = std::sync::Arc::downgrade(&session.queue.waiting);
-    let observed_ms = session
-      .queue
-      .resume
-      .as_ref()
-      .map_or(0, |resume| resume.position_ms);
-    if let Some(last) = self.queue.as_mut().filter(|last| {
-      session.playback.is_none()
-        && last.waiting.ptr_eq(&waiting)
-        && last.current == session.queue.current
-        && last.position_is_current(checkpoint, &session.queue)
-        && file_stamp(path).as_ref() == Some(&last.stamp)
-    }) {
-      last.observed_ms = observed_ms;
-      self.last = Some(checkpoint);
-      return Ok(false);
+    let outline = Outline::of(session);
+    if let (Some((last, stamp)), Some(now)) = (&mut self.written, &outline) {
+      if last.is_current(checkpoint, now) && file_stamp(path).as_ref() == Some(stamp) {
+        last.observed_ms = now.position_ms;
+        self.last = Some(checkpoint);
+        return Ok(false);
+      }
     }
     save(path, session)?;
     self.last = Some(checkpoint);
-    self.queue = None;
-    if session.playback.is_none() {
-      self.queue = file_stamp(path).map(|stamp| WrittenQueue {
-        waiting,
-        observed_ms,
-        current: session.queue.current.clone(),
-        resume: session.queue.resume.clone(),
-        stamp,
-      });
-    }
+    self.written = outline.zip(file_stamp(path));
     Ok(true)
   }
 }
@@ -629,6 +691,59 @@ mod tests {
   }
 
   #[test]
+  fn a_playing_list_is_written_again_for_all_but_a_short_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let mut disk = SessionFile::default();
+    let rows = vec![track("ytmusic:track:a", "A"), track("ytmusic:track:b", "B")];
+    let mut tracks = SharedTracks::from(rows.clone());
+    let list = |tracks: &SharedTracks, index, position_ms, paused| {
+      let playback = PersistedPlayback::YouTubeMusic {
+        context: Some("ytmusic:playlist:PL1".to_string()),
+        tracks: tracks.clone(),
+        index,
+        position_ms,
+        paused,
+        repeat: RepeatMode::Off,
+        shuffle_on: false,
+        shuffle: None,
+      };
+      session(Some(playback), Vec::new())
+    };
+    let waiting = list(&tracks, 0, 0, false).queue;
+    let mut save = |checkpoint, mut session: PersistedSession| {
+      session.queue = waiting.clone();
+      let is_written = disk.update(checkpoint, &path, Some(&session)).unwrap();
+      if is_written {
+        assert_eq!(load(&path).unwrap(), Some(session));
+      }
+      is_written
+    };
+    use Checkpoint::{Exit, Periodic};
+    assert!(save(Periodic(1), list(&tracks, 0, 0, false)));
+    assert!(!save(Periodic(2), list(&tracks, 0, 29_999, false)));
+    assert!(save(Periodic(3), list(&tracks, 0, 30_000, false)));
+    assert!(!save(Periodic(4), list(&tracks, 0, 40_000, false)));
+    assert!(save(Periodic(5), list(&tracks, 0, 35_000, false)));
+    assert!(save(Periodic(6), list(&tracks, 0, 36_000, true)));
+    assert!(!save(Periodic(7), list(&tracks, 0, 36_000, true)));
+    assert!(save(Periodic(8), list(&tracks, 0, 37_000, true)));
+    assert!(save(Periodic(9), list(&tracks, 1, 37_000, true)));
+    tracks.push(track("ytmusic:track:c", "C"));
+    assert!(save(Periodic(10), list(&tracks, 1, 37_000, true)));
+    assert!(save(Periodic(11), list(&tracks, 1, 37_000, false)));
+    assert!(save(Exit, list(&tracks, 1, 38_000, false)));
+
+    // An older client reads the same plain list of rows.
+    let file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let rows = [rows, vec![track("ytmusic:track:c", "C")]].concat();
+    assert_eq!(
+      file["playback"]["tracks"],
+      serde_json::to_value(rows).unwrap()
+    );
+  }
+
+  #[test]
   fn a_failed_exit_write_can_be_retried() {
     let dir = tempfile::tempdir().unwrap();
     let mut disk = SessionFile::default();
@@ -856,7 +971,7 @@ mod tests {
     let path = dir.path().join("last_session.yml");
     let s = session(
       Some(PersistedPlayback::Qobuz {
-        tracks: vec![track("qobuz:track:1", "Hi-res")],
+        tracks: vec![track("qobuz:track:1", "Hi-res")].into(),
         index: 0,
         position_ms: 12_000,
         paused: true,

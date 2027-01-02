@@ -48,7 +48,10 @@ pub enum Source {
   Local,
   Subsonic,
   Radio,
+  /// YouTube videos through `yt-dlp`, without an account.
   YouTube,
+  /// The YouTube Music account and catalog, streamed natively.
+  YouTubeMusic,
   Qobuz,
   /// macOS only: a remote for the Music app (feature `apple-music`).
   AppleMusic,
@@ -56,12 +59,13 @@ pub enum Source {
 
 impl Source {
   /// Every source, in display order. Add new sources here.
-  pub const ALL: [Source; 7] = [
+  pub const ALL: [Source; 8] = [
     Source::Spotify,
     Source::Local,
     Source::Subsonic,
     Source::Radio,
     Source::YouTube,
+    Source::YouTubeMusic,
     Source::Qobuz,
     Source::AppleMusic,
   ];
@@ -71,12 +75,13 @@ impl Source {
   pub fn picker_sources() -> &'static [Source] {
     // Spelled out rather than sliced off `ALL`, so a source added after
     // Apple Music is not the one that disappears.
-    const WITHOUT_APPLE_MUSIC: [Source; 6] = [
+    const WITHOUT_APPLE_MUSIC: [Source; 7] = [
       Source::Spotify,
       Source::Local,
       Source::Subsonic,
       Source::Radio,
       Source::YouTube,
+      Source::YouTubeMusic,
       Source::Qobuz,
     ];
     if cfg!(all(feature = "apple-music", target_os = "macos")) {
@@ -108,6 +113,7 @@ impl Source {
       Source::Subsonic => "Subsonic",
       Source::Radio => "Radio",
       Source::YouTube => "YouTube",
+      Source::YouTubeMusic => "YouTubeMusic",
       Source::Qobuz => "Qobuz",
       Source::AppleMusic => "AppleMusic",
     }
@@ -122,6 +128,7 @@ impl Source {
       "Subsonic" => Source::Subsonic,
       "Radio" => Source::Radio,
       "YouTube" => Source::YouTube,
+      "YouTubeMusic" => Source::YouTubeMusic,
       "Qobuz" => Source::Qobuz,
       "AppleMusic" => Source::AppleMusic,
       _ => Source::Spotify,
@@ -136,6 +143,7 @@ impl Source {
         | Source::Subsonic
         | Source::Radio
         | Source::YouTube
+        | Source::YouTubeMusic
         | Source::Qobuz
         | Source::AppleMusic
     )
@@ -144,27 +152,30 @@ impl Source {
   /// Whether this source exposes a saved library — liked songs, saved albums,
   /// followed artists (implements [`LibraryProvider`]).
   pub fn supports_library(&self) -> bool {
-    matches!(self, Source::Spotify)
+    matches!(self, Source::Spotify | Source::YouTubeMusic)
   }
 
-  /// Whether this source can mutate playlists: Spotify through the Web API,
-  /// YouTube through its local playlist file.
+  /// Whether this source can mutate playlists: Spotify and YouTube Music in the
+  /// account, YouTube through its local playlist file.
   pub fn supports_playlist_write(&self) -> bool {
-    matches!(self, Source::Spotify | Source::YouTube)
+    matches!(
+      self,
+      Source::Spotify | Source::YouTube | Source::YouTubeMusic
+    )
   }
 
   /// Whether this source supports liking / saving the currently-playing track
   /// (requires a [`LibraryProvider`] that can accept writes). Currently
   /// equivalent to [`supports_library`](Self::supports_library).
   pub fn supports_like(&self) -> bool {
-    matches!(self, Source::Spotify)
+    matches!(self, Source::Spotify | Source::YouTubeMusic)
   }
 
   /// Whether playlists of this source can take part in a cross-source mirror.
   pub fn supports_playlist_sync(&self) -> bool {
     matches!(
       self,
-      Source::Spotify | Source::Subsonic | Source::YouTube | Source::Qobuz
+      Source::Spotify | Source::Subsonic | Source::YouTube | Source::Qobuz | Source::YouTubeMusic
     )
   }
 }
@@ -244,6 +255,14 @@ mod tests {
   }
 
   #[test]
+  fn youtube_music_has_an_account_library_and_youtube_has_not() {
+    let music = Source::YouTubeMusic;
+    assert!(music.supports_search() && music.supports_library());
+    assert!(music.supports_playlist_write() && music.supports_like());
+    assert!(!Source::YouTube.supports_library() && !Source::YouTube.supports_like());
+  }
+
+  #[test]
   fn local_supports_no_spotify_only_capabilities() {
     assert!(!Source::Local.supports_search());
     assert!(!Source::Local.supports_library());
@@ -293,11 +312,12 @@ mod tests {
   }
 
   #[test]
-  fn playlist_sync_is_on_for_the_four_writable_sources() {
+  fn playlist_sync_is_on_for_the_five_writable_sources() {
     assert!(Source::Spotify.supports_playlist_sync());
     assert!(Source::Subsonic.supports_playlist_sync());
     assert!(Source::YouTube.supports_playlist_sync());
     assert!(Source::Qobuz.supports_playlist_sync());
+    assert!(Source::YouTubeMusic.supports_playlist_sync());
     assert!(!Source::Local.supports_playlist_sync());
     assert!(!Source::Radio.supports_playlist_sync());
   }

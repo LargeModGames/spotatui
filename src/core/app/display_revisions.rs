@@ -207,14 +207,13 @@ impl App {
 
   /// The queue view the Queue revision counted.
   #[cfg(feature = "gui")]
-  pub(crate) fn queue_view(
-    &self,
-  ) -> (
-    &Option<QueueState>,
-    &Arc<Vec<TrackInfo>>,
-    &Option<TrackInfo>,
-  ) {
-    (&self.queue, &self.native_queue, &self.queue_track_view)
+  pub(crate) fn queue_view(&self) -> QueueView<'_> {
+    QueueView {
+      spotify: self.queue.as_ref(),
+      native: &self.native_queue,
+      now: self.queue_track_view.as_ref(),
+      youtube_music: self.youtube_music_queue_view.as_deref(),
+    }
   }
 
   #[cfg(feature = "gui")]

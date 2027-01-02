@@ -383,9 +383,7 @@ pub fn handle_app(key: Key, app: &mut App) {
     }
     _ if key == app.user_config.keys.listening_party => {
       // A running party stays reachable without a session, so it can be left.
-      if app.availability(Requirement::SpotifySession) != Availability::Available
-        && *app.party_status() == PartyStatus::Disconnected
-      {
+      if !app.party_available() && *app.party_status() == PartyStatus::Disconnected {
         app.set_status_message(app.strings().status.app.party_needs_spotify, 6);
       } else {
         app.apply(Action::Navigate(NavTarget::Party));
@@ -511,6 +509,8 @@ pub(super) fn open_global_search(app: &mut App) -> bool {
       app.set_status_message(app.strings().status.app.search_needs_spotify, 4);
       false
     }
+    // YouTube Music searches with no sign-in.
+    Availability::NeedsYouTubeMusic => false,
     Availability::NotForSource(_) | Availability::OnlyForSource(_) => {
       app.set_status_message(
         app
@@ -525,8 +525,12 @@ pub(super) fn open_global_search(app: &mut App) -> bool {
   }
 }
 
-/// The copy keys read the Spotify playback, so Spotify must own it and have an item.
+/// Only a Spotify or a YouTube Music item has a link to copy.
 fn copy_url(app: &mut App, copy: Action) {
+  if app.playing_youtube_music_item().is_some() {
+    app.apply(copy);
+    return;
+  }
   match app.playback_owner() {
     PlaybackOwner::Spotify | PlaybackOwner::NativeSpotify => {
       let has_item = app
@@ -721,6 +725,13 @@ pub(crate) fn dismiss_dialog(app: &mut App, dialog_context: crate::core::app::Di
   }
   app.pop_navigation_stack();
   app.clear_dialog_state();
+  if dialog_context == crate::core::app::DialogContext::YouTubeMusicSignIn
+    && app.youtube_music_account().signing_in
+  {
+    app.apply(Action::YouTubeMusic(
+      crate::core::app::YouTubeMusicRequest::CancelSignIn,
+    ));
+  }
 }
 
 pub(crate) fn handle_escape(app: &mut App) {
@@ -843,7 +854,6 @@ mod tests {
     context::{Actions, CurrentPlaybackContext},
     device::DevicePayload,
     enums::{DeviceType, RepeatState},
-    idtypes::PlaylistId,
     CurrentlyPlayingType, Device, PlayableItem,
   };
   use rspotify::prelude::Id;
@@ -1303,9 +1313,7 @@ mod tests {
   #[test]
   fn ctrl_f_in_playlist_track_table_opens_playlist_search_input() {
     let mut app = App::default();
-    let playlist_id = PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static();
+    let playlist_id = "37i9dQZF1DX4WYpdgoIcn6".to_string();
     app.track_table.context = Some(TrackTableContext::MyPlaylists);
     app.playlist_track_table_id = Some(playlist_id);
     app.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
@@ -1346,9 +1354,7 @@ mod tests {
   #[test]
   fn search_key_in_playlist_track_table_opens_global_search_input() {
     let mut app = App::default_connected();
-    let playlist_id = PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static();
+    let playlist_id = "37i9dQZF1DX4WYpdgoIcn6".to_string();
     app.track_table.context = Some(TrackTableContext::MyPlaylists);
     app.playlist_track_table_id = Some(playlist_id);
     app.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
@@ -1545,6 +1551,36 @@ mod tests {
     app.set_current_route_state(Some(ActiveBlock::Empty), Some(ActiveBlock::Library));
     handle_app(app.user_config.keys.copy_album_url, &mut app);
     assert_eq!(app.status_message(), Some("Clipboard not available"));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn copy_url_keys_work_for_a_youtube_music_track_and_not_for_another_queued_one() {
+    use crate::core::test_helpers::{play_on_youtube_music, youtube_music_track};
+    let song = youtube_music_track("song1", "Song One");
+    let local = crate::core::plugin_api::TrackInfo {
+      uri: Some("file:///music/song.flac".to_string()),
+      ..song.clone()
+    };
+    // With no clipboard, the copy itself says so.
+    for (track, status) in [
+      (song, "Clipboard not available"),
+      (
+        local,
+        "Copy URL needs a Spotify or YouTube Music track playing",
+      ),
+    ] {
+      let mut app = App::default().without_clipboard();
+      play_on_youtube_music(&mut app, track);
+      for key in [
+        app.user_config.keys.copy_song_url,
+        app.user_config.keys.copy_album_url,
+      ] {
+        app.set_status_message("cleared", 1);
+        handle_app(key, &mut app);
+        assert_eq!(app.status_message(), Some(status));
+      }
+    }
   }
 
   #[test]

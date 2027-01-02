@@ -79,17 +79,12 @@ impl App {
       });
       return;
     }
-    #[cfg(feature = "qobuz")]
+    #[cfg(feature = "progressive-playback")]
     #[allow(clippy::needless_return)]
-    if let Some(s) = self.qobuz_playback.as_mut() {
-      let resume_index =
-        crate::infra::queue::resume_index_after_queue(s.index, s.tracks.len(), repeat, cause);
-      // The queue takes the sink: a download in flight must not commit onto it.
-      if let Some(fetch) = s.fetch.take() {
-        fetch.abort();
-      }
-      s.advancing = true;
-      self.queue_suspended = Some(crate::core::queue::SuspendedContext::Qobuz {
+    if let Some(s) = self.progressive_playback.as_mut() {
+      s.leave_sink();
+      let resume_index = s.row_after_queue(repeat, cause);
+      self.queue_suspended = Some(crate::core::queue::SuspendedContext::Progressive {
         resume_index,
         resume_position_ms: 0,
       });
@@ -157,19 +152,13 @@ impl App {
       });
       return;
     }
-    #[cfg(feature = "qobuz")]
+    #[cfg(feature = "progressive-playback")]
     #[allow(clippy::needless_return)]
-    if let Some(s) = self.qobuz_playback.as_mut() {
-      let position_ms = s.player.position().as_millis() as u64;
-      let index = s.index;
-      // The queue takes the sink: a download in flight must not commit onto it.
-      if let Some(fetch) = s.fetch.take() {
-        fetch.abort();
-      }
-      s.advancing = true;
-      self.queue_suspended = Some(crate::core::queue::SuspendedContext::Qobuz {
+    if let Some(s) = self.progressive_playback.as_mut() {
+      let (index, point) = s.leave_sink();
+      self.queue_suspended = Some(crate::core::queue::SuspendedContext::Progressive {
         resume_index: Some(index),
-        resume_position_ms: position_ms,
+        resume_position_ms: point.position_ms,
       });
       return;
     }

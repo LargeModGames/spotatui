@@ -240,6 +240,9 @@ pub(super) async fn prepare_frontend(boot: Boot) -> FrontendHandles {
 
   let history_collector = crate::infra::history::spawn_history_collector(Arc::clone(&app));
 
+  #[cfg(feature = "youtube-music")]
+  tokio::spawn(crate::infra::ytmusic::account::remove_leftover_profile());
+
   app.lock().await.dispatch(IoEvent::RunPlaylistSync {
     retry_unmatched: false,
   });
@@ -857,6 +860,9 @@ pub(super) async fn shutdown_frontend(
   // hold the alternate screen and raw mode while waiting on HTTP.
   restore_frontend(driver);
 
+  #[cfg(feature = "youtube-music")]
+  crate::infra::ytmusic::account::stop_sign_in(app).await;
+
   // Sync history to cloud on exit
   let sync_token_opt = {
     let app_guard = app.lock().await;
@@ -919,6 +925,8 @@ pub(super) async fn prepare_playback_restore(
 ) -> impl std::future::Future<Output = ()> {
   #[cfg(feature = "local-files")]
   let generation = app.lock().await.begin_decoded_start();
+  #[cfg(feature = "progressive-playback")]
+  let last_start = app.lock().await.last_requested_start();
   async move {
     restore_playback_session(
       &app,
@@ -926,6 +934,8 @@ pub(super) async fn prepare_playback_restore(
       startup_behavior,
       #[cfg(feature = "local-files")]
       generation,
+      #[cfg(feature = "progressive-playback")]
+      last_start,
     )
     .await;
   }
@@ -948,17 +958,25 @@ async fn restore_playback_session(
   session: crate::core::persisted_playback::PersistedPlayback,
   startup_behavior: StartupBehavior,
   #[cfg(feature = "local-files")] generation: u64,
+  #[cfg(feature = "progressive-playback")] last_start: u64,
 ) {
   #[cfg(any(
     feature = "local-files",
     feature = "subsonic",
-    feature = "qobuz",
+    feature = "progressive-playback",
     feature = "youtube"
   ))]
   use crate::core::persisted_playback::PersistedPlayback;
 
   #[cfg(feature = "audio-decode")]
   let resolve_paused = |saved_paused| restore_paused(startup_behavior, saved_paused);
+  #[cfg(feature = "progressive-playback")]
+  use crate::core::source::Source;
+  #[cfg(feature = "progressive-playback")]
+  let (source, context) = match &session {
+    PersistedPlayback::YouTubeMusic { context, .. } => (Source::YouTubeMusic, context.clone()),
+    _ => (Source::Qobuz, None),
+  };
 
   match session {
     #[cfg(feature = "local-files")]
@@ -1023,7 +1041,7 @@ async fn restore_playback_session(
         s.shuffle_backup = shuffle;
       }
     }
-    #[cfg(feature = "qobuz")]
+    #[cfg(feature = "progressive-playback")]
     PersistedPlayback::Qobuz {
       tracks,
       index,
@@ -1032,26 +1050,46 @@ async fn restore_playback_session(
       repeat,
       shuffle_on,
       shuffle,
+    }
+    | PersistedPlayback::YouTubeMusic {
+      tracks,
+      index,
+      position_ms,
+      paused,
+      repeat,
+      shuffle_on,
+      shuffle,
+      ..
     } => {
-      let uris: Vec<String> = tracks.iter().filter_map(|t| t.uri.clone()).collect();
-      if uris.is_empty() {
+      if tracks.is_empty() {
         return;
       }
-      // Seed the browse table so the start path's snapshot resolves metadata.
-      app.lock().await.track_table.tracks = tracks.into();
       // The download runs off the pump; the seek and pause apply when it plays.
-      let resume = crate::infra::qobuz::ResumePoint {
+      let resume = crate::infra::queue::ResumePoint {
         position_ms,
         paused: resolve_paused(paused),
       };
-      crate::infra::qobuz::dispatch::start_qobuz_queue(app, &uris, index, Some(resume)).await;
+      // The user can start something else while the source answers.
+      let is_wanted =
+        |app: &App| app.requested_start_is_current(last_start) && !app.queue_owns_playback();
+      let Some(list) = crate::infra::progressive_playback::start_tracks(
+        app,
+        source,
+        tracks,
+        index,
+        Some(resume),
+        context,
+        is_wanted,
+      )
+      .await
+      else {
+        return;
+      };
       let mut guard = app.lock().await;
-      if guard.qobuz_playback.is_some() {
+      if let Some(s) = guard.list_session(list) {
+        s.shuffle_backup = shuffle;
         guard.decoded_repeat = repeat;
         guard.decoded_shuffle = shuffle_on;
-      }
-      if let Some(s) = guard.qobuz_playback.as_mut() {
-        s.shuffle_backup = shuffle;
       }
     }
     #[cfg(feature = "youtube")]
@@ -1395,7 +1433,10 @@ async fn route_decoded_mpris_event(
     return !matches!(event, MprisEvent::SetVolume(_)) && app_lock.active_decoded_source();
   };
   let is_paused = app_lock.decoded_player_paused(player);
-  let position_ms = player.position().as_millis() as i64;
+  // Radio has no position to seek from.
+  let position_ms = app_lock
+    .active_source_position_ms()
+    .unwrap_or_else(|| player.position().as_millis()) as i64;
 
   match event {
     MprisEvent::PlayPause => {

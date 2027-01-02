@@ -16,7 +16,7 @@ pub mod utils;
 
 #[cfg(test)]
 use crate::core::app::SPOTIFY_NOT_CONNECTED_STATUS;
-use crate::core::app::{App, PlaybackOwner};
+use crate::core::app::{provider_of, App, PlaybackOwner};
 use crate::core::auth::{SpotifyLogin, LOGIN_TIMEOUT};
 use crate::core::plugin_api::{ShowInfo, TrackInfo};
 use crate::core::source::Source;
@@ -56,6 +56,9 @@ pub enum IoEvent {
   GetSearchResults(String, Option<Country>, u64),
   /// Playlist id/URI, page offset.
   GetPlaylistItems(String, u32),
+  /// Load the first page for a playlist URI in the indicated library epoch.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  PrefetchPlaylist(String, u64),
   /// Playlist id/URI, query.
   SearchPlaylistTracks(String, String),
   GetCurrentSavedTracks(Option<u32>),
@@ -179,8 +182,11 @@ pub enum IoEvent {
   /// dispatched by the runner tick under a decoded source feature.
   #[cfg_attr(not(feature = "audio-decode-queue"), allow(dead_code))]
   ReplayCurrentTrack,
-  /// End-of-track advance for a Subsonic or Qobuz context, not a manual skip.
-  #[cfg(any(feature = "subsonic", feature = "qobuz"))]
+  /// Open the next track of the progressive session, so it starts with no gap.
+  #[cfg(feature = "progressive-playback")]
+  PrepareNextTrack,
+  /// End-of-track advance for a Subsonic, Qobuz or YouTube Music context, not a manual skip.
+  #[cfg(any(feature = "subsonic", feature = "progressive-playback"))]
   AdvanceRemoteContext,
   /// Pump-only envelope for an automatic transport from a decoded player.
   /// The pump checks the player identity before routing the nested event.
@@ -217,20 +223,22 @@ pub enum IoEvent {
   IncrementGlobalSongCount,
   FetchGlobalSongCount,
   FetchAnnouncements,
-  /// Title, artists, duration in seconds, and the base62 id of a Spotify track.
+  /// Title, artists, duration in seconds, and the base62 id of a Spotify track
+  /// or the URI of a YouTube Music track.
   GetLyrics(String, Vec<String>, f64, Option<String>),
-  /// Fetch Spotify's Made For You page for Discover.
+  /// Fetch the home page of the account provider for Discover.
   GetMadeForYou,
-  /// Fetch Spotify's "Browse all" tiles.
+  /// Fetch the "Browse all" tiles.
   GetBrowseCategories,
-  /// Fetch one browse page by its `spotify:page:` URI, for the open with this count.
+  /// Fetch one browse page by its `spotify:page:` or `ytmusic:page:` URI, for the open with this count.
   GetBrowsePage(String, u64),
   /// Fetch all playlist tracks and apply sorting
   FetchAllPlaylistTracksAndSort(String),
   /// Start hosting a listening party
-  StartParty(sync::ControlMode),
+  StartParty(sync::ControlMode, Source),
   /// Join an existing listening party by code
   JoinParty {
+    source: Source,
     code: String,
     name: String,
   },
@@ -294,6 +302,13 @@ pub enum IoEvent {
   /// Start the in-TUI Qobuz browser login (handled by `infra::qobuz::dispatch`).
   #[cfg_attr(not(feature = "qobuz"), allow(dead_code))]
   QobuzLogin(Option<u64>),
+  /// A request for the YouTube Music account or catalog, in the words of the same
+  /// Spotify request. `infra::ytmusic::dispatch` takes it before the lane checks.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  YtMusic(Box<IoEvent>),
+  /// A request for the YouTube Music sign-in.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  YtMusicAccount(crate::core::app::YouTubeMusicRequest),
   /// A start held back while Music paused: sent after an acknowledged pause
   /// or proof the Apple Event was not delivered. The Music router hands
   /// `event` back to the pump. Never bypasses the claim gate.
@@ -554,6 +569,75 @@ impl IoEvent {
     )
   }
 
+  /// The item whose album, artist or radio page this request opens.
+  pub(crate) fn opened_item(&self) -> Option<&str> {
+    match self {
+      Self::GetShowEpisodes(show) => show.id.as_deref(),
+      Self::GetShow(id)
+      | Self::GetAlbum(id)
+      | Self::GetAlbumForTrack(id)
+      | Self::GetArtist(id, ..)
+      | Self::GetRecommendationsForTrackId(id, _) => Some(id),
+      Self::GetAlbumTracks(album) => album.id.as_ref().map(|id| id.id()),
+      Self::GetRecommendationsForSeed(artists, tracks, ..) => {
+        let seed = artists.iter().chain(tracks).flatten().next();
+        seed.map(String::as_str)
+      }
+      _ => None,
+    }
+  }
+
+  /// Whether YouTube Music answers this account or catalog request: by its id,
+  /// and without an id by the `library` that the app holds.
+  pub(crate) fn is_for_youtube_music(&self, library: Source) -> bool {
+    let theirs = |id: &str| provider_of(id) == Source::YouTubeMusic;
+    let first_is_theirs = |ids: &[String]| ids.first().is_some_and(|id| theirs(id));
+    if let Some(id) = self.opened_item() {
+      return theirs(id);
+    }
+    match self {
+      Self::GetCurrentShowEpisodes(id, _)
+      | Self::CurrentUserSavedShowAdd(id)
+      | Self::CurrentUserSavedShowDelete(id)
+      | Self::GetPlaylistItems(id, _)
+      | Self::PrefetchPlaylist(id, _)
+      | Self::SearchPlaylistTracks(id, _)
+      | Self::FetchAllPlaylistTracksAndSort(id)
+      | Self::UserFollowPlaylist(_, id, _)
+      | Self::UserUnfollowPlaylist(_, id)
+      | Self::AddTrackToPlaylist(id, _)
+      | Self::RemoveTrackFromPlaylistAtPosition(id, ..)
+      | Self::CurrentUserSavedAlbumAdd(id)
+      | Self::CurrentUserSavedAlbumDelete(id)
+      | Self::ToggleSaveTrack(id)
+      | Self::AddItemToQueue(id)
+      | Self::GetBrowsePage(id, _) => theirs(id),
+      Self::CurrentUserSavedTracksContains(ids)
+      | Self::CurrentUserSavedShowsContains(ids)
+      | Self::CurrentUserSavedAlbumsContains(ids)
+      | Self::UserArtistFollowCheck(ids)
+      | Self::UserFollowArtists(ids)
+      | Self::UserUnfollowArtists(ids) => first_is_theirs(ids),
+      Self::CreateNewPlaylist(_, tracks) if !tracks.is_empty() => first_is_theirs(tracks),
+      Self::CreateNewPlaylist(..)
+      | Self::GetPlaylists
+      | Self::GetUser
+      | Self::GetSearchResults(..)
+      | Self::SearchTracksForPlaylist(_)
+      | Self::GetCurrentSavedTracks(_)
+      | Self::GetCurrentUserSavedAlbums(_)
+      | Self::GetCurrentUserSavedShows(_)
+      | Self::GetFollowedArtists(_)
+      | Self::GetRecentlyPlayed
+      | Self::GetRecentlyPlayedSilent
+      | Self::GetHomeRecentlyPlayed
+      | Self::GetMadeForYou
+      | Self::GetBrowseCategories => library == Source::YouTubeMusic,
+      Self::YtMusicAccount(_) => true,
+      _ => false,
+    }
+  }
+
   /// A Spotify-lane read with no order against the others: it runs in its own task.
   pub(crate) fn runs_unordered_on_spotify_lane(&self) -> bool {
     matches!(self, Self::GetMadeForYou | Self::GetHomeRecentlyPlayed)
@@ -628,7 +712,7 @@ impl Network {
     if matches!(io_event, IoEvent::DecodedFollowup(..)) {
       return true;
     }
-    #[cfg(any(feature = "subsonic", feature = "qobuz"))]
+    #[cfg(any(feature = "subsonic", feature = "progressive-playback"))]
     if matches!(io_event, IoEvent::AdvanceRemoteContext) {
       return true;
     }
@@ -686,7 +770,7 @@ impl Network {
         | IoEvent::SearchFriendUsers(_)
         | IoEvent::LoadListeningStats(_)
         | IoEvent::GenerateRecap(_)
-        | IoEvent::StartParty(_)
+        | IoEvent::StartParty(..)
         | IoEvent::JoinParty { .. }
         | IoEvent::SetPartyControlMode(_)
         | IoEvent::LeaveParty
@@ -701,6 +785,8 @@ impl Network {
         | IoEvent::GetQobuzTracks(..)
         | IoEvent::GetQobuzSearchResults(..)
         | IoEvent::QobuzLogin(..)
+        | IoEvent::YtMusic(_)
+        | IoEvent::YtMusicAccount(_)
         | IoEvent::AppleMusicHandoff { .. }
         | IoEvent::AppleMusicVolume { .. }
         | IoEvent::AppleMusicPage { .. }
@@ -783,7 +869,7 @@ impl Network {
     if matches!(io_event, IoEvent::DecodedFollowup(..)) {
       return true;
     }
-    #[cfg(any(feature = "subsonic", feature = "qobuz"))]
+    #[cfg(any(feature = "subsonic", feature = "progressive-playback"))]
     if matches!(io_event, IoEvent::AdvanceRemoteContext) {
       return true;
     }
@@ -1161,9 +1247,11 @@ impl Network {
       IoEvent::ReplayPublishedSpotifyQueueSlot => {}
       // Consumed by a per-source router when a decoded source owns playback; only
       // lands here otherwise (e.g. Spotify is playing). No Spotify work to do.
-      #[cfg(any(feature = "subsonic", feature = "qobuz"))]
+      #[cfg(any(feature = "subsonic", feature = "progressive-playback"))]
       IoEvent::AdvanceRemoteContext => {}
       IoEvent::ReplayCurrentTrack => {}
+      #[cfg(feature = "progressive-playback")]
+      IoEvent::PrepareNextTrack => {}
       #[cfg(feature = "audio-decode-queue")]
       IoEvent::DecodedFollowup(..) => {}
       IoEvent::ResumeSpotifyContext(context_uri, resume_track_uri) => {
@@ -1201,8 +1289,8 @@ impl Network {
       IoEvent::FetchAnnouncements => {
         self.fetch_announcements().await;
       }
-      IoEvent::GetLyrics(track, artists, duration, spotify_id) => {
-        self.get_lyrics(track, artists, duration, spotify_id).await;
+      IoEvent::GetLyrics(track, artists, duration, source_id) => {
+        self.get_lyrics(track, artists, duration, source_id).await;
       }
       #[cfg(feature = "art-decode")]
       IoEvent::FetchCoverArt(request) => {
@@ -1265,11 +1353,11 @@ impl Network {
           self.fetch_all_playlist_tracks_and_sort(id).await;
         }
       }
-      IoEvent::StartParty(control_mode) => {
-        self.start_party(control_mode).await;
+      IoEvent::StartParty(control_mode, source) => {
+        self.start_party(control_mode, source).await;
       }
-      IoEvent::JoinParty { code, name } => {
-        self.join_party(code, name).await;
+      IoEvent::JoinParty { code, name, source } => {
+        self.join_party(code, name, source).await;
       }
       IoEvent::SetPartyControlMode(control_mode) => {
         self.set_party_control_mode(control_mode).await;
@@ -1337,7 +1425,16 @@ impl Network {
       IoEvent::GetQobuzPlaylists
       | IoEvent::GetQobuzTracks(..)
       | IoEvent::GetQobuzSearchResults(..)
-      | IoEvent::QobuzLogin(..) => {}
+      | IoEvent::QobuzLogin(..)
+      | IoEvent::YtMusicAccount(_)
+      | IoEvent::PrefetchPlaylist(..) => {}
+      // The pump takes these first; the command line has no pump.
+      IoEvent::YtMusic(event) => {
+        #[cfg(feature = "youtube-music")]
+        crate::infra::ytmusic::dispatch::answer_now(&self.app, *event).await;
+        #[cfg(not(feature = "youtube-music"))]
+        let _ = event;
+      }
       // Consumed by infra::apple_music::dispatch; only a build without the
       // Apple Music router gets here.
       IoEvent::AppleMusicHandoff { .. } | IoEvent::AppleMusicPage { .. } => {
@@ -1687,12 +1784,15 @@ impl Network {
       // `LikedSongs.available` reads the flag; a page must learn it can fetch now.
       app.bump_display(crate::core::app::DisplayDomain::LikedSongs);
       app.bump_display(crate::core::app::DisplayDomain::Party);
+      app.bump_display(crate::core::app::DisplayDomain::Source);
       if app.active_source == crate::core::source::Source::Spotify {
         app.persist_active_source();
       }
-      app.dispatch(IoEvent::GetUser);
-      app.dispatch(IoEvent::GetPlaylists);
-      app.fetch_mobile_home();
+      app.with_library(crate::core::source::Source::Spotify, |app| {
+        app.dispatch(IoEvent::GetUser);
+        app.dispatch(IoEvent::GetPlaylists);
+        app.fetch_mobile_home();
+      });
       app.dispatch(IoEvent::GetCurrentPlayback);
       // An open Discover skipped its fetch without a session.
       if app.get_current_route().id == crate::core::app::RouteId::Discover {
@@ -1719,35 +1819,28 @@ impl Network {
       self.show_status_message(reason, 8).await;
     }
   }
-  async fn start_party(&mut self, control_mode: sync::ControlMode) {
-    // The event bypasses the auth gate, so the handler carries the requirement
-    // itself: the relay drives Spotify playback, and opening the socket first
-    // would leave a live party the drain has to close again.
-    if self.spotify.is_none() {
-      self
-        .show_status_message(
-          self
-            .strings()
-            .await
-            .status
-            .infra
-            .spotify_not_connected
-            .to_string(),
-          6,
-        )
-        .await;
-      return;
-    }
-    {
-      let mut app = self.app.lock().await;
-      app.set_party_status(sync::PartyStatus::Connecting);
-    }
 
-    let relay_url = {
-      let app = self.app.lock().await;
-      app.user_config.behavior.relay_server_url.clone()
+  /// The relay carries a URI. Only the Spotify player needs a Spotify session.
+  async fn party_relay_url(&self, source: Source) -> Option<String> {
+    let supported = match source {
+      Source::Spotify => self.spotify.is_some(),
+      Source::YouTubeMusic => cfg!(feature = "youtube-music"),
+      _ => false,
     };
+    let mut app = self.app.lock().await;
+    if !supported {
+      let message = app.strings().status.infra.spotify_not_connected;
+      app.set_status_message(message, 6);
+      return None;
+    }
+    app.set_party_status(sync::PartyStatus::Connecting);
+    Some(app.user_config.behavior.relay_server_url.clone())
+  }
 
+  async fn start_party(&mut self, control_mode: sync::ControlMode, source: Source) {
+    let Some(relay_url) = self.party_relay_url(source).await else {
+      return;
+    };
     let mode_str = match &control_mode {
       sync::ControlMode::HostOnly => "host_only",
       sync::ControlMode::SharedControl => "shared_control",
@@ -1763,6 +1856,7 @@ impl Network {
         let mut app = self.app.lock().await;
         app.set_party_status(sync::PartyStatus::Hosting);
         app.set_party_session(Some(sync::PartySession {
+          source,
           role: sync::PartyRole::Host,
           code: String::new(),
           guests: Vec::new(),
@@ -1785,33 +1879,10 @@ impl Network {
     }
   }
 
-  async fn join_party(&mut self, code: String, name: String) {
-    // Same requirement as `start_party`.
-    if self.spotify.is_none() {
-      self
-        .show_status_message(
-          self
-            .strings()
-            .await
-            .status
-            .infra
-            .spotify_not_connected
-            .to_string(),
-          6,
-        )
-        .await;
+  async fn join_party(&mut self, code: String, name: String, source: Source) {
+    let Some(relay_url) = self.party_relay_url(source).await else {
       return;
-    }
-    {
-      let mut app = self.app.lock().await;
-      app.set_party_status(sync::PartyStatus::Connecting);
-    }
-
-    let relay_url = {
-      let app = self.app.lock().await;
-      app.user_config.behavior.relay_server_url.clone()
     };
-
     match sync::connect_to_relay(&relay_url, "join", &[("code", &code), ("name", &name)]).await {
       Ok((conn, read)) => {
         let (incoming_tx, incoming_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1822,6 +1893,7 @@ impl Network {
         let mut app = self.app.lock().await;
         app.set_party_status(sync::PartyStatus::Joined);
         app.set_party_session(Some(sync::PartySession {
+          source,
           role: sync::PartyRole::Guest,
           code: code.to_uppercase(),
           guests: Vec::new(),
@@ -1856,6 +1928,33 @@ impl Network {
     app.set_party_session(None);
   }
 
+  /// A relay message may name a playable item of this room only. Never pass
+  /// an arbitrary URI to a source router or accept a list as a track.
+  fn party_item_uri(source: Source, uri: &str) -> Option<String> {
+    match source {
+      Source::Spotify => ids::playable_id(uri).map(|id| id.uri()),
+      #[cfg(feature = "youtube-music")]
+      Source::YouTubeMusic => {
+        crate::infra::ytmusic::map::public_video_id(uri).map(|_| uri.to_string())
+      }
+      _ => None,
+    }
+  }
+
+  fn party_state(app: &App, source: Source) -> Option<sync::SyncMessage> {
+    if app.party_yields_to_local_playback() {
+      return None;
+    }
+    let snapshot = crate::infra::media_metadata::tracking_playback_snapshot(app)?;
+    let track_uri = Self::party_item_uri(source, snapshot.item_uri.as_deref()?)?;
+    Some(sync::SyncMessage::SyncState {
+      track_uri,
+      position_ms: snapshot.progress_ms as u64,
+      is_playing: snapshot.is_playing,
+      timestamp: sync::now_ms(),
+    })
+  }
+
   async fn sync_playback(&mut self) {
     let sync_state = {
       let app = self.app.lock().await;
@@ -1863,24 +1962,7 @@ impl Network {
         Some(s) if s.role == sync::PartyRole::Host => s,
         _ => return,
       };
-      let _ = session;
-      // Publish only what a guest can follow: the same owner rule as the
-      // command relay, and a Spotify URI (a native `spotify:local:` track has none).
-      let followable = if app.party_yields_to_local_playback() {
-        None
-      } else {
-        crate::infra::media_metadata::current_playback_snapshot(&app).and_then(|snapshot| {
-          let track_uri = snapshot
-            .item_uri
-            .and_then(|uri| ids::playable_id(&uri).map(|id| id.uri()))?;
-          Some(sync::SyncMessage::SyncState {
-            track_uri,
-            position_ms: snapshot.progress_ms as u64,
-            is_playing: snapshot.is_playing,
-            timestamp: sync::now_ms(),
-          })
-        })
-      };
+      let followable = Self::party_state(&app, session.source);
       // The relay closes a room after 5 minutes without a message, so a host
       // playing nothing a guest can follow still keeps the room open.
       followable.unwrap_or(sync::SyncMessage::Heartbeat)
@@ -1922,35 +2004,40 @@ impl Network {
   /// Only the cancellation-safe receive belongs inside the pump's select.
   /// Handle a dropped relay reader like a close frame, rather than polling EOF.
   pub(crate) async fn next_party_message(&mut self) -> sync::SyncMessage {
-    if self.spotify.is_some() {
-      if let Some(rx) = &mut self.party_incoming_rx {
-        return rx.recv().await.unwrap_or(sync::SyncMessage::RoomClosed);
-      }
+    match &mut self.party_incoming_rx {
+      Some(rx) => rx.recv().await.unwrap_or(sync::SyncMessage::RoomClosed),
+      None => sync::SyncMessage::RoomClosed,
     }
-    sync::SyncMessage::RoomClosed
   }
 
   pub(crate) async fn process_party_messages(&mut self, first: Option<sync::SyncMessage>) {
-    // Every relay handler below drives the Spotify client; without a session
-    // there is nothing to sync and `spotify()` would panic the pump. Close the
-    // party instead of returning, so an unread receiver cannot grow without a
-    // bound.
-    if self.spotify.is_none() {
-      if self.party_connection.is_some() || self.party_incoming_rx.is_some() {
-        self.leave_party().await;
-        self
-          .show_status_message(
-            self
-              .strings()
-              .await
-              .status
-              .infra
-              .party_disconnected
-              .to_string(),
-            6,
-          )
-          .await;
-      }
+    if self.party_connection.is_none() && self.party_incoming_rx.is_none() {
+      return;
+    }
+    // A Spotify party without a session has nothing to sync, and `spotify()`
+    // would panic the pump. Close it instead of returning, so an unread
+    // receiver cannot grow without a bound.
+    if self.spotify.is_none()
+      && !self
+        .app
+        .lock()
+        .await
+        .party_session()
+        .is_some_and(|s| s.source == Source::YouTubeMusic)
+    {
+      self.leave_party().await;
+      self
+        .show_status_message(
+          self
+            .strings()
+            .await
+            .status
+            .infra
+            .party_disconnected
+            .to_string(),
+          6,
+        )
+        .await;
       return;
     }
     let Some(rx) = &mut self.party_incoming_rx else {
@@ -2060,17 +2147,18 @@ impl Network {
     is_playing: bool,
     timestamp: u64,
   ) {
-    // The canonical URI: a bare id would compare unequal to the current
-    // track's URI and restart it on every state.
-    let Some(track_uri) = ids::playable_id(&track_uri).map(|id| id.uri()) else {
+    let mut app = self.app.lock().await;
+    let Some(session) = app
+      .party_session()
+      .filter(|s| s.role == sync::PartyRole::Guest)
+    else {
       return;
     };
-    let mut app = self.app.lock().await;
-    let follows_host = matches!(
-      app.party_session(),
-      Some(s) if s.role == sync::PartyRole::Guest
-    ) && !app.party_yields_to_local_playback();
-    if !follows_host {
+    let source = session.source;
+    let Some(track_uri) = Self::party_item_uri(source, &track_uri) else {
+      return;
+    };
+    if app.party_yields_to_local_playback() {
       return;
     }
     app.note_host_state();
@@ -2088,28 +2176,25 @@ impl Network {
       position_ms
     };
 
-    let (current_uri, current_is_playing, current_progress) = {
-      let uri = match &app.current_playback_context {
-        Some(ctx) => match &ctx.item {
-          Some(rspotify::model::PlayableItem::Track(t)) => {
-            t.id.as_ref().map(|id| id.uri()).unwrap_or_default()
-          }
-          Some(rspotify::model::PlayableItem::Episode(e)) => e.id.uri(),
-          Some(_) | None => String::new(),
-        },
-        None => String::new(),
+    #[cfg(feature = "youtube-music")]
+    if source == Source::YouTubeMusic {
+      drop(app);
+      let Ok(position) = u32::try_from(compensated_position) else {
+        return;
       };
-      let playing = app
-        .current_playback_context
-        .as_ref()
-        .map(|c| c.is_playing)
-        .unwrap_or(false);
-      let progress = app.song_progress_ms as u64;
-      (uri, playing, progress)
-    };
+      let point = crate::infra::queue::ResumePoint {
+        position_ms: u64::from(position),
+        paused: !is_playing,
+      };
+      crate::infra::progressive_playback::follow_host(&self.app, track_uri, point).await;
+      return;
+    }
 
-    // Track change takes priority
-    let switched_track = current_uri != track_uri;
+    let current = crate::infra::media_metadata::tracking_playback_snapshot(&app);
+    let current_uri = current.as_ref().and_then(|item| item.item_uri.as_deref());
+    let current_progress = current.as_ref().map_or(0, |item| item.progress_ms as u64);
+    let current_is_playing = current.as_ref().is_some_and(|item| item.is_playing);
+    let switched_track = current_uri != Some(&track_uri);
     if switched_track {
       app.start_playback_uris(vec![track_uri], None);
     }
@@ -2125,10 +2210,7 @@ impl Network {
       }
     }
 
-    // Position drift correction (>3s triggers seek)
-    let drift = current_progress.abs_diff(compensated_position);
-
-    if drift > 3000 && !switched_track {
+    if !switched_track && current_progress.abs_diff(compensated_position) > 3000 {
       if let Ok(position_ms) = u32::try_from(compensated_position) {
         app.dispatch(IoEvent::Seek(position_ms));
       }
@@ -2147,27 +2229,33 @@ impl Network {
       return;
     }
 
-    // Plain Spotify events, not the `App` key chains: a host's Next through
-    // `App::next_track` would hand the sink to its own queue and lock the
-    // party out.
-    match action {
-      sync::PlaybackAction::Play => app.dispatch(IoEvent::StartPlayback(None, None, None)),
-      sync::PlaybackAction::Pause => app.dispatch(IoEvent::PausePlayback),
-      sync::PlaybackAction::NextTrack => app.dispatch(IoEvent::NextTrack),
-      sync::PlaybackAction::PrevTrack => app.dispatch(IoEvent::PreviousTrack),
-      sync::PlaybackAction::ForcePrevTrack => app.dispatch(IoEvent::ForcePreviousTrack),
+    let event = match action {
+      sync::PlaybackAction::Play => Some(IoEvent::StartPlayback(None, None, None)),
+      sync::PlaybackAction::Pause => Some(IoEvent::PausePlayback),
+      sync::PlaybackAction::NextTrack => Some(IoEvent::NextTrack),
+      sync::PlaybackAction::PrevTrack => Some(IoEvent::PreviousTrack),
+      sync::PlaybackAction::ForcePrevTrack => Some(IoEvent::ForcePreviousTrack),
       sync::PlaybackAction::Seek { position_ms } => {
-        if let Ok(position_ms) = u32::try_from(position_ms) {
-          app.dispatch(IoEvent::Seek(position_ms));
-        }
+        u32::try_from(position_ms).ok().map(IoEvent::Seek)
       }
-      sync::PlaybackAction::PlayTrack { uri } => {
-        if let Some(uri) = ids::playable_id(&uri).map(|id| id.uri()) {
-          app.start_playback_uris(vec![uri], None);
-        }
-      }
-    }
+      sync::PlaybackAction::PlayTrack { uri } => Self::party_item_uri(app.party_source(), &uri)
+        .map(|uri| IoEvent::StartPlayback(None, Some(vec![uri]), None)),
+    };
 
+    if let Some(event) = event {
+      // Never let a delayed guest command fall through to a different player.
+      #[cfg(feature = "youtube-music")]
+      if app.party_source() == Source::YouTubeMusic {
+        if matches!(event, IoEvent::StartPlayback(_, Some(_), _)) {
+          app.note_requested_start();
+        }
+        drop(app);
+        crate::infra::progressive_playback::route_event(&self.app, &event).await;
+        self.app.lock().await.dispatch(IoEvent::SyncPlayback);
+        return;
+      }
+      app.dispatch(event);
+    }
     // Queued behind the command on the serial pump; the 2 s tick repeats it.
     app.dispatch(IoEvent::SyncPlayback);
   }
@@ -2497,6 +2585,7 @@ mod tests {
   async fn a_finished_login_connects_and_loads_spotify() {
     let (app, io_rx) = app_with_a_session_and_channel();
     app.lock().await.spotify_connected = false;
+    let before = app.lock().await.display_revisions();
     let mut network = Network::new(None, &app);
     network.login_prompt = Some(SpotifyPairingPrompt {
       url: "https://spotify.com/pair".into(),
@@ -2510,6 +2599,11 @@ mod tests {
     assert!(network.spotify.is_some());
     assert!(network.login_prompt.is_none());
     assert!(app.lock().await.spotify_connected);
+    let source = crate::core::app::DisplayDomain::Source;
+    assert_eq!(
+      app.lock().await.display_revisions().get(source),
+      before.get(source) + 1
+    );
     let loaded: Vec<IoEvent> = io_rx.try_iter().collect();
     assert!(loaded.iter().any(|event| matches!(event, IoEvent::GetUser)));
     assert!(loaded
@@ -2528,6 +2622,29 @@ mod tests {
         .any(|event| matches!(event, IoEvent::GetHomeRecentlyPlayed)),
       mobile
     );
+  }
+
+  #[tokio::test]
+  async fn a_login_that_finishes_beside_youtube_music_loads_the_spotify_library() {
+    let (app, io_rx) = app_with_a_session_and_channel();
+    let dir = tempfile::tempdir().unwrap();
+    {
+      let mut app = app.lock().await;
+      app.state_path = Some(dir.path().join("state.yml"));
+      app.set_active_source(crate::core::source::Source::YouTubeMusic);
+    }
+    while io_rx.try_recv().is_ok() {}
+
+    Network::new(None, &app)
+      .handle_network_event(IoEvent::CompleteSpotifyLogin)
+      .await;
+
+    let loaded: Vec<IoEvent> = io_rx.try_iter().collect();
+    assert!(loaded.iter().any(|event| matches!(event, IoEvent::GetUser)));
+    assert!(loaded
+      .iter()
+      .any(|event| matches!(event, IoEvent::GetPlaylists)));
+    assert!(app.lock().await.library_is_shown());
   }
 
   #[tokio::test]
@@ -3027,7 +3144,9 @@ mod tests {
     let app = app_without_a_session();
     let mut network = session_free_network(&app);
 
-    network.start_party(sync::ControlMode::HostOnly).await;
+    network
+      .start_party(sync::ControlMode::HostOnly, Source::Spotify)
+      .await;
 
     assert!(network.party_connection.is_none());
     assert!(network.party_incoming_rx.is_none());
@@ -3042,7 +3161,7 @@ mod tests {
     let mut network = session_free_network(&app);
 
     network
-      .join_party("ABC123".to_string(), "Guest".to_string())
+      .join_party("ABC123".to_string(), "Guest".to_string(), Source::Spotify)
       .await;
 
     assert!(network.party_connection.is_none());
@@ -3064,8 +3183,7 @@ mod tests {
       app.set_party_session(Some(party_session(sync::PartyRole::Host)));
     }
 
-    let first = network.next_party_message().await;
-    network.process_party_messages(Some(first)).await;
+    network.process_party_messages(None).await;
 
     assert!(network.party_incoming_rx.is_none());
     let app = app.lock().await;
@@ -3075,6 +3193,7 @@ mod tests {
 
   fn party_session(role: sync::PartyRole) -> sync::PartySession {
     sync::PartySession {
+      source: Source::Spotify,
       role,
       code: "ABC123".to_string(),
       guests: Vec::new(),
@@ -3139,6 +3258,117 @@ mod tests {
       Ok(IoEvent::StartPlayback(None, Some(uris), None)) if uris == [HOST_TRACK]
     ));
     assert!(rx.try_recv().is_err());
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_youtube_music_guest_starts_at_the_host_position_and_ignores_foreign_uris() {
+    let test = crate::infra::progressive_playback::testing::session_app(&["video-00002"]).await;
+    let mock = &test.mock;
+    let mut session = party_session(sync::PartyRole::Guest);
+    session.source = Source::YouTubeMusic;
+    mock.app.lock().await.set_party_session(Some(session));
+    let mut network = Network::new(None, &mock.app);
+    let state = |uri: &str| sync::SyncMessage::SyncState {
+      track_uri: uri.to_string(),
+      position_ms: 43_000,
+      is_playing: false,
+      timestamp: sync::now_ms(),
+    };
+    for uri in [
+      HOST_TRACK,
+      "file:///x",
+      "ytmusic:playlist:PL1",
+      "ytmusic:track:bad id",
+      "ytmusic:track:a",
+    ] {
+      relay(&mut network, state(uri)).await;
+      assert!(mock.events.try_recv().is_err(), "{uri}");
+    }
+    let uri = "ytmusic:track:video-00001";
+    relay(&mut network, state(uri)).await;
+    assert!(mock.events.try_recv().is_err());
+    let app = mock.app.lock().await;
+    let player = app.progressive_playback.as_ref().unwrap();
+    assert_eq!(player.current().unwrap().uri.as_deref(), Some(uri));
+    assert_eq!(player.restore_point().position_ms, 43_000);
+    assert!(player.is_paused());
+    let fetch = player.fetch_id;
+    drop(app);
+    // Pause and drift corrections update the pending start without a new fetch.
+    relay(
+      &mut network,
+      sync::SyncMessage::SyncState {
+        track_uri: uri.into(),
+        position_ms: 54_000,
+        is_playing: true,
+        timestamp: sync::now_ms(),
+      },
+    )
+    .await;
+    let mut app = mock.app.lock().await;
+    let player = app.progressive_playback.as_ref().unwrap();
+    assert_eq!(player.fetch_id, fetch);
+    assert!(player.restore_point().position_ms >= 54_000);
+    assert!(!player.is_paused());
+    app.progressive_playback = None;
+    app.claim_decoded_sink(Source::Local);
+    drop(app);
+    relay(&mut network, state(uri)).await;
+    assert!(mock.events.try_recv().is_err());
+    assert!(mock.app.lock().await.progressive_playback.is_none());
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn the_party_follows_the_youtube_music_player_across_a_browse_switch_but_never_a_queue_slot(
+  ) {
+    use crate::core::test_helpers::{play_on_youtube_music, youtube_music_track};
+    let test = crate::infra::progressive_playback::testing::session_app(&["video-00001"]).await;
+    let mock = &test.mock;
+    let mut network = Network::new(None, &mock.app);
+    let mut session = party_session(sync::PartyRole::Host);
+    session.source = Source::YouTubeMusic;
+    session.control_mode = sync::ControlMode::SharedControl;
+    {
+      let mut app = mock.app.lock().await;
+      app.set_party_session(Some(session));
+      app.set_active_source(Source::Spotify);
+      assert_eq!(app.party_source(), Source::YouTubeMusic);
+      assert!(matches!(Network::party_state(&app, app.party_source()),
+        Some(sync::SyncMessage::SyncState { track_uri, .. }) if track_uri == "ytmusic:track:video-00001"));
+    }
+    relay(&mut network, guest_pause()).await;
+    assert!(matches!(mock.events.try_recv(), Ok(IoEvent::SyncPlayback)));
+    {
+      let mut app = mock.app.lock().await;
+      assert!(app.progressive_playback.as_ref().unwrap().is_paused());
+      app.party_session_mut().unwrap().role = sync::PartyRole::Guest;
+    }
+    let state = sync::SyncMessage::SyncState {
+      track_uri: "ytmusic:track:video-00001".to_string(),
+      position_ms: 0,
+      is_playing: true,
+      timestamp: sync::now_ms(),
+    };
+    relay(&mut network, state).await;
+    assert!(mock.events.try_recv().is_err());
+    {
+      let mut app = mock.app.lock().await;
+      assert!(!app.progressive_playback.as_ref().unwrap().is_paused());
+      app.next_track();
+      assert!(matches!(
+        mock.events.try_recv(),
+        Ok(IoEvent::PartyPlaybackCommand(
+          sync::PlaybackAction::NextTrack
+        ))
+      ));
+      app.party_session_mut().unwrap().role = sync::PartyRole::Host;
+      play_on_youtube_music(&mut app, youtube_music_track("video-00002", "Queued"));
+      assert!(Network::party_state(&app, app.party_source()).is_none());
+    }
+    relay(&mut network, guest_pause()).await;
+    assert!(mock.events.try_recv().is_err());
   }
 
   #[tokio::test]
@@ -3335,7 +3565,7 @@ mod tests {
     let mut network = Network::new(None, &app);
     tokio::time::timeout(
       std::time::Duration::from_secs(2),
-      network.start_party(sync::ControlMode::HostOnly),
+      network.start_party(sync::ControlMode::HostOnly, Source::Spotify),
     )
     .await
     .expect("reading the table must release the lock before writing status");
@@ -3348,13 +3578,17 @@ mod tests {
       app.user_config.behavior.language = Language::ZhHans;
       app.refresh_language();
     }
-    network.start_party(sync::ControlMode::HostOnly).await;
+    network
+      .start_party(sync::ControlMode::HostOnly, Source::Spotify)
+      .await;
     assert_eq!(
       app.lock().await.status_message(),
       Some("Spotify 未连接。请按 `d` 并选择 Spotify 登录。")
     );
     app.lock().await.use_english_messages();
-    network.start_party(sync::ControlMode::HostOnly).await;
+    network
+      .start_party(sync::ControlMode::HostOnly, Source::Spotify)
+      .await;
     assert_eq!(
       app.lock().await.status_message(),
       Some("Spotify not connected. Press `d` and pick Spotify to log in.")

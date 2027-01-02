@@ -17,6 +17,7 @@ pub(super) fn boot_options(matches: &ArgMatches) -> BootOptions {
     config_path: matches.get_one::<String>("config").map(PathBuf::from),
     tick_rate: matches.get_one::<u64>("tick-rate").copied(),
     subcommand: matches.subcommand_name().map(str::to_owned),
+    provider: cli::CommandProvider::Spotify,
     reconfigure_auth: matches.get_flag("reconfigure-auth"),
     play_file: matches.get_one::<String>("play-file").cloned(),
     no_update: cfg!(feature = "self-update") && matches.get_flag("no-update"),

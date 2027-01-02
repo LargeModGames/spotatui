@@ -24,6 +24,8 @@ pub mod network;
 #[cfg(feature = "streaming")]
 pub mod player;
 pub mod playlist_sync;
+#[cfg(feature = "progressive-playback")]
+pub mod progressive_playback;
 #[cfg(feature = "qobuz")]
 pub mod qobuz;
 pub mod queue;
@@ -43,6 +45,9 @@ pub mod subsonic;
 pub mod video;
 #[cfg(feature = "youtube")]
 pub mod youtube;
+#[allow(dead_code, unused_imports)]
+#[cfg(feature = "youtube-music")]
+pub mod ytmusic;
 
 /// Read the active language without keeping the app lock alive across a caller's await.
 pub(crate) async fn app_strings(

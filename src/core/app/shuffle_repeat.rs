@@ -38,8 +38,8 @@ impl App {
         s.set_shuffle(on);
       }
     }
-    #[cfg(feature = "qobuz")]
-    if let Some(s) = self.qobuz_playback.as_mut() {
+    #[cfg(feature = "progressive-playback")]
+    if let Some(s) = self.progressive_playback.as_mut() {
       if !s.advancing {
         s.set_shuffle(on);
       }
@@ -82,8 +82,8 @@ impl App {
         s.set_shuffle(on);
       }
     }
-    #[cfg(feature = "qobuz")]
-    if let Some(s) = self.qobuz_playback.as_mut() {
+    #[cfg(feature = "progressive-playback")]
+    if let Some(s) = self.progressive_playback.as_mut() {
       if !s.advancing && s.shuffle_backup.is_some() != on {
         s.set_shuffle(on);
       }

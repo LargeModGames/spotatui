@@ -8,9 +8,11 @@
 )]
 
 use crate::core::action::{Action, CopyTarget, LibraryTarget, NavTarget};
-use crate::core::app::App;
+use crate::core::app::{App, YouTubeMusicRequest};
 use crate::core::input::Key;
-use crate::core::requirement::{Capability, Requirement};
+use crate::core::requirement::{
+  Capability, Requirement, BROWSE_ACCOUNT_LIBRARY, SESSION_OR_YOUTUBE_MUSIC,
+};
 use crate::core::sort::SortContext;
 use crate::core::source::Source;
 use crate::core::user_config::KeyBindings;
@@ -59,8 +61,10 @@ impl HelpEntry {
   }
 }
 
-const SPOTIFY: Requirement = Requirement::Source(Source::Spotify);
 const SESSION: Requirement = Requirement::SpotifySession;
+const LIBRARY: Requirement = Requirement::Capability(Capability::Library);
+const CATALOG: Requirement = Requirement::Capability(Capability::Catalog);
+const SESSION_OR_LIBRARY: Requirement = Requirement::AnyOf(&[SESSION, LIBRARY]);
 const RADIO: Requirement = Requirement::Source(Source::Radio);
 const LIKE: Requirement = Requirement::Capability(Capability::Like);
 const PLAYLIST_WRITE: Requirement = Requirement::Capability(Capability::PlaylistWrite);
@@ -97,19 +101,19 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Binding(|k| k.jump_to_album),
       help.context_general,
     )
-    .needs(SESSION),
+    .needs(SESSION_OR_YOUTUBE_MUSIC),
     row(
       help.current_artist_albums,
       Binding(|k| k.jump_to_artist_album),
       help.context_general,
     )
-    .needs(SESSION),
+    .needs(SESSION_OR_YOUTUBE_MUSIC),
     row(
       help.current_context,
       Binding(|k| k.jump_to_context),
       help.context_general,
     )
-    .needs(SESSION),
+    .needs(SESSION_OR_YOUTUBE_MUSIC),
     row(
       help.volume_up,
       Binding(|k| k.increase_volume),
@@ -155,13 +159,13 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Binding(|k| k.copy_song_url),
       help.context_general,
     )
-    .needs(SESSION),
+    .needs(SESSION_OR_YOUTUBE_MUSIC),
     row(
       help.copy_album_url,
       Binding(|k| k.copy_album_url),
       help.context_general,
     )
-    .needs(SESSION),
+    .needs(SESSION_OR_YOUTUBE_MUSIC),
     row(
       help.cycle_repeat,
       Binding(|k| k.repeat),
@@ -324,13 +328,13 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Literal("w"),
       help.context_playbar,
     )
-    .needs(SESSION),
+    .needs(SESSION_OR_LIBRARY),
     row(
       help.now_playing_panel,
       Literal("<Enter>"),
       help.context_playbar,
     ),
-    row(help.quick_add_playing, Literal("W"), help.context_global).needs(SESSION),
+    row(help.quick_add_playing, Literal("W"), help.context_global).needs(SESSION_OR_LIBRARY),
     row(help.sidebar_narrower, Literal("{"), help.context_layout),
     row(help.sidebar_wider, Literal("}"), help.context_layout),
     row(help.panels_shorter, Literal("("), help.context_layout),
@@ -438,13 +442,13 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Literal("<Ctrl+f>"),
       help.context_playlist_tracks,
     )
-    .needs(SPOTIFY),
+    .needs(CATALOG),
     row(
       help.clear_playlist_filter,
       Binding(|k| k.back),
       help.context_filtered_playlist_tracks,
     )
-    .needs(SPOTIFY),
+    .needs(CATALOG),
     row(
       help.play_selection,
       Binding(|k| k.submit),
@@ -455,13 +459,13 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Literal("r"),
       help.context_selected_block,
     )
-    .needs(SPOTIFY),
+    .needs(CATALOG),
     row(
       help.artist_tracks,
       Literal("e"),
       help.context_library_artists,
     )
-    .needs(SPOTIFY),
+    .needs(LIBRARY),
     row(
       help.search_submit,
       Literal("<Enter>"),
@@ -513,19 +517,19 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Literal("<Esc>"),
       help.context_search_input,
     ),
-    row(help.album_delete, Literal("D"), help.context_library_albums).needs(SPOTIFY),
+    row(help.album_delete, Literal("D"), help.context_library_albums).needs(LIBRARY),
     row(
       help.artist_unfollow,
       Literal("D"),
       help.context_artist_unfollow,
     )
-    .needs(SPOTIFY),
+    .needs(LIBRARY),
     row(
       help.show_remove,
       Literal("D"),
       help.context_library_podcasts,
     )
-    .needs(SPOTIFY),
+    .needs(LIBRARY),
     row(help.playlist_delete, Literal("D"), help.context_playlist).needs(PLAYLIST_WRITE),
     row(help.playlist_mirror, Literal("M"), help.context_playlist).needs(PLAYLIST_SYNC),
     row(help.radio_remove, Literal("D"), help.context_radio).needs(RADIO),
@@ -534,16 +538,16 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Literal("w"),
       help.context_search_results,
     )
-    .needs(SPOTIFY),
-    row(help.album_save, Literal("w"), help.context_save_album).needs(SPOTIFY),
+    .needs(LIBRARY),
+    row(help.album_save, Literal("w"), help.context_save_album).needs(LIBRARY),
     row(
       help.playlist_random,
       Literal("S"),
       help.context_selected_playlist,
     ),
-    row(help.episode_sort, Literal("S"), help.context_selected_show).needs(SPOTIFY),
-    row(help.show_follow, Literal("s"), help.context_selected_show).needs(SPOTIFY),
-    row(help.show_unfollow, Literal("D"), help.context_selected_show).needs(SPOTIFY),
+    row(help.episode_sort, Literal("S"), help.context_selected_show).needs(CATALOG),
+    row(help.show_follow, Literal("s"), help.context_selected_show).needs(LIBRARY),
+    row(help.show_unfollow, Literal("D"), help.context_selected_show).needs(LIBRARY),
     row(
       help.queue_add,
       Binding(|k| k.add_item_to_queue),
@@ -584,7 +588,7 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       help.context_stats,
     ),
     row(help.stats_period, Literal("[ / ]"), help.context_stats),
-    row(help.stats_play, Literal("<Enter>"), help.context_stats).needs(SESSION),
+    row(help.stats_play, Literal("<Enter>"), help.context_stats).needs(SESSION_OR_YOUTUBE_MUSIC),
     row(
       help.playlist_sync_open,
       Literal(help.library_sidebar),
@@ -606,7 +610,7 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
       Binding(|k| k.listening_party),
       help.context_general,
     )
-    .needs(SESSION),
+    .needs(SESSION_OR_YOUTUBE_MUSIC),
     #[cfg(feature = "ai-dj")]
     row(help.dj_open, Binding(|k| k.dj_open), help.context_ai_dj),
     #[cfg(feature = "ai-dj")]
@@ -635,13 +639,13 @@ pub fn help_entries_for(strings: &crate::core::i18n::Strings) -> Vec<HelpEntry> 
     ),
     // Append new rows here so the pinned English table keeps its indices.
     row(help.settings_button, Literal("o"), help.context_settings),
-    row(help.sort_open, Literal(","), help.context_sidebar_playlists).needs(SPOTIFY),
+    row(help.sort_open, Literal(","), help.context_sidebar_playlists).needs(LIBRARY),
     row(
       help.playlist_pin,
       Binding(|k| k.pin_playlist),
       help.context_sidebar_playlists,
     )
-    .needs(Requirement::BrowseSource(Source::Spotify)),
+    .needs(BROWSE_ACCOUNT_LIBRARY),
     #[cfg(feature = "milkdrop")]
     row(help.milkdrop_preset, Literal("[ ]"), help.context_general),
     #[cfg(feature = "milkdrop")]
@@ -850,6 +854,7 @@ pub fn default_binding(action: &Action) -> Exposure<TuiSurface> {
       Unbound("no sort menu opens on Recently Played")
     }
     Action::Open(_) => literal(ENTER, "Selected block"),
+    Action::PrefetchPlaylist(_) => Unbound("a short pause on a playlist row triggers the read"),
     Action::OpenShowEpisodes(_) => literal(ENTER, "Library -> Podcasts"),
     Action::OpenLibrary(
       LibraryTarget::Discover
@@ -886,6 +891,13 @@ pub fn default_binding(action: &Action) -> Exposure<TuiSurface> {
       Unbound("the terminal has no Browse page")
     }
     Action::SelectSource(_) => literal(ENTER, "Source and device picker"),
+    Action::YouTubeMusic(YouTubeMusicRequest::SignIn) => literal(ENTER, "YouTube Music sign-in"),
+    Action::YouTubeMusic(YouTubeMusicRequest::CancelSignIn) => {
+      literal(ESC, "YouTube Music sign-in")
+    }
+    Action::YouTubeMusic(YouTubeMusicRequest::UseChannel { .. } | YouTubeMusicRequest::SignOut) => {
+      literal(ENTER, "YouTube Music account")
+    }
     Action::OpenAddTrackDialog => literal("w", "Track table"),
     Action::OpenAddTrackDialogFor { .. } => literal(
       "w",
@@ -1054,13 +1066,13 @@ mod tests {
     let sidebar_sort = vec![
       "Open sort menu".to_string(),
       ",".to_string(),
-      "Spotify playlists sidebar".to_string(),
+      "Playlists sidebar".to_string(),
     ];
     entries.push(sidebar_sort.clone());
     let playlist_pin = vec![
       "Pin or unpin playlist".to_string(),
       "t".to_string(),
-      "Spotify playlists sidebar".to_string(),
+      "Playlists sidebar".to_string(),
     ];
     entries.push(playlist_pin.clone());
     #[cfg(feature = "milkdrop")]
@@ -1153,7 +1165,7 @@ mod tests {
           Some(row)
         })
         .collect::<Vec<_>>();
-      if app.availability(SPOTIFY).is_available() {
+      if app.availability(LIBRARY).is_available() {
         expected.push(sidebar_sort.clone());
       }
       let mut pin_row = playlist_pin.clone();
@@ -1217,6 +1229,51 @@ mod tests {
   }
 
   #[test]
+  fn the_help_of_youtube_music_distinguishes_the_library_and_guest_keys() {
+    let help = &crate::core::i18n::EN.help;
+    let rows = |signed_in| help_rows(&crate::core::test_helpers::app_on_youtube_music(signed_in).0);
+    let has = |rows: &[Vec<String>], description: &str, context: &str| {
+      rows
+        .iter()
+        .any(|row| row[0] == description && row[2] == context)
+    };
+    let library = [
+      (help.album_delete, help.context_library_albums),
+      (help.show_remove, help.context_library_podcasts),
+      (help.show_follow, help.context_selected_show),
+      (help.show_unfollow, help.context_selected_show),
+      (help.artist_unfollow, help.context_artist_unfollow),
+      (help.album_save, help.context_save_album),
+      (help.follow_artist_playlist, help.context_search_results),
+      (help.playlist_delete, help.context_playlist),
+      (help.sort_open, help.context_sidebar_playlists),
+      (help.add_playing_to_playlist, help.context_playbar),
+      (help.quick_add_playing, help.context_global),
+    ];
+    let no_sign_in = [
+      (help.party_open, help.context_general),
+      (help.episode_sort, help.context_selected_show),
+      (help.current_album, help.context_general),
+      (help.current_artist_albums, help.context_general),
+      (help.current_context, help.context_general),
+      (help.copy_song_url, help.context_general),
+      (help.recommendations, help.context_selected_block),
+      (help.search_playlist, help.context_playlist_tracks),
+      (help.stats_play, help.context_stats),
+      (help.playlist_pin, help.context_sidebar_playlists),
+    ];
+    let (guest, member) = (rows(false), rows(true));
+    for (description, context) in library {
+      assert!(has(&member, description, context), "{description}");
+      assert!(!has(&guest, description, context), "{description}");
+    }
+    for (description, context) in no_sign_in {
+      assert!(has(&member, description, context), "{description}");
+      assert!(has(&guest, description, context), "{description}");
+    }
+  }
+
+  #[test]
   fn sidebar_playlist_sort_help_uses_the_same_source_and_session_requirement_as_its_key() {
     let context = crate::core::i18n::EN.help.context_sidebar_playlists;
     let entries = help_entries_for(&crate::core::i18n::EN);
@@ -1224,7 +1281,7 @@ mod tests {
       .iter()
       .find(|entry| entry.context == context)
       .unwrap();
-    assert_eq!(entry.needs, Requirement::Source(Source::Spotify));
+    assert_eq!(entry.needs, LIBRARY);
     assert!(matches!(entry.key, HelpKey::Literal(",")));
     for source in Source::ALL {
       for connected in [false, true] {
@@ -1245,14 +1302,14 @@ mod tests {
   }
 
   #[test]
-  fn playlist_pin_help_and_key_need_only_the_spotify_browse_source() {
+  fn playlist_pin_help_and_key_need_only_the_browse_source_of_an_account() {
     let strings = &crate::core::i18n::EN;
     let entries = help_entries_for(strings);
     let entry = entries
       .iter()
       .find(|entry| entry.description == strings.help.playlist_pin)
       .unwrap();
-    assert_eq!(entry.needs, Requirement::BrowseSource(Source::Spotify));
+    assert_eq!(entry.needs, BROWSE_ACCOUNT_LIBRARY);
     let HelpKey::Binding(read) = entry.key else {
       panic!("pin key must be rebindable")
     };
@@ -1269,7 +1326,7 @@ mod tests {
       assert_eq!(row[1], "u");
       assert_eq!(
         row[0] == strings.help.playlist_pin,
-        source == Source::Spotify
+        matches!(source, Source::Spotify | Source::YouTubeMusic)
       );
     }
   }
@@ -1459,6 +1516,7 @@ mod tests {
     "OpenChangelogLink",
     "Pause",
     "Play",
+    "PrefetchPlaylist",
     "QueueTracks",
     "RefreshDevices",
     "RefreshQueue",
@@ -1720,6 +1778,7 @@ mod tests {
       Action::Navigate(NavTarget::Queue),
       Action::Back,
       Action::LoadMore(ListTarget::PlaylistTracks),
+      Action::PrefetchPlaylist("ytmusic:playlist:PLmix".to_string()),
       Action::Sort {
         context: SortContext::PlaylistTracks,
         field: SortField::default(),
@@ -1731,6 +1790,7 @@ mod tests {
       Action::FetchBrowseCategories,
       Action::OpenBrowsePage { uri: text() },
       Action::SelectSource(Source::Spotify),
+      Action::YouTubeMusic(YouTubeMusicRequest::SignIn),
       Action::OpenAddTrackDialog,
       Action::OpenAddTrackDialogFor {
         track_id: None,
@@ -1753,6 +1813,7 @@ mod tests {
       Action::RecommendFromTrackId {
         id: text(),
         name: text(),
+        play: true,
       },
       Action::StartParty,
       Action::JoinParty {

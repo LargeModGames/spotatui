@@ -83,7 +83,9 @@ export function openAction(view: View): Action | null {
     case "show":
       return { Open: { Show: view.id } };
     case "radio":
-      return { RecommendFromTrackId: { id: view.id, name: view.name } };
+      return {
+        RecommendFromTrackId: { id: view.id, name: view.name, play: true },
+      };
     case "recent":
       return { Navigate: "RecentlyPlayed" };
     case "stats":

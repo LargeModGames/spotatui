@@ -233,6 +233,18 @@ pub(super) async fn start_tokio(
       event => event,
     };
 
+    // The account and catalog requests of YouTube Music need neither the
+    // Spotify login nor an order against transport events. Their router gets
+    // them in the order of the user and answers them on its own tasks.
+    #[cfg(feature = "youtube-music")]
+    let io_event = match io_event {
+      IoEvent::YtMusic(event) => {
+        crate::infra::ytmusic::dispatch::route(&network.app, *event).await;
+        events_handled().notify_one();
+        continue;
+      }
+      event => event,
+    };
     // Reading folder tags or waiting for a Subsonic playlist must not hold
     // up playback commands. These reads have their own table epoch and no
     // writes to order against the pump. Keep login and playlist edits serial.
@@ -276,8 +288,8 @@ pub(super) async fn start_tokio(
     // rate-limited Spotify calls on this serial pump (and vice versa). The one
     // Spotify call here, the lyrics of a Spotify track, goes through the free
     // request funnel, so it keeps the shared rate window and the deadline.
-    // Resolve the YouTube fallback using the pump's current login before
-    // moving its read-only search to the lane that has no Spotify client.
+    // Resolve the YouTube fallbacks using the pump's current login before
+    // moving their read-only search to the lane that has no Spotify client.
     let use_service_lane = Network::runs_on_service_lane(&io_event);
     #[cfg(all(feature = "youtube", any(feature = "ai-dj", feature = "mcp-server")))]
     let use_service_lane = use_service_lane
@@ -333,14 +345,15 @@ pub(super) async fn start_tokio(
         // the pump took first meets the request count in `finish_radio`.
         radio_restore = RadioRestore::new();
       }
-      // A new playback or queue start can overtake a local startup restore.
+      // A new start overtakes a startup restore and a list that still loads.
+      if start_playback_uri(&io_event).is_some() {
+        network.app.lock().await.note_requested_start();
+      }
       #[cfg(any(feature = "local-files", feature = "internet-radio"))]
-      if start_playback_uri(&io_event).is_some()
-        || matches!(
-          io_event,
-          IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue(_)
-        )
-      {
+      if matches!(
+        io_event,
+        IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue(_)
+      ) {
         network.app.lock().await.begin_decoded_start();
       }
       // The Apple Music router runs before every other router: while Music owns
@@ -396,8 +409,9 @@ pub(super) async fn start_tokio(
         && crate::infra::subsonic::dispatch::route_subsonic_event(&network.app, &io_event).await;
       #[cfg(not(feature = "subsonic"))]
       let handled_subsonic = false;
-      // Qobuz is intercepted after Subsonic. A `qobuz:` URI falls through the
-      // earlier dispatches and is caught here (see infra::qobuz::dispatch).
+      // The Qobuz browse and login events, then the playback of the progressive
+      // sources: a `qobuz:` or `ytmusic:` URI falls through the earlier
+      // dispatches and is caught here (see infra::progressive_playback).
       #[cfg(feature = "qobuz")]
       let handled_qobuz = !handled_before_sources
         && !handled_locally
@@ -405,25 +419,35 @@ pub(super) async fn start_tokio(
         && crate::infra::qobuz::dispatch::route_qobuz_event(&network.app, &io_event).await;
       #[cfg(not(feature = "qobuz"))]
       let handled_qobuz = false;
-      // Internet radio is intercepted last before the Spotify network. A
-      // `radio:` URI falls through both earlier dispatches and is caught here
+      #[cfg(feature = "progressive-playback")]
+      let handled_progressive = !handled_before_sources
+        && !handled_locally
+        && !handled_subsonic
+        && !handled_qobuz
+        && crate::infra::progressive_playback::route_event(&network.app, &io_event).await;
+      #[cfg(not(feature = "progressive-playback"))]
+      let handled_progressive = false;
+      // Internet radio comes near the end of the source routers. A `radio:`
+      // URI falls through every earlier dispatch and is caught here
       // (see infra::radio::dispatch). Skipped when already consumed.
       #[cfg(feature = "internet-radio")]
       let handled_radio = !handled_before_sources
         && !handled_locally
         && !handled_subsonic
         && !handled_qobuz
+        && !handled_progressive
         && crate::infra::radio::dispatch::route_radio_event(&network.app, &io_event).await;
       #[cfg(not(feature = "internet-radio"))]
       let handled_radio = false;
       // YouTube is intercepted last before the Spotify network. A `youtube:`
-      // URI falls through the three earlier dispatches and is caught here
+      // URI falls through every earlier dispatch and is caught here
       // (see infra::youtube::dispatch). Skipped when already consumed.
       #[cfg(feature = "youtube")]
       let handled_youtube = !handled_before_sources
         && !handled_locally
         && !handled_subsonic
         && !handled_qobuz
+        && !handled_progressive
         && !handled_radio
         && crate::infra::youtube::dispatch::route_youtube_event(&network.app, &io_event).await;
       #[cfg(not(feature = "youtube"))]
@@ -432,6 +456,7 @@ pub(super) async fn start_tokio(
         && !handled_locally
         && !handled_subsonic
         && !handled_qobuz
+        && !handled_progressive
         && !handled_radio
         && !handled_youtube
       {
@@ -637,6 +662,31 @@ mod tests {
     })
     .await
     .expect("the sidebar and Connect must load independently");
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test(flavor = "multi_thread")]
+  async fn the_changes_of_youtube_music_go_out_in_the_order_of_the_user() {
+    let mock = crate::infra::ytmusic::testing::Mock::signed_in(|_, _| {
+      Ok(serde_json::json!({ "status": "STATUS_SUCCEEDED" }))
+    })
+    .await;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let songs: Vec<String> = (0..10).map(|number| format!("song{number}")).collect();
+    for song in &songs {
+      let playlist = "ytmusic:playlist:PLown".to_string();
+      let add = IoEvent::AddTrackToPlaylist(playlist, format!("ytmusic:track:{song}"));
+      tx.send(IoEvent::YtMusic(Box::new(add))).unwrap();
+    }
+    drop(tx);
+    let mut network = Network::new(None, &mock.app);
+    start_tokio(rx, &mut network, RadioRestore::new()).await;
+    while mock.requests().len() < songs.len() {
+      tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let sent = mock.requests().into_iter();
+    let sent = sent.map(|(_, body)| body["actions"][0]["addedVideoId"].clone());
+    assert_eq!(sent.collect::<Vec<_>>(), songs);
   }
 
   #[cfg(all(
@@ -1627,5 +1677,81 @@ exec sleep 30"#,
       );
       assert_eq!(playback["payload"]["item"]["title"], "Suspended");
     }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_restored_list_does_not_replace_a_start_that_came_after_it() {
+    use crate::core::persisted_playback::PersistedPlayback;
+    use crate::core::test_helpers::youtube_music_track;
+    use crate::core::user_config::StartupBehavior;
+    use crate::infra::queue::{toggle_shuffle, RepeatMode};
+    use crate::runtime::startup::prepare_playback_restore;
+    for overtaken in [true, false] {
+      let test = crate::infra::progressive_playback::testing::session_app(&["now"]).await;
+      let app = &test.mock.app;
+      let mut shuffle = None;
+      toggle_shuffle(&mut vec!["Saved"], &mut 0, &mut shuffle, true);
+      let saved = PersistedPlayback::YouTubeMusic {
+        context: None,
+        tracks: vec![youtube_music_track("saved", "Saved")].into(),
+        index: 0,
+        position_ms: 0,
+        paused: true,
+        repeat: RepeatMode::Context,
+        shuffle_on: true,
+        shuffle,
+      };
+      let restore =
+        prepare_playback_restore(std::sync::Arc::clone(app), saved, StartupBehavior::Continue)
+          .await;
+      if overtaken {
+        app.lock().await.note_requested_start();
+      }
+      restore.await;
+      let guard = app.lock().await;
+      let session = guard.progressive_playback.as_ref().unwrap();
+      let name = if overtaken { "now" } else { "Saved" };
+      assert_eq!(session.current().unwrap().name, name);
+      assert_eq!(session.shuffle_backup.is_none(), overtaken);
+      assert_eq!(guard.decoded_shuffle, !overtaken);
+    }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test(flavor = "multi_thread")]
+  async fn queued_youtube_music_songs_keep_the_order_of_the_calls() {
+    use crate::infra::ytmusic::{test_answers, testing::Mock};
+    use std::time::Duration;
+    let mock = Mock::guest(|_, body| {
+      let id = body["videoIds"][0].as_str().unwrap();
+      // The first songs take the longest to answer.
+      let number: u64 = id[id.len() - 1..].parse().unwrap();
+      std::thread::sleep(Duration::from_millis((5 - number) * 30));
+      Ok(test_answers::queue(&[(id, id, "Ann", false)]))
+    })
+    .await;
+    let songs: Vec<String> = (1..=5).map(|n| format!("video-0000{n}")).collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    for song in &songs {
+      let add = IoEvent::AddItemToQueue(format!("ytmusic:track:{song}"));
+      tx.send(IoEvent::YtMusic(Box::new(add))).unwrap();
+    }
+    drop(tx);
+    let mut network = Network::new(None, &mock.app);
+    start_tokio(rx, &mut network, RadioRestore::new()).await;
+    let queued = async {
+      loop {
+        let app = mock.app.lock().await;
+        if app.native_queue().len() == songs.len() {
+          let names = app.native_queue().iter().map(|track| track.name.clone());
+          return names.collect::<Vec<_>>();
+        }
+        drop(app);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+      }
+    };
+    let queued = tokio::time::timeout(Duration::from_secs(20), queued).await;
+    assert_eq!(queued.expect("all songs are queued"), songs);
   }
 }

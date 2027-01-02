@@ -34,7 +34,7 @@ rspotify = { version = "0.16", default-features = false, features = ["cli", "env
 ratatui = { version = "0.30", features = ["crossterm", "layout-cache"], default-features = false, optional = true }
 tidewarp = { version = "0.4.5", optional = true, features = ["gpu", "textures"] }
 tidewarp-term = { version = "0.4.5", optional = true }
-serde = { version = "1.0", features = ["derive"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 serde_yaml = "0.9"
 dirs = "7.0"
@@ -69,8 +69,7 @@ ratatui-image = { version = "12.0.0", optional = true, default-features = false,
 image = { version = "0.25", optional = true }
 mlua = { version = "0.12", features = ["lua54", "vendored", "serde"], optional = true }
 md-5 = { version = "0.11", optional = true }
-# Subsonic, YouTube and Qobuz stream each track to a tempfile before playing it through the shared
-# rodio sink. Also a dev-dependency (used by tests across features).
+# Subsonic, YouTube, Qobuz and YouTube Music keep the playing track in a tempfile. Also a dev-dependency (used by tests across features).
 tempfile = { version = "3", optional = true }
 # Qobuz transport: the signed-request and key-derivation primitives plus the
 # bundle scrape. Same `cipher 0.4` line as librespot, so no graph fork.
@@ -88,8 +87,12 @@ bytes = { version = "1", optional = true }
 # can decode while the download runs. Internet radio uses it on an infinite HTTP
 # (ICY) stream, without seeking; Qobuz uses it on its segment transport, with
 # seeking. icy-metadata parses in-band StreamTitle now-playing metadata and is
-# only compiled under the opt-in `internet-radio` feature.
-stream-download = { version = "0.25", optional = true, default-features = false, features = ["reqwest-rustls"] }
+# only compiled under the opt-in `internet-radio` feature, as is the HTTP client
+# of stream-download.
+stream-download = { version = "0.25", optional = true, default-features = false }
+# YouTube Music (`youtube-music`). It uses the TLS backend of the `reqwest` line above.
+# The sign-in through an installed browser is for desktops: see the target entries below.
+ytmusic = { version = "0.1.1", optional = true, default-features = false }
 icy-metadata = { version = "0.6", optional = true, default-features = false }
 encoding_rs = { version = "0.8", optional = true }
 
@@ -144,6 +147,8 @@ librespot-core = { version = "=0.9.0", package = "spotatui-librespot-core", opti
 # The phones have no backend; there the media session keeps playback alive.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 keepawake = "0.6"
+# A phone signs in to YouTube Music in a web view of its own app.
+ytmusic = { version = "0.1.1", optional = true, default-features = false, features = ["browser-login"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 librespot-playback = { version = "=0.9.0", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
@@ -151,6 +156,8 @@ librespot-playback = { version = "=0.9.0", package = "spotatui-librespot-playbac
 [target.'cfg(target_os = "android")'.dependencies]
 librespot-core = { version = "=0.9.0", package = "spotatui-librespot-core", optional = true, default-features = false, features = ["rustls-tls-webpki-roots"] }
 librespot-playback = { version = "=0.9.0", package = "spotatui-librespot-playback", optional = true, default-features = false, features = ["rodio-backend"] }
+# The TLS roots that librespot takes too.
+ytmusic = { version = "0.1.1", optional = true, default-features = false, features = ["rustls-tls-webpki-roots"] }
 # The phone model, for the default Connect name.
 libc = "0.2"
 
@@ -253,6 +260,9 @@ queue = []
 # Meta-feature (only used by sources), this ensures at least one source that supports
 # queues and needs track download / track info fetching.
 queue-download = ["audio-decode-queue", "dep:tempfile"]
+# Meta-feature (only used by sources), this ensures at least one source whose
+# tracks play while they download.
+progressive-playback = ["queue-download", "queue", "reqwest/stream", "dep:stream-download", "dep:bytes"]
 # Convenience alias to pull in every alternative (non-Spotify) source at once,
 # e.g. `cargo run --features all-sources`. Deliberately NOT part of `default`:
 # the release binaries enable these explicitly (see .github/workflows/cd.yml) and
@@ -262,7 +272,7 @@ queue-download = ["audio-decode-queue", "dep:tempfile"]
 all-sources = ["local-files", "subsonic", "internet-radio", "youtube", "qobuz", "soloist"]
 local-files = ["audio-decode-queue", "queue", "dep:lofty"]
 subsonic = ["dep:md-5", "audio-decode-queue", "queue", "queue-download", "dep:tempfile", "reqwest/stream"]
-internet-radio = ["audio-decode", "dep:stream-download", "dep:icy-metadata", "dep:encoding_rs"]
+internet-radio = ["audio-decode", "dep:stream-download", "stream-download/reqwest-rustls", "dep:icy-metadata", "dep:encoding_rs"]
 # YouTube (no new crates): search YouTube Music's web API through reqwest, with
 # `yt-dlp --flat-playlist --dump-json` as the fallback; an external `yt-dlp`
 # binary downloads the AAC/M4A audio (format 140, which
@@ -271,9 +281,12 @@ internet-radio = ["audio-decode", "dep:stream-download", "dep:icy-metadata", "de
 youtube = ["audio-decode-queue", "queue", "queue-download"]
 # In-pane and fullscreen YouTube video frames over the shared YouTube audio player.
 youtube-video = ["youtube", "tui", "dep:tidewarp-term"]
+# YouTube Music through its web API, with the library of the signed-in account and
+# a native audio stream. No external program.
+youtube-music = ["progressive-playback", "dep:ytmusic"]
 # Qobuz through its encrypted CMAF stream: each track is decrypted and rebuilt
 # as a FLAC tempfile while it plays through the shared LocalPlayer.
-qobuz = ["audio-decode-queue", "queue", "queue-download", "reqwest/stream", "dep:stream-download", "dep:bytes", "dep:md-5", "dep:sha2", "dep:hex", "dep:base64", "dep:regex", "dep:aes", "dep:cbc", "dep:ctr", "dep:hkdf"]
+qobuz = ["progressive-playback", "dep:md-5", "dep:sha2", "dep:hex", "dep:base64", "dep:regex", "dep:aes", "dep:cbc", "dep:ctr", "dep:hkdf"]
 # Spotify Soloist as the engine behind spotatui's own Connect device: a child
 # process the user downloads from Spotify, driven over its loopback WebSocket.
 # No new crates. Opt-in at runtime through `behavior.playback_engine`.

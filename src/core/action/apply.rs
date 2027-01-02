@@ -5,7 +5,9 @@
 //! keybinding, so native-streaming fast paths and throttling/coalescing are
 //! automatically honoured.
 
-use crate::core::app::{ActiveBlock, App, RouteId};
+#[cfg(feature = "progressive-playback")]
+use crate::core::app::PlaybackOwner;
+use crate::core::app::{split_account_uri, ActiveBlock, App, RouteId};
 use crate::core::plugin_api;
 use crate::infra::network::IoEvent;
 
@@ -83,7 +85,11 @@ impl App {
         self.move_queue_item(&uri, from, to);
       }
       Action::ClearQueue => self.clear_native_queue(),
-      Action::RefreshQueue => self.dispatch_without_spinner(IoEvent::GetQueue),
+      Action::RefreshQueue => {
+        if !self.uses_youtube_music_queue() {
+          self.dispatch_without_spinner(IoEvent::GetQueue);
+        }
+      }
       Action::RefreshDevices => self.dispatch_without_spinner(IoEvent::GetDevicesSilent),
       Action::ReconnectNativeStreaming => self.reconnect_native_streaming(),
       Action::Search(query) => {
@@ -115,9 +121,11 @@ impl App {
           crate::core::source::Source::AppleMusic => {
             self.browse_apple_music(crate::infra::apple_music::Browse::Search(query));
           }
-          // Spotify and Local both land on the Web API search, exactly like
+          // Local lands on the Web API search of Spotify, exactly like
           // the search input's if-chain (which has no Local branch).
-          crate::core::source::Source::Spotify | crate::core::source::Source::Local => {
+          crate::core::source::Source::Spotify
+          | crate::core::source::Source::YouTubeMusic
+          | crate::core::source::Source::Local => {
             let country = self.get_user_country();
             self.dispatch(IoEvent::GetSearchResults(query, country, source_rev));
           }
@@ -154,22 +162,7 @@ impl App {
           None,
         ));
       }
-      Action::UnfollowPlaylist(playlist_id) => {
-        let user_id = self.user().as_ref().map(|u| u.id.clone());
-        if let Some(user_id) = user_id {
-          self.dispatch(IoEvent::UserUnfollowPlaylist(user_id, playlist_id));
-        } else {
-          self.set_error_status_message(
-            self
-              .strings()
-              .status
-              .app
-              .unfollow_profile_loading
-              .to_string(),
-            4,
-          );
-        }
-      }
+      Action::UnfollowPlaylist(playlist_id) => self.unfollow_playlist(playlist_id),
       Action::DeletePlaylist(uri) => self.dispatch(IoEvent::DeleteYouTubePlaylist(uri)),
       Action::SetPlaylistPinned { uri, pinned } => self.set_playlist_pinned(&uri, pinned),
       Action::OpenPlaylistSyncPicker => self.begin_playlist_sync_picker(),
@@ -208,6 +201,7 @@ impl App {
       },
       Action::Sort { context, field } => self.apply_sort_field(context, field),
       Action::ToggleSortOrder(context) => self.toggle_sort_order(context),
+      Action::PrefetchPlaylist(uri) => self.prefetch_playlist(uri),
       Action::Open(target) => match target {
         super::OpenTarget::Album { id, from_search } => {
           if from_search {
@@ -219,7 +213,7 @@ impl App {
         super::OpenTarget::Artist { id, name } => self.get_artist(id, name),
         super::OpenTarget::Playlist { id, from_search } => {
           // Same silent no-op on an unparseable id as today's opening paths.
-          if let Some(playlist_id) = crate::infra::network::ids::playlist_id(&id) {
+          if let Some(playlist_id) = crate::core::app::account_playlist_id(&id) {
             let context = if from_search {
               crate::core::app::TrackTableContext::PlaylistSearch
             } else {
@@ -243,8 +237,8 @@ impl App {
       Action::OpenLibrary(target) => self.open_library_section(target),
       Action::FetchBrowseCategories => self.fetch_browse_categories(),
       Action::OpenBrowsePage { uri } => {
-        let id = uri.strip_prefix("spotify:page:");
-        if id.is_some_and(|id| !id.is_empty() && !id.contains('/')) {
+        if matches!(split_account_uri(&uri), Some(("page", id)) if !id.is_empty() && !id.contains('/'))
+        {
           self.open_browse_page(uri);
         }
       }
@@ -255,6 +249,7 @@ impl App {
           self.begin_spotify_login_if_needed();
         }
       }
+      Action::YouTubeMusic(request) => self.request_youtube_music(request),
       Action::OpenAddTrackDialog => self.begin_add_track_to_playlist_flow_from_selection(),
       Action::OpenAddTrackDialogFor {
         track_id,
@@ -274,8 +269,8 @@ impl App {
       Action::CycleStatsPeriod { forward } => self.cycle_stats_period(forward),
       Action::RecommendFromTrack(track) => self.load_recommendations_for_track(track),
       Action::RecommendFromArtist { id, name } => self.load_recommendations_for_artist(id, name),
-      Action::RecommendFromTrackId { id, name } => {
-        self.load_recommendations_for_track_id(id, name);
+      Action::RecommendFromTrackId { id, name, play } => {
+        self.load_recommendations_for_track_id(id, name, play);
       }
       Action::StartParty => self.start_party(),
       Action::JoinParty { code, name } => self.join_party(code, name),
@@ -391,6 +386,13 @@ impl App {
 
 /// Returns `true` when the current playback state indicates active playback.
 fn effective_is_playing(app: &App) -> bool {
+  // A session that loads its track reports a stopped clock, but it still plans to play.
+  #[cfg(feature = "progressive-playback")]
+  if app.playback_owner() == PlaybackOwner::Decoded {
+    if let Some(session) = app.progressive_playback.as_ref() {
+      return !session.is_paused();
+    }
+  }
   plugin_api::playback_state(app)
     .map(|p| p.is_playing)
     .unwrap_or(false)
@@ -401,7 +403,9 @@ fn apply_navigate(app: &mut App, target: NavTarget) {
   match target {
     NavTarget::Home => app.push_navigation_stack(RouteId::Home, ActiveBlock::Empty),
     NavTarget::Queue => {
-      app.dispatch(IoEvent::GetQueue);
+      if !app.uses_youtube_music_queue() {
+        app.dispatch(IoEvent::GetQueue);
+      }
       app.push_navigation_stack(RouteId::Queue, ActiveBlock::Queue);
     }
     NavTarget::Settings => app.open_settings_screen(),

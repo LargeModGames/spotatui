@@ -652,6 +652,8 @@ pub fn spawn_history_collector(app: Arc<Mutex<App>>) -> HistoryCollectorHandle {
 
     // Now-playing tracking state
     let mut now_playing_tracker = NowPlayingTracker::default();
+    #[cfg(feature = "youtube-music")]
+    let mut report_to = None;
 
     loop {
       tokio::select! {
@@ -671,11 +673,16 @@ pub fn spawn_history_collector(app: Arc<Mutex<App>>) -> HistoryCollectorHandle {
 
       // Re-read the token from the guard we already hold: it can be pasted or
       // cleared in Settings mid-session, and the collector is only spawned once.
+      #[cfg(feature = "youtube-music")]
+      let recipient;
       let (snapshot, latest_token) = if let Ok(app_guard) = app.try_lock() {
-        (
-          tracking_playback_snapshot(&app_guard),
-          app_guard.user_config.behavior.sync_token.clone(),
-        )
+        let snapshot = tracking_playback_snapshot(&app_guard);
+        #[cfg(feature = "youtube-music")]
+        {
+          let uri = snapshot.as_ref().and_then(|item| item.item_uri.as_deref());
+          recipient = crate::infra::ytmusic::report::recipient(&app, &app_guard, uri);
+        }
+        (snapshot, app_guard.user_config.behavior.sync_token.clone())
       } else {
         continue;
       };
@@ -719,7 +726,17 @@ pub fn spawn_history_collector(app: Arc<Mutex<App>>) -> HistoryCollectorHandle {
         }
       }
 
-      match collector.observe(snapshot) {
+      #[cfg(feature = "youtube-music")]
+      let previous = collector.current.as_ref().map(|listen| listen.started_at);
+      let result = collector.observe(snapshot);
+      // A replay, a stop or even a discarded zero-length listen can roll the session.
+      #[cfg(feature = "youtube-music")]
+      let finished = if previous != collector.current.as_ref().map(|listen| listen.started_at) {
+        std::mem::replace(&mut report_to, recipient)
+      } else {
+        None
+      };
+      match result {
         Ok(Some(record)) => {
           {
             let mut app = app.lock().await;
@@ -727,6 +744,15 @@ pub fn spawn_history_collector(app: Arc<Mutex<App>>) -> HistoryCollectorHandle {
             app.record_session_play(session_play(&record));
           }
           if record.qualified {
+            #[cfg(feature = "youtube-music")]
+            if let (Some(request), Some(uri)) = (finished, &record.item_uri) {
+              let listened = std::time::Duration::from_millis(record.listened_ms);
+              network_tasks.spawn(crate::infra::ytmusic::report::report_play(
+                request,
+                uri.clone(),
+                listened,
+              ));
+            }
             if let Some(totals) = &mut day_totals {
               let date = record.ended_at.with_timezone(&Local).date_naive();
               *totals.entry(date).or_default() += record.listened_ms;
@@ -998,7 +1024,7 @@ fn latest_playlist_listens(listens: &[ListenRecord]) -> crate::core::sort::Playl
     if let Some(uri) = record
       .context_uri
       .as_deref()
-      .filter(|uri| uri.starts_with("spotify:playlist:"))
+      .filter(|uri| crate::core::app::account_playlist_uri_id(uri).is_some())
     {
       let last = latest.entry(uri.to_string()).or_insert(record.ended_at);
       *last = (*last).max(record.ended_at);
@@ -1408,6 +1434,7 @@ fn listen_source(record: &ListenRecord) -> Option<Source> {
     "subsonic" => Source::Subsonic,
     "radio" => Source::Radio,
     "youtube" => Source::YouTube,
+    "ytmusic" => Source::YouTubeMusic,
     "qobuz" => Source::Qobuz,
     "applemusic" => Source::AppleMusic,
     _ => return None,
@@ -2581,12 +2608,12 @@ pub fn aggregate_top_artists_with(
 ) -> Vec<RankedEntry> {
   let mut totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
   for record in listens {
-    // Spotify credits one artist per entry, so a name such as "Mumford & Sons"
+    // The account providers credit one artist per entry, so a name such as "Mumford & Sons"
     // stays whole. Other sources arrive as one joined string and are split.
     let credited_separately = record
       .item_uri
       .as_deref()
-      .is_some_and(|uri| uri.starts_with("spotify:"));
+      .is_some_and(|uri| uri.starts_with("spotify:") || uri.starts_with("ytmusic:"));
     for artist_combo in &record.artists {
       let individual_artists = if credited_separately {
         let name = artist_combo.trim();
@@ -3171,9 +3198,12 @@ mod tests {
       record(20, Some("spotify:playlist:p2")),
       record(29, Some("spotify:album:p0")),
       record(30, None),
+      record(19, Some("ytmusic:playlist:PL1")),
+      record(18, Some("ytmusic:album:MPREb_1")),
     ];
     let latest = latest_playlist_listens(&listens);
-    assert_eq!(latest.len(), 2);
+    assert_eq!(latest.len(), 3);
+    assert_eq!(latest["ytmusic:playlist:PL1"], listens[5].ended_at);
     assert_eq!(latest["spotify:playlist:p2"], listens[0].ended_at);
     let playlists: Vec<_> = (0..5)
       .map(|i| playlist_info(&format!("p{i}"), &format!("P{i}"), "me", false))
@@ -3286,6 +3316,13 @@ mod tests {
     let mut r = record_at(20, 100_000, true);
     r.artists = vec!["Mumford & Sons".into()];
     assert_eq!(top_artist_names(r), ["Mumford & Sons"]);
+  }
+
+  #[test]
+  fn top_artists_keeps_a_youtube_music_band_name_with_an_ampersand_whole() {
+    let mut r = record_from(Some("ytmusic:track:a"));
+    r.artists = vec!["Mumford & Sons".into(), "Ann".into()];
+    assert_eq!(top_artist_names(r), ["Ann", "Mumford & Sons"]);
   }
 
   #[test]
@@ -4305,6 +4342,16 @@ mod tests {
     assert_eq!(
       source_shares(&listens, &crate::core::i18n::EN),
       "Spotify 74% · Qobuz 23% · YouTube <1%"
+    );
+  }
+
+  #[test]
+  fn the_card_counts_youtube_music_apart_from_youtube() {
+    let listens =
+      ["ytmusic:track:a", "ytmusic:track:b", "youtube:c"].map(|uri| record_from(Some(uri)));
+    assert_eq!(
+      source_shares(&listens, &crate::core::i18n::EN),
+      "YouTube Music 66% · YouTube 33%"
     );
   }
 

@@ -6,9 +6,12 @@ pub struct InfraStatusStrings {
   pub sync_spotify_not_connected: &'static str,
   pub sync_qobuz_not_logged_in: &'static str,
   pub sync_subsonic_not_configured: &'static str,
+  pub sync_ytmusic_not_signed_in: &'static str,
+  pub sync_ytmusic_account_changed: &'static str,
+  pub sync_ytmusic_personal_list: &'static str,
+  pub sync_master_changed: &'static str,
   pub sync_source_not_compiled: &'static str,
   pub sync_source_unsupported: &'static str,
-  pub sync_master_changed: &'static str,
   pub sync_source_unreachable: &'static str,
   pub search_query_unavailable: &'static str,
   pub made_for_you_unavailable: &'static str,
@@ -33,7 +36,7 @@ pub struct InfraStatusStrings {
   pub subsonic_audio_unavailable: &'static str,
   pub youtube_audio_unavailable: &'static str,
   pub radio_audio_unavailable: &'static str,
-  pub qobuz_audio_unavailable: &'static str,
+  pub stream_audio_unavailable: &'static str,
   pub subsonic_no_tracks: &'static str,
   pub subsonic_uri_invalid: &'static str,
   pub subsonic_replay_failed: &'static str,
@@ -88,9 +91,9 @@ pub struct InfraStatusStrings {
   pub qobuz_login_busy: &'static str,
   pub qobuz_browser_login: &'static str,
   pub qobuz_logged_in: &'static str,
-  pub qobuz_no_tracks: &'static str,
-  pub qobuz_uri_invalid: &'static str,
-  pub qobuz_replay_failed: &'static str,
+  pub stream_no_tracks: &'static str,
+  pub stream_uri_invalid: &'static str,
+  pub stream_replay_failed: &'static str,
   pub qobuz_login_url: &'static str,
   pub qobuz_login_failed: &'static str,
   pub qobuz_step_constants: &'static str,
@@ -101,6 +104,19 @@ pub struct InfraStatusStrings {
   pub qobuz_step_stream: &'static str,
   pub qobuz_operation_failed: &'static str,
   pub qobuz_no_full_stream: &'static str,
+  pub ytmusic_failed: &'static str,
+  pub ytmusic_sign_in_open: &'static str,
+  pub ytmusic_sign_in_busy: &'static str,
+  pub ytmusic_no_browser: &'static str,
+  pub ytmusic_signed_in: &'static str,
+  pub ytmusic_sign_in_failed: &'static str,
+  pub ytmusic_sign_in_cancelled: &'static str,
+  pub ytmusic_signed_out: &'static str,
+  pub ytmusic_sign_out_failed: &'static str,
+  pub ytmusic_session_ended: &'static str,
+  pub ytmusic_needs_sign_in: &'static str,
+  pub ytmusic_playlist_changed: &'static str,
+  pub ytmusic_no_album: &'static str,
   pub music_busy_playback: &'static str,
   pub music_wait_pause: &'static str,
   pub music_not_running: &'static str,
@@ -511,8 +527,35 @@ impl InfraStatusStrings {
   pub fn radio_audio_unavailable(&self, error: &str) -> String {
     super::format_template(self.radio_audio_unavailable, &[("error", error)])
   }
-  pub fn qobuz_audio_unavailable(&self, error: &str) -> String {
-    super::format_template(self.qobuz_audio_unavailable, &[("error", error)])
+  pub fn stream_audio_unavailable(&self, source: &str, error: &str) -> String {
+    super::format_template(
+      self.stream_audio_unavailable,
+      &[("source", source), ("error", error)],
+    )
+  }
+  pub fn stream_no_tracks(&self, source: &str) -> String {
+    super::format_template(self.stream_no_tracks, &[("source", source)])
+  }
+  pub fn stream_uri_invalid(&self, source: &str) -> String {
+    super::format_template(self.stream_uri_invalid, &[("source", source)])
+  }
+  pub fn stream_replay_failed(&self, source: &str) -> String {
+    super::format_template(self.stream_replay_failed, &[("source", source)])
+  }
+  pub fn ytmusic_failed(&self, error: &str) -> String {
+    super::format_template(self.ytmusic_failed, &[("error", error)])
+  }
+  pub fn ytmusic_sign_in_open(&self, browser: &str) -> String {
+    super::format_template(self.ytmusic_sign_in_open, &[("browser", browser)])
+  }
+  pub fn ytmusic_signed_in(&self, name: &str) -> String {
+    super::format_template(self.ytmusic_signed_in, &[("name", name)])
+  }
+  pub fn ytmusic_sign_in_failed(&self, error: &str) -> String {
+    super::format_template(self.ytmusic_sign_in_failed, &[("error", error)])
+  }
+  pub fn ytmusic_sign_out_failed(&self, error: &str) -> String {
+    super::format_template(self.ytmusic_sign_out_failed, &[("error", error)])
   }
   pub fn subsonic_playlists_failed(&self, error: &str) -> String {
     super::format_template(self.subsonic_playlists_failed, &[("error", error)])
@@ -932,9 +975,12 @@ pub const EN: InfraStatusStrings = InfraStatusStrings {
   sync_spotify_not_connected: "Spotify is not connected",
   sync_qobuz_not_logged_in: "Qobuz is not logged in",
   sync_subsonic_not_configured: "No Subsonic server configured (set behavior.subsonic_url)",
+  sync_ytmusic_not_signed_in: "YouTube Music is not signed in",
+  sync_ytmusic_account_changed: "the YouTube Music account changed during the run, so nothing more was written",
+  sync_ytmusic_personal_list: "this YouTube Music list belongs to the account and cannot be synced",
+  sync_master_changed: "the playlist changed during the run, so nothing was removed",
   sync_source_not_compiled: "{source} is not compiled into this build (feature `{feature}`)",
   sync_source_unsupported: "{source} playlists cannot be synced",
-  sync_master_changed: "the playlist changed during the run, so nothing was removed",
   sync_source_unreachable: "{source} unreachable: {error}",
   search_query_unavailable: "Search is unavailable: every known {operation} hash is retired",
   made_for_you_unavailable: "Made For You is unavailable: every known browsePage hash is retired",
@@ -981,7 +1027,7 @@ pub const EN: InfraStatusStrings = InfraStatusStrings {
   subsonic_audio_unavailable: "No audio output for Subsonic playback: {error}",
   youtube_audio_unavailable: "No audio output for YouTube playback: {error}",
   radio_audio_unavailable: "No audio output for radio playback: {error}",
-  qobuz_audio_unavailable: "No audio output for Qobuz playback: {error}",
+  stream_audio_unavailable: "No audio output for {source} playback: {error}",
   subsonic_no_tracks: "No Subsonic tracks to play",
   subsonic_uri_invalid: "Invalid Subsonic track URI",
   subsonic_replay_failed: "Cannot replay Subsonic track",
@@ -1036,9 +1082,9 @@ pub const EN: InfraStatusStrings = InfraStatusStrings {
   qobuz_login_busy: "Qobuz login already in progress…",
   qobuz_browser_login: "Qobuz: open the browser window to log in",
   qobuz_logged_in: "Qobuz: logged in",
-  qobuz_no_tracks: "No Qobuz tracks to play",
-  qobuz_uri_invalid: "Invalid Qobuz track URI",
-  qobuz_replay_failed: "Cannot replay Qobuz track",
+  stream_no_tracks: "No {source} tracks to play",
+  stream_uri_invalid: "Invalid {source} track URI",
+  stream_replay_failed: "Cannot replay {source} track",
   qobuz_login_url: "Open this URL in your browser to log in to Qobuz: {url}",
   qobuz_login_failed: "Qobuz login failed: {error}",
   qobuz_step_constants: "web player constants",
@@ -1049,6 +1095,19 @@ pub const EN: InfraStatusStrings = InfraStatusStrings {
   qobuz_step_stream: "stream",
   qobuz_operation_failed: "Qobuz: {step}: {error}",
   qobuz_no_full_stream: "Qobuz did not offer this track in full: streaming needs a paid Qobuz subscription",
+  ytmusic_failed: "YouTube Music: {error}",
+  ytmusic_sign_in_open: "YouTube Music: sign in in the new {browser} window. spotatui continues by itself",
+  ytmusic_sign_in_busy: "YouTube Music: the sign-in window is already open",
+  ytmusic_no_browser: "no browser found for the sign-in. Install Firefox, Chrome, Edge or Brave",
+  ytmusic_signed_in: "YouTube Music: signed in as {name}",
+  ytmusic_sign_in_failed: "YouTube Music sign-in failed: {error}",
+  ytmusic_sign_in_cancelled: "YouTube Music: the sign-in was stopped",
+  ytmusic_signed_out: "YouTube Music: signed out",
+  ytmusic_sign_out_failed: "YouTube Music: the sign-in is still in a file. Delete it: {error}",
+  ytmusic_session_ended: "YouTube Music: the sign-in ended. Sign in again",
+  ytmusic_needs_sign_in: "YouTube Music: sign in to use this",
+  ytmusic_playlist_changed: "The playlist changed in the meantime, so nothing was removed. Try again",
+  ytmusic_no_album: "YouTube Music: this song has no album page",
   music_busy_playback: "Music is busy; retry the playback request",
   music_wait_pause: "Waiting for Music to pause before switching source",
   music_not_running: "Music is not running; choose a Music track to start it",
@@ -1274,9 +1333,12 @@ pub const ZH_HANS: InfraStatusStrings = InfraStatusStrings {
   sync_spotify_not_connected: "Spotify 未连接",
   sync_qobuz_not_logged_in: "Qobuz 未登录",
   sync_subsonic_not_configured: "尚未配置 Subsonic 服务器（请设置 behavior.subsonic_url）",
+  sync_ytmusic_not_signed_in: "YouTube Music 尚未登录",
+  sync_ytmusic_account_changed: "YouTube Music 账户在同步期间已切换，因此未再写入任何内容",
+  sync_ytmusic_personal_list: "此 YouTube Music 列表属于账户本身，无法同步",
+  sync_master_changed: "运行期间播放列表发生变化，因此未移除任何歌曲",
   sync_source_not_compiled: "此版本未编译 {source}（功能 `{feature}`）",
   sync_source_unsupported: "无法同步 {source} 播放列表",
-  sync_master_changed: "运行期间播放列表发生变化，因此未移除任何歌曲",
   sync_source_unreachable: "无法连接 {source}：{error}",
   search_query_unavailable: "搜索不可用：所有已知的 {operation} 查询标识均已失效",
   made_for_you_unavailable: "为你精选不可用：所有已知的 browsePage 查询标识均已失效",
@@ -1323,7 +1385,7 @@ pub const ZH_HANS: InfraStatusStrings = InfraStatusStrings {
   subsonic_audio_unavailable: "Subsonic 播放无音频输出：{error}",
   youtube_audio_unavailable: "YouTube 播放无音频输出：{error}",
   radio_audio_unavailable: "电台播放无音频输出：{error}",
-  qobuz_audio_unavailable: "Qobuz 播放无音频输出：{error}",
+  stream_audio_unavailable: "{source} 播放无音频输出：{error}",
   subsonic_no_tracks: "没有可播放的 Subsonic 曲目",
   subsonic_uri_invalid: "Subsonic 曲目 URI 无效",
   subsonic_replay_failed: "无法重新播放 Subsonic 曲目",
@@ -1378,9 +1440,9 @@ pub const ZH_HANS: InfraStatusStrings = InfraStatusStrings {
   qobuz_login_busy: "Qobuz 正在登录…",
   qobuz_browser_login: "Qobuz：请打开浏览器窗口登录",
   qobuz_logged_in: "Qobuz：已登录",
-  qobuz_no_tracks: "没有可播放的 Qobuz 曲目",
-  qobuz_uri_invalid: "Qobuz 曲目 URI 无效",
-  qobuz_replay_failed: "无法重新播放 Qobuz 曲目",
+  stream_no_tracks: "没有可播放的 {source} 曲目",
+  stream_uri_invalid: "{source} 曲目 URI 无效",
+  stream_replay_failed: "无法重新播放 {source} 曲目",
   qobuz_login_url: "请在浏览器中打开此 URL 登录 Qobuz：{url}",
   qobuz_login_failed: "Qobuz 登录失败：{error}",
   qobuz_step_constants: "网页播放器参数",
@@ -1391,6 +1453,19 @@ pub const ZH_HANS: InfraStatusStrings = InfraStatusStrings {
   qobuz_step_stream: "音频流",
   qobuz_operation_failed: "Qobuz：{step}失败：{error}",
   qobuz_no_full_stream: "Qobuz 未提供这首歌的完整音频：播放需要 Qobuz 付费订阅",
+  ytmusic_failed: "YouTube Music：{error}",
+  ytmusic_sign_in_open: "YouTube Music：请在新的 {browser} 窗口中登录，spotatui 会自动继续",
+  ytmusic_sign_in_busy: "YouTube Music：登录窗口已打开",
+  ytmusic_no_browser: "找不到可用于登录的浏览器。请安装 Firefox、Chrome、Edge 或 Brave",
+  ytmusic_signed_in: "YouTube Music：已登录为 {name}",
+  ytmusic_sign_in_failed: "YouTube Music 登录失败：{error}",
+  ytmusic_sign_in_cancelled: "YouTube Music：登录已取消",
+  ytmusic_signed_out: "YouTube Music：已退出登录",
+  ytmusic_sign_out_failed: "YouTube Music：登录信息仍保存在文件中，请删除该文件：{error}",
+  ytmusic_session_ended: "YouTube Music：登录已失效，请重新登录",
+  ytmusic_needs_sign_in: "YouTube Music：请先登录",
+  ytmusic_playlist_changed: "播放列表已被更改，因此未移除任何歌曲。请重试",
+  ytmusic_no_album: "YouTube Music：这首歌曲没有专辑页面",
   music_busy_playback: "“音乐”正忙，请重试播放请求",
   music_wait_pause: "正在等待“音乐”暂停，再切换音源",
   music_not_running: "“音乐”未运行，请选择“音乐”中的曲目来启动它",
@@ -1617,9 +1692,12 @@ pub const ZH_HANT: InfraStatusStrings = InfraStatusStrings {
   sync_spotify_not_connected: "Spotify 未連線",
   sync_qobuz_not_logged_in: "Qobuz 尚未登入",
   sync_subsonic_not_configured: "尚未設定 Subsonic 伺服器（請設定 behavior.subsonic_url）",
+  sync_ytmusic_not_signed_in: "YouTube Music 尚未登入",
+  sync_ytmusic_account_changed: "YouTube Music 帳號在同步期間已切換，因此未再寫入任何內容",
+  sync_ytmusic_personal_list: "此 YouTube Music 清單屬於帳號本身，無法同步",
+  sync_master_changed: "執行期間播放清單發生變更，因此未移除任何歌曲",
   sync_source_not_compiled: "此版本未編譯 {source}（功能 `{feature}`）",
   sync_source_unsupported: "無法同步 {source} 播放清單",
-  sync_master_changed: "執行期間播放清單發生變更，因此未移除任何歌曲",
   sync_source_unreachable: "無法連線至 {source}：{error}",
   search_query_unavailable: "搜尋無法使用：所有已知的 {operation} 查詢識別碼均已失效",
   made_for_you_unavailable: "為你精選無法使用：所有已知的 browsePage 查詢識別碼均已失效",
@@ -1666,7 +1744,7 @@ pub const ZH_HANT: InfraStatusStrings = InfraStatusStrings {
   subsonic_audio_unavailable: "Subsonic 播放無音訊輸出：{error}",
   youtube_audio_unavailable: "YouTube 播放無音訊輸出：{error}",
   radio_audio_unavailable: "電台播放無音訊輸出：{error}",
-  qobuz_audio_unavailable: "Qobuz 播放無音訊輸出：{error}",
+  stream_audio_unavailable: "{source} 播放無音訊輸出：{error}",
   subsonic_no_tracks: "沒有可播放的 Subsonic 曲目",
   subsonic_uri_invalid: "Subsonic 曲目 URI 無效",
   subsonic_replay_failed: "無法重新播放 Subsonic 曲目",
@@ -1721,9 +1799,9 @@ pub const ZH_HANT: InfraStatusStrings = InfraStatusStrings {
   qobuz_login_busy: "Qobuz 正在登入…",
   qobuz_browser_login: "Qobuz：請開啟瀏覽器視窗登入",
   qobuz_logged_in: "Qobuz：已登入",
-  qobuz_no_tracks: "沒有可播放的 Qobuz 曲目",
-  qobuz_uri_invalid: "Qobuz 曲目 URI 無效",
-  qobuz_replay_failed: "無法重新播放 Qobuz 曲目",
+  stream_no_tracks: "沒有可播放的 {source} 曲目",
+  stream_uri_invalid: "{source} 曲目 URI 無效",
+  stream_replay_failed: "無法重新播放 {source} 曲目",
   qobuz_login_url: "請在瀏覽器中開啟此 URL 登入 Qobuz：{url}",
   qobuz_login_failed: "Qobuz 登入失敗：{error}",
   qobuz_step_constants: "網頁播放器參數",
@@ -1734,6 +1812,19 @@ pub const ZH_HANT: InfraStatusStrings = InfraStatusStrings {
   qobuz_step_stream: "音訊串流",
   qobuz_operation_failed: "Qobuz：{step}失敗：{error}",
   qobuz_no_full_stream: "Qobuz 未提供這首歌的完整音訊：播放需要 Qobuz 付費訂閱",
+  ytmusic_failed: "YouTube Music：{error}",
+  ytmusic_sign_in_open: "YouTube Music：請在新的 {browser} 視窗中登入，spotatui 會自動繼續",
+  ytmusic_sign_in_busy: "YouTube Music：登入視窗已開啟",
+  ytmusic_no_browser: "找不到可用於登入的瀏覽器。請安裝 Firefox、Chrome、Edge 或 Brave",
+  ytmusic_signed_in: "YouTube Music：已登入為 {name}",
+  ytmusic_sign_in_failed: "YouTube Music 登入失敗：{error}",
+  ytmusic_sign_in_cancelled: "YouTube Music：登入已取消",
+  ytmusic_signed_out: "YouTube Music：已登出",
+  ytmusic_sign_out_failed: "YouTube Music：登入資訊仍保存在檔案中，請刪除該檔案：{error}",
+  ytmusic_session_ended: "YouTube Music：登入已失效，請重新登入",
+  ytmusic_needs_sign_in: "YouTube Music：請先登入",
+  ytmusic_playlist_changed: "播放清單已被更改，因此未移除任何歌曲。請再試一次",
+  ytmusic_no_album: "YouTube Music：這首歌曲沒有專輯頁面",
   music_busy_playback: "「音樂」忙碌中，請重試播放請求",
   music_wait_pause: "正在等待「音樂」暫停，再切換來源",
   music_not_running: "「音樂」未執行，請選擇「音樂」中的曲目來啟動它",

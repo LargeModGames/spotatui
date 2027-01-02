@@ -1,8 +1,11 @@
 use super::common_key_events;
 use super::filter_input::{self, FilterEdit};
 use crate::core::action::Action;
-use crate::core::app::{ActiveBlock, App, DialogContext, PlaylistPickerRow, RouteId};
+use crate::core::app::{
+  ActiveBlock, App, DialogContext, PlaylistPickerRow, RouteId, YouTubeMusicRequest,
+};
 use crate::tui::event::Key;
+use crate::tui::ui::util::youtube_music_account_rows;
 
 pub fn handler(key: Key, app: &mut App) {
   let dialog_context = match app.get_current_route().active_block {
@@ -13,6 +16,8 @@ pub fn handler(key: Key, app: &mut App) {
   match dialog_context {
     DialogContext::AddTrackToPlaylistPicker => handle_add_to_playlist_picker(key, app),
     DialogContext::PlaylistSyncPicker => handle_playlist_sync_picker(key, app),
+    DialogContext::YouTubeMusicSignIn => handle_youtube_music_sign_in(key, app),
+    DialogContext::YouTubeMusicAccount => handle_youtube_music_account(key, app),
     DialogContext::PlaylistWindow
     | DialogContext::PlaylistSearch
     | DialogContext::RemoveTrackFromPlaylistConfirm
@@ -39,8 +44,10 @@ fn handle_confirmation_dialog(key: Key, app: &mut App, dialog_context: DialogCon
           DialogContext::RemovePlaylistSyncLinkConfirm => {
             handle_remove_playlist_sync_link_dialog(app);
           }
-          DialogContext::AddTrackToPlaylistPicker => {}
-          DialogContext::PlaylistSyncPicker => {}
+          DialogContext::AddTrackToPlaylistPicker
+          | DialogContext::PlaylistSyncPicker
+          | DialogContext::YouTubeMusicSignIn
+          | DialogContext::YouTubeMusicAccount => {}
         }
       } else if dialog_context == DialogContext::PersistKeybindingFallback {
         app.set_status_message(app.strings().popups.fallback_session_only, 4);
@@ -225,6 +232,48 @@ fn handle_playlist_sync_picker(key: Key, app: &mut App) {
   }
 }
 
+/// The sign-in question. It stays open as the wait for the browser.
+fn handle_youtube_music_sign_in(key: Key, app: &mut App) {
+  let context = DialogContext::YouTubeMusicSignIn;
+  if app.youtube_music_account().signing_in {
+    if key == Key::Char('q') {
+      super::dismiss_dialog(app, context);
+    }
+  } else if key == Key::Enter && app.view.confirm {
+    app.apply(Action::YouTubeMusic(YouTubeMusicRequest::SignIn));
+  } else {
+    handle_confirmation_dialog(key, app, context);
+  }
+}
+
+/// The cursor is the row itself, because the channels can arrive while the dialog is open.
+fn handle_youtube_music_account(key: Key, app: &mut App) {
+  let mut rows = youtube_music_account_rows(app);
+  let choice = app.view.youtube_music_account_choice.as_ref();
+  let index = rows.iter().position(|row| Some(row) == choice);
+  let keys = &app.user_config.keys;
+  let next = match key {
+    k if common_key_events::down_event(k, keys) => {
+      common_key_events::on_down_press_handler(&rows, index)
+    }
+    k if common_key_events::up_event(k, keys) => {
+      common_key_events::on_up_press_handler(&rows, index)
+    }
+    k if common_key_events::high_event(k) => common_key_events::on_high_press_handler(),
+    k if common_key_events::low_event(k) => common_key_events::on_low_press_handler(&rows),
+    Key::Enter => {
+      if let Some(index) = index {
+        close_dialog(app);
+        app.apply(Action::YouTubeMusic(rows.swap_remove(index)));
+      }
+      return;
+    }
+    Key::Char('q') => return close_dialog(app),
+    _ => return,
+  };
+  app.view.youtube_music_account_choice = Some(rows.swap_remove(next));
+}
+
 /// Confirmed removal of the highlighted playlist-sync link.
 fn handle_remove_playlist_sync_link_dialog(app: &mut App) {
   let id = app.pending_playlist_sync_remove().map(str::to_string);
@@ -276,13 +325,149 @@ fn close_dialog(app: &mut App) {
 mod tests {
   use super::*;
   use crate::core::{
-    app::{PendingPlaylistTrackAdd, PlaylistFolder, PlaylistFolderItem, RouteId},
+    app::{
+      PendingPlaylistTrackAdd, PlaylistFolder, PlaylistFolderItem, RouteId, YouTubeMusicAccount,
+    },
     pagination::Paged,
-    test_helpers::{playlist_info, user_info},
+    test_helpers::{
+      app_on_youtube_music, playlist_info, user_info, youtube_music_channel, youtube_music_requests,
+    },
     user_config::UserConfig,
   };
   use crate::infra::network::IoEvent;
   use std::{sync::mpsc::channel, time::SystemTime};
+
+  fn youtube_music_dialog(
+    context: DialogContext,
+  ) -> (App, std::sync::mpsc::Receiver<IoEvent>, tempfile::TempDir) {
+    let (mut app, rx) = app_on_youtube_music(context == DialogContext::YouTubeMusicAccount);
+    let dir = tempfile::tempdir().unwrap();
+    app.state_path.replace(dir.path().join("state.yml"));
+    app.push_navigation_stack(RouteId::Dialog, ActiveBlock::Dialog(context));
+    (app, rx, dir)
+  }
+
+  fn shows(app: &App, context: DialogContext) -> bool {
+    app.get_current_route().active_block == ActiveBlock::Dialog(context)
+  }
+
+  #[test]
+  fn sign_in_opens_the_browser_and_the_dialog_waits_until_it_ends() {
+    let context = DialogContext::YouTubeMusicSignIn;
+    let (mut app, rx, _dir) = youtube_music_dialog(context);
+    app.view.confirm = true;
+
+    handler(Key::Enter, &mut app);
+    handler(Key::Enter, &mut app);
+
+    assert_eq!(youtube_music_requests(&rx), [YouTubeMusicRequest::SignIn]);
+    assert!(app.youtube_music_account().signing_in);
+    assert!(shows(&app, context));
+
+    app.set_youtube_music_account(YouTubeMusicAccount {
+      signed_in: true,
+      ..Default::default()
+    });
+    assert_eq!(app.get_current_route().id, RouteId::Home);
+    assert!(!app.view.confirm);
+  }
+
+  #[test]
+  fn not_now_closes_the_sign_in_dialog_and_opens_no_browser() {
+    let context = DialogContext::YouTubeMusicSignIn;
+    let (mut app, rx, _dir) = youtube_music_dialog(context);
+    app.view.confirm = true;
+
+    handler(Key::Right, &mut app);
+    handler(Key::Enter, &mut app);
+
+    assert!(!shows(&app, context));
+    assert!(youtube_music_requests(&rx).is_empty());
+  }
+
+  #[test]
+  fn esc_and_q_stop_a_sign_in_that_waits_for_the_browser() {
+    let context = DialogContext::YouTubeMusicSignIn;
+    for key in [Key::Esc, Key::Char('q')] {
+      let (mut app, rx, _dir) = youtube_music_dialog(context);
+      app.view.confirm = true;
+      handler(Key::Enter, &mut app);
+
+      crate::tui::handlers::handle_app(key, &mut app);
+
+      assert_eq!(
+        youtube_music_requests(&rx),
+        [
+          YouTubeMusicRequest::SignIn,
+          YouTubeMusicRequest::CancelSignIn
+        ]
+      );
+      assert!(!app.youtube_music_account().signing_in);
+      assert_eq!(app.get_current_route().id, RouteId::Home);
+    }
+  }
+
+  #[test]
+  fn esc_before_the_sign_in_sends_nothing() {
+    let (mut app, rx, _dir) = youtube_music_dialog(DialogContext::YouTubeMusicSignIn);
+    crate::tui::handlers::handle_app(Key::Esc, &mut app);
+    assert!(youtube_music_requests(&rx).is_empty());
+    assert_eq!(app.get_current_route().id, RouteId::Home);
+  }
+
+  #[test]
+  fn the_account_dialog_switches_the_channel_or_signs_out() {
+    let use_login = YouTubeMusicRequest::UseChannel { id: None };
+    let use_band = YouTubeMusicRequest::UseChannel {
+      id: Some("1001".to_string()),
+    };
+    for (keys, expected) in [
+      (vec![Key::Down, Key::Enter], use_band),
+      (vec![Key::Up, Key::Enter], YouTubeMusicRequest::SignOut),
+      (
+        vec![Key::Char('L'), Key::Enter],
+        YouTubeMusicRequest::SignOut,
+      ),
+    ] {
+      let context = DialogContext::YouTubeMusicAccount;
+      let (mut app, rx, _dir) = youtube_music_dialog(context);
+      app.set_youtube_music_account(YouTubeMusicAccount {
+        signed_in: true,
+        signing_in: false,
+        channels: vec![
+          youtube_music_channel(None, "Ann", true),
+          youtube_music_channel(Some("1001"), "Ann Band", false),
+        ],
+      });
+
+      app.view.youtube_music_account_choice = Some(use_login.clone());
+
+      for key in keys {
+        handler(key, &mut app);
+      }
+
+      assert_eq!(youtube_music_requests(&rx), [expected]);
+      assert!(!shows(&app, context));
+    }
+  }
+
+  #[test]
+  fn the_sign_out_row_needs_a_key_and_stays_chosen_when_the_channels_arrive() {
+    let context = DialogContext::YouTubeMusicAccount;
+    let (mut app, rx, _dir) = youtube_music_dialog(context);
+    handler(Key::Enter, &mut app);
+    assert!(youtube_music_requests(&rx).is_empty());
+    assert!(shows(&app, context));
+
+    handler(Key::Down, &mut app);
+    app.set_youtube_music_account(YouTubeMusicAccount {
+      signed_in: true,
+      signing_in: false,
+      channels: vec![youtube_music_channel(None, "Ann", true)],
+    });
+    handler(Key::Enter, &mut app);
+    assert_eq!(youtube_music_requests(&rx), [YouTubeMusicRequest::SignOut]);
+  }
 
   #[test]
   fn confirmation_dialog_toggles_with_vim_hl() {

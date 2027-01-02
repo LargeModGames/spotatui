@@ -9,6 +9,7 @@ use crate::core::app::{App, PlaybackOwner};
 use crate::core::driver::{Driver, TickEnv};
 use crate::core::i18n::{system_language, Language};
 use crate::core::onboarding::Onboarding;
+use crate::core::source::Source;
 use crate::core::update::{UpdateAsk, UpdateRequest, UpdateStatus};
 use crate::core::user_config::{parse_update_delay_secs, BehaviorConfig};
 use crate::core::visualizer_look::LookFile;
@@ -18,6 +19,9 @@ use crate::gui::protocol::ClientMessage;
 pub use crate::gui::protocol::WindowMode;
 use crate::gui::server;
 use crate::gui::visualizer::{Feed, FRAME_EVERY};
+use crate::infra::network::IoEvent;
+#[cfg(feature = "youtube-music")]
+use anyhow::Context;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -79,6 +83,46 @@ pub enum MediaCommand {
   Next,
   Previous,
   SeekTo(u64),
+}
+
+#[cfg(feature = "youtube-music")]
+type RunningApp = (tokio::runtime::Handle, std::sync::Weak<Mutex<App>>);
+/// The app that this process serves, for [`sign_in_youtube_music`].
+#[cfg(feature = "youtube-music")]
+static RUNNING: std::sync::Mutex<Option<RunningApp>> = std::sync::Mutex::new(None);
+
+#[cfg(feature = "youtube-music")]
+fn running_app() -> Result<(tokio::runtime::Handle, Arc<Mutex<App>>)> {
+  let running = RUNNING
+    .lock()
+    .unwrap_or_else(|poisoned| poisoned.into_inner())
+    .clone();
+  let (runtime, app) = running.context("spotatui is not running")?;
+  Ok((runtime, app.upgrade().context("spotatui stopped")?))
+}
+
+/// Signs in with the `Cookie` header that a web view of the host app sends to
+/// music.youtube.com. It blocks until YouTube Music accepted the session.
+#[cfg(feature = "youtube-music")]
+pub fn sign_in_youtube_music(cookies: &str, user_agent: Option<String>) -> Result<()> {
+  let (runtime, app) = running_app()?;
+  runtime.block_on(crate::infra::ytmusic::account::sign_in_with_cookies(
+    &app, cookies, user_agent,
+  ))
+}
+
+/// Ends a [`sign_in_youtube_music`] that still waits with an error, and does not block.
+#[cfg(feature = "youtube-music")]
+pub fn cancel_youtube_music_sign_in() {
+  use crate::infra::ytmusic::{account, service};
+  let Ok((runtime, app)) = running_app() else {
+    return;
+  };
+  runtime.spawn(async move {
+    if let Some(service) = service(&app).await {
+      account::cancel_sign_in(&service);
+    }
+  });
 }
 
 /// How far the position may move from where the controls extrapolate it before it is sent again.
@@ -224,6 +268,7 @@ async fn launch_gui(host: Option<GuiHost>) -> Result<()> {
     config_path: None,
     tick_rate: None,
     subcommand: None,
+    provider: crate::cli::CommandProvider::Spotify,
     reconfigure_auth: false,
     play_file: None,
     no_update: true,
@@ -260,6 +305,13 @@ async fn launch_gui(host: Option<GuiHost>) -> Result<()> {
     app.lock().await.apply_visualizer_look(loaded);
   }
   boot_done.send_replace(Some(Arc::clone(&app)));
+  #[cfg(feature = "youtube-music")]
+  {
+    let running = (tokio::runtime::Handle::current(), Arc::downgrade(&app));
+    *RUNNING
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(running);
+  }
   if let Some(serving) = serving {
     serving();
   }
@@ -328,7 +380,11 @@ async fn serve_until_quit(
     }
   };
   tokio::pin!(window_closed);
-  driver.dispatch_startup(&mut *app.lock().await);
+  {
+    let mut app = app.lock().await;
+    driver.dispatch_startup(&mut app);
+    ask_for_hidden_youtube_music_account(&mut app);
+  }
   let mut ticks = tokio::time::interval(tick_rate);
   ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
   let mut last_tick = Instant::now();
@@ -409,7 +465,7 @@ async fn serve_until_quit(
           now,
         );
         last_tick = now;
-        send_media(media_state.as_ref(), &app, &mut media_sent_at);
+        send_media(media_state.as_ref(), &app, &mut media_sent_at, false);
         let playing = plays_here(&app);
         publisher.publish(app, Some(now));
         if !hosted && publisher.abandoned(now, playing) {
@@ -461,7 +517,11 @@ async fn serve_until_quit(
           let mut app = app.lock().await;
           if app.user_config.behavior.enable_media_keys {
             app.apply(media_action(command));
-            send_media(media_state.as_ref(), &app, &mut media_sent_at);
+            let pressed = matches!(
+              command,
+              MediaCommand::Play | MediaCommand::Pause | MediaCommand::Toggle
+            );
+            send_media(media_state.as_ref(), &app, &mut media_sent_at, pressed);
             publisher.publish(app, None);
           }
         }
@@ -470,7 +530,7 @@ async fn serve_until_quit(
       // A page that asked for something sees the answer when the pump has it.
       _ = super::pump::events_handled().notified() => {
         let app = app.lock().await;
-        send_media(media_state.as_ref(), &app, &mut media_sent_at);
+        send_media(media_state.as_ref(), &app, &mut media_sent_at, false);
         publisher.publish(app, None);
       }
       message = inbox.recv() => match message {
@@ -535,6 +595,15 @@ async fn serve_until_quit(
   }
 }
 
+/// The page shows the account of a signed-in YouTube Music under every source.
+fn ask_for_hidden_youtube_music_account(app: &mut App) {
+  if app.youtube_music_account().signed_in && app.active_source != Source::YouTubeMusic {
+    app.with_library(Source::YouTubeMusic, |app| {
+      app.dispatch_without_spinner(IoEvent::GetUser);
+    });
+  }
+}
+
 /// Whether this process makes the sound, so closing the last tab must not stop it.
 fn plays_here(app: &App) -> bool {
   owns_sound(app)
@@ -553,11 +622,13 @@ fn owns_sound(app: &App) -> bool {
   ) || app.soloist_is_target()
 }
 
-/// Send the media controls `app`'s state when they must hear of it.
+/// Send the media controls `app`'s state when they must hear of it. A `pressed` play button
+/// already shows the other state, so it gets an answer even when nothing changed.
 fn send_media(
   state: Option<&tokio::sync::watch::Sender<Option<MediaState>>>,
   app: &App,
   sent_at: &mut Instant,
+  pressed: bool,
 ) {
   let Some(state) = state else {
     return;
@@ -565,7 +636,7 @@ fn send_media(
   let now = Instant::now();
   let next = media_state_of(app);
   state.send_if_modified(|shown| {
-    let changed = media_changed(shown.as_ref(), next.as_ref(), now - *sent_at);
+    let changed = pressed || media_changed(shown.as_ref(), next.as_ref(), now - *sent_at);
     if changed {
       *shown = next;
       *sent_at = now;
@@ -649,6 +720,7 @@ fn changed_check(last: Option<UpdateRequest>, behavior: &BehaviorConfig) -> Opti
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::core::app::YouTubeMusicAccount;
 
   #[test]
   fn the_first_page_uses_the_saved_language_before_app_boot() {
@@ -771,6 +843,18 @@ mod tests {
   }
 
   #[test]
+  fn a_play_press_that_changes_nothing_gets_an_answer() {
+    let (state, mut shown) = tokio::sync::watch::channel(None);
+    let app = App::default();
+    let mut sent_at = Instant::now();
+    send_media(Some(&state), &app, &mut sent_at, false);
+    assert!(!shown.has_changed().unwrap());
+    send_media(Some(&state), &app, &mut sent_at, true);
+    assert!(shown.has_changed().unwrap());
+    assert_eq!(*shown.borrow_and_update(), None);
+  }
+
+  #[test]
   fn media_buttons_become_the_page_actions() {
     assert!(matches!(media_action(MediaCommand::Play), Action::Play));
     assert!(matches!(media_action(MediaCommand::Pause), Action::Pause));
@@ -790,5 +874,34 @@ mod tests {
       media_action(MediaCommand::SeekTo(u64::MAX)),
       Action::SeekTo(u32::MAX)
     ));
+  }
+
+  #[test]
+  fn a_start_asks_for_the_youtube_music_account_that_no_source_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    for (signed_in, source, asks) in [
+      (true, Source::Spotify, true),
+      (true, Source::Radio, true),
+      (false, Source::Spotify, false),
+      (true, Source::YouTubeMusic, false),
+    ] {
+      let (tx, rx) = std::sync::mpsc::channel();
+      let mut app = App::new(tx, crate::core::user_config::UserConfig::new(), None);
+      app.state_path = Some(dir.path().join("state.yml"));
+      app.set_active_source(source);
+      app.set_youtube_music_account(YouTubeMusicAccount {
+        signed_in,
+        ..Default::default()
+      });
+      while rx.try_recv().is_ok() {}
+
+      ask_for_hidden_youtube_music_account(&mut app);
+
+      let asked = rx.try_iter().any(
+        |event| matches!(event, IoEvent::YtMusic(event) if matches!(*event, IoEvent::GetUser)),
+      );
+      assert_eq!(asked, asks, "{source:?}, signed in: {signed_in}");
+      assert!(!app.is_loading);
+    }
   }
 }

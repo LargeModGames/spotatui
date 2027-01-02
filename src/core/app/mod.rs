@@ -7,7 +7,7 @@ use crate::core::pane::{Pane, PaneNode};
 use crate::core::plugin_api::{
   ArtistInfo, EpisodeInfo, PlayableInfo, PlaylistInfo, SavedAlbumInfo, ShowInfo, TrackInfo,
 };
-use crate::core::requirement::{availability, Availability, Capability, Requirement};
+use crate::core::requirement::{availability, Availability, Capability, Requirement, Sessions};
 use crate::core::sort::{
   pinned_first, present_pins, sort_playlist_slots, PlaylistLastListens, SidebarPlaylistOrder,
   SortContext, SortField, SortState,
@@ -30,9 +30,7 @@ use crate::infra::queue::QueueNowPlaying;
 use anyhow::anyhow;
 use rspotify::{
   model::enums::Country,
-  model::{
-    context::CurrentPlaybackContext, device::DevicePayload, idtypes::PlaylistId, PlayableItem,
-  },
+  model::{context::CurrentPlaybackContext, device::DevicePayload, PlayableItem},
   prelude::*, // Adds Id trait for .id() method
 };
 use std::cell::Cell;
@@ -125,6 +123,7 @@ mod playlist_pages;
 mod playlist_sync;
 mod playlists;
 mod plugins;
+mod provider;
 mod queue;
 mod queue_suspend;
 mod recap;
@@ -170,6 +169,7 @@ pub use playback_routing::*;
 pub use playlist_folders::*;
 pub use playlists::*;
 pub use plugins::*;
+pub(crate) use provider::*;
 pub use queue::*;
 pub use route::*;
 pub use scrollable_pages::*;
@@ -329,6 +329,14 @@ pub struct App {
   saved_album_ids_set: HashSet<String>,
   saved_show_ids_set: HashSet<String>,
   library: Library,
+  /// The account provider whose library the live fields hold.
+  library_source: Source,
+  parked_library: ParkedLibrary,
+  youtube_music_account: YouTubeMusicAccount,
+  /// Rises each time the YouTube Music library starts empty for another account.
+  youtube_music_library_epoch: u64,
+  #[cfg(feature = "youtube-music")]
+  youtube_music: Option<Arc<crate::infra::ytmusic::Service>>,
   pub playlist_offset: u32,
   // Each item carries its absolute playlist position (`page.offset + raw slot
   // index`) alongside the playable. The position is computed in the mapping
@@ -336,7 +344,7 @@ pub struct App {
   // play-from-here offsets stay correct (see `playlist_items_page`).
   pub playlist_tracks: Option<Paged<(u32, PlayableInfo)>>,
   pub playlist_track_pages: ScrollableResultPages<Paged<(u32, PlayableInfo)>>,
-  pub playlist_track_table_id: Option<PlaylistId<'static>>,
+  pub playlist_track_table_id: Option<String>,
   pub active_playlist_track_filter: Option<String>,
   pub pending_playlist_track_search: Option<String>,
   playlists: Option<Paged<PlaylistInfo>>,
@@ -354,8 +362,9 @@ pub struct App {
   radio_seed_id: Option<String>,
   /// Moves on every write that opens other rows in the track table, and on a radio request.
   track_table_epoch: u64,
-  /// The epoch of the last radio request; its rows land only while no other list opened.
-  radio_epoch: Option<u64>,
+  radio_request: Option<RadioRequest>,
+  /// The album, artist, track or radio seed whose page the user asked for last.
+  page_request: Option<String>,
   /// The epoch of the decoded-source list load in flight, cleared when the pump finishes it.
   source_track_table_load_epoch: Option<u64>,
   pub recommendations_context: Option<RecommendationsContext>,
@@ -594,7 +603,8 @@ pub struct App {
   pub playlist_refresh_generation: u64,
   /// Incremented every time the saved tracks view is reloaded to guard stale prefetch tasks
   pub saved_tracks_prefetch_generation: u64,
-  /// Unchanged while the saved pages are only growing at the tail.
+  /// Unchanged while the saved pages are only growing at the tail. Both
+  /// account libraries share it, so it never goes back.
   #[cfg(feature = "gui")]
   saved_tracks_series: u64,
   /// Identifies table rows copied from the uninterrupted saved page prefix.
@@ -655,7 +665,7 @@ pub struct App {
   #[cfg(feature = "soloist")]
   soloist_offered: bool,
   /// Player-global repeat mode for the decoded (non-Spotify) sources
-  /// (Local / Subsonic / YouTube). Decoded sources have no Spotify
+  /// (all but Internet Radio). Decoded sources have no Spotify
   /// `current_playback_context`, so their repeat lives here instead of in
   /// `current_playback_context.repeat_state`. Consulted by the auto-advance /
   /// skip logic and rendered in the source playbar. Radio (an infinite stream)
@@ -678,10 +688,10 @@ pub struct App {
   /// live from the player here, never touching Spotify/librespot fields.
   #[cfg(feature = "subsonic")]
   pub subsonic_playback: Option<crate::infra::subsonic::SubsonicPlaybackState>,
-  /// The active Qobuz playback session, or `None` when another backend owns
-  /// playback. Same decoupling contract as [`local_playback`](Self::local_playback).
-  #[cfg(feature = "qobuz")]
-  pub qobuz_playback: Option<crate::infra::qobuz::QobuzPlaybackState>,
+  /// The active Qobuz or YouTube Music playback session, or `None` when another
+  /// backend owns playback. Same decoupling contract as [`local_playback`](Self::local_playback).
+  #[cfg(feature = "progressive-playback")]
+  pub progressive_playback: Option<crate::infra::progressive_playback::ProgressivePlayback>,
   /// The active internet-radio playback session (multi-source Phase 5), or
   /// `None` when another backend owns playback. Same decoupling contract as
   /// [`local_playback`](Self::local_playback); unlike it there is no queue —
@@ -720,6 +730,8 @@ pub struct App {
   /// Supersedes a prepared start, including a restore running off the pump.
   #[cfg(any(feature = "local-files", feature = "internet-radio"))]
   decoded_start_generation: u64,
+  /// The starts that the user asked for.
+  requested_starts: u64,
   /// Sender used to recover native streaming when a stale/disconnected player is detected.
   #[cfg(feature = "streaming")]
   pub streaming_recovery_tx:
@@ -802,6 +814,8 @@ pub struct App {
   playback_view: PlaybackView,
   /// The playing slot the Queue revision last counted.
   queue_track_view: Option<TrackInfo>,
+  /// The next YouTube Music rows the Queue revision last counted.
+  youtube_music_queue_view: Option<Vec<TrackInfo>>,
   /// Retained content of plugin-registered custom screens, keyed by screen
   /// name. Written by script effects; read by the draw loop.
   pub plugin_screens:
@@ -845,7 +859,17 @@ impl App {
     self.try_dispatch(action);
   }
 
+  /// No other page was asked for after the page of `item`.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  pub(crate) fn page_is_wanted(&self, item: &str) -> bool {
+    self.page_request.as_deref().is_none_or(|last| last == item)
+  }
+
   fn try_dispatch(&mut self, action: IoEvent) -> bool {
+    if let Some(item) = action.opened_item() {
+      self.page_request = Some(item.to_string());
+    }
+    let action = self.address_to_provider(action);
     // `is_loading` will be set to false again after the async action has finished in network.rs
     self.is_loading = true;
     if action.supersedes_startup_restore() {
@@ -881,6 +905,7 @@ impl App {
   /// The Apple Music worker also uses it for the handoff it sends back to the
   /// pump, which is not a user-visible load.
   pub fn dispatch_without_spinner(&self, action: IoEvent) {
+    let action = self.address_to_provider(action);
     if let Some(io_tx) = &self.io_tx {
       if let Err(e) = io_tx.send(action) {
         log::warn!("dispatch_without_spinner failed (shutting down?): {e}");

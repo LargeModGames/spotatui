@@ -99,36 +99,39 @@ const STARTUP_ROUTE_SESSION_FREE_OPTIONS: &[&str] = &["home", "stats"];
 pub(crate) fn setting_requirement(id: &str) -> Requirement {
   match id {
     "behavior.playback_poll_seconds"
-    | "behavior.default_sort_saved_albums"
-    | "behavior.default_sort_saved_artists"
-    | "behavior.default_sort_recently_played"
     | "behavior.pin_community_playlist"
-    | "behavior.liked_icon"
     | "behavior.episode_played_icon"
-    | "behavior.stop_after_current_track"
     | "behavior.enable_streaming"
     | "behavior.streaming_device_name"
     | "behavior.streaming_bitrate"
     | "behavior.streaming_audio_cache"
     | "behavior.streaming_audio_cache_limit"
-    | "behavior.streaming_autoplay"
     | "behavior.playback_engine"
     | "behavior.soloist_path"
     | "behavior.soloist_api_key"
-    | "behavior.soloist_audio_quality"
+    | "behavior.soloist_audio_quality" => Requirement::SpotifySession,
+    "behavior.default_sort_saved_albums"
+    | "behavior.default_sort_saved_artists"
+    | "behavior.default_sort_recently_played"
+    | "behavior.liked_icon" => Requirement::AnyOf(&[
+      Requirement::SpotifySession,
+      Requirement::Capability(Capability::Library),
+    ]),
+    "keys.listening_party"
+    | "behavior.stop_after_current_track"
+    | "behavior.streaming_autoplay"
     | "keys.jump_to_album"
     | "keys.jump_to_artist_album"
     | "keys.jump_to_context"
-    | "keys.listening_party"
     | "keys.copy_song_url"
-    | "keys.copy_album_url" => Requirement::SpotifySession,
+    | "keys.copy_album_url" => crate::core::requirement::SESSION_OR_YOUTUBE_MUSIC,
     // The like key favorites the station under Radio.
     "keys.like_track" => Requirement::AnyOf(&[
       Requirement::Capability(Capability::Like),
       Requirement::Source(Source::Radio),
     ]),
     "keys.search" => Requirement::Capability(Capability::Search),
-    "keys.pin_playlist" => Requirement::BrowseSource(Source::Spotify),
+    "keys.pin_playlist" => crate::core::requirement::BROWSE_ACCOUNT_LIBRARY,
     _ => Requirement::None,
   }
 }
@@ -336,6 +339,13 @@ impl App {
             .to_string(),
           crate::core::user_config::QOBUZ_QUALITY_LABELS,
         ),
+      },
+      #[cfg(feature = "youtube-music")]
+      SettingItem {
+        id: "behavior.ytmusic_history".to_string(),
+        name: strings.behavior_ytmusic_history_name.to_string(),
+        description: strings.behavior_ytmusic_history_description.to_string(),
+        value: SettingValue::Bool(self.user_config.behavior.ytmusic_history),
       },
       #[cfg(feature = "subsonic")]
       SettingItem {
@@ -1469,13 +1479,24 @@ impl App {
         .is_available()
   }
 
-  /// The startup routes the cycle offers; a stored Spotify route stays in it so the cycle cannot strand it.
+  /// Keep a stored route in the cycle even when its account is signed out.
   fn startup_route_options(&self) -> &'static [&'static str] {
     let current = self.user_config.behavior.startup_route.as_str();
-    if self.spotify_connected || !STARTUP_ROUTE_SESSION_FREE_OPTIONS.contains(&current) {
+    let options = if self.active_source == Source::YouTubeMusic {
+      if self.youtube_music_account().signed_in {
+        STARTUP_ROUTE_SETTING_OPTIONS
+      } else {
+        &["home", "discover", "stats"]
+      }
+    } else if self.spotify_connected {
       STARTUP_ROUTE_SETTING_OPTIONS
     } else {
       STARTUP_ROUTE_SESSION_FREE_OPTIONS
+    };
+    if options.contains(&current) {
+      options
+    } else {
+      STARTUP_ROUTE_SETTING_OPTIONS
     }
   }
 
@@ -1549,6 +1570,22 @@ mod tests {
     app.apply_settings_changes();
 
     assert!(!app.user_config.behavior.minimal_visualizer);
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn the_youtube_music_history_can_be_turned_off() {
+    let mut app = App::default();
+    app.view.settings_category = SettingsCategory::Behavior;
+    app.load_settings_for_category();
+    let mut items = app.settings_items.iter_mut();
+    let item = items.find(|item| item.id == "behavior.ytmusic_history");
+    let item = item.unwrap();
+    assert_eq!(item.value, SettingValue::Bool(true));
+
+    item.value = SettingValue::Bool(false);
+    app.apply_settings_changes();
+    assert!(!app.user_config.behavior.ytmusic_history);
   }
 
   #[test]
@@ -1735,26 +1772,39 @@ mod tests {
   }
 
   #[test]
-  fn the_listening_party_key_row_needs_a_spotify_session() {
+  fn the_listening_party_key_needs_a_spotify_session_or_youtube_music() {
     let mut app = keybinding_rows_with_f5_help_and_home_search();
     let requirement = setting_requirement("keys.listening_party");
     assert!(!app.availability(requirement).is_available());
     assert!(offered(&app, "keys.listening_party"));
+    app.active_source = Source::YouTubeMusic;
+    assert!(app.availability(requirement).is_available());
+    app.active_source = Source::Spotify;
     assert_eq!(setting_requirement("keys.jump_to_start"), Requirement::None);
     assert_eq!(setting_requirement("keys.jump_to_end"), Requirement::None);
     app.spotify_connected = true;
     assert!(app.availability(requirement).is_available());
   }
 
+  #[cfg(feature = "streaming")]
   #[test]
-  fn the_playlist_pin_key_row_stays_visible_and_only_needs_spotify_browse_scope() {
+  fn autoplay_shows_under_youtube_music_with_no_spotify_session() {
+    let mut app = App::default();
+    app.load_settings_for_category();
+    app.active_source = Source::Spotify;
+    assert!(!offered(&app, "behavior.streaming_autoplay"));
+    app.active_source = Source::YouTubeMusic;
+    assert!(offered(&app, "behavior.streaming_autoplay"));
+  }
+
+  #[test]
+  fn the_playlist_pin_key_row_stays_visible_and_only_needs_the_browse_scope_of_an_account() {
     let mut app = keybinding_rows_with_f5_help_and_home_search();
     assert_eq!(
       key_row(&app, "keys.pin_playlist"),
       SettingValue::Key("t".into())
     );
     let requirement = setting_requirement("keys.pin_playlist");
-    assert_eq!(requirement, Requirement::BrowseSource(Source::Spotify));
     assert!(!app.spotify_connected);
 
     for source in Source::ALL {
@@ -1762,8 +1812,33 @@ mod tests {
       assert!(offered(&app, "keys.pin_playlist"));
       assert_eq!(
         app.availability(requirement).is_available(),
-        source == Source::Spotify
+        matches!(source, Source::Spotify | Source::YouTubeMusic)
       );
+    }
+  }
+
+  #[test]
+  fn the_jump_and_copy_key_rows_need_a_spotify_session_or_youtube_music() {
+    let mut app = App::default();
+    for id in [
+      "keys.jump_to_album",
+      "keys.jump_to_artist_album",
+      "keys.jump_to_context",
+      "keys.copy_song_url",
+      "keys.copy_album_url",
+    ] {
+      let requirement = setting_requirement(id);
+      for source in [Source::Spotify, Source::Local, Source::YouTubeMusic] {
+        app.active_source = source;
+        for connected in [false, true] {
+          app.spotify_connected = connected;
+          assert_eq!(
+            app.availability(requirement).is_available(),
+            connected || source == Source::YouTubeMusic,
+            "{id} {source:?}"
+          );
+        }
+      }
     }
   }
 
@@ -1804,10 +1879,33 @@ mod tests {
   fn session_free_startup_routes_are_the_routes_with_no_startup_requirement() {
     let expected: Vec<&str> = RouteId::STARTUP_OPTIONS
       .iter()
-      .filter(|route| route.startup_requirement() == Requirement::None)
+      .filter(|route| route.startup_requirement(Source::Spotify) == Requirement::None)
       .map(|route| route.to_config_str())
       .collect();
     assert_eq!(STARTUP_ROUTE_SESSION_FREE_OPTIONS, expected.as_slice());
+  }
+
+  #[test]
+  fn the_youtube_music_startup_cycle_and_sort_options_follow_the_shown_account() {
+    let mut app = App::default();
+    app.active_source = Source::YouTubeMusic;
+    assert_eq!(app.startup_route_options(), ["home", "discover", "stats"]);
+    app.set_youtube_music_account(YouTubeMusicAccount {
+      signed_in: true,
+      ..Default::default()
+    });
+    assert_eq!(app.startup_route_options(), STARTUP_ROUTE_SETTING_OPTIONS);
+    for id in [
+      "behavior.default_sort_saved_albums",
+      "behavior.default_sort_saved_artists",
+      "behavior.default_sort_recently_played",
+      "behavior.liked_icon",
+    ] {
+      assert!(
+        app.availability(setting_requirement(id)).is_available(),
+        "{id}"
+      );
+    }
   }
 
   #[test]
@@ -1853,10 +1951,13 @@ mod tests {
   }
 
   #[test]
-  fn without_a_session_the_stop_after_current_track_row_is_hidden() {
+  fn stop_after_current_track_is_offered_with_spotify_or_youtube_music() {
     let mut app = App::default();
     app.load_settings_for_category();
     assert!(!offered(&app, "behavior.stop_after_current_track"));
+    app.active_source = Source::YouTubeMusic;
+    assert!(offered(&app, "behavior.stop_after_current_track"));
+    app.active_source = Source::Spotify;
 
     app.spotify_connected = true;
     assert!(offered(&app, "behavior.stop_after_current_track"));

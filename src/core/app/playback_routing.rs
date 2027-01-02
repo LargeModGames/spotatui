@@ -17,7 +17,7 @@ pub(crate) const SPOTIFY_NOT_CONNECTED_STATUS: &str =
 pub enum PlaybackOwner {
   /// The native queue slot (a decoded track or a queued Spotify track).
   Queue,
-  /// A decoded source's sink (Local, Subsonic, Qobuz, Radio, YouTube).
+  /// A decoded source's sink (Local, Subsonic, Qobuz, Radio, YouTube, YouTube Music).
   Decoded,
   /// Music.app plays the audio and publishes its own Now Playing entry;
   /// spotatui is its remote. There is no `LocalPlayer` behind it.
@@ -264,6 +264,25 @@ impl App {
   pub(crate) fn begin_decoded_start(&mut self) -> u64 {
     self.decoded_start_generation = self.decoded_start_generation.wrapping_add(1);
     self.decoded_start_generation
+  }
+
+  /// Count a start that the user asked for and give its number. The end of a track is not one.
+  pub(crate) fn note_requested_start(&mut self) -> u64 {
+    #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+    self.begin_decoded_start();
+    self.requested_starts = self.requested_starts.wrapping_add(1);
+    self.requested_starts
+  }
+
+  /// The number of the last requested start. One that must load first compares it when it is ready.
+  #[cfg(feature = "progressive-playback")]
+  pub(crate) fn last_requested_start(&self) -> u64 {
+    self.requested_starts
+  }
+
+  #[cfg(feature = "progressive-playback")]
+  pub(crate) fn requested_start_is_current(&self, number: u64) -> bool {
+    self.requested_starts == number && !self.apple_music_owns_playback()
   }
 
   #[cfg(any(feature = "local-files", feature = "internet-radio"))]
@@ -714,8 +733,8 @@ impl App {
     if self.subsonic_playback.is_some() {
       return true;
     }
-    #[cfg(feature = "qobuz")]
-    if self.qobuz_playback.is_some() {
+    #[cfg(feature = "progressive-playback")]
+    if self.progressive_playback.is_some() {
       return true;
     }
     #[cfg(feature = "internet-radio")]
@@ -729,7 +748,7 @@ impl App {
     false
   }
 
-  /// Whether a *queueable* decoded source (Local / Subsonic / YouTube) — one with
+  /// Whether a *queueable* decoded source (all but Internet Radio), one with
   /// its own track queue — currently owns playback. Unlike
   /// [`active_decoded_source`](Self::active_decoded_source) this **excludes**
   /// internet radio (an infinite stream with no queue) and the native queue slot
@@ -751,8 +770,8 @@ impl App {
     if self.subsonic_playback.is_some() {
       return true;
     }
-    #[cfg(feature = "qobuz")]
-    if self.qobuz_playback.is_some() {
+    #[cfg(feature = "progressive-playback")]
+    if self.progressive_playback.is_some() {
       return true;
     }
     #[cfg(feature = "youtube")]
@@ -780,9 +799,14 @@ impl App {
     if keep != Some(Source::Subsonic) {
       players.extend(self.subsonic_playback.take().map(|s| Arc::clone(&s.player)));
     }
-    #[cfg(feature = "qobuz")]
-    if keep != Some(Source::Qobuz) {
-      players.extend(self.qobuz_playback.take().map(|s| Arc::clone(&s.player)));
+    #[cfg(feature = "progressive-playback")]
+    if !matches!(keep, Some(Source::Qobuz | Source::YouTubeMusic)) {
+      players.extend(
+        self
+          .progressive_playback
+          .take()
+          .map(|s| Arc::clone(&s.player)),
+      );
     }
     #[cfg(feature = "internet-radio")]
     if keep != Some(Source::Radio) {
@@ -846,8 +870,8 @@ impl App {
       if let Some(s) = &self.subsonic_playback {
         return s.advancing;
       }
-      #[cfg(feature = "qobuz")]
-      if let Some(s) = &self.qobuz_playback {
+      #[cfg(feature = "progressive-playback")]
+      if let Some(s) = &self.progressive_playback {
         return s.advancing;
       }
       #[cfg(feature = "youtube")]
@@ -863,8 +887,8 @@ impl App {
   }
 
   /// The player of whichever decoded source (local file, Subsonic, Qobuz,
-  /// internet radio, or YouTube) currently owns the session, or `None` when
-  /// Spotify (or nothing) owns it. All five decode through the same `LocalPlayer`
+  /// internet radio, YouTube, or YouTube Music) currently owns the session, or `None`
+  /// when Spotify (or nothing) owns it. All six decode through the same `LocalPlayer`
   /// sink, so a single accessor covers transport/seek routing for every one.
   /// Ordering mirrors [`Self::active_decoded_source`].
   #[cfg(feature = "audio-decode")]
@@ -881,8 +905,8 @@ impl App {
     self.decoded_context_player()
   }
 
-  /// Whether `player` is paused as the user sees it: a YouTube track change in
-  /// its stage reports how the new track starts, not the sink the stage paused.
+  /// Whether `player` is paused as the user sees it: a track change of YouTube,
+  /// Qobuz or YouTube Music reports how the new track starts, not the sink.
   #[cfg(feature = "audio-decode")]
   pub(crate) fn decoded_player_paused(
     &self,
@@ -892,6 +916,14 @@ impl App {
     #[cfg(feature = "youtube")]
     if let Some(s) = self
       .youtube_playback
+      .as_ref()
+      .filter(|s| !self.queue_owns_playback() && std::sync::Arc::ptr_eq(&s.player, player))
+    {
+      return s.is_paused();
+    }
+    #[cfg(feature = "progressive-playback")]
+    if let Some(s) = self
+      .progressive_playback
       .as_ref()
       .filter(|s| !self.queue_owns_playback() && std::sync::Arc::ptr_eq(&s.player, player))
     {
@@ -913,8 +945,8 @@ impl App {
     if let Some(s) = &self.subsonic_playback {
       return Some(&s.player);
     }
-    #[cfg(feature = "qobuz")]
-    if let Some(s) = &self.qobuz_playback {
+    #[cfg(feature = "progressive-playback")]
+    if let Some(s) = &self.progressive_playback {
       return Some(&s.player);
     }
     #[cfg(feature = "internet-radio")]
@@ -935,7 +967,7 @@ impl App {
   /// **excluded** — a live stream is not seekable — so radio returns `None` here
   /// and seek keys become correct no-ops for radio. In a build with all seekable
   /// source features off this reduces to `None`.
-  pub(super) fn active_source_position_ms(&self) -> Option<u128> {
+  pub(crate) fn active_source_position_ms(&self) -> Option<u128> {
     #[cfg(feature = "audio-decode-queue")]
     if let Some(p) = self.queue_now_decoded_player() {
       return Some(p.position().as_millis());
@@ -953,9 +985,9 @@ impl App {
     if let Some(subsonic) = &self.subsonic_playback {
       return Some(subsonic.player.position().as_millis());
     }
-    #[cfg(feature = "qobuz")]
-    if let Some(qobuz) = &self.qobuz_playback {
-      return Some(qobuz.player.position().as_millis());
+    #[cfg(feature = "progressive-playback")]
+    if let Some(session) = &self.progressive_playback {
+      return Some(session.restore_point().position_ms.into());
     }
     #[cfg(feature = "youtube")]
     if let Some(youtube) = &self.youtube_playback {
@@ -964,21 +996,20 @@ impl App {
     None
   }
 
-  /// The delivered Qobuz stream quality, worded like the TUI playbar: `FLAC 24/96`.
-  fn qobuz_quality_label(&self) -> Option<String> {
-    #[cfg(feature = "qobuz")]
+  /// The delivered quality of a progressive session, worded like the TUI playbar: `FLAC 24/96`.
+  fn progressive_quality_label(&self) -> Option<String> {
+    #[cfg(feature = "progressive-playback")]
     {
-      // A queue slot plays its own stream; `qobuz_playback` is then the suspended context.
+      // A queue slot plays its own stream; `progressive_playback` is then the suspended context.
       if self.queue_owns_playback() {
         return None;
       }
       self
-        .qobuz_playback
+        .progressive_playback
         .as_ref()
-        .and_then(|qobuz| qobuz.quality)
-        .map(|quality| quality.label())
+        .and_then(|session| session.quality.clone())
     }
-    #[cfg(not(feature = "qobuz"))]
+    #[cfg(not(feature = "progressive-playback"))]
     {
       None
     }
@@ -997,18 +1028,29 @@ impl App {
       return None;
     }
     let snapshot = snapshot?;
+    let uri = snapshot.context_uri.as_deref()?;
+    if uri.starts_with("ytmusic:show:") {
+      return self.known_show(uri).map(|show| show.name.clone());
+    }
     context_display_name(
-      snapshot.context_uri.as_deref()?,
+      uri,
       self.spotify_context_name.as_ref(),
-      self.all_playlists(),
+      self.playlist_shelf(provider_of(uri)).playlists,
       &snapshot.metadata.album,
-      &self.polled_track_artists(snapshot.item_uri.as_deref()),
+      &self.playing_track_artists(snapshot.item_uri.as_deref()),
       self.strings(),
     )
   }
 
-  /// The polled track's artists as (uri, name), when that track is the one playing.
-  fn polled_track_artists(&self, item_uri: Option<&str>) -> Vec<(String, String)> {
+  /// The playing track's artists as (uri, name): a YouTube Music song's own, or
+  /// those of the polled track when that track is the one playing.
+  fn playing_track_artists(&self, item_uri: Option<&str>) -> Vec<(String, String)> {
+    if let Some(track) = self.playing_youtube_music_item() {
+      let artists = track.artist_refs.iter();
+      return artists
+        .filter_map(|artist| Some((artist.id.clone()?, artist.name.clone())))
+        .collect();
+    }
     let Some(PlayableItem::Track(track)) = self
       .current_playback_context
       .as_ref()
@@ -1036,17 +1078,24 @@ impl App {
       });
     let liked = snapshot
       .as_ref()
-      .and_then(|snapshot| snapshot.item_id.as_ref())
+      .and_then(|snapshot| snapshot.item_id.as_deref())
       .is_some_and(|id| self.liked_song_ids_set.contains(id));
-    let device = self
-      .current_playback_context
-      .as_ref()
-      .map(|ctx| ctx.device.name.clone());
+    // The Spotify context can name another device while a decoded source plays here.
+    let device = if self.active_decoded_source() {
+      Some(self.user_config.behavior.streaming_device_name.clone())
+    } else {
+      self
+        .current_playback_context
+        .as_ref()
+        .map(|ctx| ctx.device.name.clone())
+    };
     let item_uri = snapshot
       .as_ref()
       .and_then(|snapshot| snapshot.item_uri.as_deref());
     let quality = match item_uri {
-      Some(uri) if uri.starts_with("qobuz:") => self.qobuz_quality_label(),
+      Some(uri) if uri.starts_with("qobuz:") || uri.starts_with("ytmusic:") => {
+        self.progressive_quality_label()
+      }
       Some(uri) if uri.starts_with("spotify:") => self.soloist_quality_label(),
       _ => None,
     };
@@ -1060,11 +1109,21 @@ impl App {
       context_name,
     );
     if view != self.playback_view {
+      if self.uses_youtube_music_queue() {
+        self.plugin_data_generations.bump(PluginDataKind::Queue);
+      }
       self.playback_view = view;
       self.display_revisions.bump(DisplayDomain::Playback);
     }
 
-    if self.queue_track_view.as_ref() != self.queue_now_track() {
+    let youtube_music = self.youtube_music_up_next();
+    let youtube_music_changed = self.youtube_music_queue_view.as_deref() != youtube_music;
+    if youtube_music_changed || self.queue_track_view.as_ref() != self.queue_now_track() {
+      let youtube_music = youtube_music.map(<[_]>::to_vec);
+      if youtube_music.is_some() || self.youtube_music_queue_view.is_some() {
+        self.plugin_data_generations.bump(PluginDataKind::Queue);
+      }
+      self.youtube_music_queue_view = youtube_music;
       self.queue_track_view = self.queue_now_track().cloned();
       self.display_revisions.bump(DisplayDomain::Queue);
     }
@@ -1074,6 +1133,19 @@ impl App {
     self.note_track_table_changes();
     self.note_liked_marks_changes();
   }
+}
+
+/// The share link of a YouTube Music song, album, episode or show.
+pub(crate) fn youtube_music_link(uri: &str) -> Option<String> {
+  let (kind, id) = uri.strip_prefix("ytmusic:")?.split_once(':')?;
+  let path = match kind {
+    "track" => "watch?v=",
+    "episode" => "podcast/",
+    "show" => "browse/MPSP",
+    "album" => "browse/",
+    _ => return None,
+  };
+  Some(format!("https://music.youtube.com/{path}{id}"))
 }
 
 /// A context's name: Spotify's own for the same uri, else the library playlist,
@@ -1089,7 +1161,7 @@ pub(crate) fn context_display_name(
   if let Some((_, name)) = described.filter(|(described_uri, _)| described_uri == uri) {
     return Some(name.clone());
   }
-  if uri.contains(":collection") {
+  if uri.contains(":collection") || uri == super::YOUTUBE_MUSIC_LIKED {
     return Some(strings.sidebar.liked_songs.to_string());
   }
   match uri.split(':').nth(1)? {
@@ -1688,6 +1760,24 @@ mod tests {
       seen + 3
     );
   }
+
+  #[test]
+  fn a_decoded_source_plays_on_this_device() {
+    let mut app = make_app_simple();
+    app.current_playback_context = Some(make_external_context());
+    app.note_display_changes();
+    let elsewhere = app.playback_view.2.clone();
+    app.claim_decoded_sink(Source::YouTube);
+    app.note_display_changes();
+
+    let here = app.playback_view.2.clone();
+    assert_eq!(
+      here.as_ref(),
+      Some(&app.user_config.behavior.streaming_device_name)
+    );
+    assert_ne!(here, elsewhere);
+  }
+
   #[test]
   fn releasing_the_claim_hands_the_sink_back_to_spotify() {
     let mut app = make_app_simple();

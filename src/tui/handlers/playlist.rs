@@ -2,7 +2,7 @@ use super::common_key_events;
 use crate::core::action::{Action, OpenTarget};
 use crate::core::app::{ActiveBlock, RouteId, SidebarBlock};
 use crate::core::app::{App, DialogContext, PlaylistFolderItem};
-use crate::core::requirement::{Capability, Requirement};
+use crate::core::requirement::{Capability, Requirement, BROWSE_ACCOUNT_LIBRARY};
 use crate::core::source::Source;
 use crate::tui::event::Key;
 
@@ -17,7 +17,7 @@ pub(crate) fn total_display_count(app: &App) -> usize {
     // Local YouTube playlists + the "+ New Playlist" entry.
     Source::YouTube => app.youtube_playlists().len() + 1,
     Source::Qobuz => app.qobuz_playlists().len(),
-    Source::Spotify => app.get_playlist_display_count() + 1,
+    Source::Spotify | Source::YouTubeMusic => app.get_playlist_display_count() + 1,
     Source::AppleMusic => app.apple_music_playlists().len(),
   }
 }
@@ -128,7 +128,7 @@ pub fn handler(key: Key, app: &mut App) {
   match key {
     Key::Char(',')
       if app
-        .availability(Requirement::Source(Source::Spotify))
+        .availability(Requirement::Capability(Capability::Library))
         .is_available() =>
     {
       super::sort_menu::open_sort_menu(app, crate::core::sort::SortContext::SidebarPlaylists);
@@ -169,8 +169,8 @@ pub fn handler(key: Key, app: &mut App) {
         );
       }
     }
-    // Deleting playlists is a Spotify-only (PlaylistWriter) action.
-    Key::Char('D') if app.active_source == Source::Spotify => {
+    // Only an account provider keeps the playlists in its library.
+    Key::Char('D') if app.active_source.supports_library() => {
       if let Some(selected_idx) = app.view.selected_playlist_index {
         if let Some(PlaylistFolderItem::Playlist { index, .. }) = selected_idx
           .checked_sub(1)
@@ -199,9 +199,7 @@ pub fn handler(key: Key, app: &mut App) {
     // Config files may bind pinning to an existing sidebar key. Keep navigation
     // and the other sidebar actions above it so those bindings retain priority.
     k if k == app.user_config.keys.pin_playlist
-      && app
-        .availability(Requirement::BrowseSource(Source::Spotify))
-        .is_available() =>
+      && app.availability(BROWSE_ACCOUNT_LIBRARY).is_available() =>
     {
       let uri = app
         .view
@@ -245,7 +243,7 @@ pub(super) fn activate_selected(app: &mut App) {
     Source::Radio => play_radio_station(app),
     Source::YouTube => open_youtube_playlist(app),
     Source::Qobuz => open_qobuz_folder(app),
-    Source::Spotify => open_spotify_row(app),
+    Source::Spotify | Source::YouTubeMusic => open_spotify_row(app),
     Source::AppleMusic => {
       let uri = app
         .view
@@ -447,6 +445,41 @@ mod tests {
     assert!(!app.is_playlist_pinned("spotify:playlist:p2"));
     assert_eq!(selected_playlist_uri(&app), Some(uri));
     assert_eq!(app.view.selected_playlist_index, Some(2));
+  }
+
+  #[test]
+  fn the_sidebar_keys_of_an_account_playlist_work_on_youtube_music() {
+    let uri = "ytmusic:playlist:PL_mix-1";
+    let (mut app, dir) = pin_app_with(Key::Char('t'), Source::YouTubeMusic);
+    app.set_youtube_music_account(crate::core::app::YouTubeMusicAccount {
+      signed_in: true,
+      ..Default::default()
+    });
+    *app.all_playlists_mut() = vec![crate::core::plugin_api::PlaylistInfo {
+      id: Some(uri.to_string()),
+      uri: uri.to_string(),
+      ..playlist_info("p1", "Mix", "ytmusic:me", false)
+    }];
+    app.view.selected_playlist_index = Some(2);
+    assert_eq!(selected_playlist_uri(&app), Some(uri));
+
+    super::super::handle_app(Key::Char('t'), &mut app);
+    assert!(app.is_playlist_pinned(uri));
+    assert_eq!(selected_playlist_uri(&app), Some(uri));
+    assert_eq!(app.view.selected_playlist_index, Some(1));
+    let saved = crate::core::state::load(&dir.path().join("state.yml")).unwrap();
+    assert_eq!(saved.pinned_playlists.unwrap(), [uri]);
+
+    super::super::handle_app(Key::Char('D'), &mut app);
+    assert_eq!(
+      app.get_current_route().active_block,
+      ActiveBlock::Dialog(DialogContext::PlaylistWindow)
+    );
+    assert_eq!(app.view.dialog.as_deref(), Some("Mix"));
+    super::super::handle_app(Key::Esc, &mut app);
+
+    super::super::handle_app(Key::Char(','), &mut app);
+    assert_eq!(app.get_current_route().active_block, ActiveBlock::SortMenu);
   }
 
   #[test]

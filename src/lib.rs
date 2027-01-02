@@ -20,6 +20,8 @@ mod tui;
 #[cfg(feature = "gui")]
 pub use crate::core::update::{UpdateRequest, UpdateStatus};
 pub use runtime::run_cli;
+#[cfg(all(feature = "gui", feature = "youtube-music"))]
+pub use runtime::{cancel_youtube_music_sign_in, sign_in_youtube_music};
 #[cfg(feature = "gui")]
 pub use runtime::{
   run_gui, run_gui_hosted, GuiHost, MediaCommand, MediaLink, MediaState, SetWindow, UpdateLink,

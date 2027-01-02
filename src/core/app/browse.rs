@@ -1,10 +1,10 @@
 use super::*;
 
-/// One tile of Spotify's "Browse all" page: a genre, a mood or another page of shelves.
+/// One tile of the "Browse all" page: a genre, a mood or another page of shelves.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct BrowseCategory {
-  /// `spotify:page:<id>`.
+  /// `spotify:page:<id>` or `ytmusic:page:<id>`.
   pub uri: String,
   pub title: String,
   /// The tile color as `#rrggbb`.
@@ -16,7 +16,7 @@ pub struct BrowseCategory {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct BrowseItem {
-  /// `spotify:playlist:<id>`, `spotify:album:<id>` or `spotify:page:<id>`.
+  /// `spotify:playlist:<id>`, `spotify:album:<id>` or `spotify:page:<id>`, or the same with `ytmusic:`.
   pub uri: String,
   pub name: String,
   /// A playlist's description or an album's artists.
@@ -36,7 +36,7 @@ pub struct BrowseShelf {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct BrowsePage {
-  /// `spotify:page:<id>`.
+  /// `spotify:page:<id>` or `ytmusic:page:<id>`.
   pub uri: String,
   pub title: String,
   /// The page color as `#rrggbb`.
@@ -79,6 +79,15 @@ impl App {
     }
   }
 
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  pub(crate) fn browse_category(&self, uri: &str) -> Option<&BrowseCategory> {
+    self
+      .browse_categories
+      .as_deref()?
+      .iter()
+      .find(|category| category.uri == uri)
+  }
+
   /// Fetch one page; a second call for the uri that already loads does nothing.
   pub(crate) fn open_browse_page(&mut self, uri: String) {
     if self.browse_page_loading.as_deref() != Some(uri.as_str()) {
@@ -118,7 +127,7 @@ impl App {
   /// Bump Browse when anything its view reads changed.
   pub(super) fn note_browse_changes(&mut self) {
     let view = &self.browse_view;
-    if view.available == self.spotify_connected
+    if view.available == self.catalog_available()
       && view.categories_loading == self.browse_categories_loading
       && view.categories == self.browse_categories
       && view.page_loading == self.browse_page_loading
@@ -128,7 +137,7 @@ impl App {
       return;
     }
     self.browse_view = BrowseView {
-      available: self.spotify_connected,
+      available: self.catalog_available(),
       categories_loading: self.browse_categories_loading,
       categories: self.browse_categories.clone(),
       page_loading: self.browse_page_loading.clone(),

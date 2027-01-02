@@ -176,6 +176,8 @@ async fn fetch(app: &Arc<Mutex<App>>, url: &str, to: &Path) -> Result<(), Failur
     .user_agent(concat!("spotatui/", env!("CARGO_PKG_VERSION")))
     .connect_timeout(Duration::from_secs(15))
     .read_timeout(Duration::from_secs(30))
+    // The archive is wanted as it is, also when another crate turns `gzip` on.
+    .no_gzip()
     .build()
     .map_err(failed)?;
   let mut response = client
