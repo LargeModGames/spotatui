@@ -166,7 +166,7 @@ fn pick_youtube(target: &SyncTrack, candidates: &[SyncTrack]) -> Option<usize> {
   let stripped = normalize_title(&strip_title_suffix(&target.title));
   let title_ok = |candidate: &SyncTrack| {
     let listed = normalize_title(&candidate.title);
-    listed.contains(&title) || (!stripped.is_empty() && listed.contains(&stripped))
+    holds_words(&listed, &title) || (!stripped.is_empty() && holds_words(&listed, &stripped))
   };
   let own = candidates.iter().position(|candidate| {
     let within = match (target.duration_ms, candidate.duration_ms) {
@@ -185,6 +185,18 @@ fn pick_youtube(target: &SyncTrack, candidates: &[SyncTrack]) -> Option<usize> {
       };
       close && title_ok(candidate)
     })
+  })
+}
+
+/// Whether `title` holds `wanted` as whole words, so "part 2" is not in "part 20".
+/// Scripts that write no spaces have no such borders.
+fn holds_words(title: &str, wanted: &str) -> bool {
+  let in_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+  let (first, last) = (wanted.chars().next(), wanted.chars().next_back());
+  title.match_indices(wanted).any(|(start, found)| {
+    let before = title[..start].chars().next_back();
+    let after = title[start + found.len()..].chars().next();
+    !(in_word(before) && in_word(first)) && !(in_word(last) && in_word(after))
   })
 }
 
@@ -265,6 +277,17 @@ mod tests {
       track("x2", "Ann - Song (Part 2)", "Ann", Some(180_000)),
     ];
     assert_eq!(pick_youtube(&target, &candidates), Some(1));
+  }
+
+  #[test]
+  fn a_title_matches_only_whole_words_of_a_video() {
+    let target = track("m1", "Song, Pt. 2", "Ann", Some(180_000));
+    let candidates = [
+      track("x1", "Ann - Song, Part 20", "Ann", Some(180_000)),
+      track("x2", "Ann - Song, Part 2", "Ann", Some(180_000)),
+    ];
+    assert_eq!(pick_youtube(&target, &candidates), Some(1));
+    assert!(holds_words("公式夜に駆けるmv", "夜に駆ける"));
   }
 
   #[test]

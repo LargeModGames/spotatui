@@ -430,8 +430,8 @@ fn names_another_recording(suffix: &str) -> bool {
   matches!(suffix, "feat" | "ft" | "featuring" | "with")
     // Only at the start: in "From Film Part 1" the number belongs to the film.
     || matches!(suffix.split(' ').next(), Some("part" | "parts" | "pt"))
-    // "Taylor's Version"
-    || suffix.ends_with(" s version")
+    // "Taylor's Version", also in "Taylor's Version - From The Vault"
+    || format!("{suffix} ").contains(" s version ")
     || suffix.split_whitespace().any(|word| {
       matches!(
         word,
@@ -1294,6 +1294,7 @@ mod tests {
       "Creep (Acappella Version)",
       "Creep (Reprise)",
       "Creep - Sped Up",
+      "Love Story (Taylor's Version - From The Vault)",
     ] {
       assert_eq!(strip_title_suffix(title), title);
     }

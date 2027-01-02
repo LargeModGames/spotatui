@@ -407,6 +407,8 @@ struct MirrorWork<'a, C> {
   /// See [`RunState::expected`].
   expected: &'a BTreeSet<String>,
   added: usize,
+  /// Every write happens only in the state of this run.
+  dry_run: bool,
   /// See [`RunState::written`].
   written: &'a Mutex<BTreeMap<String, Written>>,
 }
@@ -450,7 +452,10 @@ impl<C: SyncClient> MirrorWork<'_, C> {
     let writes = plan(self.master, &self.on_mirror, &self.pairs);
     let rows = add_rows(self.master, &writes.to_add, &self.resolved);
     for chunk in rows.chunks(BATCH) {
-      let refused = self.client.add(&self.endpoint.playlist_uri, chunk).await?;
+      let refused = match self.dry_run {
+        true => Vec::new(),
+        false => self.client.add(&self.endpoint.playlist_uri, chunk).await?,
+      };
       let landed = chunk.iter().filter(|row| !refused.contains(&row.key));
       let mut written = self.written.lock().await;
       let written = written
@@ -488,7 +493,9 @@ impl<C: SyncClient> MirrorWork<'_, C> {
 
   async fn remove(&self, keys: &[String]) -> Result<()> {
     let uri = &self.endpoint.playlist_uri;
-    self.client.remove(uri, keys).await?;
+    if !self.dry_run {
+      self.client.remove(uri, keys).await?;
+    }
     let mut written = self.written.lock().await;
     let written = written.entry(uri.clone()).or_default();
     written.added.retain(|row| !keys.contains(&row.key));
@@ -602,6 +609,7 @@ async fn sync_mirror<C: SyncClient>(
     removing: mirror.removing.clone(),
     expected: &state.expected,
     added: 0,
+    dry_run: state.dry_run,
     written: &state.written,
   };
 
@@ -629,10 +637,8 @@ async fn sync_mirror<C: SyncClient>(
   }
 
   // Cached matches the mirror lost come back before any search is paid for.
-  if !state.dry_run {
-    if let Err(e) = work.flush(&mut link.mirrors[index]).await {
-      return work.stopped(&e, &mut state.stop);
-    }
+  if let Err(e) = work.flush(&mut link.mirrors[index]).await {
+    return work.stopped(&e, &mut state.stop);
   }
 
   let total = to_resolve.len();
@@ -645,9 +651,7 @@ async fn sync_mirror<C: SyncClient>(
       Err(e) => {
         if ends_the_mirror(&e) {
           // Keep the searches this run paid for, so the next run resumes past them.
-          if !state.dry_run {
-            record_resolutions(&mut link.mirrors[index], &mut work.pending, &work.on_mirror);
-          }
+          record_resolutions(&mut link.mirrors[index], &mut work.pending, &work.on_mirror);
           return work.stopped(&e, &mut state.stop);
         }
         work.unmatched.push(Unmatched::new(
@@ -668,19 +672,12 @@ async fn sync_mirror<C: SyncClient>(
         .sync_progress(&work.endpoint.name, done, total);
       app.set_status_message(message, 8);
     }
-    if state.dry_run {
-      continue;
-    }
     if let Err(e) = work.flush(&mut link.mirrors[index]).await {
       return work.stopped(&e, &mut state.stop);
     }
-    checkpoint(state, link).await;
-  }
-
-  if state.dry_run {
-    let writes = work.writes(&work.pairs);
-    work.added = add_rows(&master, &writes.to_add, &work.resolved).len();
-    return work.finished(writes.to_remove.len(), LinkOutcome::Ran);
+    if let Err(e) = checkpoint(state, link).await {
+      log::warn!("playlist sync: checkpoint failed: {e:#}");
+    }
   }
 
   if let Err(e) = work.flush(&mut link.mirrors[index]).await {
@@ -708,7 +705,9 @@ async fn sync_mirror<C: SyncClient>(
       if !removing.is_empty() {
         // On the disk before the removal, so that a quit between them is safe too.
         link.mirrors[index].removing.extend(removing);
-        checkpoint(state, link).await;
+        if let Err(e) = checkpoint(state, link).await {
+          return work.stopped(&e, &mut state.stop);
+        }
       }
       if let Err(e) = work.remove(&writes.to_remove).await {
         return work.stopped(&e, &mut state.stop);
@@ -745,16 +744,18 @@ fn record_resolutions(
   mirror.pending_matches.clone_from(pending);
 }
 
-/// Save the link as it stands and publish the links; a failure here is logged,
-/// and the link's own save reports it.
-async fn checkpoint(state: &RunState<'_>, link: &Link) {
+/// Save the link as it stands and publish the links. A dry run saves nothing.
+async fn checkpoint(state: &RunState<'_>, link: &Link) -> Result<()> {
+  if state.dry_run {
+    return Ok(());
+  }
   let path = state.path.clone();
   let synced = link.clone();
-  match tokio::task::spawn_blocking(move || save_synced_link(&path, synced)).await {
-    Ok(Ok(links)) => state.app.lock().await.set_playlist_sync_links(links),
-    Ok(Err(e)) => log::warn!("playlist sync: checkpoint failed: {e:#}"),
-    Err(e) => log::warn!("playlist sync: checkpoint failed: {e}"),
-  }
+  let links = tokio::task::spawn_blocking(move || save_synced_link(&path, synced))
+    .await
+    .context("playlist sync task failed")??;
+  state.app.lock().await.set_playlist_sync_links(links);
+  Ok(())
 }
 
 /// The rows to send a mirror: this run's candidate when it resolved one, else
@@ -848,6 +849,8 @@ mod tests {
     refuses: Vec<String>,
     on_remove: OnRemove,
     quit: tokio::sync::Notify,
+    /// A file that each read makes unreadable, so that no link can be saved.
+    breaks: Option<PathBuf>,
   }
 
   /// What follows on a removal.
@@ -900,6 +903,9 @@ mod tests {
 
     async fn read_playlist(&self, _playlist_uri: &str) -> Result<PlaylistRead> {
       self.reads.fetch_add(1, Ordering::SeqCst);
+      if let Some(file) = &self.breaks {
+        std::fs::write(file, "links: [").unwrap();
+      }
       if let Some(text) = &self.read_error {
         return Err(anyhow!("{text}"));
       }
@@ -1543,6 +1549,27 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn no_copy_is_removed_when_its_note_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _rx) = test_app();
+    let pairs = mirror_at(QOBUZ, &[("m2", "x2")]);
+    let path = seeded_store(
+      &dir,
+      vec![link_at("aaa", "Road Trip", SPOTIFY, vec![pairs])],
+    );
+    let qobuz = FakeClient {
+      breaks: Some(path.clone()),
+      ..fake(vec![track("x2", "Beta"), track("x2", "Beta")])
+    };
+    let clients = fake_clients(vec![(SPOTIFY, fake(Vec::new())), (QOBUZ, qobuz)]);
+
+    let report = run_all(&clients, &app, &path, None, false, true).await;
+
+    assert!(clients.by_uri[QOBUZ].removed_keys().is_empty());
+    assert!(report.error.is_some());
+  }
+
+  #[tokio::test]
   async fn a_run_with_nothing_to_remove_reads_each_list_once() {
     let (_, clients, _) = run_with_master_reads(Vec::new()).await;
     for client in clients.by_uri.values() {
@@ -1696,6 +1723,41 @@ mod tests {
       BTreeMap::from([("m_new".to_string(), "x1".to_string())])
     );
     assert_eq!((report.added(), report.removed()), (0, 0));
+  }
+
+  #[tokio::test]
+  async fn a_dry_run_counts_what_an_earlier_link_changes_for_a_later_one() {
+    for dry_run in [true, false] {
+      let dir = tempfile::tempdir().unwrap();
+      let (app, _rx) = test_app();
+      let first = mirror_at("qobuz:playlist:1", &[("m_gone", "x_old")]);
+      let second = mirror_at("qobuz:playlist:2", &[("x_old", "y_old")]);
+      let mut onward = link_at("bbb", "Onward", "qobuz:playlist:1", vec![second]);
+      onward.master.source = Source::Qobuz;
+      let road = link_at("aaa", "Road Trip", "spotify:playlist:1", vec![first]);
+      let path = seeded_store(&dir, vec![road, onward]);
+      let clients = fake_clients(vec![
+        ("spotify:playlist:1", fake(vec![track("m1", "Alpha")])),
+        (
+          "qobuz:playlist:1",
+          FakeClient {
+            hits: hits(vec![("m1", track("x1", "Alpha"))]),
+            ..fake(vec![track("x_old", "Dropped")])
+          },
+        ),
+        (
+          "qobuz:playlist:2",
+          FakeClient {
+            hits: hits(vec![("x1", track("y1", "Alpha"))]),
+            ..fake(vec![track("y_old", "Dropped")])
+          },
+        ),
+      ]);
+
+      let report = run_all(&clients, &app, &path, None, dry_run, true).await;
+
+      assert_eq!((report.added(), report.removed()), (2, 2), "{dry_run}");
+    }
   }
 
   #[tokio::test]

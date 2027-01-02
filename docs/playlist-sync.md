@@ -43,10 +43,9 @@ The sync is one way. On every run:
 Nothing is ever copied back from a mirror onto the master.
 
 Before a run removes anything, it reads the master a second time. When the two
-reads differ, or when one fails, the run removes nothing, and the next run looks
-again. When the
-answer to a removal is lost, the next run counts the copies on the mirror first,
-so it does not take your own copy too.
+reads differ, or when one fails, that link removes nothing, and the next run looks
+again. When the answer to a removal is lost, the next run counts the copies on the
+mirror first, so it does not take your own copy too.
 
 ## Both directions
 
