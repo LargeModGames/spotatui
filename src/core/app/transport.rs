@@ -440,7 +440,7 @@ impl App {
     // the suspended context when the queue drains).
     if self.queue_owns_playback() {
       self.song_progress_ms = 0;
-      self.leave_queue_slot(self.queue_skip_event());
+      self.dispatch(self.queue_skip_event());
       return;
     }
     // A decoded context is playing with items waiting in the queue: suspend it

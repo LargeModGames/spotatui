@@ -282,9 +282,10 @@ pub struct App {
   /// queue slot is published; capped so a genuinely-gone track can't loop.
   #[cfg(feature = "streaming")]
   pub spotify_queue_guard_reloads: u8,
-  /// A skip that replaces the Spotify slot is on its way through the pump.
+  /// The turn that the queue is in: each advance and each new playback starts the next one.
+  /// The end of a Spotify song names its turn, so it cannot replace what came after.
   #[cfg(feature = "streaming")]
-  spotify_slot_leaving: bool,
+  queue_turn: u64,
   /// Whether the queue slot should be playing. This survives backend teardown
   /// so queue advances and recovery can honor a pause across players.
   #[cfg(feature = "queue")]
@@ -851,7 +852,9 @@ impl App {
       #[cfg(feature = "streaming")]
       if matches!(
         action,
-        IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue(_)
+        IoEvent::AdvanceNativeQueue
+          | IoEvent::SkipToNativeQueue(_)
+          | IoEvent::AdvanceAfterSpotifyTrack(_)
       ) {
         self.keep_saved_context();
       }

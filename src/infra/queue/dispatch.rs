@@ -71,6 +71,16 @@ pub async fn route_queue_event(app: &Arc<Mutex<App>>, event: &IoEvent) -> bool {
     }
     return true;
   }
+  #[cfg(feature = "streaming")]
+  if let IoEvent::AdvanceAfterSpotifyTrack(turn) = event {
+    // A Next pressed before the song ended can already have replaced it.
+    if *turn == guard.queue_turn() && !guard.apple_music_owns_playback() {
+      #[cfg(any(feature = "local-files", feature = "internet-radio"))]
+      guard.begin_decoded_start();
+      advance_native_queue(app, guard, None).await;
+    }
+    return true;
+  }
   // Music owns playback: the queue slot was cleared by the claim, and an
   // advance must not start a second player under it.
   if guard.apple_music_owns_playback() {
@@ -312,6 +322,8 @@ async fn route_spotify_queue_transport(app: &Arc<Mutex<App>>, event: &IoEvent) -
 /// Drop the queue slot (stopping its player) and forget any suspended context,
 /// but keep the queued items. Called when the user starts an unrelated playback.
 async fn clear_queue_playback(app: &Arc<Mutex<App>>) {
+  #[cfg(feature = "streaming")]
+  app.lock().await.start_queue_turn();
   #[cfg(feature = "audio-decode-queue")]
   {
     let player = {
@@ -352,6 +364,8 @@ async fn advance_native_queue<'a>(
   mut guard: MutexGuard<'a, App>,
   skip_origin: Option<u64>,
 ) {
+  #[cfg(feature = "streaming")]
+  guard.start_queue_turn();
   while let Some(track) = guard.pop_native_queue() {
     drop(guard);
     if try_play_queued(app, &track, skip_origin).await {
@@ -2137,7 +2151,7 @@ mod tests {
         }
         rx.try_iter()
           .find_map(|event| match event {
-            IoEvent::AdvanceNativeQueue if context == Source::Spotify => Some(event),
+            IoEvent::AdvanceAfterSpotifyTrack(_) if context == Source::Spotify => Some(event),
             IoEvent::DecodedFollowup(owner, followup)
               if context == Source::Local && matches!(*followup, IoEvent::AdvanceNativeQueue) =>
             {
@@ -2459,7 +2473,7 @@ exit 1
         assert!(guard.handle_native_spotify_track_end());
       }
       let advance = rx.try_recv().unwrap();
-      assert!(matches!(advance, IoEvent::AdvanceNativeQueue));
+      assert!(matches!(advance, IoEvent::AdvanceAfterSpotifyTrack(_)));
       assert!(route_queue_event(&app, &advance).await);
       let guard = app.lock().await;
       assert_eq!(guard.queue_now_display().as_deref(), Some("Next - Artist"));
@@ -3524,6 +3538,48 @@ exit 1
       "an exhausted session still forwards its generation"
     );
     assert!(app.lock().await.queue_suspended.is_none());
+  }
+
+  /// The refusal of a song can arrive before the pump takes the presses that replace it.
+  #[cfg(feature = "streaming")]
+  #[tokio::test]
+  async fn a_refused_song_does_not_advance_the_queue_after_another_advance() {
+    let song = |name: &str| track(&format!("spotify:track:{name}"), name);
+    let next_twice = |app: &mut App| {
+      app.next_track();
+      app.next_track();
+    };
+    let pick = |app: &mut App| app.play_queue_item("spotify:track:C", 1);
+    let new_playlist =
+      |app: &mut App| app.dispatch(IoEvent::StartPlayback(Some("new".into()), None, None));
+    // The number of events that run before the refusal, and the song that plays in the end.
+    let cases: [(&dyn Fn(&mut App), usize, &str, Option<&str>); 6] = [
+      (&|_| (), 0, "A", Some("B - Artist")),
+      (&App::next_track, 0, "A", Some("B - Artist")),
+      (&next_twice, 0, "A", Some("C - Artist")),
+      (&next_twice, 1, "B", Some("C - Artist")),
+      (&pick, 0, "A", Some("C - Artist")),
+      (&new_playlist, 0, "A", None),
+    ];
+    for (press, runs_first, refused, playing) in cases {
+      let (app, rx) = test_app_with_rx();
+      {
+        let mut guard = app.lock().await;
+        guard.seed_native_parked();
+        guard.restore_native_queue(vec![song("B"), song("C"), song("D")]);
+        guard.start_spotify_queue_slot(song("A"), 0, true);
+        press(&mut guard);
+      }
+      for event in rx.try_iter().take(runs_first).collect::<Vec<_>>() {
+        route_queue_event(&app, &event).await;
+      }
+      let uri = format!("spotify:track:{refused}");
+      app.lock().await.skip_unavailable_queue_song(&uri);
+      for event in rx.try_iter().collect::<Vec<_>>() {
+        route_queue_event(&app, &event).await;
+      }
+      assert_eq!(app.lock().await.queue_now_display().as_deref(), playing);
+    }
   }
 
   #[cfg(feature = "streaming")]

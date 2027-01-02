@@ -148,6 +148,10 @@ pub enum IoEvent {
   /// router carries the current skip chain into the new slot. The output epoch
   /// keeps a press made before a device removal from starting the queue.
   SkipToNativeQueue(u64),
+  /// Advance after a Spotify song ended or was refused, provided the queue is still in
+  /// the turn of that song. Consumed by the serial queue router.
+  #[cfg(feature = "streaming")]
+  AdvanceAfterSpotifyTrack(u64),
   /// Advance past a failed download or decode if the queue slot still carries
   /// this fetch ID. Consumed by the serial queue router.
   #[cfg(feature = "queue-download")]
@@ -563,6 +567,10 @@ impl IoEvent {
       self,
       IoEvent::AdvanceDecodedQueueTrack(_) | IoEvent::SkipDecodedQueueTrack(..)
     ) {
+      return true;
+    }
+    #[cfg(feature = "streaming")]
+    if matches!(self, IoEvent::AdvanceAfterSpotifyTrack(_)) {
       return true;
     }
 
@@ -1141,6 +1149,8 @@ impl Network {
       // Consumed by the queue router before it reaches the network; only lands
       // here if the router somehow let it through. No Spotify work to do.
       IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue(_) | IoEvent::FinishNativeQueue => {}
+      #[cfg(feature = "streaming")]
+      IoEvent::AdvanceAfterSpotifyTrack(_) => {}
       #[cfg(feature = "audio-decode-queue")]
       IoEvent::AdvanceDecodedQueueTrack(_) | IoEvent::SkipDecodedQueueTrack(..) => {}
       #[cfg(feature = "queue-download")]
@@ -2356,6 +2366,8 @@ mod tests {
     for event in [
       IoEvent::AdvanceNativeQueue,
       IoEvent::SkipToNativeQueue(0),
+      #[cfg(feature = "streaming")]
+      IoEvent::AdvanceAfterSpotifyTrack(1),
       #[cfg(feature = "queue-download")]
       IoEvent::AdvanceNativeQueueAfterFetchFailure(1),
       #[cfg(feature = "audio-decode-queue")]

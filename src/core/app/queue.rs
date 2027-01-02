@@ -19,7 +19,7 @@ const MAX_RELOADS: u8 = 2;
 pub(crate) enum SlotLoad {
   /// The slot's own load.
   Own,
-  /// The slot replaced this load, or a skip that is on its way replaces the slot.
+  /// The slot replaced this load.
   Stale,
   /// A newer load, for example of Spirc, or there is no Spotify slot.
   Other,
@@ -104,7 +104,6 @@ impl App {
     playing: bool,
   ) {
     self.queue_now = Some(QueueNowPlaying::Spotify { track });
-    self.spotify_slot_leaving = false;
     self.loading_queue_resume = None;
     self.spotify_queue_guard_reloads = 0;
     self.queue_slot_desired_playing = playing;
@@ -121,9 +120,6 @@ impl App {
   pub(crate) fn slot_load(&self, newest: Option<u64>, load: u64) -> SlotLoad {
     if !self.queue_now_is_spotify() {
       return SlotLoad::Other;
-    }
-    if self.spotify_slot_leaving {
-      return SlotLoad::Stale;
     }
     match newest {
       Some(own) if load == own => SlotLoad::Own,
@@ -425,17 +421,17 @@ impl App {
     }
     #[cfg(feature = "queue")]
     self.request_queue_successor_playback(None);
-    self.leave_queue_slot(IoEvent::AdvanceNativeQueue);
+    self.dispatch(IoEvent::AdvanceNativeQueue);
   }
 
-  /// Send the advance that replaces the slot. Until it runs, the end or a refusal of the
-  /// slot's song must not advance the queue again.
-  pub(super) fn leave_queue_slot(&mut self, advance: IoEvent) {
-    #[cfg(feature = "streaming")]
-    {
-      self.spotify_slot_leaving = true;
-    }
-    self.dispatch(advance);
+  #[cfg(feature = "streaming")]
+  pub(crate) fn queue_turn(&self) -> u64 {
+    self.queue_turn
+  }
+
+  #[cfg(feature = "streaming")]
+  pub(crate) fn start_queue_turn(&mut self) {
+    self.queue_turn += 1;
   }
 
   /// Remove one native-queue item; a no-op when it is not in the queue.
@@ -742,7 +738,7 @@ impl App {
       self.spotify_queue_guard_reloads = 0;
       self.pause_native_playback();
       self.song_progress_ms = 0;
-      self.dispatch(IoEvent::AdvanceNativeQueue);
+      self.dispatch(IoEvent::AdvanceAfterSpotifyTrack(self.queue_turn));
       return true;
     }
     if self.queue_owns_playback() || !self.native_should_drive() {
@@ -756,7 +752,7 @@ impl App {
       self.pause_native_playback();
       self.song_progress_ms = 0;
       self.queue_slot_desired_playing = true;
-      self.dispatch(IoEvent::AdvanceNativeQueue);
+      self.dispatch(IoEvent::AdvanceAfterSpotifyTrack(self.queue_turn));
       return true;
     }
     false
@@ -1193,7 +1189,10 @@ mod tests {
         .is_none(),
       "an empty slot must never reissue the finished track"
     );
-    assert!(matches!(rx.recv().unwrap(), IoEvent::AdvanceNativeQueue));
+    assert!(matches!(
+      rx.recv().unwrap(),
+      IoEvent::AdvanceAfterSpotifyTrack(0)
+    ));
   }
 
   #[cfg(feature = "streaming")]
@@ -1367,28 +1366,6 @@ mod tests {
     assert_eq!(app.slot_load(None, 3), SlotLoad::Stale);
   }
 
-  /// A refusal or the end of the song can arrive before the pump takes the skip.
-  #[cfg(feature = "streaming")]
-  #[test]
-  fn a_song_that_a_skip_or_a_pick_replaces_cannot_advance_the_queue_again() {
-    let leave: [fn(&mut App); 2] = [App::next_track, |app| {
-      app.play_queue_item("spotify:track:b", 0)
-    }];
-    for leave in leave {
-      let mut app = App::default();
-      app.restore_native_queue(vec![
-        queue_track(Some("spotify:track:b"), "Second"),
-        queue_track(Some("spotify:track:c"), "Third"),
-      ]);
-      app.start_spotify_queue_slot(queue_track(Some("spotify:track:a"), "First"), 0, true);
-      leave(&mut app);
-      assert_eq!(app.slot_load(Some(1), 1), SlotLoad::Stale);
-      let second = app.pop_native_queue().unwrap();
-      app.start_spotify_queue_slot(second, 0, true);
-      assert_eq!(app.slot_load(Some(2), 2), SlotLoad::Own);
-    }
-  }
-
   #[cfg(feature = "streaming")]
   #[test]
   fn a_song_under_another_id_plays_on_and_keeps_its_position() {
@@ -1533,6 +1510,9 @@ mod tests {
 
     app.skip_unavailable_queue_song(uri);
     assert!(!app.queue_owns_playback());
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::AdvanceNativeQueue)));
+    assert!(matches!(
+      rx.try_recv(),
+      Ok(IoEvent::AdvanceAfterSpotifyTrack(_))
+    ));
   }
 }
