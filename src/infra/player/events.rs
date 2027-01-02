@@ -1052,8 +1052,9 @@ async fn handle_player_events(
       None => false,
     };
     match event {
+      // The pause still tells the recovery watchdog that the player is quiet.
+      PlayerEvent::Paused { .. } if stale => shared_is_playing.store(false, Ordering::Relaxed),
       PlayerEvent::Playing { .. }
-      | PlayerEvent::Paused { .. }
       | PlayerEvent::Stopped { .. }
       | PlayerEvent::TrackChanged { .. }
         if stale => {}
