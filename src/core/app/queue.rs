@@ -543,11 +543,21 @@ impl App {
     }
   }
 
+  /// The play state that the saved session gives the slot, also while a restored song loads.
+  #[cfg(feature = "queue")]
+  pub(super) fn set_queue_slot_intent(&mut self, playing: bool) {
+    self.queue_slot_desired_playing = playing;
+    #[cfg(feature = "streaming")]
+    if let Some(resume) = &mut self.loading_queue_resume {
+      resume.paused = !playing;
+    }
+  }
+
   /// Apply a transport request to the current queue slot. Its intent carries
   /// over to automatic successors and native backend recovery.
   #[cfg(feature = "queue")]
   pub(crate) fn set_queue_slot_playing(&mut self, playing: bool) {
-    self.queue_slot_desired_playing = playing;
+    self.set_queue_slot_intent(playing);
     #[cfg(feature = "audio-decode-queue")]
     if let Some(player) = self.queue_now_decoded_player() {
       if playing {
@@ -558,9 +568,6 @@ impl App {
     }
     #[cfg(feature = "streaming")]
     if self.queue_now_is_spotify() {
-      if let Some(resume) = &mut self.loading_queue_resume {
-        resume.paused = !playing;
-      }
       if let Some(player) = &self.streaming_player {
         if playing {
           // A song restored as paused loads without a claim on the Connect device.
@@ -1270,6 +1277,23 @@ mod tests {
     // The queued track being confirmed playing again resets the budget.
     assert_eq!(app.spotify_queue_guard_reload_uri("queued"), None);
     assert_eq!(app.spotify_queue_guard_reloads, 0);
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_pause_of_the_slot_is_saved_at_the_press() {
+    let press: [fn(&mut App); 2] = [
+      App::pause_native_playback_from_transport,
+      App::toggle_playback,
+    ];
+    for press in press {
+      let (tx, _rx) = channel();
+      let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+      app.start_spotify_queue_slot(queue_track(Some("spotify:track:a"), "First"), 0, true);
+      press(&mut app);
+      let resume = app.current_persisted_session().unwrap().queue.resume;
+      assert!(resume.unwrap().paused);
+    }
   }
 
   #[cfg(feature = "streaming")]

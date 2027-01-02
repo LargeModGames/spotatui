@@ -136,13 +136,15 @@ impl App {
     // the intended transport action using the librespot state instead. Flip the
     // state optimistically so rapid toggles alternate instead of both reading
     // the stale pre-router value and dispatching the same action twice.
+    #[cfg(feature = "streaming")]
     if self.queue_now_is_spotify() {
       let is_playing = self.native_is_playing.unwrap_or(false);
-      #[cfg(feature = "streaming")]
       if !is_playing && self.refuse_resume_after_unavailable_halt() {
         return;
       }
       self.native_is_playing = Some(!is_playing);
+      // A quit can come before the pump runs the event.
+      self.set_queue_slot_intent(!is_playing);
       if is_playing {
         self.dispatch(IoEvent::PausePlayback);
       } else {
