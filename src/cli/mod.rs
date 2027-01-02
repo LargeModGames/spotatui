@@ -6,12 +6,13 @@ mod history;
 mod mcp;
 #[cfg(feature = "scripting")]
 mod plugin;
-#[allow(dead_code)]
 mod provider;
 mod sync;
 #[cfg(feature = "self-update")]
 mod update;
 mod util;
+#[cfg(feature = "youtube-music")]
+mod youtube_music;
 
 pub use self::clap::{list_subcommand, play_subcommand, playback_subcommand, search_subcommand};
 pub use self::history::{handle_history_matches, history_subcommand};
@@ -25,3 +26,5 @@ use cli_app::CliApp;
 pub use handle::handle_matches;
 #[cfg(feature = "self-update")]
 pub use update::{check_for_update, install_update_silent, UpdateOutcome};
+#[cfg(feature = "youtube-music")]
+pub use youtube_music::youtube_music_subcommand;

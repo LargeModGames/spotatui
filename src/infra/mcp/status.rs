@@ -9,12 +9,11 @@
 //!
 //! Used by `docs/mcp-setup.md`, which is written for an agent to follow.
 
+use super::client;
 use super::control::{self, Handshake};
 use super::protocol as proto;
 use serde_json::json;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -153,46 +152,10 @@ fn render_text(checks: &[Check], ready: bool) -> String {
 
 /// Connect, authenticate, and ask the server which protocol it speaks.
 async fn probe(handshake: &Handshake) -> Result<String, String> {
-  let connect = TcpStream::connect(("127.0.0.1", handshake.port));
-  let mut stream = tokio::time::timeout(PROBE_TIMEOUT, connect)
-    .await
-    .map_err(|_| "connection timed out".to_string())?
-    .map_err(|e| format!("could not connect on port {}: {e}", handshake.port))?;
-  super::control::authenticate(&mut stream, handshake).await?;
-
-  let (read_half, mut write_half) = stream.into_split();
-  let mut lines = BufReader::new(read_half).lines();
-
   // A modern `server/discover`, which every version of this server answers.
-  let request = json!({
-    "jsonrpc": "2.0",
-    "id": "status-probe",
-    "method": "server/discover",
-    "params": { "_meta": {
-      proto::META_PROTOCOL_VERSION: proto::PROTOCOL_MODERN,
-      proto::META_CLIENT_CAPABILITIES: {},
-      proto::META_CLIENT_INFO: { "name": "spotatui-mcp-status", "version": proto::SERVER_VERSION },
-    }}
-  });
-  write_half
-    .write_all(format!("{request}\n").as_bytes())
-    .await
-    .map_err(|e| format!("could not send the probe: {e}"))?;
-
-  let line = tokio::time::timeout(PROBE_TIMEOUT, lines.next_line())
-    .await
-    .map_err(|_| "the server did not answer in time".to_string())?
-    .map_err(|e| format!("could not read the answer: {e}"))?
-    .ok_or_else(|| "the server closed the connection (bad token?)".to_string())?;
-
-  let response: serde_json::Value =
-    serde_json::from_str(&line).map_err(|e| format!("unreadable answer: {e}"))?;
-  if let Some(error) = response.get("error") {
-    return Err(format!("server returned an error: {error}"));
-  }
-  response
-    .get("result")
-    .and_then(|result| result.get("supportedVersions"))
+  client::request(handshake, "server/discover", json!({}), PROBE_TIMEOUT)
+    .await?
+    .get("supportedVersions")
     .and_then(|versions| versions.as_array())
     .and_then(|versions| versions.first())
     .and_then(|version| version.as_str())
@@ -209,6 +172,7 @@ pub(super) async fn probe_for_test(handshake: &Handshake) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
   use super::*;
+  use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
   use tokio::net::TcpListener;
 
   #[test]

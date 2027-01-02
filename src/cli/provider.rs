@@ -113,6 +113,13 @@ mod tests {
 
   #[cfg(feature = "youtube-music")]
   #[test]
+  fn a_youtube_music_uri_needs_no_spotify_login_whatever_the_browse_source_is() {
+    let provider = provider(&["play", "--uri", "ytmusic:track:video-00001"]);
+    assert!(provider.is_youtube_music(Source::Spotify, true));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
   fn playback_controls_spotify_while_a_spotify_login_exists() {
     let provider = provider(&["playback", "--status"]);
     assert!(!provider.is_youtube_music(Source::YouTubeMusic, true));

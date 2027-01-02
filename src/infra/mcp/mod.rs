@@ -16,14 +16,18 @@
 //!   cannot)
 //! * [`control`] — the TUI-side listener and its token file
 //! * [`relay`] — the `spotatui mcp` subcommand
+//! * [`client`]: one request from another spotatui process
 //!
 //! Written against protocol revision `2026-07-28`, which removed the
 //! `initialize` handshake and made MCP stateless. Because a legacy client
 //! against a modern-only server fails outright, the server also answers
 //! `initialize` — see [`protocol::Era`].
 
+mod client;
 pub mod control;
 pub mod executor;
+#[cfg(feature = "youtube-music")]
+pub mod player;
 pub mod protocol;
 pub mod relay;
 pub mod server;

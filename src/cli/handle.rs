@@ -61,6 +61,11 @@ pub async fn handle_matches(
 ) -> Result<String> {
   let mut cli = CliApp::new(net, config);
 
+  #[cfg(feature = "youtube-music")]
+  if let Some(output) = cli.run_on_youtube_music(&cmd, matches).await {
+    return output;
+  }
+
   let plan = probe_plan(&cmd, matches);
   if plan.devices {
     cli.net.handle_network_event(IoEvent::GetDevices).await;
@@ -199,7 +204,7 @@ pub async fn handle_matches(
       };
 
       let category = Type::list_from_matches(matches);
-      Ok(cli.list(category, &format, limit).await)
+      cli.list(category, &format, limit).await
     }
     "search" => {
       let format = matches.get_one::<String>("format").unwrap().to_string();
@@ -207,20 +212,20 @@ pub async fn handle_matches(
       // Update the limits for the list and search functions
       // I think the small and big search limits are very confusing
       // so I just set them both to max, is this okay?
-      if let Some(max) = matches.get_one::<String>("limit") {
-        cli.update_query_limits(max, SPOTIFY_SEARCH_LIMIT).await?;
-      }
+      let limit = match matches.get_one::<String>("limit") {
+        Some(max) => cli.update_query_limits(max, SPOTIFY_SEARCH_LIMIT).await?,
+        None => SPOTIFY_SEARCH_LIMIT,
+      };
 
       let category = Type::search_from_matches(matches);
-      Ok(
-        cli
-          .query(
-            matches.get_one::<String>("search").unwrap().to_string(),
-            format,
-            category,
-          )
-          .await,
-      )
+      cli
+        .query(
+          matches.get_one::<String>("search").unwrap().to_string(),
+          format,
+          category,
+          limit as usize,
+        )
+        .await
     }
     // Clap enforces that one of the things above is specified
     _ => unreachable!(),
