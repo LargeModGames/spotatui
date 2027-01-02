@@ -1744,11 +1744,18 @@ impl LibraryNetwork for Network {
       query.push(("offset", offset.to_string()));
     }
 
-    let response = spotify_get_typed_for::<Page<SavedTrack>>("me/tracks", &query).await;
-    let mut app = self.app.lock().await;
-    if app.saved_tracks_prefetch_generation != generation {
-      return;
-    }
+    let (mut app, response) = loop {
+      let liked_state_epoch = self.app.lock().await.liked_state_epoch;
+      let response = spotify_get_typed_for::<Page<SavedTrack>>("me/tracks", &query).await;
+      let app = self.app.lock().await;
+      if app.saved_tracks_prefetch_generation != generation {
+        return;
+      }
+      // A page older than a like or an unlike would undo it, so read it again.
+      if response.is_err() || app.liked_state_epoch == liked_state_epoch {
+        break (app, response);
+      }
+    };
     app
       .saved_tracks_prefetch_in_flight
       .remove(&requested_offset);
@@ -3137,42 +3144,49 @@ mod tests {
   async fn a_saved_tracks_page_in_flight_cannot_restore_a_heart_that_a_lookup_removed() {
     use crate::infra::network::requests::fake::use_in_memory_spotify;
 
-    let stale = saved_tracks_page(20, 20, false);
-    let mut fresh = stale.clone();
-    let removed = fresh.items.remove(0).track.id.unwrap().id().to_string();
-    let _spotify = use_in_memory_spotify(vec![
-      ("me/library/contains", None, json!([false])),
-      (
-        "me/tracks",
-        Some("20"),
-        serde_json::to_value(stale).unwrap(),
-      ),
-      (
-        "me/tracks",
-        Some("20"),
-        serde_json::to_value(fresh).unwrap(),
-      ),
-    ]);
-    let mut app = App::default();
-    app.reset_saved_tracks_view();
-    app.liked_song_ids_set_mut().insert(removed.clone());
-    app.liked_lookup_pending.insert(removed.clone());
-    let generation = app.saved_tracks_prefetch_generation;
-    let app = Arc::new(Mutex::new(app));
+    for prefetch in [true, false] {
+      let stale = saved_tracks_page(20, 20, false);
+      let mut fresh = stale.clone();
+      let removed = fresh.items.remove(0).track.id.unwrap().id().to_string();
+      let _spotify = use_in_memory_spotify(vec![
+        ("me/library/contains", None, json!([false])),
+        (
+          "me/tracks",
+          Some("20"),
+          serde_json::to_value(stale).unwrap(),
+        ),
+        (
+          "me/tracks",
+          Some("20"),
+          serde_json::to_value(fresh).unwrap(),
+        ),
+      ]);
+      let mut app = App::default();
+      app.reset_saved_tracks_view();
+      app.liked_song_ids_set_mut().insert(removed.clone());
+      app.liked_lookup_pending.insert(removed.clone());
+      let generation = app.saved_tracks_prefetch_generation;
+      let app = Arc::new(Mutex::new(app));
+      let mut network = Network::new(None, &app);
+      let page = async {
+        if prefetch {
+          prefetch_saved_tracks_page_task(Arc::clone(&app), 20, 20, generation).await;
+        } else {
+          network.get_current_user_saved_tracks(Some(20)).await;
+        }
+      };
 
-    // Both requests are out before the lookup answers.
-    tokio::join!(biased;
-      liked_lookup_worker_task(Arc::clone(&app)),
-      prefetch_saved_tracks_page_task(Arc::clone(&app), 20, 20, generation),
-    );
+      // Both requests are out before the lookup answers.
+      tokio::join!(biased; liked_lookup_worker_task(Arc::clone(&app)), page);
 
-    let app = app.lock().await;
-    assert!(!app.liked_song_ids_set().contains(&removed));
-    assert_eq!(
-      app.library().saved_tracks.pages[0].items.len(),
-      1,
-      "the page was not read again"
-    );
+      let app = app.lock().await;
+      assert!(!app.liked_song_ids_set().contains(&removed));
+      assert_eq!(
+        app.library().saved_tracks.pages[0].items.len(),
+        1,
+        "the page was not read again"
+      );
+    }
   }
 
   #[tokio::test]
