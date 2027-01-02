@@ -492,6 +492,92 @@ impl App {
     self.dispatch_spotify_fallback(IoEvent::NextTrack);
   }
 
+  /// Where a manual Next moves the active decoded queue, or `None` at its end.
+  #[cfg_attr(not(feature = "dj-core"), allow(dead_code))]
+  fn decoded_next_index(&self) -> Option<usize> {
+    #[cfg(feature = "local-files")]
+    if let Some(local) = &self.local_playback {
+      let len = local.queue.len();
+      return crate::infra::queue::advance_index(local.index, len, self.decoded_repeat, true);
+    }
+    #[cfg(feature = "subsonic")]
+    if let Some(subsonic) = &self.subsonic_playback {
+      let len = subsonic.tracks.len();
+      return crate::infra::queue::advance_index(subsonic.index, len, self.decoded_repeat, true);
+    }
+    #[cfg(feature = "qobuz")]
+    if let Some(qobuz) = &self.qobuz_playback {
+      let len = qobuz.tracks.len();
+      return crate::infra::queue::advance_index(qobuz.index, len, self.decoded_repeat, true);
+    }
+    #[cfg(feature = "youtube")]
+    if let Some(youtube) = &self.youtube_playback {
+      let (index, len) = (
+        youtube.pending_index.unwrap_or(youtube.index),
+        youtube.tracks.len(),
+      );
+      return crate::infra::queue::advance_index(index, len, self.decoded_repeat, true);
+    }
+    None
+  }
+
+  /// Why [`Self::next_track`] would do nothing now, as the message to show, or
+  /// `None` when it acts. The checks follow the arms of `next_track` in order.
+  /// `has_track` says whether the playback snapshot names a track.
+  #[cfg_attr(not(feature = "dj-core"), allow(dead_code))]
+  pub(crate) fn next_track_refusal(
+    &self,
+    has_track: bool,
+  ) -> Option<fn(&crate::core::i18n::Strings) -> &'static str> {
+    if self.relays_party_transport() {
+      return None;
+    }
+    if self.apple_music_owns_playback() {
+      if self.apple_music.switching {
+        return Some(|strings| strings.status.app.music_wait_pause);
+      }
+      return None;
+    }
+    if self.queue_owns_playback() {
+      return None;
+    }
+    // Waiting items take the sink, also from a source that is still loading.
+    let decoded = self.active_decoded_source();
+    #[cfg(feature = "streaming")]
+    let native = self.is_native_streaming_active_for_playback() || self.native_parked_here();
+    #[cfg(not(feature = "streaming"))]
+    let native = false;
+    if (decoded || native) && !self.native_queue.is_empty() {
+      return None;
+    }
+    let pending = self.pending_decoded_start();
+    #[cfg(feature = "internet-radio")]
+    if decoded && (self.radio_playback.is_some() || pending == Some(Source::Radio)) {
+      return Some(|strings| strings.status.infra.radio_no_skip);
+    }
+    #[cfg(feature = "streaming")]
+    if self.native_parked_here() {
+      if self.native_backend_pending {
+        return Some(|strings| strings.status.app.native_reconnecting);
+      }
+      return Some(|strings| strings.status.app.spotify_parked);
+    }
+    if pending.is_none()
+      && self.active_queueable_decoded_source()
+      && self.decoded_next_index().is_none()
+    {
+      return Some(|strings| strings.status.app.no_next_track);
+    }
+    // The serial pump runs the skip once the first track finishes loading.
+    if (has_track && self.playback_owner() != PlaybackOwner::None)
+      || self.soloist_has_current_item()
+      || pending.is_some_and(|source| source != Source::Radio)
+    {
+      return None;
+    }
+    Some(|strings| strings.status.app.nothing_playing)
+  }
+
   /// Start playback of an explicit list of playable URIs, optionally from an
   /// offset into that list. The single place the shared action vocabulary
   /// builds a URI-list `StartPlayback`; ownership routing happens in the
@@ -674,6 +760,52 @@ mod tests {
   use super::*;
   use crate::core::app::test_support::*;
 
+  #[cfg(feature = "local-files")]
+  #[test]
+  fn next_is_refused_on_the_last_decoded_track_unless_repeat_wraps() {
+    use crate::core::source::Source;
+    use crate::infra::{audio::LocalPlayer, local::LocalPlaybackState, queue::RepeatMode};
+
+    for (repeat, refused) in [
+      (RepeatMode::Off, true),
+      (RepeatMode::Track, true),
+      (RepeatMode::Context, false),
+    ] {
+      let mut app = make_app_simple();
+      app.claim_decoded_sink(Source::Local);
+      app.local_playback = Some(LocalPlaybackState {
+        player: std::sync::Arc::new(LocalPlayer::without_audio_device()),
+        queue: vec!["file:///a.wav".into(), "file:///b.wav".into()],
+        index: 1,
+        name: "B".into(),
+        generated_name: None,
+        artists: String::new(),
+        album: String::new(),
+        duration_ms: 1_000,
+        advancing: false,
+        shuffle_backup: None,
+        failed_since_played: Default::default(),
+        resume_at: None,
+      });
+      app.decoded_repeat = repeat;
+
+      let message = app
+        .next_track_refusal(true)
+        .map(|refusal| refusal(app.strings()));
+      assert_eq!(message, refused.then_some("This is the last track"));
+
+      let start = app.claim_decoded_start(Source::Local, Some((0, 2)));
+      assert!(
+        app.next_track_refusal(true).is_none(),
+        "the new queue has a next track"
+      );
+      drop(start);
+
+      app.local_playback.as_mut().unwrap().index = 0;
+      assert!(app.next_track_refusal(true).is_none());
+    }
+  }
+
   #[cfg(all(feature = "soloist", feature = "audio-decode"))]
   #[test]
   fn decoded_start_after_a_soloist_handoff_sends_no_pause() {
@@ -808,6 +940,23 @@ mod tests {
 
     assert!(rx.try_recv().is_err());
     assert_eq!(app.status_message(), Some("Press play to resume Spotify"));
+  }
+
+  #[test]
+  fn the_parked_refusal_is_the_message_next_track_shows() {
+    for reconnecting in [false, true] {
+      let (mut app, rx, _recovery_rx) = parked_native_app();
+      app.native_backend_pending = reconnecting;
+      let refusal = app
+        .next_track_refusal(true)
+        .expect("a parked device refuses");
+      let message = refusal(app.strings());
+
+      app.next_track();
+
+      assert!(rx.try_recv().is_err());
+      assert_eq!(app.status_message(), Some(message));
+    }
   }
 
   #[test]

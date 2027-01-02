@@ -87,16 +87,19 @@ impl App {
     }
   }
 
-  /// A shared-control guest sends its transport to the host instead of playing it,
-  /// while the host publishes playback the party follows.
-  pub(crate) fn relay_party_transport(&mut self, action: PlaybackAction) -> bool {
-    let relays = self.party_session().is_some_and(|session| {
+  /// A shared-control guest can send transport commands before a local snapshot arrives.
+  pub(super) fn relays_party_transport(&self) -> bool {
+    self.party_session().is_some_and(|session| {
       session.role == PartyRole::Guest
         && session.control_mode == ControlMode::SharedControl
         && session
           .host_state_at
           .is_some_and(|at| at.elapsed() < HOST_STATE_FRESH)
-    }) && !self.party_yields_to_local_playback();
+    }) && !self.party_yields_to_local_playback()
+  }
+
+  pub(crate) fn relay_party_transport(&mut self, action: PlaybackAction) -> bool {
+    let relays = self.relays_party_transport();
     if relays {
       self.dispatch(IoEvent::PartyPlaybackCommand(action));
     }

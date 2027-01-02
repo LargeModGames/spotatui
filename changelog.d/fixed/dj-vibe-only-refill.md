@@ -1,0 +1,1 @@
+- A DJ turn that only changes the vibe reports that nothing was queued when it was asked to queue music.

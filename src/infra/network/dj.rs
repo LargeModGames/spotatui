@@ -1511,6 +1511,60 @@ mod tests {
     (Network::new(None, &app), rx)
   }
 
+  #[cfg(feature = "soloist")]
+  #[tokio::test]
+  async fn dj_skip_reaches_an_active_soloist_before_the_first_poll() {
+    use crate::infra::dj::tools::execute_app_only;
+    use crate::infra::soloist::protocol::{Command, Event, PlaybackState, Status};
+    use crate::infra::soloist::SoloistLink;
+
+    let (mut network, events) = network_with_events();
+    let (session, _fake) = fake_spotify_login("http://127.0.0.1:1/v1/".into());
+    network.spotify = Some(session);
+    let (link, mut commands) = SoloistLink::test_pair("soloist-device");
+    {
+      let mut app = network.app.lock().await;
+      app.spotify_connected = true;
+      app.install_soloist_link(link.clone());
+    }
+    let uri = format!("spotify:track:{TEST_TRACK_ID}");
+    for (status, is_active, item, can_skip) in [
+      (Status::Idle, true, Some(&uri), false),
+      (Status::Playing, false, Some(&uri), false),
+      (Status::Playing, true, None, false),
+      (Status::Playing, true, Some(&uri), true),
+    ] {
+      {
+        let mut app = network.app.lock().await;
+        app.apply_soloist_event(
+          &link,
+          &Event::State(Box::new(PlaybackState {
+            status,
+            item_uri: item.cloned(),
+            is_active,
+            ..Default::default()
+          })),
+        );
+        assert!(app.soloist_is_target());
+        assert!(crate::infra::media_metadata::tracking_playback_snapshot(&app).is_none());
+      }
+      let result = execute_app_only(&network.app, &DjToolCall::SkipTrack, None)
+        .await
+        .unwrap();
+      if !can_skip {
+        assert!(result.is_error);
+        assert_eq!(result.text, "Nothing is playing");
+        assert!(events.try_recv().is_err());
+        continue;
+      }
+      assert!(!result.is_error, "{}", result.text);
+      let event = events.try_recv().unwrap();
+      assert!(matches!(event, IoEvent::NextTrack));
+      network.handle_network_event(event).await;
+      assert_eq!(commands.try_recv().unwrap().command, Command::SkipNext);
+    }
+  }
+
   #[tokio::test]
   async fn play_now_without_a_spotify_session_reports_an_error_without_dispatching() {
     let (mut network, events) = network_with_events();
@@ -2435,6 +2489,48 @@ mod in_tui {
       config.behavior.dj_agent_prompt_via = Some("stdin".into());
       let app = Arc::new(tokio::sync::Mutex::new(App::new(tx, config, None)));
       (Network::new(None, &app), rx, stub)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dj_turn_that_only_sets_a_vibe_does_not_report_queueing() {
+      let (mut network, rx, stub) = refill_stub(
+        r#"if [ "$(wc -l < "$(dirname "$0")/calls")" -eq 1 ]; then
+  echo '{"tool_calls":[{"name":"set_dj_vibe","arguments":{"vibe":"quiet focus"}}]}'
+else
+  echo '{"say":"Done.","tool_calls":[]}'
+fi"#,
+      );
+      let (generation, turn_seq) = {
+        let mut app = network.app.lock().await;
+        let seq = app.dj.begin_turn(TurnKind::Ask);
+        (app.dj.generation, seq)
+      };
+
+      network
+        .ask_dj(AskDjRequest {
+          extra_instruction: None,
+          generation,
+          must_act: true,
+          vibe_on_success: None,
+          turn_seq,
+        })
+        .await;
+
+      let app = network.app.lock().await;
+      assert_eq!(app.dj.vibe.as_deref(), Some("quiet focus"));
+      assert_eq!(
+        app.status_message(),
+        Some(app.strings().status.infra.dj_nothing_queued)
+      );
+      assert!(app.status_message_is_error());
+      assert!(rx.try_recv().is_err());
+      // The model ends the turn on its second answer. The step limit is also
+      // two, so the call count alone does not show that.
+      let calls = std::fs::read_to_string(stub.path().join("calls")).unwrap();
+      assert_eq!(calls.lines().count(), 2);
+      let stopped = app.strings().status.infra.dj_steps_exhausted(2);
+      assert!(app.dj.transcript.iter().all(|line| line.text != stopped));
     }
 
     #[cfg(unix)]

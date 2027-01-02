@@ -413,6 +413,15 @@ pub(crate) async fn download_for_queue(
 /// Begin playing a queue of subsonic tracks, taking over the session and
 /// starting at `start_idx` (clamped into range).
 async fn start_subsonic_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: usize) {
+  start_subsonic_queue_with_player(app, uris, start_idx, acquire_player(app)).await;
+}
+
+async fn start_subsonic_queue_with_player(
+  app: &Arc<Mutex<App>>,
+  uris: &[String],
+  start_idx: usize,
+  player: impl std::future::Future<Output = Option<Arc<LocalPlayer>>>,
+) {
   // Snapshot the track metadata under one short lock, from whichever browse view
   // the request came from (track table for browse, search results for search).
   let tracks = {
@@ -462,10 +471,13 @@ async fn start_subsonic_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx:
   let source = Arc::new(source);
 
   // Only one backend owns the device at a time.
-  app.lock().await.claim_decoded_sink(Source::Subsonic);
+  let _start = app
+    .lock()
+    .await
+    .claim_decoded_start(Source::Subsonic, Some((index, tracks.len())));
   release_other_backends(app).await;
 
-  let Some(player) = acquire_player(app).await else {
+  let Some(player) = player.await else {
     return;
   };
 
@@ -817,6 +829,49 @@ mod tests {
   const PLAYLIST_URI: &str = "subsonic:playlist:1";
   const PLAYLIST_RESPONSE: &str = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{"id":"1","name":"Slow playlist","entry":[{"id":"7","title":"Subsonic song"}]}}}"#;
   const ERROR_RESPONSE: &str = r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"Playlist not found"}}}"#;
+
+  #[cfg(feature = "dj-core")]
+  #[tokio::test]
+  async fn skip_track_after_a_failed_first_subsonic_download_needs_a_waiting_item() {
+    use crate::infra::dj::tools::{execute_app_only, DjToolCall};
+
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), None);
+    app.user_config.behavior.subsonic_url = Some("invalid URL".into());
+    let app = Arc::new(Mutex::new(app));
+    let uris = ["subsonic:track:1".into(), "subsonic:track:2".into()];
+    start_subsonic_queue_with_player(&app, &uris, 0, async {
+      Some(Arc::new(LocalPlayer::without_audio_device()))
+    })
+    .await;
+    {
+      let guard = app.lock().await;
+      assert!(guard
+        .status_message()
+        .unwrap()
+        .starts_with("Cannot download Subsonic track"));
+      assert!(guard.subsonic_playback.is_none());
+      assert!(guard.decoded_sink_claimed());
+      assert!(!guard.native_should_drive());
+    }
+
+    let skip = || execute_app_only(&app, &DjToolCall::SkipTrack, None);
+    let outcome = skip().await.unwrap();
+    assert!(outcome.is_error, "{}", outcome.text);
+    assert_eq!(outcome.text, "Nothing is playing");
+    assert!(rx.try_recv().is_err());
+
+    app
+      .lock()
+      .await
+      .native_queue
+      .push(crate::core::test_helpers::queued_track(
+        "subsonic:track:3",
+        "Next",
+      ));
+    assert!(!skip().await.unwrap().is_error);
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SkipToNativeQueue(_))));
+  }
 
   async fn pending_playlist(
     payload: &'static str,

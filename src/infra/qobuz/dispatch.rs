@@ -964,7 +964,10 @@ pub(crate) async fn start_qobuz_queue(
   let source = Arc::new(source);
 
   // Only one backend owns the device at a time.
-  app.lock().await.claim_decoded_sink(Source::Qobuz);
+  let _start = app
+    .lock()
+    .await
+    .claim_decoded_start(Source::Qobuz, Some((index, tracks.len())));
   release_other_backends(app).await;
   let Some(player) = acquire_player(app).await else {
     return;

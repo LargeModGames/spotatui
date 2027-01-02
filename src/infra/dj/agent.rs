@@ -193,7 +193,10 @@ impl<E: ToolExecutor> Turn<'_, E> {
       }
     };
 
-    let mutated = !tools::spec(parsed.tool_name()).is_some_and(|spec| spec.read_only);
+    let changes_playback = matches!(
+      parsed,
+      DjToolCall::QueueTracks { .. } | DjToolCall::PlayNow { .. } | DjToolCall::SkipTrack
+    );
     // Checked immediately before the call, not merely at the top of the step: a
     // brain call takes long enough for the listener to shift the vibe or leave,
     // and queueing the old direction's tracks after that is the bug this prevents.
@@ -230,7 +233,7 @@ impl<E: ToolExecutor> Turn<'_, E> {
         arguments: call.arguments.clone(),
         result,
       },
-      mutated: mutated && succeeded,
+      mutated: changes_playback && succeeded,
       set_vibe: sets_vibe && succeeded,
     }
   }

@@ -743,14 +743,15 @@ async fn start_youtube_queue(app: &Arc<Mutex<App>>, uris: &[String], start_idx: 
   let source = Arc::new(build_source(app).await);
 
   // Only one backend owns the device at a time.
-  let cancelled = {
+  let (_start, cancelled) = {
     let mut guard = app.lock().await;
-    guard.claim_decoded_sink(Source::YouTube);
+    let start = guard.claim_decoded_start(Source::YouTube, Some((index, tracks.len())));
     // A track change of the previous session must not stage over this start.
-    guard
+    let cancelled = guard
       .youtube_playback
       .as_mut()
-      .and_then(|s| s.cancel_fetch())
+      .and_then(|s| s.cancel_fetch());
+    (start, cancelled)
   };
   release_other_backends(app).await;
 
