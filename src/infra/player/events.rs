@@ -828,7 +828,7 @@ async fn handle_player_events(
   watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
   let playback_transition_generation = Arc::new(AtomicU64::new(0));
 
-  loop {
+  'events: loop {
     let event = tokio::select! {
       maybe_event = event_rx.recv() => match maybe_event {
         Some(event) => event,
@@ -1045,24 +1045,12 @@ async fn handle_player_events(
       event,
       PlayerEvent::PositionChanged { .. } | PlayerEvent::Preloading { .. }
     );
-    // librespot reports the pause of a playlist only after its sink is empty, so the
-    // queue song can already have the slot. Its clock and play state are its own.
-    let stale = match event.get_play_request_id().or(current_load) {
-      Some(load) => app.lock().await.slot_load(player.direct_load(), load) == SlotLoad::Stale,
-      None => false,
-    };
     match event {
-      // The pause still tells the recovery watchdog that the player is quiet.
-      PlayerEvent::Paused { .. } if stale => shared_is_playing.store(false, Ordering::Relaxed),
-      PlayerEvent::Playing { .. }
-      | PlayerEvent::Stopped { .. }
-      | PlayerEvent::TrackChanged { .. }
-        if stale => {}
       PlayerEvent::Playing {
-        play_request_id: _,
+        play_request_id,
         track_id,
         position_ms,
-      } => {
+      } => 'report: {
         // While a decoded source or a *decoded* queue slot owns the sink, or the
         // native queue is mid-handoff, librespot must stay paused. The handoff
         // pauses Spirc, but a
@@ -1079,7 +1067,7 @@ async fn handle_player_events(
           if stray_over_owner {
             player.pause();
             app.lock().await.set_native_playback_intent(false);
-            continue;
+            continue 'events;
           }
         }
 
@@ -1089,23 +1077,11 @@ async fn handle_player_events(
         shared_is_playing.store(true, Ordering::Relaxed);
         let track_uri = track_id.to_string();
 
-        #[cfg(all(feature = "mpris", target_os = "linux"))]
-        if let Some(ref mpris) = mpris_manager {
-          mpris.set_playback_status(true);
-        }
-
-        #[cfg(all(feature = "macos-media", target_os = "macos"))]
-        if let Some(ref macos_media) = macos_media_manager {
-          macos_media.set_playback_status(true);
-        }
-
-        #[cfg(all(feature = "windows-media", target_os = "windows"))]
-        if let Some(ref windows_media) = windows_media_manager {
-          windows_media.set_playback_status(true);
-        }
-
         {
           let mut app = app.lock().await;
+          if report_is_stale(&app, &player, play_request_id) {
+            break 'report;
+          }
           app.native_is_playing = Some(true);
           app.confirm_native_shuffle_start(app::base62_id_of(&track_uri));
           app.clear_native_unavailable_halt();
@@ -1147,36 +1123,40 @@ async fn handle_player_events(
             app.dispatch(IoEvent::PausePlayback);
           }
         }
-      }
-      PlayerEvent::Paused {
-        play_request_id: _,
-        track_id,
-        position_ms,
-      } => {
-        if player.take_play_after_transfer() {
-          player.play();
-          continue;
-        }
-        shared_is_playing.store(false, Ordering::Relaxed);
-        let track_uri = track_id.to_string();
 
         #[cfg(all(feature = "mpris", target_os = "linux"))]
         if let Some(ref mpris) = mpris_manager {
-          mpris.set_playback_status(false);
+          mpris.set_playback_status(true);
         }
 
         #[cfg(all(feature = "macos-media", target_os = "macos"))]
         if let Some(ref macos_media) = macos_media_manager {
-          macos_media.set_playback_status(false);
+          macos_media.set_playback_status(true);
         }
 
         #[cfg(all(feature = "windows-media", target_os = "windows"))]
         if let Some(ref windows_media) = windows_media_manager {
-          windows_media.set_playback_status(false);
+          windows_media.set_playback_status(true);
         }
+      }
+      PlayerEvent::Paused {
+        play_request_id,
+        track_id,
+        position_ms,
+      } => 'report: {
+        if player.take_play_after_transfer() {
+          player.play();
+          continue 'events;
+        }
+        // An old song's pause also tells the recovery watchdog that the player is quiet.
+        shared_is_playing.store(false, Ordering::Relaxed);
+        let track_uri = track_id.to_string();
 
         {
           let mut app = app.lock().await;
+          if report_is_stale(&app, &player, play_request_id) {
+            break 'report;
+          }
           app.native_is_playing = Some(false);
           app.confirm_native_shuffle_start(app::base62_id_of(&track_uri));
           // Only a loaded track pauses, so a resume works again.
@@ -1199,6 +1179,21 @@ async fn handle_player_events(
             ctx.progress = Some(TimeDelta::milliseconds(position_ms as i64));
           }
           app.instant_since_last_current_playback_poll = std::time::Instant::now();
+        }
+
+        #[cfg(all(feature = "mpris", target_os = "linux"))]
+        if let Some(ref mpris) = mpris_manager {
+          mpris.set_playback_status(false);
+        }
+
+        #[cfg(all(feature = "macos-media", target_os = "macos"))]
+        if let Some(ref macos_media) = macos_media_manager {
+          macos_media.set_playback_status(false);
+        }
+
+        #[cfg(all(feature = "windows-media", target_os = "windows"))]
+        if let Some(ref windows_media) = windows_media_manager {
+          windows_media.set_playback_status(false);
         }
       }
       PlayerEvent::Seeked {
@@ -1236,7 +1231,7 @@ async fn handle_player_events(
           windows_media.set_position(position_ms as u64);
         }
       }
-      PlayerEvent::TrackChanged { audio_item } => {
+      PlayerEvent::TrackChanged { audio_item } => 'report: {
         playback_transition_generation.fetch_add(1, Ordering::Relaxed);
         use librespot_metadata::audio::UniqueFields;
 
@@ -1260,45 +1255,14 @@ async fn handle_player_events(
           }
         };
 
-        #[cfg(all(feature = "mpris", target_os = "linux"))]
-        if let Some(ref mpris) = mpris_manager {
-          mpris.set_metadata(
-            &audio_item.name,
-            &artists,
-            &album,
-            audio_item.duration_ms,
-            None,
-          );
-        }
-
-        #[cfg(all(feature = "macos-media", target_os = "macos"))]
-        if let Some(ref macos_media) = macos_media_manager {
-          macos_media.set_metadata(
-            &audio_item.name,
-            &artists,
-            &album,
-            audio_item.duration_ms,
-            None,
-          );
-        }
-
-        #[cfg(all(feature = "windows-media", target_os = "windows"))]
-        if let Some(ref windows_media) = windows_media_manager {
-          windows_media.set_metadata(
-            &audio_item.name,
-            &artists,
-            &album,
-            audio_item.duration_ms as u64,
-            None,
-          );
-        }
-
         let mut app = app.lock().await;
         let load = current_load.map_or(SlotLoad::Other, |load| {
           app.slot_load(player.direct_load(), load)
         });
-        if load == SlotLoad::Other {
-          app.hold_queue_slot_position();
+        match load {
+          SlotLoad::Stale => break 'report,
+          SlotLoad::Other => app.hold_queue_slot_position(),
+          SlotLoad::Own => {}
         }
         // A TrackChanged proves the session is processing loads: disarm the
         // zombie-session watchdog.
@@ -1363,8 +1327,59 @@ async fn handle_player_events(
         if end_of_track_transition_advanced {
           pending_end_of_track = None;
         }
+
+        #[cfg(all(feature = "mpris", target_os = "linux"))]
+        if let Some(ref mpris) = mpris_manager {
+          mpris.set_metadata(
+            &audio_item.name,
+            &artists,
+            &album,
+            audio_item.duration_ms,
+            None,
+          );
+        }
+
+        #[cfg(all(feature = "macos-media", target_os = "macos"))]
+        if let Some(ref macos_media) = macos_media_manager {
+          macos_media.set_metadata(
+            &audio_item.name,
+            &artists,
+            &album,
+            audio_item.duration_ms,
+            None,
+          );
+        }
+
+        #[cfg(all(feature = "windows-media", target_os = "windows"))]
+        if let Some(ref windows_media) = windows_media_manager {
+          windows_media.set_metadata(
+            &audio_item.name,
+            &artists,
+            &album,
+            audio_item.duration_ms as u64,
+            None,
+          );
+        }
       }
-      PlayerEvent::Stopped { .. } => {
+      PlayerEvent::Stopped {
+        play_request_id, ..
+      } => 'report: {
+        {
+          let mut app = app.lock().await;
+          if report_is_stale(&app, &player, play_request_id) {
+            break 'report;
+          }
+          if let Some(ref mut ctx) = app.current_playback_context {
+            ctx.is_playing = false;
+          }
+          // The next poll copies this flag over the API's play state, so a
+          // stale `Some(true)` would report the stopped player as playing.
+          app.native_is_playing = Some(false);
+          app.song_progress_ms = 0;
+          app.last_track_id = None;
+          app.native_track_info = None;
+        }
+
         #[cfg(all(feature = "mpris", target_os = "linux"))]
         if let Some(ref mpris) = mpris_manager {
           mpris.set_stopped();
@@ -1378,19 +1393,6 @@ async fn handle_player_events(
         #[cfg(all(feature = "windows-media", target_os = "windows"))]
         if let Some(ref windows_media) = windows_media_manager {
           windows_media.set_stopped();
-        }
-
-        {
-          let mut app = app.lock().await;
-          if let Some(ref mut ctx) = app.current_playback_context {
-            ctx.is_playing = false;
-          }
-          // The next poll copies this flag over the API's play state, so a
-          // stale `Some(true)` would report the stopped player as playing.
-          app.native_is_playing = Some(false);
-          app.song_progress_ms = 0;
-          app.last_track_id = None;
-          app.native_track_info = None;
         }
 
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
@@ -1643,7 +1645,7 @@ async fn handle_player_events(
         // One lock for the whole failure, so the pump cannot publish a newer queue song
         // between the check and the stop or the advance.
         let mut app = app.lock().await;
-        if app.slot_load(player.direct_load(), play_request_id) == SlotLoad::Stale {
+        if report_is_stale(&app, &player, play_request_id) {
           info!(
             "native load failed for track {}; a newer queue song has the slot",
             track_id
@@ -1810,6 +1812,13 @@ fn reissue_published_queue_slot(app: &App, player: &Arc<StreamingPlayer>, uri: &
   if let Err(e) = player.load_uri_at(uri, playing, app.queue_slot_load_position()) {
     info!("failed to reissue queued Spotify track: {}", e);
   }
+}
+
+/// librespot reports the pause of a playlist only after its sink is empty, so a queue song can
+/// already have the slot. Its clock and play state are its own. Check this under the lock
+/// that applies the report.
+fn report_is_stale(app: &App, player: &StreamingPlayer, load: u64) -> bool {
+  app.slot_load(player.direct_load(), load) == SlotLoad::Stale
 }
 
 /// An old report can still be queued when the next slot resets its clock.
