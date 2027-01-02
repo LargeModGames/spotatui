@@ -107,6 +107,8 @@ impl Default for App {
       queue_output_epoch: 0,
       #[cfg(feature = "streaming")]
       spotify_queue_guard_reloads: 0,
+      #[cfg(feature = "streaming")]
+      spotify_slot_leaving: false,
       #[cfg(feature = "queue")]
       queue_slot_desired_playing: true,
       playlist_offset: 0,

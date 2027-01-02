@@ -282,6 +282,9 @@ pub struct App {
   /// queue slot is published; capped so a genuinely-gone track can't loop.
   #[cfg(feature = "streaming")]
   pub spotify_queue_guard_reloads: u8,
+  /// A skip that replaces the Spotify slot is on its way through the pump.
+  #[cfg(feature = "streaming")]
+  spotify_slot_leaving: bool,
   /// Whether the queue slot should be playing. This survives backend teardown
   /// so queue advances and recovery can honor a pause across players.
   #[cfg(feature = "queue")]

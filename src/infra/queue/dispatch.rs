@@ -621,9 +621,18 @@ async fn play_queued_spotify(
   // its player for resume) is paused — resume reloads its sink either way.
   // Both lookups only ever see the queueable sources (radio is torn down at
   // suspension rather than kept for reuse), so this compiles out without them.
+  // An outgoing Spotify slot stays until the new one replaces it below. In an
+  // empty slot, the end or a refusal of its song would advance the queue again.
   #[cfg(feature = "audio-decode-queue")]
   {
-    let player = app.lock().await.take_queue_now_decoded_player();
+    let player = {
+      let mut guard = app.lock().await;
+      if guard.queue_now_is_spotify() {
+        None
+      } else {
+        guard.take_queue_now_decoded_player()
+      }
+    };
     if let Some(p) = player {
       p.stop();
     }
