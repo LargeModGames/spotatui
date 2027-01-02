@@ -1043,20 +1043,20 @@ pub async fn execute_app_only(
     }
     DjToolCall::ListPlaylists => Some(playlists_outcome(app).await),
     DjToolCall::CreatePlaylist { name, uris } => {
+      let mut app = app.lock().await;
+      // The write goes to the source that is shown in this moment.
       let provider = match uris.first() {
         Some(uri) => provider_of(uri),
-        None => library_of(app.lock().await.active_source),
+        None => library_of(app.active_source),
       };
       let action = Action::CreatePlaylist {
         name: name.clone(),
         track_uris: uris.clone(),
       };
       Some(
-        account_write(app, provider, action)
-          .await
-          .unwrap_or_else(|| {
-            ToolOutcome::ok_localized(|strings| strings.status.tools.creating(name, uris.len()))
-          }),
+        account_write(&mut app, provider, action).unwrap_or_else(|| {
+          ToolOutcome::ok_localized(|strings| strings.status.tools.creating(name, uris.len()))
+        }),
       )
     }
     DjToolCall::AddToPlaylist { playlist, uris } => {
@@ -1087,7 +1087,7 @@ pub async fn execute_app_only(
       }
       Some(
         account_write(
-          app,
+          &mut *app.lock().await,
           provider_of(playlist),
           Action::RemoveTrackFromPlaylist {
             playlist: playlist.clone(),
@@ -1095,7 +1095,6 @@ pub async fn execute_app_only(
             position: *position,
           },
         )
-        .await
         .unwrap_or_else(|| {
           ToolOutcome::ok_localized(|strings| {
             strings.status.tools.removing(uri, *position, playlist)
@@ -1111,17 +1110,15 @@ pub async fn execute_app_only(
       };
       let uri = account_uri("artist", artist);
       Some(
-        account_write(app, provider_of(artist), action)
-          .await
-          .unwrap_or_else(|| {
-            ToolOutcome::ok_localized(|strings| {
-              if *follow {
-                strings.status.tools.following(&uri)
-              } else {
-                strings.status.tools.unfollowing(&uri)
-              }
-            })
-          }),
+        account_write(&mut *app.lock().await, provider_of(artist), action).unwrap_or_else(|| {
+          ToolOutcome::ok_localized(|strings| {
+            if *follow {
+              strings.status.tools.following(&uri)
+            } else {
+              strings.status.tools.unfollowing(&uri)
+            }
+          })
+        }),
       )
     }
     // These run the network handlers: with the Spotify client on the Spotify
@@ -1151,13 +1148,8 @@ pub fn not_connected(app: &App, provider: Source) -> Option<ToolOutcome> {
 }
 
 /// Applies a write to an account through the pump; `Some` error without a session.
-async fn account_write(
-  app: &Arc<Mutex<App>>,
-  provider: Source,
-  action: Action,
-) -> Option<ToolOutcome> {
-  let mut app = app.lock().await;
-  let refused = not_connected(&app, provider);
+fn account_write(app: &mut App, provider: Source, action: Action) -> Option<ToolOutcome> {
+  let refused = not_connected(app, provider);
   if refused.is_none() {
     app.apply(action);
   }

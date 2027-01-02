@@ -27,8 +27,10 @@ const SIGN_IN_NOTICE: &str = "A separate browser window opens with the Google si
 YouTube Music has no official interface for apps, and Google can restrict an account that uses one. \
 Close the window or press Ctrl+C to stop.";
 const NOT_YOUTUBE_MUSIC: &str = "the playing track is not from YouTube Music";
+const NOT_CHANGED: &str =
+  "the running spotatui did not change it. Its status line can show the reason";
 /// Time for the running spotatui to change its track.
-const TRACK_CHANGE_TIMEOUT: Duration = Duration::from_secs(10);
+const TRACK_CHANGE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A build with no control channel has no way to a player.
@@ -162,16 +164,16 @@ async fn now_playing(player: &RunningPlayer) -> Result<NowPlaying> {
 
 /// Waits until the running spotatui shows a playback that `arrived` accepts.
 async fn wait_for(player: &RunningPlayer, arrived: impl Fn(&NowPlaying) -> bool) -> Result<bool> {
-  let deadline = tokio::time::Instant::now() + TRACK_CHANGE_TIMEOUT;
-  loop {
-    if arrived(&now_playing(player).await?) {
-      return Ok(true);
+  let poll = async {
+    loop {
+      if arrived(&now_playing(player).await?) {
+        return Ok(true);
+      }
+      tokio::time::sleep(POLL_INTERVAL).await;
     }
-    if tokio::time::Instant::now() >= deadline {
-      return Ok(false);
-    }
-    tokio::time::sleep(POLL_INTERVAL).await;
-  }
+  };
+  let polled = tokio::time::timeout(TRACK_CHANGE_TIMEOUT, poll).await;
+  polled.unwrap_or(Ok(false))
 }
 
 /// Toggles one state of the playback, and waits until the running spotatui shows it.
@@ -180,7 +182,7 @@ async fn toggle(player: &RunningPlayer, action: Action, key: &str) -> Result<()>
   before.uri().ok_or_else(|| anyhow!("no track playing"))?;
   player.control(&action).await?;
   if !wait_for(player, |now| now.0[key] != before.0[key]).await? {
-    bail!("the running spotatui did not change it. Its status line can show the reason");
+    bail!(NOT_CHANGED);
   }
   Ok(())
 }
@@ -205,7 +207,9 @@ async fn seek(player: &RunningPlayer, seconds: &str) -> Result<()> {
   }
   player.control(&Action::SeekTo(target)).await?;
   let near = |now: &NowPlaying| now.number("progress_ms").abs_diff(target) < 2_000;
-  wait_for(player, near).await?;
+  if !wait_for(player, near).await? {
+    bail!(NOT_CHANGED);
+  }
   Ok(())
 }
 
@@ -409,8 +413,13 @@ impl CliApp {
     // The running spotatui checks a single track itself.
     let first = match &mut list {
       Some(songs) => {
-        let rows = songs.next_page().await?.unwrap_or_default();
-        let uris: Vec<String> = rows.into_iter().flatten().filter_map(|t| t.uri).collect();
+        let mut uris: Vec<String> = Vec::new();
+        while random || uris.is_empty() {
+          let Some(rows) = songs.next_page().await? else {
+            break;
+          };
+          uris.extend(rows.into_iter().flatten().filter_map(|t| t.uri));
+        }
         let offset = random_offset(uris.len() as u32).filter(|_| random);
         uris
           .into_iter()
@@ -434,7 +443,9 @@ impl CliApp {
     } else {
       player.call("play_now", json!({ "uri": first })).await?;
     }
-    if !wait_for(player, |now| now.uri() == Some(&first)).await? {
+    // A paused player can show this track from before the start.
+    let started = |now: &NowPlaying| now.uri() == Some(&first) && now.0["is_playing"] == true;
+    if !wait_for(player, started).await? {
       bail!("spotatui did not start the track. Its status line shows the reason");
     }
     // The title is the URI until the player knows the track.
@@ -746,6 +757,52 @@ mod tests {
       track: "ytmusic:track:video-00001".to_string(),
     };
     assert_eq!(*calls, [DjToolCall::Control(start)]);
+  }
+
+  #[tokio::test]
+  async fn a_list_starts_at_the_first_song_that_can_play_on_any_page() {
+    let mock = Mock::guest(|_, body| {
+      Ok(match body["continuation"].as_str() {
+        Some(_) => test_answers::playlist_next(&[TWO, THREE], None),
+        None => {
+          let rows = vec![test_answers::deleted_row("gone")];
+          test_answers::playlist_of_rows("List", false, rows, Some("2"))
+        }
+      })
+    })
+    .await;
+    for random in [false, true] {
+      let (player, _) = running_player().await;
+      let mut cli = CliApp::new(Network::new(None, &mock.app), UserConfig::new());
+      let uri = "ytmusic:playlist:PLlist";
+      let started = cli.start_in_running_player(&player, uri, false, random, "%u");
+      let started = started.await.unwrap();
+      let songs: &[&str] = match random {
+        true => &["ytmusic:track:video-00002", "ytmusic:track:video-00003"],
+        false => &["ytmusic:track:video-00002"],
+      };
+      assert!(songs.contains(&started.as_str()), "{started}");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_change_that_the_player_does_not_make_is_an_error() {
+    let mock = Mock::guest(|_, _| Ok(test_answers::queue(&[TWO]))).await;
+    let paused = || {
+      RunningPlayer::fake(|_| {
+        let now = json!({ "uri": "ytmusic:track:video-00002", "title": "Two", "is_playing": false,
+                          "progress_ms": 60_000, "duration_ms": 200_000 });
+        ToolOutcome::with_data("now", now)
+      })
+    };
+    assert!(control(&mock, &paused().await, &["--seek", "+30"])
+      .await
+      .is_err());
+    let mut cli = CliApp::new(Network::new(None, &mock.app), UserConfig::new());
+    let song = "ytmusic:track:video-00002";
+    let player = paused().await;
+    let start = cli.start_in_running_player(&player, song, false, false, "%u");
+    assert!(start.await.is_err());
   }
 
   #[tokio::test]

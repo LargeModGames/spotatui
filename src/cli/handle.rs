@@ -62,7 +62,8 @@ pub async fn handle_matches(
   let mut cli = CliApp::new(net, config);
 
   #[cfg(feature = "youtube-music")]
-  if let Some(output) = cli.run_on_youtube_music(&cmd, matches).await {
+  // Boxed: a release build fails when the futures inside `run_cli` nest too deep.
+  if let Some(output) = Box::pin(cli.run_on_youtube_music(&cmd, matches)).await {
     return output;
   }
 

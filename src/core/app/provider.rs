@@ -194,6 +194,13 @@ impl App {
     self.library_source == library_of(self.active_source)
   }
 
+  /// The number of the YouTube Music library: another one for each account and channel.
+  #[cfg(any(feature = "gui", feature = "youtube-music"))]
+  #[cfg_attr(not(feature = "dj-core"), allow(dead_code))]
+  pub(crate) fn youtube_music_library(&self) -> u64 {
+    self.youtube_music_library_epoch
+  }
+
   /// The number of the shown YouTube Music library; `None` while Spotify's shows.
   #[cfg(any(feature = "gui", feature = "youtube-music"))]
   pub(crate) fn shown_youtube_music_library(&self) -> Option<u64> {

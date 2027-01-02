@@ -586,6 +586,30 @@ async fn the_playlist_list_reads_the_playlists_on_demand() {
 }
 
 #[tokio::test]
+async fn exclude_owned_queues_nothing_for_another_account_than_the_one_it_read() {
+  let mock = Mock::with_app(|app, endpoint, body| {
+    if endpoint == "music/get_queue" {
+      app.clear_youtube_music_library();
+    }
+    service(endpoint, body)
+  })
+  .await;
+  let result = call(&mock, queue(uris(&[TWO_URI]), true)).await;
+  assert!(result.is_error, "{}", result.text);
+  assert!(result.text.contains("account changed"), "{}", result.text);
+  assert!(queued_uris(&mock).await.is_empty());
+}
+
+#[cfg(feature = "local-files")]
+#[tokio::test]
+async fn a_batch_keeps_its_order_over_the_sources() {
+  let mock = Mock::guest(service).await;
+  let batch = [TWO_URI, "file:/first.flac", ONE_URI];
+  call(&mock, queue(uris(&batch), false)).await;
+  assert_eq!(queued_uris(&mock).await, batch);
+}
+
+#[tokio::test]
 async fn a_batch_whose_caller_gave_up_queues_nothing() {
   let mock = Mock::guest(service).await;
   let mut network = Network::new(None, &mock.app);

@@ -204,9 +204,10 @@ impl Network {
     &self,
     report: &mut resolve::ResolveReport,
     turn: Option<DjTurn>,
+    is_wanted: impl Fn(&crate::core::app::App) -> bool,
   ) -> Option<Vec<String>> {
     let mut app = self.app.lock().await;
-    if turn.is_some_and(|turn| !turn.is_current(&app)) {
+    if turn.is_some_and(|turn| !turn.is_current(&app)) || !is_wanted(&app) {
       return None;
     }
     use crate::core::queue::{source_available, QueueItemSource};
@@ -823,6 +824,15 @@ impl Network {
     // already rule out. The cost of ordering it this way is one wasted crawl in
     // the case where nothing resolves at all, once per process.
     let mut library_keys = HashSet::new();
+    // The filter is only right for the account that was read.
+    #[cfg(feature = "youtube-music")]
+    let is_same_account = {
+      let read = checked.contains(&Source::YouTubeMusic);
+      let library = self.app.lock().await.youtube_music_library();
+      move |app: &crate::core::app::App| !read || app.youtube_music_library() == library
+    };
+    #[cfg(not(feature = "youtube-music"))]
+    let is_same_account = |_: &crate::core::app::App| true;
     let crawls = checked
       .into_iter()
       .map(|provider| self.dj_library_index(provider, true));
@@ -887,8 +897,15 @@ impl Network {
     if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
       return ToolOutcome::timed_out();
     }
-    let Some(queued_labels) = self.queue_resolved_tracks(&mut report, turn).await else {
-      return ToolOutcome::dropped();
+    let queued = self.queue_resolved_tracks(&mut report, turn, &is_same_account);
+    let Some(queued_labels) = queued.await else {
+      if is_same_account(&*self.app.lock().await) {
+        return ToolOutcome::dropped();
+      }
+      return ToolOutcome::error_localized(|strings| {
+        let changed = strings.status.infra.sync_ytmusic_account_changed;
+        strings.status.tools.queue_filter_failed(changed)
+      });
     };
     let accepted = queued_labels.len();
     if accepted == 0 {
@@ -1282,27 +1299,15 @@ impl Network {
     Ok(tracks.iter().filter_map(like).collect())
   }
 
-  async fn youtube_music_tracks(&self, uris: &[&String], report: &mut ResolveReport) {
-    let ids: Vec<_> = uris.iter().filter_map(|uri| map::video_id(uri)).collect();
-    let found = match self.youtube_music().await {
-      Ok(service) => service.client().tracks(&ids).await.map_err(Into::into),
-      Err(e) => Err(e),
-    };
-    let tracks = match found {
-      Ok(tracks) => tracks,
-      Err(e) => {
-        let failed = uris.iter().map(|uri| format!("{uri}: {e}"));
-        report.lookup_errors.extend(failed);
-        return;
-      }
-    };
-    for uri in uris {
-      match map::requested_track(&tracks, uri) {
-        Some(track) if track.is_playable => report.resolved.push(track),
-        Some(_) => report.unresolved.push(format!("{uri} (not playable)")),
-        None => report.unresolved.push(uri.to_string()),
-      }
+  /// The tracks of these URIs, or why one is not there.
+  async fn youtube_music_tracks(&self, uris: &[&String]) -> anyhow::Result<Vec<Option<TrackInfo>>> {
+    if uris.is_empty() {
+      return Ok(Vec::new());
     }
+    let ids: Vec<_> = uris.iter().filter_map(|uri| map::video_id(uri)).collect();
+    let tracks = self.youtube_music().await?.client().tracks(&ids).await?;
+    let requested = uris.iter().map(|uri| map::requested_track(&tracks, uri));
+    Ok(requested.collect())
   }
 }
 
@@ -1372,22 +1377,30 @@ impl Network {
       }
     }
 
-    let is_youtube_music = |uri: &String| {
-      cfg!(feature = "youtube-music")
-        && (uri.starts_with("ytmusic:track:") || uri.starts_with("ytmusic:episode:"))
-    };
     #[cfg(feature = "youtube-music")]
-    {
-      let youtube_music: Vec<&String> = uris.iter().filter(|uri| is_youtube_music(uri)).collect();
-      if !youtube_music.is_empty() {
-        self.youtube_music_tracks(&youtube_music, &mut report).await;
-      }
-    }
+    let is_youtube_music =
+      |uri: &String| uri.starts_with("ytmusic:track:") || uri.starts_with("ytmusic:episode:");
+    #[cfg(feature = "youtube-music")]
+    let mut youtube_music = {
+      let asked: Vec<&String> = uris.iter().filter(|uri| is_youtube_music(uri)).collect();
+      self
+        .youtube_music_tracks(&asked)
+        .await
+        .map(Vec::into_iter)
+        .map_err(|e| e.to_string())
+    };
 
-    for uri in uris
-      .iter()
-      .filter(|uri| !uri.starts_with("spotify:track:") && !is_youtube_music(uri))
-    {
+    for uri in uris.iter().filter(|uri| !uri.starts_with("spotify:track:")) {
+      #[cfg(feature = "youtube-music")]
+      if is_youtube_music(uri) {
+        match youtube_music.as_mut().map(|found| found.next().flatten()) {
+          Ok(Some(track)) if track.is_playable => report.resolved.push(track),
+          Ok(Some(_)) => report.unresolved.push(format!("{uri} (not playable)")),
+          Ok(None) => report.unresolved.push(uri.to_string()),
+          Err(e) => report.lookup_errors.push(format!("{uri}: {e}")),
+        }
+        continue;
+      }
       if uri.starts_with("radio:") {
         // A live stream is not a finite track; `add_track_to_native_queue`
         // rejects these, so report rather than silently dropping.
@@ -1715,7 +1728,7 @@ mod tests {
       .infra
       .dj_status(&report.summary_with(Language::ZhHant.strings(), 1));
     let mut guard = network.app.lock().await;
-    let publish = network.queue_resolved_tracks(&mut report, None);
+    let publish = network.queue_resolved_tracks(&mut report, None, |_| true);
     tokio::pin!(publish);
     assert!(futures::poll!(&mut publish).is_pending());
     guard.user_config.behavior.language = Language::ZhHant;
@@ -1746,7 +1759,7 @@ mod tests {
     let english = expected(Language::En);
     let traditional = expected(Language::ZhHant);
     let held = network.app.lock().await;
-    let publish = network.queue_resolved_tracks(&mut report, None);
+    let publish = network.queue_resolved_tracks(&mut report, None, |_| true);
     let switch = async {
       let mut app = network.app.lock().await;
       let already_published = app.status_message().is_some();
@@ -2692,7 +2705,7 @@ mod in_tui {
           ))],
           ..ResolveReport::default()
         };
-        let publish = network.queue_resolved_tracks(&mut report, Some(turn));
+        let publish = network.queue_resolved_tracks(&mut report, Some(turn), |_| true);
         tokio::pin!(publish);
         assert!(futures::poll!(&mut publish).is_pending());
         if replaced {
