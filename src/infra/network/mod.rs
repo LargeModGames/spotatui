@@ -148,8 +148,8 @@ pub enum IoEvent {
   /// router carries the current skip chain into the new slot. The output epoch
   /// keeps a press made before a device removal from starting the queue.
   SkipToNativeQueue(u64),
-  /// Advance after a Spotify song ended or was refused, provided the queue is still in
-  /// the turn of that song. Consumed by the serial queue router.
+  /// Advance after a Spotify song ended or was refused, provided the queue slot epoch is
+  /// still the one of that song. Consumed by the serial queue router.
   #[cfg(feature = "streaming")]
   AdvanceAfterSpotifyTrack(u64),
   /// Advance past a failed download or decode if the queue slot still carries

@@ -282,10 +282,10 @@ pub struct App {
   /// queue slot is published; capped so a genuinely-gone track can't loop.
   #[cfg(feature = "streaming")]
   pub spotify_queue_guard_reloads: u8,
-  /// The turn that the queue is in: each advance and each new playback starts the next one.
-  /// The end of a Spotify song names its turn, so it cannot replace what came after.
+  /// Changes when a queue slot is published or cleared for something else. The end of a
+  /// Spotify song names the epoch of its slot, so it cannot replace what came after.
   #[cfg(feature = "streaming")]
-  queue_turn: u64,
+  queue_slot_epoch: u64,
   /// Whether the queue slot should be playing. This survives backend teardown
   /// so queue advances and recovery can honor a pause across players.
   #[cfg(feature = "queue")]

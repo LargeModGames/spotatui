@@ -104,6 +104,7 @@ impl App {
     playing: bool,
   ) {
     self.queue_now = Some(QueueNowPlaying::Spotify { track });
+    self.bump_queue_slot_epoch();
     self.loading_queue_resume = None;
     self.spotify_queue_guard_reloads = 0;
     self.queue_slot_desired_playing = playing;
@@ -430,13 +431,14 @@ impl App {
   }
 
   #[cfg(feature = "streaming")]
-  pub(crate) fn queue_turn(&self) -> u64 {
-    self.queue_turn
+  pub(crate) fn queue_slot_epoch(&self) -> u64 {
+    self.queue_slot_epoch
   }
 
+  /// Call this under the lock that publishes or clears the slot.
   #[cfg(feature = "streaming")]
-  pub(crate) fn start_queue_turn(&mut self) {
-    self.queue_turn += 1;
+  pub(crate) fn bump_queue_slot_epoch(&mut self) {
+    self.queue_slot_epoch += 1;
   }
 
   /// Remove one native-queue item; a no-op when it is not in the queue.
@@ -642,6 +644,7 @@ impl App {
   /// playbar and transport (#437).
   #[cfg(feature = "streaming")]
   pub(crate) fn forget_queue_slot_after_handoff(&mut self) {
+    self.bump_queue_slot_epoch();
     if self.queue_now_is_spotify() {
       self.queue_now = None;
       self.spotify_queue_guard_reloads = 0;
@@ -679,6 +682,8 @@ impl App {
   #[cfg(feature = "audio-decode-queue")]
   pub fn take_queue_now_decoded_player(&mut self) -> Option<Arc<crate::infra::audio::LocalPlayer>> {
     self.manual_queue_skip_origin = None;
+    #[cfg(feature = "streaming")]
+    self.bump_queue_slot_epoch();
     match self.queue_now.take() {
       Some(QueueNowPlaying::Decoded(d)) => Some(d.player),
       _ => None,
@@ -743,7 +748,7 @@ impl App {
       self.spotify_queue_guard_reloads = 0;
       self.pause_native_playback();
       self.song_progress_ms = 0;
-      self.dispatch(IoEvent::AdvanceAfterSpotifyTrack(self.queue_turn));
+      self.dispatch(IoEvent::AdvanceAfterSpotifyTrack(self.queue_slot_epoch));
       return true;
     }
     if self.queue_owns_playback() || !self.native_should_drive() {
@@ -757,7 +762,7 @@ impl App {
       self.pause_native_playback();
       self.song_progress_ms = 0;
       self.queue_slot_desired_playing = true;
-      self.dispatch(IoEvent::AdvanceAfterSpotifyTrack(self.queue_turn));
+      self.dispatch(IoEvent::AdvanceAfterSpotifyTrack(self.queue_slot_epoch));
       return true;
     }
     false

@@ -312,6 +312,7 @@ fn clear_native_recovery_intent_for_external_playback(app: &mut App) {
   app.native_activation_pending = false;
   app.last_device_activation = None;
   app.clear_native_playback_recovery();
+  app.bump_queue_slot_epoch();
   if app.queue_now_is_spotify() {
     app.queue_now = None;
     app.spotify_queue_guard_reloads = 0;
