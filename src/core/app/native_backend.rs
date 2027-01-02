@@ -330,6 +330,10 @@ impl App {
   #[cfg(feature = "streaming")]
   fn tear_down_native_for_recovery(&mut self, reselect_device: bool, restore_playback: bool) {
     self.hold_queue_slot_position();
+    if !restore_playback {
+      // Nothing loads the slot again, so its song goes back to the queue.
+      self.requeue_restored_song();
+    }
     if let Some(player) = self.streaming_player.take() {
       // Stop the old spirc before dropping our reference so the dead session
       // doesn't linger as a ghost Connect device (#297).
@@ -1418,22 +1422,37 @@ mod tests {
 
   #[test]
   fn reconnect_replays_a_queued_song_at_its_position_without_a_snapshot() {
-    let (tx, _rx) = channel();
-    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
-    let (recovery_tx, mut recovery_rx) = tokio::sync::mpsc::unbounded_channel();
-    app.streaming_recovery_tx = Some(recovery_tx);
+    let (mut app, mut requests) = app_with_supervisor();
     app.start_spotify_queue_slot(queue_track(Some("spotify:track:queued"), "Queued"), 0, true);
     app.anchor_native_position(600, false);
 
     app.reconnect_native_streaming();
 
-    assert!(recovery_rx
-      .try_recv()
-      .is_ok_and(|request| request.restore_playback));
+    assert!(next_request(&mut requests).restore_playback);
     assert_eq!(app.queue_slot_load_position(), 600);
     // A quit during the rebuild saves the same position.
     let saved = app.current_persisted_session().unwrap().queue.resume;
     assert_eq!(saved.unwrap().position_ms, 600);
+  }
+
+  #[test]
+  fn reconnect_returns_a_queued_song_to_the_queue_while_another_device_plays() {
+    let (mut app, mut requests) = app_with_supervisor();
+    app.start_spotify_queue_slot(
+      queue_track(Some("spotify:track:queued"), "Queued"),
+      0,
+      false,
+    );
+    app.anchor_native_position(600, false);
+    app.current_playback_context = Some(phone_playing(true));
+
+    app.reconnect_native_streaming();
+
+    assert!(!next_request(&mut requests).restore_playback);
+    assert!(app.queue_now.is_none());
+    let saved = app.current_persisted_session().unwrap().queue;
+    assert_eq!(saved.waiting[0].name, "Queued");
+    assert_eq!(saved.resume.unwrap().position_ms, 600);
   }
 
   #[test]
