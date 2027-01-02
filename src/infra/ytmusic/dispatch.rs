@@ -119,6 +119,21 @@ async fn run(request: &Request, event: IoEvent) -> Result<()> {
       YouTubeMusicRequest::UseChannel { id } => account::use_channel(request, id).await,
     },
     IoEvent::GetUser => account::user(request).await,
+    #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+    IoEvent::DjIndexLibrary => {
+      crate::infra::network::Network::new(None, &request.app)
+        .dj_index_library(crate::core::source::Source::YouTubeMusic)
+        .await;
+      Ok(())
+    }
+
+    #[cfg(any(feature = "mcp-server", feature = "ai-dj"))]
+    IoEvent::DjToolCall(call) => {
+      let mut network = crate::infra::network::Network::new(None, &request.app);
+      network.run_dj_tool_call(*call).await;
+      Ok(())
+    }
+
     IoEvent::GetPlaylists => library::playlists(request).await,
     IoEvent::PrefetchPlaylist(uri, library) => {
       library::prefetch_playlist(request, &uri, library).await

@@ -105,7 +105,9 @@ pub fn instructions() -> &'static str {
    something immediately. Spotify results report ownership from Liked Songs and \
    checked playlists. When the user asks for something new, prefer results marked \
    new. The exclude_owned option on queue_tracks filters Spotify library tracks. \
-   YouTube results have unknown Spotify library ownership."
+   YouTube results have unknown Spotify library ownership. YouTube Music results \
+   (ytmusic: URIs) have the same marks and the same filter for its own library \
+   while the user is signed in to it."
 }
 
 /// A JSON-RPC id. Kept as a `Value` because the spec allows string or number and

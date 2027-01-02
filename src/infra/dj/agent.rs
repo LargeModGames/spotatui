@@ -244,10 +244,10 @@ impl<E: ToolExecutor> Turn<'_, E> {
         ..
       } => DjToolCall::QueueTracks {
         // In-TUI the filter is a toggle the listener set, so it applies whether or
-        // not the model thought to ask, to the Spotify items it can check. Over
+        // not the model thought to ask, to the items with a library to check. Over
         // MCP the agent decides for itself.
         exclude_owned: exclude_owned
-          || (self.context.avoid_library && super::tools::queue_needs_spotify(&items)),
+          || (self.context.avoid_library && super::tools::queue_has_library_items(&items)),
         items,
         // The recently-played window. Enforced here rather than in
         // `App::dj_skip_keys` so an MCP agent told to queue a specific track still
@@ -405,7 +405,7 @@ mod tests {
       exclude_owned: false,
       extra_skip_keys: vec![],
     };
-    // The filter only checks Spotify tracks, so a batch with none stays unfiltered.
+    // Qobuz has no library to check, so its batch stays unfiltered.
     assert!(matches!(
       turn.apply_policy(batch("qobuz:track:1")),
       DjToolCall::QueueTracks {

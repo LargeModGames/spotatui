@@ -4036,7 +4036,7 @@ mod dj_screen_actions {
     // Off, then on again with the index already cached: no second crawl.
     app.apply(Action::ToggleDjFreshOnly);
     assert!(!app.dj.avoid_library);
-    app.dj.library = Some(crate::infra::dj::DjLibrary::default());
+    app.dj.spotify_index.library = Some(crate::infra::dj::DjLibrary::default());
     app.apply(Action::ToggleDjFreshOnly);
     assert!(app.dj.avoid_library);
     assert!(rx.try_recv().is_err());

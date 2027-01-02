@@ -274,7 +274,6 @@ impl App {
   /// source, or with no Spotify session when the user signed in to it or no
   /// other catalogue is compiled in.
   #[cfg(feature = "dj-core")]
-  #[allow(dead_code)]
   pub(crate) fn tools_search_youtube_music(&self) -> bool {
     let sessions = self.sessions();
     cfg!(feature = "youtube-music")
@@ -429,6 +428,10 @@ impl App {
     self.saved_album_ids_set.retain(is_other);
     self.saved_show_ids_set.retain(is_other);
     self.liked_state_epoch = self.liked_state_epoch.wrapping_add(1);
+    #[cfg(feature = "dj-core")]
+    {
+      self.dj.youtube_music_index.library = None;
+    }
     // The shared table can still show a playlist from a parked library.
     let mut close_table = false;
     if self

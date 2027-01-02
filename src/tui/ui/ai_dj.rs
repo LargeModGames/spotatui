@@ -93,7 +93,7 @@ pub(crate) fn title(app: &App) -> String {
   }
   if app.dj.avoid_library {
     modes.push(
-      if app.dj.library_indexing {
+      if app.dj.spotify_index.indexing || app.dj.youtube_music_index.indexing {
         app.strings().screens.dj_fresh_indexing
       } else {
         app.strings().screens.dj_fresh
@@ -834,13 +834,13 @@ mod tests {
     let mut app = app_with(vec![], 40, 12);
 
     app.dj.avoid_library = true;
-    app.dj.library_indexing = true;
+    app.dj.spotify_index.indexing = true;
     assert!(
       title(&app).contains("indexing"),
       "the first crawl takes seconds; silence looks like a hang"
     );
 
-    app.dj.library_indexing = false;
+    app.dj.spotify_index.indexing = false;
     assert!(title(&app).contains("fresh only"));
 
     app.dj.auto_queue = true;
