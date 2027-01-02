@@ -247,9 +247,8 @@ impl App {
             ..
           },
         ) => (context_uri.clone(), resume_track_uri.clone()),
-        None => (None, None),
-        #[allow(unreachable_patterns)]
-        _ => return None,
+        // A decoded context has its own record.
+        _ => (None, None),
       };
       Some(crate::core::persisted_playback::SpotifyQueueResume {
         account: self.native_account.clone(),

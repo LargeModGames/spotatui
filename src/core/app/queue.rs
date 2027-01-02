@@ -169,6 +169,7 @@ impl App {
   /// Return a song that did not load to the queue with the position kept for it. Any other slot stays.
   #[cfg(feature = "streaming")]
   pub(crate) fn requeue_restored_song(&mut self) -> bool {
+    use crate::core::queue::SuspendedContext;
     let Some(QueueNowPlaying::Spotify { track }) = &self.queue_now else {
       return false;
     };
@@ -177,8 +178,12 @@ impl App {
       return false;
     };
     self.queue_now = None;
-    // The saved record holds the suspended context.
-    self.queue_suspended = None;
+    // The record holds a suspended Spotify context, but not a decoded one.
+    if let Some(SuspendedContext::Spotify { .. } | SuspendedContext::SpotifyShuffled { .. }) =
+      self.queue_suspended
+    {
+      self.queue_suspended = None;
+    }
     self.native_queue_mut().insert(0, track);
     self.pending_queue_resume = Some(resume);
     true
