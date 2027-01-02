@@ -6,7 +6,7 @@ use tokio::sync::Mutex;
 
 use super::{PlaylistRead, SyncClient};
 use crate::core::app::App;
-use crate::core::playlist_sync::{normalize_text, strip_title_suffix, SyncTrack};
+use crate::core::playlist_sync::{normalize_text, normalize_title, strip_title_suffix, SyncTrack};
 use crate::infra::network::IoEvent;
 use crate::infra::youtube::playlists::{self, StoredTrack};
 use crate::infra::youtube::YouTubeSource;
@@ -47,18 +47,15 @@ impl YouTubeSyncClient {
 }
 
 impl SyncClient for YouTubeSyncClient {
-  async fn find_playlist(&self, name: &str) -> Result<Option<String>> {
+  async fn find_playlist(&self, wanted: &str) -> Result<Option<String>> {
     let path = self.path.clone();
     let file = tokio::task::spawn_blocking(move || playlists::load(&path))
       .await
       .context("YouTube playlists task failed")??;
-    Ok(
-      file
-        .playlists
-        .iter()
-        .find(|playlist| super::same_name(&playlist.name, name))
-        .map(|playlist| playlists::uri_for_playlist_id(&playlist.id)),
-    )
+    Ok(file.playlists.iter().find_map(|playlist| {
+      let uri = playlists::uri_for_playlist_id(&playlist.id);
+      super::is_wanted(wanted, &uri, &playlist.name).then_some(uri)
+    }))
   }
 
   async fn create_playlist(&self, name: &str) -> Result<String> {
@@ -82,7 +79,7 @@ impl SyncClient for YouTubeSyncClient {
     Ok(PlaylistRead::from(tracks))
   }
 
-  async fn resolve(&self, target: &SyncTrack) -> Result<Option<SyncTrack>> {
+  async fn resolve(&self, target: &SyncTrack, _tolerance_ms: u64) -> Result<Option<SyncTrack>> {
     let found = self
       .source
       .sync_search(&super::catalog_query(target))
@@ -90,9 +87,9 @@ impl SyncClient for YouTubeSyncClient {
     Ok(pick_youtube(target, &found).map(|index| found[index].clone()))
   }
 
-  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<()> {
+  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>> {
     if tracks.is_empty() {
-      return Ok(());
+      return Ok(Vec::new());
     }
     let uri = playlist_uri.to_string();
     let rows: Vec<StoredTrack> = tracks.iter().map(sync_to_stored_track).collect();
@@ -105,7 +102,7 @@ impl SyncClient for YouTubeSyncClient {
       })
       .await?;
     self.app.lock().await.dispatch(IoEvent::GetYouTubePlaylists);
-    Ok(())
+    Ok(Vec::new())
   }
 
   async fn remove(&self, playlist_uri: &str, keys: &[String]) -> Result<()> {
@@ -136,6 +133,7 @@ fn stored_to_sync_track(t: &StoredTrack) -> SyncTrack {
     isrc: None,
     title: t.title.clone(),
     artist: t.channel.clone(),
+    other_artists: Vec::new(),
     duration_ms: (t.duration_ms > 0).then_some(t.duration_ms),
   }
 }
@@ -161,13 +159,13 @@ const REUPLOAD_TOLERANCE_MS: u64 = 2_000;
 /// vetoes. Second choice: any channel, when the title matches and both
 /// durations are known and within [`REUPLOAD_TOLERANCE_MS`].
 fn pick_youtube(target: &SyncTrack, candidates: &[SyncTrack]) -> Option<usize> {
-  let title = normalize_text(&target.title);
+  let title = normalize_title(&target.title);
   if title.is_empty() {
     return None;
   }
-  let stripped = normalize_text(&strip_title_suffix(&target.title));
+  let stripped = normalize_title(&strip_title_suffix(&target.title));
   let title_ok = |candidate: &SyncTrack| {
-    let listed = normalize_text(&candidate.title);
+    let listed = normalize_title(&candidate.title);
     listed.contains(&title) || (!stripped.is_empty() && listed.contains(&stripped))
   };
   let own = candidates.iter().position(|candidate| {
@@ -222,6 +220,7 @@ mod tests {
       isrc: None,
       title: title.to_string(),
       artist: artist.to_string(),
+      other_artists: Vec::new(),
       duration_ms,
     }
   }
@@ -256,6 +255,16 @@ mod tests {
         "{title}"
       );
     }
+  }
+
+  #[test]
+  fn a_video_can_spell_the_part_number_in_another_way() {
+    let target = track("m1", "Song (Pt. 2)", "Ann", Some(180_000));
+    let candidates = [
+      track("x1", "Ann - Song (Part 1)", "Ann", Some(180_000)),
+      track("x2", "Ann - Song (Part 2)", "Ann", Some(180_000)),
+    ];
+    assert_eq!(pick_youtube(&target, &candidates), Some(1));
   }
 
   #[test]

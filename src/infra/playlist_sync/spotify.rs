@@ -1,5 +1,5 @@
 use super::{PlaylistRead, SyncClient};
-use crate::core::playlist_sync::{normalize_isrc, pick_candidate, SyncTrack};
+use crate::core::playlist_sync::{normalize_isrc, pick_candidate_within, SyncTrack};
 use crate::infra::network::requests::spotify_api_request_json_for;
 use crate::infra::network::search::SPOTIFY_SEARCH_LIMIT;
 use anyhow::{anyhow, Result};
@@ -34,19 +34,19 @@ impl SpotifyClient {
   }
 
   /// The ISRC query's hit, with a failed or empty query reading as no hit.
-  async fn resolve_by_isrc(&self, target: &SyncTrack) -> Option<SyncTrack> {
+  async fn resolve_by_isrc(&self, target: &SyncTrack, tolerance_ms: u64) -> Option<SyncTrack> {
     let isrc = normalize_isrc(target.isrc.as_deref()?);
     if isrc.is_empty() {
       return None;
     }
     let found = self.search(&isrc_query(&isrc), 5).await.ok()?;
-    let index = pick_candidate(target, &found)?;
+    let index = pick_candidate_within(target, &found, tolerance_ms)?;
     Some(found[index].clone())
   }
 }
 
 impl SyncClient for SpotifyClient {
-  async fn find_playlist(&self, name: &str) -> Result<Option<String>> {
+  async fn find_playlist(&self, wanted: &str) -> Result<Option<String>> {
     let me = spotify_api_request_json_for(Method::GET, "me", &[], None).await?;
     let me = me
       .get("id")
@@ -61,7 +61,7 @@ impl SyncClient for SpotifyClient {
         ("offset", offset.to_string()),
       ];
       let value = spotify_api_request_json_for(Method::GET, "me/playlists", &params, None).await?;
-      let (hit, count, has_next) = owned_playlist_on_page(&value, name, &me);
+      let (hit, count, has_next) = owned_playlist_on_page(&value, wanted, &me);
       if hit.is_some() {
         return Ok(hit);
       }
@@ -106,22 +106,22 @@ impl SyncClient for SpotifyClient {
     }
   }
 
-  async fn resolve(&self, target: &SyncTrack) -> Result<Option<SyncTrack>> {
-    if let Some(found) = self.resolve_by_isrc(target).await {
+  async fn resolve(&self, target: &SyncTrack, tolerance_ms: u64) -> Result<Option<SyncTrack>> {
+    if let Some(found) = self.resolve_by_isrc(target, tolerance_ms).await {
       return Ok(Some(found));
     }
     let found = self
       .search(&title_query(target), SPOTIFY_SEARCH_LIMIT)
       .await?;
-    Ok(pick_candidate(target, &found).map(|index| found[index].clone()))
+    Ok(pick_candidate_within(target, &found, tolerance_ms).map(|index| found[index].clone()))
   }
 
-  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<()> {
+  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>> {
     let path = format!("playlists/{}/items", playlist_id_of(playlist_uri));
     for chunk in tracks.chunks(WRITE_CHUNK) {
       spotify_api_request_json_for(Method::POST, &path, &[], Some(add_body(chunk))).await?;
     }
-    Ok(())
+    Ok(Vec::new())
   }
 
   async fn remove(&self, playlist_uri: &str, keys: &[String]) -> Result<()> {
@@ -216,6 +216,7 @@ fn playlist_id_of(uri: &str) -> &str {
 
 /// One raw item as the sync currency, under the key the caller can address it with.
 fn sync_track_of(raw: &RawTrack, key: String) -> SyncTrack {
+  let mut artists = raw.artists.iter().map(|artist| artist.name.clone());
   SyncTrack {
     key,
     isrc: raw
@@ -225,11 +226,8 @@ fn sync_track_of(raw: &RawTrack, key: String) -> SyncTrack {
       .filter(|isrc| !isrc.trim().is_empty())
       .cloned(),
     title: raw.name.clone(),
-    artist: raw
-      .artists
-      .first()
-      .map(|artist| artist.name.clone())
-      .unwrap_or_default(),
+    artist: artists.next().unwrap_or_default(),
+    other_artists: artists.collect(),
     duration_ms: raw.duration_ms.filter(|ms| *ms > 0),
   }
 }
@@ -311,27 +309,22 @@ fn create_body(name: &str) -> Value {
 
 /// The user's own playlist named `name` on one `me/playlists` page, as a URI, with
 /// the page's size and whether a next page exists.
-fn owned_playlist_on_page(page: &Value, name: &str, me: &str) -> (Option<String>, usize, bool) {
+fn owned_playlist_on_page(page: &Value, wanted: &str, me: &str) -> (Option<String>, usize, bool) {
   let empty = Vec::new();
   let items = page
     .get("items")
     .and_then(Value::as_array)
     .unwrap_or(&empty);
-  let hit = items
-    .iter()
-    .find(|item| {
-      let owner = item
-        .get("owner")
-        .and_then(|owner| owner.get("id"))
-        .and_then(Value::as_str);
-      owner == Some(me)
-        && item
-          .get("name")
-          .and_then(Value::as_str)
-          .is_some_and(|listed| super::same_name(listed, name))
-    })
-    .and_then(|item| item.get("id").and_then(Value::as_str))
-    .map(|id| format!("spotify:playlist:{id}"));
+  let hit = items.iter().find_map(|item| {
+    let owner = item
+      .get("owner")
+      .and_then(|owner| owner.get("id"))
+      .and_then(Value::as_str);
+    let id = item.get("id").and_then(Value::as_str)?;
+    let uri = format!("spotify:playlist:{id}");
+    let name = item.get("name").and_then(Value::as_str)?;
+    (owner == Some(me) && super::is_wanted(wanted, &uri, name)).then_some(uri)
+  });
   let has_next = page.get("next").is_some_and(|next| !next.is_null());
   (hit, items.len(), has_next)
 }
@@ -374,6 +367,7 @@ mod tests {
       isrc: None,
       title: title.to_string(),
       artist: artist.to_string(),
+      other_artists: Vec::new(),
       duration_ms: None,
     }
   }
@@ -459,6 +453,7 @@ mod tests {
     assert_eq!(read.tracks[0].isrc.as_deref(), Some("GBARL9300135"));
     assert_eq!(read.tracks[0].title, "Never Gonna Give You Up");
     assert_eq!(read.tracks[0].artist, "Rick Astley");
+    assert_eq!(read.tracks[0].other_artists, ["Someone Else"]);
     assert_eq!(read.tracks[0].duration_ms, Some(213573));
     let keys: Vec<&str> = read
       .not_syncable
@@ -553,6 +548,10 @@ mod tests {
     assert_eq!(
       owned_playlist_on_page(&page, "Road Trip", "me"),
       (Some("spotify:playlist:mine".to_string()), 2, false)
+    );
+    assert_eq!(
+      owned_playlist_on_page(&page, "spotify:playlist:mine", "me").0,
+      Some("spotify:playlist:mine".to_string())
     );
     assert_eq!(owned_playlist_on_page(&page, "Gym", "me"), (None, 2, false));
 
