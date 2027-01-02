@@ -3,7 +3,7 @@
 </h1>
 <p align="center">
   一个面向终端和桌面的快速音乐播放器，用 Rust 编写。<br>
-  通过内置客户端播放 Spotify，另外支持本地文件、Subsonic/Navidrome、网络电台、YouTube 和 Qobuz，macOS 上还支持 Apple Music。
+  通过内置客户端播放 Spotify，另外支持本地文件、Subsonic/Navidrome、网络电台、YouTube、YouTube Music 和 Qobuz，macOS 上还支持 Apple Music。
 </p>
 <p align="center">
   <a href="https://spotatui.com/download"><strong>下载</strong></a> · <a href="#安装">安装</a> · <a href="docs/README.md">文档</a> · <a href="CONTRIBUTING.md">贡献</a> · <a href="https://spotatui.com/discord">Discord</a>
@@ -46,11 +46,11 @@
 
 ## 关于
 
-spotatui 是一个拥有两个前端的音乐播放器：桌面应用和终端应用。它们共享同一个登录、同一份配置和同一份收听历史。Spotify 是可选的——它是七种音源之一。
+spotatui 是一个拥有两个前端的音乐播放器：桌面应用和终端应用。它们共享同一个登录、同一份配置和同一份收听历史。Spotify 是可选的，它是八种音源之一。
 
 - 同步歌词，以及实时音频可视化。
 - 一个可以混合不同音源曲目的播放队列。
-- [播放列表同步](docs/playlist-sync.md)：把一份播放列表镜像到 Spotify、Qobuz、Subsonic 或 YouTube。
+- [播放列表同步](docs/playlist-sync.md)：把一份播放列表镜像到 Spotify、Qobuz、Subsonic、YouTube 或 YouTube Music。
 - [Lua 插件](PLUGINS.md)：命令、按键、弹窗和主题。
 - 应用内置 [AI DJ](docs/ai-dj.md)，或者让你的编程代理通过 [MCP](docs/mcp-setup.md) 当 DJ。
 - 本地收听历史，附带统计和可分享的年度回顾。
@@ -62,7 +62,7 @@ spotatui 最初是 [spotify-tui](https://github.com/Rigellute/spotify-tui) 的�
 
 ## 安装
 
-Spotify 是可选的：本地文件、网络电台和 YouTube 无需账号即可使用，Subsonic/Navidrome 和 Qobuz 则需要相应的账号。
+Spotify 是可选的：本地文件、网络电台、YouTube 和 YouTube Music 无需账号即可使用，Subsonic/Navidrome 和 Qobuz 则需要相应的账号。
 
 **桌面应用**
 
@@ -109,10 +109,11 @@ Homebrew、Nix、Void、`.deb` 包以及从源码构建都在[安装指南](docs
 | **Subsonic / Navidrome** | 一个服务器账号 |
 | **网络电台** | 什么都不需要（来自 [radio-browser.info](https://www.radio-browser.info) 的 30k+ 电台） |
 | **YouTube** | `PATH` 中有 [yt-dlp](https://github.com/yt-dlp/yt-dlp) |
+| **YouTube Music** | 什么都不需要（登录 Google 后可使用[你的音乐库](docs/youtube-music.md)） |
 | **Qobuz** | 一个付费 Qobuz 账号 |
 | **Apple Music** | macOS 和“音乐”App |
 
-本地文件、Subsonic、网络电台、YouTube 和 Qobuz 通过 spotatui 自己的音频引擎播放。Apple Music 在“音乐”App 中播放，spotatui 充当它的遥控器。每种音源的设置见[配置](docs/configuration.md)。
+本地文件、Subsonic、网络电台、YouTube、YouTube Music 和 Qobuz 通过 spotatui 自己的音频引擎播放。Apple Music 在“音乐”App 中播放，spotatui 充当它的遥控器。每种音源的设置见[配置](docs/configuration.md)。
 
 Spotify 在 spotatui 本身中播放，也可以在任意 Spotify Connect 设备上播放，或在你网络中的 Cast 和 Connect 音箱上播放。参见 [Spotify 在哪里播放](docs/native-streaming.md#where-spotify-plays)。对于无损音频，或内置播放无法播放的账号，spotatui 可以运行 Spotify 自己的播放器：参见 [Soloist](docs/soloist.md)。
 

@@ -202,16 +202,21 @@ a plugin's tools carry its name too):
 | `list_playlists` | Your playlists with their URIs, track counts and whether you own them |
 | `get_album` | An album's artists, release year and tracks |
 | `get_artist` | An artist's top tracks and albums |
-| `list_devices` | Your Spotify Connect devices and which one is active |
-| `transfer_playback` | Move playback to another Connect device |
+| `list_devices` | Your Spotify Connect devices and which one is active (Spotify only) |
+| `transfer_playback` | Move playback to another Connect device (Spotify only) |
 | `create_playlist` | Create a playlist, optionally with tracks |
 | `add_to_playlist` | Add tracks to a playlist you own or collaborate on |
 | `remove_from_playlist` | Remove one track from a playlist you own (destructive: the client asks you first) |
 | `like_tracks` | Add tracks to Liked Songs, or remove them |
 | `follow_artist` | Follow or unfollow an artist |
 
-The last ten are Spotify-only and the in-app DJ never calls them. A write takes at
-most 20 tracks per call.
+The in-app DJ never calls the last ten. A write takes at most 20 tracks per call.
+
+In a build with YouTube Music, the tools also work on that account. A `ytmusic:` URI
+always goes to YouTube Music. `search_tracks` asks Spotify first while you are logged
+in to it, then YouTube Music when it is the source on screen or the only account.
+`list_playlists` shows the playlists of both accounts, and tells when it could not
+read the YouTube Music ones. One write never mixes tracks of the two.
 
 Then confirm it end-to-end by calling `get_now_playing`. A successful call proves
 the whole chain. Report the result to the user and stop — setup is done.
@@ -228,7 +233,8 @@ the whole chain. Report the result to the user and stop — setup is done.
 | `spotatui mcp` seems to hang | Working as intended: that command is the server. Use `spotatui mcp status`. |
 | Client shows the server as failed | The client spawns `spotatui mcp`, which needs `spotatui` on its `PATH`. Re-register with the absolute path from `command -v spotatui`. |
 | Tools appear but every call returns "spotatui is not available" | The relay started but no player is running. Start spotatui. |
-| A tool returns "spotatui has no Spotify session" | The catalogue tools need Spotify. Log in from the spotatui UI. |
+| A tool returns "spotatui has no Spotify session" | The catalogue tools need Spotify for a Spotify item. Log in from the spotatui UI. |
+| A tool returns "YouTube Music: sign in to use this" | The library and playlist tools need a sign-in for a YouTube Music item. [Sign in](youtube-music.md#sign-in) in spotatui. |
 | Tracks are "not found" when queueing by name | Expected for a track that is not in the catalogue. `queue_tracks` reports which ones it dropped — read the result and pick alternatives. |
 | The first `search_tracks` says the playlist index is still building | Expected once per spotatui run. `owned` reflects Liked Songs only for that one search; the crawl runs in the background so every search after it is complete. Search again if it matters. |
 | `exclude_owned` returns "could not read your playlists" | The playlist crawl failed, so the filter could not run and nothing was queued rather than being queued unfiltered. Retry, or call again without `exclude_owned`. |
@@ -247,7 +253,8 @@ To undo everything: remove the server from your client
   find. Read the result rather than assuming everything was queued.
 * **Prefer `queue_tracks` over `play_now`** unless the user asked to hear
   something immediately; `play_now` interrupts what is playing.
-* **`search_tracks` tells you what they already have.** Every result is marked
+* **`search_tracks` tells you what they already have.** Every Spotify result, and
+  every YouTube Music result while they are signed in there, is marked
   `[owned]` or `[new]` — `owned` meaning it is in their Liked Songs or in a
   playlist they own or collaborate on. When they asked for something *new*, pick
   the ones marked new. When they asked for a specific track, queue it whether they

@@ -136,7 +136,7 @@ luminance_ceiling: 1
 
 The floor, the ceiling and `min_saturation` also apply to a list, so set them to `0`, `1` and `0` to keep your colors exact. `colors: accent` gives the amber look of earlier releases; of these three keys, only the ceiling changes it.
 
-The cover gradient works for Spotify, YouTube, Qobuz, Subsonic and local files with embedded art. Radio and Apple Music have no cover, so they use `fallback`.
+The cover gradient works for Spotify, YouTube, YouTube Music, Qobuz, Subsonic and local files with embedded art. Radio and Apple Music have no cover, so they use `fallback`.
 
 ## Contributing Themes
 

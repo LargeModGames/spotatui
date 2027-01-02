@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
+import { isLikedContext, sourceOf } from '@gui/format';
 import { songCount } from '@gui/libraryModel';
 import { lengthLine } from '@gui/pagesModel';
 import {
@@ -59,8 +60,8 @@ export default function PlaylistScreen() {
   // A playlist with no cover of its own shows the cover of its first song, as Spotify does.
   const image = info?.image_url ?? (params.image || null) ?? tracks.find((track) => track.image_url)?.image_url ?? null;
   const mine = !!uri && !!library?.editable.includes(uri) && !info?.collaborative;
-  const playsHere = liked ? !!item?.context_uri?.includes(':collection') : !!uri && item?.context_uri === uri;
-  const list = uri ? { source: 'Spotify' as const, uri } : null;
+  const playsHere = liked ? isLikedContext(item?.context_uri) : !!uri && item?.context_uri === uri;
+  const list = uri ? { source: sourceOf(uri) ?? 'Spotify', uri } : null;
   const ordered = useMemo(() => sortTracks(tracks, sort), [tracks, sort]);
   const filtering = query.trim() !== '';
   const match = useMemo(() => (filtering ? createTrackFilter(ordered) : null), [filtering, ordered]);
@@ -95,7 +96,9 @@ export default function PlaylistScreen() {
       ],
     });
   const owner = mine ? 'Your playlist' : info?.owner;
-  const meta = hasMore || tracks.length === 0 ? (total ? songCount(total) : 'Loading…') : lengthLine(tracks);
+  const loaded = liked ? !!likedSongs?.loaded : table?.uri === uri;
+  const whole = tracks.length > 0 ? lengthLine(tracks) : songCount(0);
+  const meta = loaded && !hasMore ? whole : total ? songCount(total) : 'Loading…';
   const noMatch = filtering && rows.length === 0 && !hasMore;
   const field = (
     <SearchField

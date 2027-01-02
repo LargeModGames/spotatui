@@ -19,11 +19,11 @@ export default function QueueScreen() {
   const { send, item, queue, next } = useQueue();
   const now = queue?.now;
   const queued = queue?.native ?? [];
-  const fromSpotify = next.slice(queued.length);
+  const fromContext = next.slice(queued.length);
   const clear = () => send('ClearQueue');
   const sections: { key: string; data: TrackInfo[] }[] = [];
   if (queued.length) sections.push({ key: 'queued', data: queued });
-  if (fromSpotify.length) sections.push({ key: 'spotify', data: fromSpotify });
+  if (fromContext.length) sections.push({ key: 'context', data: fromContext });
   // The core expects the native queue position, even for duplicate URIs.
   const queuedRow = (track: TrackInfo, position: number) => {
     const { uri, name } = track;
@@ -60,9 +60,9 @@ export default function QueueScreen() {
           {queued.map(queuedRow)}
         </Block>
       )}
-      {fromSpotify.length > 0 && (
+      {fromContext.length > 0 && (
         <Block title={item?.context_name ? `Next from ${item.context_name}` : 'Next up'}>
-          {fromSpotify.map((track, index) => (
+          {fromContext.map((track, index) => (
             <TrackRow key={`${index}-${track.uri}`} image={track.image_url} title={track.name} subtitle={track.artists.join(', ')} />
           ))}
         </Block>
@@ -91,7 +91,7 @@ export default function QueueScreen() {
         ) : null
       }
       renderSectionHeader={({ section }) => {
-        const gap = now || item || (section.key === 'spotify' && queued.length > 0) ? styles.gap : undefined;
+        const gap = now || item || (section.key === 'context' && queued.length > 0) ? styles.gap : undefined;
         return section.key === 'queued' ? (
           <View style={[styles.sectionRow, gap]}>
             <Text style={[type.label, styles.section]}>QUEUED BY YOU</Text>

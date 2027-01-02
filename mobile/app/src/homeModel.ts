@@ -2,6 +2,8 @@ import type { DiscoverPayload } from '@gui/bindings/DiscoverPayload';
 import type { DiscoverPlaylist } from '@gui/bindings/DiscoverPlaylist';
 import type { PlaylistInfo } from '@gui/bindings/PlaylistInfo';
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
+import { isLikedContext, sourceOf, uriOfId } from '@gui/format';
+import { sourceLabel } from '@gui/i18n';
 import { songCount } from '@gui/libraryModel';
 
 /** One row of cards, as Spotify's Home shows it. */
@@ -45,16 +47,21 @@ export function featureOf(
   const own = playlists.find((playlist) => playlist.uri === lastContext);
   if (own) return { uri: own.uri, name: own.name, image: own.image_url, byline: `Playlist · ${own.owner}`, track: null };
   const made = forYou.find((playlist) => playlist.uri === lastContext);
-  if (made) return { uri: made.uri, name: made.name, image: made.image_url, byline: 'Playlist · Spotify', track: null };
-  const track = albums.find((album) => `spotify:album:${album.album_id}` === newestAlbum) ?? albums[0];
+  if (made) return { uri: made.uri, name: made.name, image: made.image_url, byline: `Playlist · ${makerOf(made.uri)}`, track: null };
+  const track = albums.find((album) => album.album_id && uriOfId('album', album.album_id) === newestAlbum) ?? albums[0];
   if (!track?.album_id) return null;
   return {
-    uri: `spotify:album:${track.album_id}`,
+    uri: uriOfId('album', track.album_id),
     name: track.album,
     image: track.image_url,
     byline: `Album · ${track.artists.join(', ')}`,
     track,
   };
+}
+
+/** The service that made a playlist with no other owner. */
+export function makerOf(uri: string): string {
+  return sourceLabel(sourceOf(uri) ?? 'Spotify');
 }
 
 /** Every Made For You playlist once, in page order: a playlist can sit on two shelves. */
@@ -73,7 +80,7 @@ export function playlistRows(playlists: PlaylistInfo[], context?: string | null)
       image: null,
       title: 'Liked Songs',
       subtitle: 'Playlist',
-      playing: !!context?.includes(':collection'),
+      playing: isLikedContext(context),
     },
     ...playlists.map((playlist) => ({
       id: playlist.uri,

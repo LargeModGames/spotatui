@@ -32,6 +32,22 @@ public class SpotatuiCoreModule: Module {
     Function("setItem") { (key: String, value: String) in
       SessionStorage.lock.withLock { SessionStorage.items[key] = value }
     }
+
+    AsyncFunction("signInToYouTubeMusic") { (promise: Promise) in
+      guard let parent = self.appContext?.utilities?.currentViewController() else {
+        promise.reject("ERR_SIGN_IN", "no screen is open")
+        return
+      }
+      MainActor.assumeIsolated {
+        YouTubeMusicSignInController.present(from: parent) { outcome in
+          switch outcome {
+          case .signedIn: promise.resolve(true)
+          case .cancelled: promise.resolve(false)
+          case .failed(let message): promise.reject("ERR_SIGN_IN", message)
+          }
+        }
+      }
+    }.runOnQueue(.main)
   }
 }
 

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FlatList, StyleSheet, Text, View } from 'react-native';
+import { FlatList, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { AlbumInfo } from '@gui/bindings/AlbumInfo';
@@ -7,6 +7,7 @@ import type { ArtistInfo } from '@gui/bindings/ArtistInfo';
 import type { ListTarget } from '@gui/bindings/ListTarget';
 import type { PlaylistInfo } from '@gui/bindings/PlaylistInfo';
 import type { ShowInfo } from '@gui/bindings/ShowInfo';
+import { isLikedContext } from '@gui/format';
 import { songCount } from '@gui/libraryModel';
 
 import { openCollection } from '@/collections';
@@ -14,23 +15,28 @@ import { GlassScreen } from '@/components/Backdrop';
 import { BottomShade } from '@/components/BottomShade';
 import { Filters } from '@/components/Controls';
 import { MiniPlayer, TAB_SCREEN_SPACE } from '@/components/MiniPlayer';
+import { TabPage } from '@/components/TabPage';
 import { TrackRow } from '@/components/TrackRow';
+import { YouTubeMusicCard } from '@/components/YouTubeMusicCard';
 import { useChannel, useCoreSelect, useSend } from '@/core-context';
 import { usePlayback, usePlayContext } from '@/playback';
 import { Block, Fit, Screen, T } from '@/terminal/kit';
 import { useTerminal } from '@/terminal/term';
 import { type } from '@/theme';
 import { useVisitedTab } from '@/useVisitedTab';
+import { useShownLibrary } from '@/youtubeMusic';
 
 const FILTERS = ['Playlists', 'Albums', 'Artists', 'Podcasts'] as const;
 type Filter = (typeof FILTERS)[number];
 type LibraryItem = PlaylistInfo | AlbumInfo | ArtistInfo | ShowInfo;
 
 export default function LibraryTab() {
-  return useVisitedTab() ? <LibraryScreen /> : null;
+  const { key } = useShownLibrary();
+  return useVisitedTab() ? <LibraryScreen key={key} /> : null;
 }
 
 function LibraryScreen() {
+  const { signedOut } = useShownLibrary();
   const term = useTerminal();
   const send = useSend();
   const { item } = usePlayback();
@@ -95,7 +101,7 @@ function LibraryScreen() {
     }
     return <TrackRow inset={20} image={row.image_url} title={row.name} subtitle="Artist" round fallback="speaker" onPress={playRow} />;
   };
-  const filters = <Filters options={FILTERS} value={filter} onPick={pick} inset={20} />;
+  const filters = !signedOut && <Filters options={FILTERS} value={filter} onPick={pick} inset={20} />;
   const list = (
     <FlatList
       key={filter}
@@ -110,7 +116,7 @@ function LibraryScreen() {
             fallback="heart"
             title="Liked Songs"
             subtitle={likedCount ? `Playlist · ${songCount(likedCount)}` : 'Playlist'}
-            playing={!!item?.context_uri?.includes(':collection')}
+            playing={isLikedContext(item?.context_uri)}
             onPress={() => openCollection('playlist', 'liked')}
           />
         ) : null
@@ -124,6 +130,7 @@ function LibraryScreen() {
     />
   );
   if (term) {
+    if (signedOut) return <TabPage><YouTubeMusicCard /></TabPage>;
     return (
       <Screen>
         <Block round title="Library">{filters}</Block>
@@ -137,7 +144,7 @@ function LibraryScreen() {
         <Text style={[type.title, styles.title]}>Your Library</Text>
         {filters}
       </View>
-      {list}
+      {signedOut ? <ScrollView contentContainerStyle={styles.card}><YouTubeMusicCard /></ScrollView> : list}
       <BottomShade />
       <MiniPlayer />
     </GlassScreen>
@@ -148,4 +155,5 @@ const styles = StyleSheet.create({
   top: { gap: 14, paddingBottom: 8 },
   title: { paddingHorizontal: 20 },
   empty: { paddingHorizontal: 20, paddingTop: 16 },
+  card: { paddingHorizontal: 20, paddingTop: 6, paddingBottom: TAB_SCREEN_SPACE + 24 },
 });

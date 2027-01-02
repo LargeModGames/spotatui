@@ -4,9 +4,28 @@ Playlist sync keeps one playlist copied onto other sources. You pick a **master*
 playlist and one or more **mirrors**, and every run adds the tracks that a
 mirror does not have yet and removes the ones that left the master.
 
-Spotify, Qobuz, Subsonic and YouTube can each be a master or a mirror. Local Files, Internet Radio and Apple Music cannot be linked: a local
+Spotify, Qobuz, Subsonic, YouTube and YouTube Music can each be a master or a
+mirror. Local Files, Internet Radio and Apple Music cannot be linked: a local
 playlist is a directory on disk, radio has stations rather than playlists, and
 spotatui does not edit Apple Music playlists.
+
+## Copy a Spotify playlist to YouTube Music
+
+The same steps work for every other pair of sources.
+
+1. [Log in to Spotify](installation.md#connecting-to-spotify), and
+   [sign in to YouTube Music](youtube-music.md#sign-in).
+2. In the terminal app, press `d` and make Spotify the source.
+3. Highlight the playlist in the sidebar and press `M`.
+4. Pick **YouTube Music** and press Enter.
+
+spotatui creates a private playlist with the same name in your YouTube Music
+account, or uses the one you already have, and adds the songs. The Playlist sync
+screen opens and shows the first songs that have no match.
+
+The two playlists stay linked, and every start of spotatui syncs them again. If
+you want a single copy, press `D` on the Playlist sync screen when the run is
+done: the link goes and the playlist stays.
 
 ## What a link is
 
@@ -44,8 +63,13 @@ Nothing is ever copied back from a mirror onto the master.
 
 Before a run removes anything, it reads the master a second time. When the two
 reads differ, or when one fails, that link removes nothing, and the next run looks
-again. When the answer to a removal is lost, the next run counts the copies on the
-mirror first, so it does not take your own copy too.
+again. A YouTube Music list that did not arrive completely is a failed read. When the
+answer to a removal is lost, the next run counts the copies on the mirror first,
+so it does not take your own copy too.
+
+A YouTube Music song can disappear from the service, and its entry then no
+longer tells which song it was. In a master, such an entry removes nothing from
+a mirror. In a mirror, the sync searches for another version of the song.
 
 ## Both directions
 
@@ -80,8 +104,10 @@ one. Remove a link that you no longer use, because its tracks count too.
 For each master track that has no pair yet, the sync searches the mirror source
 and takes the best candidate that is the same recording:
 
-1. **ISRC.** The recording code that both tracks carry.
-2. **Title, artist and duration.** The durations can differ by two seconds.
+1. **ISRC.** The recording code that both tracks carry. YouTube Music has none, so a
+   song there always matches by title, artist and duration.
+2. **Title, artist and duration.** The durations can differ by two seconds, or by
+   four when YouTube Music is on either side.
    - A label for the same recording does not count, such as `- 2011 Remaster`,
      `- Mono`, `(Bonus Track)` or the name of a guest.
    - A label for another recording does count. A live, acoustic or remix version,
@@ -102,7 +128,8 @@ is close. A video on any other channel is taken only when the durations are with
 two seconds.
 
 Every resolved pair is remembered per mirror. If an add fails, its search result
-is kept for retry. The pair follows the
+is kept for retry. A track that a YouTube Music playlist refuses is listed as
+unmatched instead, so a later run can find another version. The pair follows the
 master once sync sees the track on the mirror or successfully adds it. On the first
 run of a YouTube mirror, sync searches YouTube Music once per track it needs to
 place, and `yt-dlp` only when that search fails for another reason than a rate
@@ -122,8 +149,8 @@ screen, with one of three reasons. The screen shows the first ones, and
 
 | Reason | Meaning |
 |--------|---------|
-| `no match` | The mirror source returned nothing that is the same recording |
-| `cannot sync` | The master track cannot be mirrored at all, such as a local file in a Spotify playlist or a podcast episode |
+| `no match` | The mirror source returned nothing that is the same recording, or its playlist refused the track |
+| `cannot sync` | The master track cannot be mirrored at all, such as a local file in a Spotify playlist, a podcast episode or a deleted YouTube Music song |
 | `search failed` | The search itself failed, and the message is what the source said |
 
 The list is rebuilt on every run, so a track that becomes available simply stops
@@ -140,8 +167,8 @@ playlist in the sidebar and press `M`. The browser page and the desktop app can 
 and remove links, but not make one.
 
 A picker lists the other sources that can take a mirror: the ones compiled into
-this build, with Spotify only while a session exists and Subsonic only with a
-server configured. A source that already
+this build, with Spotify only while a session exists, Subsonic only with a
+server configured and YouTube Music only with a sign-in. A source that already
 mirrors this playlist is left out. Enter looks for a playlist of yours on that
 source and adopts it: the one that a link already copies to the master, or else one
 with the master's name. When there is none, it creates an empty one. Then it
@@ -182,8 +209,10 @@ is saved after every batch, so a run cut short by quitting continues where it
 stopped on the next start. The status bar counts the progress every ten searched
 tracks.
 
-A YouTube mirror is the slow one, because every track needs a search on the first
-run, so a long playlist can take minutes. It sends about one search per second.
+YouTube and YouTube Music mirrors are the slow ones, because every track needs a
+search on the first run, so a long playlist can take minutes. A YouTube mirror
+sends about one search per second. A YouTube Music mirror sends about three
+requests per second, with one or two searches per track.
 
 When YouTube Music rate limits spotatui, the run stops and keeps what it found, and
 the next run continues. Wait before you start it: spotatui sends nothing for one
@@ -209,7 +238,8 @@ The command needs no Spotify login when no link uses Spotify, so a Qobuz to
 Subsonic link syncs on a machine with no Spotify session. A link whose source is
 not connected, not logged in, not configured, not reachable, or not compiled into
 your build is **skipped** with a message, and so is a link whose master changes
-during the run. A skip is not a failure.
+during the run. A skip is not a failure. A YouTube Music sign-in that ends during a
+run is a failure: the link stops, and nothing is removed.
 
 Exit code: zero when every link ran or was skipped, non-zero when a link failed,
 for instance when a write was rejected or a rate limit stopped the run. It is also
@@ -248,11 +278,18 @@ links:
 ```
 
 - `id` is any string, unique in the file. It is what `--link` matches exactly.
-- `source` is one of `Spotify`, `Qobuz`, `Subsonic`, `YouTube`, spelled exactly like that.
+- `source` is one of `Spotify`, `Qobuz`, `Subsonic`, `YouTube`,
+  `YouTubeMusic`, spelled exactly like that.
 - `playlist_uri` is the URI spotatui uses for that playlist:
-  `spotify:playlist:<id>`, `qobuz:playlist:<id>`, `subsonic:playlist:<id>`, or
-  `youtube:playlist:<id>` from `youtube_playlists.yml`.
+  `spotify:playlist:<id>`, `qobuz:playlist:<id>`, `subsonic:playlist:<id>`,
+  `youtube:playlist:<id>` from `youtube_playlists.yml`, or
+  `ytmusic:playlist:<id>` with the id after `list=` in a YouTube Music link.
 - `name` is a label only, used in the report and by `--link`.
+
+A spotatui that does not know YouTube Music cannot read a file with a
+`YouTubeMusic` link. It reports a malformed file, syncs no link at all, and
+leaves the file as it is. A newer spotatui then goes on where it stopped. To use
+the file with the older one, remove those links first.
 
 ## Notes
 
@@ -261,4 +298,9 @@ links:
   no lock file, so do not run the CLI while the app is syncing.
 - **A YouTube mirror is local only.** It is the `youtube_playlists.yml` file on
   this machine, not a playlist in a YouTube account, so your phone never sees it.
-
+  A YouTube Music mirror is a playlist in your account. It is private when the sync
+  created it. It belongs to the channel that was in use when you made the link, and
+  the sync can change it only while you use that channel.
+- **Lists of the account are no playlists.** The liked songs, the saved episodes
+  and the mixes of YouTube Music cannot be linked: they show other songs after a
+  switch of the channel, and a run would replace the whole mirror.

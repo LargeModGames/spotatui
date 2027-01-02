@@ -16,6 +16,21 @@ colors under **Settings > Theme Preset**. New phone installs start with Amber.
   <img src="../screenshots/terminal-player.png" width="30%" alt="Terminal player showing cover art, lyrics and playback controls">
 </p>
 
+## Music sources
+
+Choose Spotify or YouTube Music at the first launch, or later under
+**Settings > Music source**. Search and playback on YouTube Music work with no
+account. **Sign in with Google** adds the library of an account: the module opens
+Google's page in the web view of the phone, with that web view's own user agent
+and an empty cookie store, and hands the cookies to the core in native code
+(`signInToYouTubeMusic`). They never reach JavaScript. Google can refuse a sign-in
+in a web view of an app ("This browser or app may not be secure"). The app does
+not try to get around that check.
+
+On iOS the cookie store of that page is in memory. Android has one store on the
+disk for the whole app, so the module clears it when the page opens and closes.
+When Android ended the app behind the page, the next start clears it.
+
 ## Build and run on a device
 
 You need the Android SDK and NDK 27.1.12297006, JDK 17, Node, and
@@ -46,8 +61,9 @@ reloads through Metro.
 ## iOS (experimental)
 
 The same Expo app builds for iOS on a Mac. The core builds for
-`aarch64-apple-ios`, `../core/src/ios.rs` exports its C entry (`spotatui_start`
-and `spotatui_free`), and the Swift half of `modules/spotatui-core` calls it.
+`aarch64-apple-ios`, `../core/src/ios.rs` exports its C entry (`spotatui_start`,
+`spotatui_sign_in_youtube_music`, `spotatui_cancel_youtube_music_sign_in` and
+`spotatui_free`), and the Swift half of `modules/spotatui-core` calls it.
 There is no simulator build: the core library has one slice, arm64 devices.
 
 `ios.rs` also gives the playing song, its cover and its position to the lock

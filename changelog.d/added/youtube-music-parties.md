@@ -1,0 +1,1 @@
+- **Listening Party works with YouTube Music.** Choose YouTube Music before hosting or joining to follow the same song or episode and share playback controls.
