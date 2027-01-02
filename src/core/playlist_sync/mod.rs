@@ -1,5 +1,5 @@
 //! The pure playlist-sync engine: the link model, the per-mirror diff and the
-//! track matcher. `plan` and `pick_candidate` take scalars and return plain
+//! track matcher. `plan` and `pick_candidate_within` take scalars and return plain
 //! data, so every rule is unit tested without a network or a clock. The master
 //! wins: a matched track deleted on the mirror comes back, and a track the sync
 //! never added is never touched. `store` is the only part that touches the disk.
@@ -10,12 +10,13 @@ use crate::core::source::Source;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 
 /// Duration window for a title match, widened by the sources that report whole seconds.
-const DURATION_TOLERANCE_MS: u64 = 2_000;
+pub const DURATION_TOLERANCE_MS: u64 = 2_000;
 
 /// One track as a source reports it, reduced to what matching needs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SyncTrack {
   /// The source-native track id, which is what a match is stored by.
   pub key: String,
@@ -23,6 +24,7 @@ pub struct SyncTrack {
   pub title: String,
   /// The first credited artist only.
   pub artist: String,
+  pub other_artists: Vec<String>,
   pub duration_ms: Option<u64>,
 }
 
@@ -55,6 +57,10 @@ pub struct Mirror {
   /// Search results that can be retried but cannot authorize a removal.
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub pending_matches: BTreeMap<String, String>,
+  /// The copies that stay of each track in an unfinished removal, so that a retry
+  /// does not take one more.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub removing: BTreeMap<String, usize>,
   #[serde(default)]
   pub unmatched: Vec<Unmatched>,
   /// RFC 3339 stamp of the last finished run.
@@ -122,6 +128,7 @@ impl Mirror {
       endpoint,
       matches: BTreeMap::new(),
       pending_matches: BTreeMap::new(),
+      removing: BTreeMap::new(),
       unmatched: Vec::new(),
       last_run: None,
     }
@@ -144,6 +151,7 @@ impl Mirror {
   /// Close a run: replace the unmatched list and stamp `at` as the last run.
   pub fn finish_run(&mut self, unmatched: Vec<Unmatched>, at: String) {
     self.unmatched = unmatched;
+    self.removing.clear();
     self.last_run = Some(at);
   }
 }
@@ -207,8 +215,29 @@ pub fn plan(
   out
 }
 
-/// Index of the candidate that is the same recording as `target`, if any.
-pub fn pick_candidate(target: &SyncTrack, candidates: &[SyncTrack]) -> Option<usize> {
+/// Index of the candidate that is the same recording as `target`, if any. The same
+/// first artist wins, then the same title over one that is the same without its
+/// suffix, and then the closest length.
+pub fn pick_candidate_within(
+  target: &SyncTrack,
+  candidates: &[SyncTrack],
+  tolerance_ms: u64,
+) -> Option<usize> {
+  pick(target, candidates, tolerance_ms, false)
+}
+
+/// Index of the playlist row that already is `target`. A row with a suffix that
+/// `target` does not have can be another song, so only a search can accept it.
+pub fn pick_held(target: &SyncTrack, rows: &[SyncTrack], tolerance_ms: u64) -> Option<usize> {
+  pick(target, rows, tolerance_ms, true)
+}
+
+fn pick(
+  target: &SyncTrack,
+  candidates: &[SyncTrack],
+  tolerance_ms: u64,
+  whole_titles: bool,
+) -> Option<usize> {
   let wanted_isrc = normalized_isrc_of(target);
   let isrc_hit = wanted_isrc.as_deref().and_then(|isrc| {
     candidates
@@ -219,59 +248,210 @@ pub fn pick_candidate(target: &SyncTrack, candidates: &[SyncTrack]) -> Option<us
     return isrc_hit;
   }
 
-  let title = normalize_text(&target.title);
+  let title = normalize_title(&target.title);
   if title.is_empty() {
     return None;
   }
-  let stripped = normalize_text(&strip_title_suffix(&target.title));
-  let artist = normalize_text(&target.artist);
-  candidates.iter().position(|candidate| {
-    let listed = normalize_text(&candidate.title);
-    (listed == title || (!stripped.is_empty() && listed == stripped))
-      && normalize_text(&candidate.artist) == artist
-      && durations_match(target.duration_ms, candidate.duration_ms)
-  })
+  let (stripped, credited) = base_title(target);
+  // The short form with the surname that `stripped` does not have.
+  let short = normalize_title(&split_title_suffix(&target.title).0);
+  let plain = title_without_credits(&target.title);
+  let artist = compact_name(&target.artist);
+  let rank = |candidate: &SyncTrack| {
+    let distance = match (target.duration_ms, candidate.duration_ms) {
+      (Some(left), Some(right)) => Some(left.abs_diff(right)),
+      _ => None,
+    };
+    // The cheap check goes first: a link compares each track with each row.
+    if distance.is_some_and(|ms| ms > tolerance_ms) {
+      return None;
+    }
+    let has_other_lead = compact_name(&candidate.artist) != artist;
+    if has_other_lead
+      && !is_credited(&candidate.artist, target)
+      && !is_credited(&target.artist, candidate)
+    {
+      return None;
+    }
+    let distance = distance.unwrap_or(u64::MAX);
+    let listed = normalize_title(&candidate.title);
+    if listed == title {
+      return Some((has_other_lead, 0, distance));
+    }
+    let (base, has_credit) = base_title(candidate);
+    // Without its length, a longer title can be another edition.
+    let can_strip = !whole_titles && distance != u64::MAX;
+    let uncredited = title_without_credits(&candidate.title);
+    let is_same = listed == stripped
+      || listed == short
+      || (can_strip && base == stripped)
+      || (distance != u64::MAX && [&plain, &stripped, &short].contains(&&uncredited));
+    let title_rank = 1 + u8::from(credited != has_credit);
+    (is_same && !stripped.is_empty()).then_some((has_other_lead, title_rank, distance))
+  };
+  let ranked = candidates.iter().enumerate();
+  ranked
+    .filter_map(|(index, candidate)| Some((rank(candidate)?, index)))
+    .min()
+    .map(|(_, index)| index)
+}
+
+/// The normalized title without its ignorable parts, and whether a collaborator
+/// credit was among them. "Einaudi: Experience" is "Experience" for Ludovico Einaudi.
+fn base_title(track: &SyncTrack) -> (String, bool) {
+  let (title, credited) = split_title_suffix(&track.title);
+  let is_surname = |name: &str| {
+    let name = normalize_text(name);
+    let mut artists = iter::once(&track.artist).chain(&track.other_artists);
+    artists.any(|artist| normalize_text(artist).split(' ').next_back() == Some(&name))
+  };
+  let piece = title.split_once(": ").filter(|(name, _)| is_surname(name));
+  let title = piece.map_or(title.as_str(), |(_, piece)| piece);
+  (normalize_title(title), credited)
+}
+
+/// The normalized title without the brackets that name a guest or a film. Every other
+/// label stays, because it can name another recording.
+fn title_without_credits(title: &str) -> String {
+  let mut kept = String::new();
+  let mut rest = title;
+  while let Some((before, bracket)) = rest.split_once(['(', '[']) {
+    let Some((text, after)) = bracket.split_once([')', ']']) else {
+      break;
+    };
+    let label = normalize_text(text);
+    let is_film = label.starts_with("from ") && !names_another_recording(&label);
+    kept.push_str(before);
+    if !is_film && !is_collaborator_credit(&label) {
+      kept.push_str(&format!(" {text} "));
+    }
+    rest = after;
+  }
+  normalize_title(&(kept + rest))
+}
+
+/// Whether `track` credits this artist, or every artist of a joined name such as
+/// "Ann & Bob". One part alone proves nothing: it can be a part of a band name.
+fn is_credited(name: &str, track: &SyncTrack) -> bool {
+  let credits: Vec<&String> = iter::once(&track.artist)
+    .chain(&track.other_artists)
+    .collect();
+  let whole = compact_name(name);
+  if !whole.is_empty() && credits.iter().any(|credit| compact_name(credit) == whole) {
+    return true;
+  }
+  let parts = split_names(name);
+  // "Crosby, Stills & Nash" is not "Crosby, Stills, Nash & Young".
+  let listed: Vec<String> = credits
+    .iter()
+    .map(|credit| split_names(credit))
+    .filter(|names| names.iter().all(|name| parts.contains(name)))
+    .flatten()
+    .collect();
+  parts.len() > 1 && parts.iter().all(|part| listed.contains(part))
+}
+
+/// The names in one name field, each in its [`compact_name`] form.
+fn split_names(field: &str) -> Vec<String> {
+  let spaced = field.replace([',', '&', '|', '/'], " & ");
+  let words: Vec<&str> = spaced.split_whitespace().collect();
+  let names = words.split(|word| {
+    let word = word.trim_end_matches('.').to_lowercase();
+    matches!(word.as_str(), "&" | "feat" | "ft" | "x" | "vs" | "\u{3bb}")
+  });
+  names
+    .map(|name| compact_name(&name.join(" ")))
+    .filter(|name| !name.is_empty())
+    .collect()
+}
+
+/// An artist name without its spaces and without "and", so that "K.K." is "KK".
+fn compact_name(name: &str) -> String {
+  let normalized = normalize_text(name);
+  normalized
+    .split(' ')
+    .filter(|word| *word != "and")
+    .collect()
 }
 
 /// The title without trailing annotations, except labels for a different recording.
+#[cfg(any(test, feature = "qobuz", feature = "subsonic", feature = "youtube"))]
 pub fn strip_title_suffix(title: &str) -> String {
-  let mut out = title.trim();
-  loop {
-    if out.ends_with([')', ']']) {
-      if let Some(open) = out.rfind(['(', '[']).filter(|open| *open > 0) {
-        if !is_ignorable_title_suffix(&out[open + 1..out.len() - 1]) {
-          break;
-        }
-        out = out[..open].trim_end();
-        continue;
-      }
-    }
-    if let Some(dash) = out.rfind(" - ").filter(|dash| *dash > 0) {
-      if !is_ignorable_title_suffix(&out[dash + 3..]) {
-        break;
-      }
-      out = out[..dash].trim_end();
-      continue;
-    }
-    break;
-  }
-  out.to_string()
+  split_title_suffix(title).0
 }
 
-fn is_ignorable_title_suffix(suffix: &str) -> bool {
-  let normalized = normalize_text(suffix);
-  let mut words = normalized.split_whitespace();
-  // A collaborator credit names people, so a word like "Live" inside it is a
-  // name, not a version marker.
-  if let Some("feat" | "ft" | "featuring" | "with") = words.clone().next() {
-    return words.nth(1).is_some();
+/// The title without its ignorable annotations, and whether a collaborator credit
+/// was among them.
+fn split_title_suffix(title: &str) -> (String, bool) {
+  let mut out = title.trim();
+  let mut credited = false;
+  loop {
+    let dash = || {
+      let dash = out.rfind(" - ").filter(|dash| *dash > 0)?;
+      Some((dash, &out[dash + 3..]))
+    };
+    let Some((end, suffix)) = trailing_bracket(out).or_else(dash) else {
+      break;
+    };
+    let suffix = normalize_text(suffix);
+    let is_credit = is_collaborator_credit(&suffix);
+    if !is_credit && names_another_recording(&suffix) {
+      // "Song (feat. Ann) - Bob Remix"
+      let (song, label) = out.split_at(end);
+      let credit =
+        trailing_bracket(song).filter(|(_, text)| is_collaborator_credit(&normalize_text(text)));
+      if let Some((open, _)) = credit {
+        let song = song[..open].trim_end();
+        return (format!("{song} {}", label.trim_start()), true);
+      }
+      break;
+    }
+    credited |= is_credit;
+    out = out[..end].trim_end();
   }
-  !words.any(|word| {
-    matches!(
-      word,
-      "live" | "acoustic" | "demo" | "instrumental" | "remix" | "mix"
-    )
-  })
+  (out.to_string(), credited)
+}
+
+/// The start and the text of the brackets that end this title.
+fn trailing_bracket(title: &str) -> Option<(usize, &str)> {
+  let title = title.trim_end();
+  let inside = title.strip_suffix([')', ']'])?;
+  let open = inside.rfind(['(', '[']).filter(|open| *open > 0)?;
+  Some((open, &inside[open + 1..]))
+}
+
+/// A credit names people, so a word like "Live" inside it is a name, not a version marker.
+fn is_collaborator_credit(suffix: &str) -> bool {
+  let mut words = suffix.split_whitespace();
+  matches!(words.next(), Some("feat" | "ft" | "featuring" | "with")) && words.next().is_some()
+}
+
+fn names_another_recording(suffix: &str) -> bool {
+  matches!(suffix, "feat" | "ft" | "featuring" | "with")
+    // Only at the start: in "From Film Part 1" the number belongs to the film.
+    || matches!(suffix.split(' ').next(), Some("part" | "parts" | "pt"))
+    // "Taylor's Version", also in "Taylor's Version - From The Vault"
+    || format!("{suffix} ").contains(" s version ")
+    || suffix.split_whitespace().any(|word| {
+      matches!(
+        word,
+        "live"
+          | "acoustic"
+          | "unplugged"
+          | "demo"
+          | "instrumental"
+          | "karaoke"
+          | "acapella"
+          | "acappella"
+          | "cappella"
+          | "remix"
+          | "mix"
+          | "reprise"
+          | "commentary"
+          | "sped"
+          | "slowed"
+      )
+    })
 }
 
 /// Uppercase an ISRC and drop its separators, so `gb-aaa-00-00001` is canonical.
@@ -284,6 +464,7 @@ pub fn normalize_isrc(value: &str) -> String {
 }
 
 /// Compose equivalent Unicode spellings, then lowercase and collapse punctuation.
+/// "&" and "+" read as "and".
 pub fn normalize_text(value: &str) -> String {
   let composed = ComposingNormalizerBorrowed::new_nfc().normalize(value);
   let mut out = String::with_capacity(composed.len());
@@ -296,10 +477,26 @@ pub fn normalize_text(value: &str) -> String {
       pending_space = false;
       out.extend(ch.to_lowercase());
     } else {
+      if matches!(ch, '&' | '+') {
+        if !out.is_empty() {
+          out.push(' ');
+        }
+        out.push_str("and");
+      }
       pending_space = true;
     }
   }
   out
+}
+
+/// [`normalize_text`] for a title, where "pt" reads as "part".
+pub fn normalize_title(title: &str) -> String {
+  let normalized = normalize_text(title);
+  let words = normalized.split(' ');
+  let words: Vec<&str> = words
+    .map(|word| if word == "pt" { "part" } else { word })
+    .collect();
+  words.join(" ")
 }
 
 /// A track's ISRC in canonical form, with a blank one read as absent.
@@ -309,14 +506,6 @@ fn normalized_isrc_of(track: &SyncTrack) -> Option<String> {
     .as_deref()
     .map(normalize_isrc)
     .filter(|isrc| !isrc.is_empty())
-}
-
-/// Whether two durations are one recording's; an absent one never vetoes.
-fn durations_match(left: Option<u64>, right: Option<u64>) -> bool {
-  match (left, right) {
-    (Some(left), Some(right)) => left.abs_diff(right) <= DURATION_TOLERANCE_MS,
-    _ => true,
-  }
 }
 
 /// What one run did, per link and in total.
@@ -367,6 +556,8 @@ pub enum SyncReason {
     feature: &'static str,
   },
   UnsupportedSource(Source),
+  /// Two reads of the master differ, so a missing track proves nothing.
+  MasterChanged,
   Unreachable {
     source: Source,
     error: String,
@@ -390,6 +581,7 @@ impl SyncReason {
       Self::UnsupportedSource(source) => {
         status.sync_source_unsupported(strings.sidebar.source_label(*source))
       }
+      Self::MasterChanged => status.sync_master_changed.to_string(),
       Self::Unreachable { source, error } => {
         status.sync_source_unreachable(strings.sidebar.source_label(*source), error)
       }
@@ -548,6 +740,10 @@ impl LinkOutcome {
 mod tests {
   use super::*;
 
+  fn pick_candidate(target: &SyncTrack, candidates: &[SyncTrack]) -> Option<usize> {
+    pick_candidate_within(target, candidates, DURATION_TOLERANCE_MS)
+  }
+
   #[test]
   fn structured_sync_reasons_keep_english_diagnostics_and_follow_the_display_table() {
     use crate::core::i18n::{EN, ZH_HANS, ZH_HANT};
@@ -571,6 +767,10 @@ mod tests {
       (
         SyncReason::UnsupportedSource(Source::Local),
         "Local Files playlists cannot be synced",
+      ),
+      (
+        SyncReason::MasterChanged,
+        "the playlist changed during the run, so nothing was removed",
       ),
       (
         SyncReason::Unreachable {
@@ -650,6 +850,7 @@ mod tests {
       isrc: None,
       title: title.to_string(),
       artist: artist.to_string(),
+      other_artists: Vec::new(),
       duration_ms: Some(duration_ms),
     }
   }
@@ -1037,6 +1238,265 @@ mod tests {
   fn a_withered_mix_suffix_stays_in_the_title() {
     let title = "I Don't Care (Withered Mix)";
     assert_eq!(strip_title_suffix(title), title);
+  }
+
+  #[test]
+  fn the_closest_length_wins_among_the_same_titles() {
+    let target = track("m1", "Creep", "Radiohead", 238_000);
+    let candidates = [
+      without_duration(track("x0", "Creep", "Radiohead", 0)),
+      track("x1", "Creep", "Radiohead", 239_900),
+      track("x2", "Creep", "Radiohead", 238_400),
+      track("x3", "Creep (Remastered)", "Radiohead", 238_000),
+    ];
+    assert_eq!(pick_candidate(&target, &candidates), Some(2));
+  }
+
+  #[test]
+  fn a_suffix_that_only_the_catalog_carries_is_forgiven_when_the_lengths_are_known() {
+    let target = track("m1", "Christmas Eve", "Kelly Clarkson", 180_000);
+    let bonus = track(
+      "x1",
+      "Christmas Eve (Bonus Track)",
+      "Kelly Clarkson",
+      181_000,
+    );
+    assert_eq!(
+      pick_candidate(&target, std::slice::from_ref(&bonus)),
+      Some(0)
+    );
+    assert_eq!(pick_candidate(&target, &[without_duration(bonus)]), None);
+  }
+
+  #[test]
+  fn the_edition_with_the_same_kind_of_credit_wins() {
+    let target = track("m1", "Dracula (with JENNIE)", "Tame Impala", 209_000);
+    let candidates = [
+      track("x1", "Dracula", "Tame Impala", 209_000),
+      track("x2", "Dracula (feat. JENNIE)", "Tame Impala", 210_000),
+    ];
+    assert_eq!(pick_candidate(&target, &candidates), Some(1));
+  }
+
+  #[test]
+  fn a_new_recording_of_the_artist_does_not_match_the_old_one() {
+    let old = track("x1", "Love Story", "Taylor Swift", 235_000);
+    let new = track(
+      "x2",
+      "Love Story (Taylor's Version)",
+      "Taylor Swift",
+      235_000,
+    );
+    assert_eq!(pick_candidate(&old, std::slice::from_ref(&new)), None);
+    assert_eq!(pick_candidate(&new, std::slice::from_ref(&old)), None);
+    for title in [
+      "Creep (Karaoke Version)",
+      "Creep (Acappella Version)",
+      "Creep (Reprise)",
+      "Creep - Sped Up",
+      "Love Story (Taylor's Version - From The Vault)",
+    ] {
+      assert_eq!(strip_title_suffix(title), title);
+    }
+  }
+
+  #[test]
+  fn a_numbered_part_is_a_different_recording() {
+    for (one, two) in [
+      ("Song (Part 1)", "Song (Part 2)"),
+      ("Song - Pt. 1", "Song (Pt. 2)"),
+      ("Song [Parts I-III]", "Song"),
+    ] {
+      let one = track("m1", one, "Ann", 180_000);
+      let two = track("x1", two, "Ann", 181_000);
+      assert_eq!(pick_candidate(&one, std::slice::from_ref(&two)), None);
+      assert_eq!(pick_candidate(&two, std::slice::from_ref(&one)), None);
+    }
+  }
+
+  #[test]
+  fn a_film_with_a_part_number_is_dropped_like_any_film() {
+    let plain = track("x1", "Song", "Ann", 180_000);
+    for title in [
+      "Song (From \"Film Part - 01\")",
+      "Song - From The Film: Sequel, Pt. 2",
+    ] {
+      assert_eq!(strip_title_suffix(title), "Song");
+      let master = track("m1", title, "Ann", 180_000);
+      let found = pick_candidate(&master, std::slice::from_ref(&plain));
+      assert_eq!(found, Some(0), "{title}");
+    }
+  }
+
+  #[test]
+  fn a_part_number_can_have_two_spellings() {
+    let master = track("m1", "Song (Pt. 2)", "Ann", 180_000);
+    let candidates = [
+      track("x1", "Song (Part 1)", "Ann", 180_000),
+      track("x2", "Song, Part 2", "Ann", 181_000),
+    ];
+    assert_eq!(pick_candidate(&master, &candidates), Some(1));
+    assert_eq!(pick_held(&master, &candidates, 2_000), Some(1));
+  }
+
+  #[test]
+  fn a_credit_can_stand_on_either_side_of_a_named_part() {
+    let master = track("m1", "Song (feat. Bob) - Part 1 - Home", "Ann", 180_000);
+    let rows = [
+      track("x1", "Song (Part 2 - Away) (feat. Bob)", "Ann", 180_000),
+      track("x2", "Song (Part 1 - Home) (feat. Bob)", "Ann", 180_000),
+    ];
+    assert_eq!(pick_candidate(&master, &rows), Some(1));
+    assert_eq!(pick_held(&master, &rows, 2_000), Some(1));
+  }
+
+  #[test]
+  fn a_held_row_can_have_other_credits_but_no_other_label() {
+    let held = |wanted: &str, title: &str| {
+      let row = track("x1", title, "Ann", 181_000);
+      pick_held(&track("m1", wanted, "Ann", 180_000), &[row], 2_000).is_some()
+    };
+    assert!(held("Song [3m25]", "Song (From The Film Music)"));
+    assert!(held(
+      "Song (feat. Bob)",
+      "Song [From Film: Score] (feat. Cid)"
+    ));
+    assert!(!held("Song", "Song (Spanish Version)"));
+    assert!(!held("Song", "Song (From The Live Session)"));
+    assert!(!held("Song", "Song (Remix) (feat. Bob)"));
+  }
+
+  fn by(artists: &[&str]) -> SyncTrack {
+    let mut song = track("m1", "Song", artists[0], 180_000);
+    song.other_artists = keys(&artists[1..]);
+    song
+  }
+
+  fn is_same(left: &[&str], right: &[&str]) -> bool {
+    let one_way = pick_candidate(&by(left), &[by(right)]).is_some();
+    assert_eq!(pick_candidate(&by(right), &[by(left)]).is_some(), one_way);
+    one_way
+  }
+
+  #[test]
+  fn a_song_can_name_its_artists_in_another_order() {
+    assert!(is_same(
+      &["Alan Walker", "Ava Max"],
+      &["Ava Max", "Alan Walker"]
+    ));
+    assert!(is_same(&["Ann", "Bob"], &["Bob"]));
+    assert!(is_same(&["K.K.", "Bob"], &["Bob", "KK"]));
+    assert!(is_same(&["Vishal-Shekhar"], &["Bob", "Vishal & Shekhar"]));
+    assert!(!is_same(&["Ann", "Bob"], &["Cy", "Dan"]));
+  }
+
+  #[test]
+  fn a_guest_or_a_composer_that_both_songs_share_is_not_enough() {
+    assert!(!is_same(
+      &["Vienna Orchestra", "Beethoven"],
+      &["Berlin Orchestra", "Beethoven"]
+    ));
+  }
+
+  #[test]
+  fn one_name_field_can_hold_every_artist() {
+    for joined in [
+      "Ann, Bob feat. Cy",
+      "Bob & Ann ft Cy",
+      "Ann | Bob | Cy",
+      "Ann/Bob/Cy",
+      "Ann x Bob vs. Cy",
+      "Ann \u{39b} Bob /\\ Cy",
+    ] {
+      assert!(is_same(&[joined], &["Ann", "Bob", "Cy"]), "{joined}");
+      assert!(is_same(&[joined], &["Cy & Ann, Bob"]), "{joined}");
+      assert!(!is_same(&[joined], &["Ann", "Bob"]), "{joined}");
+    }
+  }
+
+  #[test]
+  fn a_part_of_a_band_name_is_not_the_band() {
+    for (band, part) in [
+      ("Simon & Garfunkel", "Garfunkel"),
+      ("Earth, Wind & Fire", "Fire"),
+      ("AC/DC", "DC"),
+      ("Lil Nas X", "Lil Nas"),
+      ("X Ambassadors", "Ambassadors"),
+      ("The Queen Tribute Band", "Queen"),
+    ] {
+      assert!(is_same(&[band], &[band]), "{band}");
+      assert!(is_same(&[band, "Bob"], &["Bob", band]), "{band}");
+      assert!(!is_same(&[band], &[part]), "{band}");
+      assert!(!is_same(&[band, "Bob"], &[part]), "{band}");
+    }
+  }
+
+  #[test]
+  fn a_band_is_not_the_larger_band_that_holds_its_names() {
+    assert!(!is_same(
+      &["Crosby, Stills & Nash"],
+      &["Crosby, Stills, Nash & Young"]
+    ));
+    assert!(!is_same(&["Wind & Fire"], &["Bob", "Earth, Wind & Fire"]));
+  }
+
+  #[test]
+  fn the_same_first_artist_wins_over_a_shared_one() {
+    let mut remaster = by(&["Ann"]);
+    remaster.title = "Song (Remastered)".to_string();
+    let candidates = [by(&["Bob", "Ann"]), remaster];
+    assert_eq!(pick_candidate(&by(&["Ann", "Bob"]), &candidates), Some(1));
+  }
+
+  #[test]
+  fn a_credit_before_a_remix_label_is_dropped() {
+    let master = track("m1", "Kygo Jo (feat. Lyng) - Kygo Remix", "Kygo", 153_000);
+    let remix = track("x1", "Kygo Jo (Kygo Remix) (feat. Lyng)", "Kygo", 154_000);
+    let original = track("x2", "Kygo Jo (feat. Lyng)", "Kygo", 153_000);
+    assert_eq!(pick_candidate(&master, &[original, remix]), Some(1));
+    assert_eq!(
+      strip_title_suffix("Song (feat. Ann) (Bob Remix) [Remastered]"),
+      "Song (Bob Remix)"
+    );
+    assert_eq!(
+      strip_title_suffix("Song (Mono) - Bob Remix"),
+      "Song (Mono) - Bob Remix"
+    );
+  }
+
+  #[test]
+  fn a_title_can_start_with_the_surname_of_its_artist() {
+    let plain = track("m1", "Experience", "Ludovico Einaudi", 315_000);
+    let named = track("x1", "Einaudi: Experience", "Ludovico Einaudi", 315_000);
+    let other = track("x2", "Remix: Experience", "Ludovico Einaudi", 315_000);
+    assert_eq!(pick_candidate(&plain, &[other, named.clone()]), Some(1));
+    assert_eq!(pick_candidate(&named, &[plain]), Some(0));
+  }
+
+  #[test]
+  fn a_held_row_can_keep_the_surname_of_the_master_title() {
+    let title = "Einaudi: Experience (Remastered)";
+    let master = track("m1", title, "Ludovico Einaudi", 315_000);
+    let held = track("x1", "Einaudi: Experience", "Ludovico Einaudi", 315_000);
+    assert_eq!(pick_held(&master, &[held], 2_000), Some(0));
+  }
+
+  #[test]
+  fn an_and_sign_reads_as_the_word() {
+    let target = track(
+      "m1",
+      "Rock & Roll",
+      "Joan Jett and the Blackhearts",
+      175_000,
+    );
+    let same = track(
+      "x1",
+      "Rock and Roll",
+      "Joan Jett & the Blackhearts",
+      176_000,
+    );
+    assert_eq!(pick_candidate(&target, &[same]), Some(0));
+    assert_eq!(normalize_text("&Me + You"), "and me and you");
   }
 
   #[test]

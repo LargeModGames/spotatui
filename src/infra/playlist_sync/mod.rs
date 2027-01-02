@@ -1,6 +1,6 @@
 //! Cross-source playlist sync: opening a client per endpoint and running the
 //! engine's plan against it. Compiled unconditionally; the Spotify arm is always
-//! present and the other three follow their source's feature, so a slim build
+//! present and the others follow their source's feature, so a slim build
 //! reduces to Spotify-to-Spotify links.
 
 mod run;
@@ -47,6 +47,9 @@ impl SyncContext {
 pub(crate) struct PlaylistRead {
   pub tracks: Vec<SyncTrack>,
   pub not_syncable: Vec<SyncTrack>,
+  /// Entries that no longer tell their track, such as a deleted video. The key
+  /// is the entry's own.
+  pub lost: Vec<SyncTrack>,
 }
 
 impl PlaylistRead {
@@ -54,22 +57,33 @@ impl PlaylistRead {
   pub(crate) fn keys(&self) -> Vec<String> {
     self.tracks.iter().map(|track| track.key.clone()).collect()
   }
+
+  /// Whether both reads list the same entries in the same order.
+  fn same_entries(&self, other: &Self) -> bool {
+    let same = |one: &[SyncTrack], two: &[SyncTrack]| {
+      let keys = one.iter().map(|track| &track.key);
+      keys.eq(two.iter().map(|track| &track.key))
+    };
+    same(&self.tracks, &other.tracks)
+      && same(&self.not_syncable, &other.not_syncable)
+      && same(&self.lost, &other.lost)
+  }
 }
 
 impl From<Vec<SyncTrack>> for PlaylistRead {
-  /// A source with nothing unsyncable; `not_syncable` stays empty.
+  /// A source with nothing unsyncable; the other lists stay empty.
   fn from(tracks: Vec<SyncTrack>) -> Self {
     PlaylistRead {
       tracks,
-      not_syncable: Vec::new(),
+      ..Default::default()
     }
   }
 }
 
 /// One playlist endpoint a run reads and writes, in [`SyncTrack`] terms.
 pub(crate) trait SyncClient {
-  /// The URI of this user's own playlist named `name`, if one exists.
-  async fn find_playlist(&self, name: &str) -> Result<Option<String>>;
+  /// The URI of this user's own playlist with this name or URI, if one exists.
+  async fn find_playlist(&self, wanted: &str) -> Result<Option<String>>;
 
   /// A new, empty, private playlist named `name`; returns its URI on this source.
   async fn create_playlist(&self, name: &str) -> Result<String>;
@@ -77,13 +91,16 @@ pub(crate) trait SyncClient {
   /// Every track of `playlist_uri`, split into what can sync and what cannot.
   async fn read_playlist(&self, playlist_uri: &str) -> Result<PlaylistRead>;
 
-  /// The track on this source that is `target`, searched and picked here.
-  async fn resolve(&self, target: &SyncTrack) -> Result<Option<SyncTrack>>;
+  /// The track on this source that is `target`, searched and picked here. The two
+  /// lengths can differ by `tolerance_ms`.
+  async fn resolve(&self, target: &SyncTrack, tolerance_ms: u64) -> Result<Option<SyncTrack>>;
 
-  /// Append `tracks` to `playlist_uri`, in the order given.
-  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<()>;
+  /// Append `tracks` to `playlist_uri`, in the order given. Answers the keys
+  /// that the source refused; every other track is on the playlist.
+  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>>;
 
-  /// Remove every occurrence of each key from `playlist_uri`.
+  /// Remove the last occurrence of each key from `playlist_uri`; Spotify can only
+  /// remove every one.
   async fn remove(&self, playlist_uri: &str, keys: &[String]) -> Result<()>;
 }
 
@@ -103,7 +120,7 @@ impl SyncClients for SyncContext {
   }
 }
 
-/// The one client type a run uses; the three optional arms follow their source's feature.
+/// The one client type a run uses; the optional arms follow their source's feature.
 pub(crate) enum SourceClient {
   Spotify(Box<spotify::SpotifyClient>),
   #[cfg(feature = "qobuz")]
@@ -115,23 +132,23 @@ pub(crate) enum SourceClient {
 }
 
 impl SyncClient for SourceClient {
-  async fn find_playlist(&self, name: &str) -> Result<Option<String>> {
+  async fn find_playlist(&self, wanted: &str) -> Result<Option<String>> {
     match self {
-      SourceClient::Spotify(client) => client.find_playlist(name).await,
+      SourceClient::Spotify(client) => client.find_playlist(wanted).await,
       #[cfg(feature = "qobuz")]
-      SourceClient::Qobuz(source) => Ok(named_playlist(
+      SourceClient::Qobuz(source) => Ok(listed_playlist(
         &crate::core::source::MediaSource::playlists(source).await?,
         "qobuz:playlist:",
-        name,
+        wanted,
       )),
       #[cfg(feature = "subsonic")]
-      SourceClient::Subsonic(source) => Ok(named_playlist(
+      SourceClient::Subsonic(source) => Ok(listed_playlist(
         &crate::core::source::MediaSource::playlists(source).await?,
         "subsonic:playlist:",
-        name,
+        wanted,
       )),
       #[cfg(feature = "youtube")]
-      SourceClient::YouTube(client) => client.find_playlist(name).await,
+      SourceClient::YouTube(client) => client.find_playlist(wanted).await,
     }
   }
 
@@ -165,16 +182,16 @@ impl SyncClient for SourceClient {
     }
   }
 
-  async fn resolve(&self, target: &SyncTrack) -> Result<Option<SyncTrack>> {
+  async fn resolve(&self, target: &SyncTrack, tolerance_ms: u64) -> Result<Option<SyncTrack>> {
     match self {
-      SourceClient::Spotify(client) => client.resolve(target).await,
+      SourceClient::Spotify(client) => client.resolve(target, tolerance_ms).await,
       #[cfg(feature = "qobuz")]
       SourceClient::Qobuz(source) => {
         let found = source
           .sync_search(&catalog_query(target), CANDIDATE_LIMIT)
           .await?;
         Ok(
-          crate::core::playlist_sync::pick_candidate(target, &found)
+          crate::core::playlist_sync::pick_candidate_within(target, &found, tolerance_ms)
             .map(|index| found[index].clone()),
         )
       }
@@ -184,27 +201,29 @@ impl SyncClient for SourceClient {
           .sync_search(&catalog_query(target), CANDIDATE_LIMIT)
           .await?;
         Ok(
-          crate::core::playlist_sync::pick_candidate(target, &found)
+          crate::core::playlist_sync::pick_candidate_within(target, &found, tolerance_ms)
             .map(|index| found[index].clone()),
         )
       }
       #[cfg(feature = "youtube")]
-      SourceClient::YouTube(client) => client.resolve(target).await,
+      SourceClient::YouTube(client) => client.resolve(target, tolerance_ms).await,
     }
   }
 
-  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<()> {
+  async fn add(&self, playlist_uri: &str, tracks: &[SyncTrack]) -> Result<Vec<String>> {
     match self {
       SourceClient::Spotify(client) => client.add(playlist_uri, tracks).await,
       #[cfg(feature = "qobuz")]
       SourceClient::Qobuz(source) => {
         crate::core::source::PlaylistWriter::add_tracks(source, playlist_uri, &keys_of(tracks))
-          .await
+          .await?;
+        Ok(Vec::new())
       }
       #[cfg(feature = "subsonic")]
       SourceClient::Subsonic(source) => {
         crate::core::source::PlaylistWriter::add_tracks(source, playlist_uri, &keys_of(tracks))
-          .await
+          .await?;
+        Ok(Vec::new())
       }
       #[cfg(feature = "youtube")]
       SourceClient::YouTube(client) => client.add(playlist_uri, tracks).await,
@@ -228,34 +247,31 @@ impl SyncClient for SourceClient {
   }
 }
 
-/// Whether two playlist names are the same, trimmed and ignoring case.
-pub(crate) fn same_name(left: &str, right: &str) -> bool {
-  left.trim().eq_ignore_ascii_case(right.trim())
+/// Whether `wanted` is the URI of a playlist, or its name, trimmed and ignoring case.
+pub(crate) fn is_wanted(wanted: &str, uri: &str, name: &str) -> bool {
+  wanted == uri || wanted.trim().eq_ignore_ascii_case(name.trim())
 }
 
-/// The first listed playlist under `prefix` named `name`, as a URI.
+/// The first listed playlist under `prefix` with this name or URI, as a URI.
 #[cfg(any(feature = "qobuz", feature = "subsonic"))]
-fn named_playlist(
+fn listed_playlist(
   listing: &[crate::core::plugin_api::PlaylistInfo],
   prefix: &str,
-  name: &str,
+  wanted: &str,
 ) -> Option<String> {
   listing
     .iter()
-    .find(|playlist| playlist.uri.starts_with(prefix) && same_name(&playlist.name, name))
+    .find(|playlist| {
+      playlist.uri.starts_with(prefix) && is_wanted(wanted, &playlist.uri, &playlist.name)
+    })
     .map(|playlist| playlist.uri.clone())
 }
 
 /// The query a catalog search uses for one master track.
 #[cfg(any(feature = "qobuz", feature = "subsonic", feature = "youtube"))]
 fn catalog_query(target: &SyncTrack) -> String {
-  format!(
-    "{} {}",
-    target.artist,
-    crate::core::playlist_sync::strip_title_suffix(&target.title)
-  )
-  .trim()
-  .to_string()
+  let title = crate::core::playlist_sync::strip_title_suffix(&target.title);
+  format!("{} {title}", target.artist).trim().to_string()
 }
 
 /// The source-native ids of `tracks`, which is what both playlist writers take.
