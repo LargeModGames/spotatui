@@ -35,6 +35,7 @@ use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 
 pub use ahead::on_tick;
+pub(crate) use ahead::repeats_one;
 use ahead::Ahead;
 use provider::stream_cause;
 pub use provider::{source_of, OpenTrack, Provider};
@@ -185,13 +186,12 @@ impl ProgressivePlayback {
   /// The queue takes the sink: no track of this session may still arrive there.
   /// Returns the current row and where to resume it.
   pub fn leave_sink(&mut self) -> (usize, ResumePoint) {
-    self.take_started();
+    self.drop_ahead();
     let point = self.restore_point();
     if let Some(fetch) = self.fetch.take() {
       fetch.abort();
     }
     self.fetch_id = next_fetch_id();
-    self.ahead = Ahead::Idle;
     self.resume_at = None;
     self.wants_row = false;
     self.auto_next_pending = false;
@@ -295,8 +295,7 @@ impl ProgressivePlayback {
 
   /// Turn in-place shuffle on or off (see `infra::queue::toggle_shuffle`).
   pub fn set_shuffle(&mut self, on: bool) {
-    self.take_started();
-    self.ahead = Ahead::Idle;
+    self.drop_ahead();
     toggle_shuffle(
       &mut self.tracks,
       &mut self.index,
@@ -434,19 +433,6 @@ async fn player(app: &Arc<Mutex<App>>) -> Option<Arc<LocalPlayer>> {
     .progressive_playback
     .as_ref()
     .map(|s| Arc::clone(&s.player))
-}
-
-/// Release every other backend so only `source` holds the output device.
-async fn release_other_backends(app: &Arc<Mutex<App>>, source: Source) {
-  // Take the sink from native Spotify so no rebuild resumes it under this
-  // source.
-  #[cfg(feature = "streaming")]
-  app.lock().await.release_native_for_decoded();
-  // The other decoded sources never see this start (the pump short-circuits), so their sessions are torn down here.
-  let players = app.lock().await.take_decoded_sessions_except(Some(source));
-  for player in players {
-    player.stop_detached();
-  }
 }
 
 /// Reuse the live player, or open a fresh output device for one. A
@@ -848,15 +834,22 @@ async fn publish(
     return None;
   };
 
-  // Only one backend owns the device at a time.
-  {
+  // Only one backend owns the device at a time. All in one step, so that a
+  // start that is no longer wanted cannot end the session of a newer one.
+  let others = {
     let mut guard = app.lock().await;
     if !is_wanted(&guard) {
       return None;
     }
     guard.claim_decoded_sink(source);
+    // No rebuild of native Spotify resumes under this source.
+    #[cfg(feature = "streaming")]
+    guard.release_native_for_decoded();
+    guard.take_decoded_sessions_except(Some(source))
+  };
+  for player in others {
+    player.stop_detached();
   }
-  release_other_backends(app, source).await;
   let player = acquire_player(app, source).await?;
 
   // Publish the session now, marked advancing, so the playbar and the skip

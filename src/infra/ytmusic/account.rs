@@ -18,34 +18,36 @@ pub(crate) use crate::core::app::YOUTUBE_MUSIC_USER as OWNER;
 /// The way to close the open sign-in window.
 #[derive(Default)]
 pub struct SignInSlot {
-  stop: SyncMutex<Option<oneshot::Sender<()>>>,
+  /// The number of the last sign-in, and what stops it.
+  stop: SyncMutex<(u64, Option<oneshot::Sender<()>>)>,
   /// Held until the browser and its profile are gone: all sign-ins share the profile.
   turn: Mutex<()>,
 }
 
 impl SignInSlot {
   /// `None` when a window is open already.
-  fn open(&self) -> Option<oneshot::Receiver<()>> {
+  fn open(&self) -> Option<(u64, oneshot::Receiver<()>)> {
     let mut slot = lock(&self.stop);
-    if slot.as_ref().is_some_and(|sender| !sender.is_closed()) {
+    let (number, stop) = &mut *slot;
+    if stop.as_ref().is_some_and(|sender| !sender.is_closed()) {
       return None;
     }
     let (sender, receiver) = oneshot::channel();
-    *slot = Some(sender);
-    Some(receiver)
+    *number += 1;
+    *stop = Some(sender);
+    Some((*number, receiver))
   }
 
   fn cancel(&self) {
-    if let Some(sender) = lock(&self.stop).take() {
+    if let Some(sender) = lock(&self.stop).1.take() {
       let _ = sender.send(());
     }
   }
 
-  /// Ends the sign-in whose receiver is dropped. `false` when it was cancelled.
-  fn finish(&self) -> bool {
-    lock(&self.stop)
-      .take_if(|sender| sender.is_closed())
-      .is_some()
+  /// Ends the sign-in with this number. `false` when it was cancelled.
+  fn finish(&self, number: u64) -> bool {
+    let mut slot = lock(&self.stop);
+    slot.0 == number && slot.1.take().is_some()
   }
 }
 
@@ -75,7 +77,7 @@ where
   Window: std::future::Future<Output = Result<Option<Session>>>,
 {
   let slot = &request.service.sign_in;
-  let Some(mut cancelled) = slot.open() else {
+  let Some((number, mut cancelled)) = slot.open() else {
     let mut app = request.app.lock().await;
     let message = app.strings().status.infra.ytmusic_sign_in_busy;
     app.set_status_message(message, 6);
@@ -93,7 +95,7 @@ where
   let _account_turn = request.service.turn().await;
   let mut app = request.app.lock().await;
   let wanted = app.youtube_music_account().signing_in;
-  if !slot.finish() && wanted {
+  if !slot.finish(number) && wanted {
     // The next sign-in waits for its turn and shows its own state.
     if let Err(e) = result {
       log::warn!("[ytmusic] cancelled sign-in: {e:#}");
@@ -159,7 +161,7 @@ pub async fn sign_in_with_cookies(
   let service = super::service(app)
     .await
     .context("YouTube Music did not start")?;
-  let stopped = service
+  let (_, stopped) = service
     .sign_in
     .open()
     .context("a sign-in is already open")?;
@@ -487,6 +489,35 @@ mod tests {
     let app = mock.app.lock().await;
     assert!(app.youtube_music_account().signed_in);
     assert_ne!(app.get_current_route().id, RouteId::Dialog);
+  }
+
+  #[tokio::test]
+  async fn a_cancelled_sign_in_that_ends_late_leaves_the_next_one_alone() {
+    let mock = Mock::guest(service).await;
+    ask(&mock, YouTubeMusicRequest::SignIn).await;
+    let change = mock.service.turn().await;
+    let request = mock.request();
+    let first = sign_in_through(&request, |cancelled| async {
+      cancelled.await.unwrap();
+      Ok(None)
+    });
+    let user = async {
+      ask(&mock, YouTubeMusicRequest::CancelSignIn).await;
+      cancel_sign_in(&mock.service);
+      ask(&mock, YouTubeMusicRequest::SignIn).await;
+      let request = mock.request();
+      let window = |_| async { Ok(Some(session())) };
+      let mut second = Box::pin(sign_in_through(&request, window));
+      // Its window is closed, and a running change holds both sign-ins.
+      let wait = tokio::time::timeout(std::time::Duration::from_millis(50), &mut second);
+      assert!(wait.await.is_err());
+      drop(change);
+      second.await
+    };
+    let (first, second) = tokio::join!(first, user);
+    first.unwrap();
+    second.unwrap();
+    assert!(mock.app.lock().await.youtube_music_account().signed_in);
   }
 
   #[tokio::test]

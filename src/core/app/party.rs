@@ -174,6 +174,12 @@ impl App {
     if self.party_source() == Source::Spotify && self.native_is_playing.is_some() {
       self.native_is_playing = Some(!playing);
     }
+    #[cfg(feature = "youtube-music")]
+    if self.following_youtube_music_host() {
+      if let Some(session) = &mut self.progressive_playback {
+        session.set_paused(playing);
+      }
+    }
     true
   }
 }
@@ -307,6 +313,25 @@ mod tests {
         PlaybackAction::PrevTrack,
         PlaybackAction::ForcePrevTrack,
       ]
+    );
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn quick_presses_of_a_youtube_music_guest_alternate() {
+    let test = crate::infra::progressive_playback::testing::session_app(&["a"]).await;
+    let mut app = test.mock.app.lock().await;
+    let (guest, _rx) = app_in_party(PartyRole::Guest, ControlMode::SharedControl);
+    let mut session = guest.party_session.clone().unwrap();
+    session.source = Source::YouTubeMusic;
+    app.set_party_session(Some(session));
+
+    app.apply(Action::TogglePlayback);
+    app.apply(Action::TogglePlayback);
+
+    assert_eq!(
+      relayed(&test.mock.events),
+      [PlaybackAction::Pause, PlaybackAction::Play]
     );
   }
 

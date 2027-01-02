@@ -1433,7 +1433,19 @@ impl Network {
         #[cfg(feature = "youtube-music")]
         crate::infra::ytmusic::dispatch::answer_now(&self.app, *event).await;
         #[cfg(not(feature = "youtube-music"))]
-        let _ = event;
+        {
+          let mut app = self.app.lock().await;
+          match *event {
+            IoEvent::GetMadeForYou => app.end_discover_fetch(None),
+            IoEvent::GetBrowseCategories => app.end_browse_categories_fetch(None),
+            _ => {}
+          }
+          let strings = app.strings();
+          let source = strings.sidebar.source_label(Source::YouTubeMusic);
+          let infra = &strings.status.infra;
+          let message = infra.sync_source_not_compiled(source, "youtube-music");
+          app.set_status_message(message, 6);
+        }
       }
       // Consumed by infra::apple_music::dispatch; only a build without the
       // Apple Music router gets here.
@@ -2552,6 +2564,30 @@ mod tests {
       "the next tick should wait for the configured interval"
     );
     assert!(tick_polls(&mut app), "the tick polls again after the drop");
+  }
+
+  #[cfg(not(feature = "youtube-music"))]
+  #[tokio::test]
+  async fn a_youtube_music_page_ends_its_load_in_a_build_without_the_feature() {
+    let app = app_without_a_session();
+    {
+      let mut app = app.lock().await;
+      app.active_source = Source::YouTubeMusic;
+      app.fetch_discover();
+      app.fetch_browse_categories();
+    }
+    let mut network = session_free_network(&app);
+    for event in [IoEvent::GetMadeForYou, IoEvent::GetBrowseCategories] {
+      let event = IoEvent::YtMusic(Box::new(event));
+      network.handle_network_event(event).await;
+    }
+    let mut app = app.lock().await;
+    assert!(!app.discover_loading());
+    app.end_browse_categories_fetch(None);
+    assert_eq!(
+      app.status_message(),
+      Some("YouTube Music is not compiled into this build (feature `youtube-music`)")
+    );
   }
 
   #[tokio::test]

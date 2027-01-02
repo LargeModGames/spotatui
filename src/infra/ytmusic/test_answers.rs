@@ -129,6 +129,16 @@ pub fn queue_of_rows(rows: Vec<Value>) -> Value {
   json!({ "queueDatas": rows })
 }
 
+/// A playlist entry whose song is gone.
+pub fn deleted_row(entry: &str) -> Value {
+  json!({ "musicResponsiveListItemRenderer": {
+    "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+      { "text": "Song deleted" }
+    ] } } }],
+    "playlistItemData": { "playlistSetVideoId": entry }
+  } })
+}
+
 /// A song in the queue, with the page of its album.
 pub fn queue_row(id: &str, album: Option<&str>) -> Value {
   let mut byline =

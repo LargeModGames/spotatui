@@ -563,7 +563,7 @@ impl App {
             .clone(),
         ),
       },
-      #[cfg(feature = "streaming")]
+      #[cfg(any(feature = "streaming", feature = "youtube-music"))]
       SettingItem {
         id: "behavior.streaming_autoplay".to_string(),
         name: strings.behavior_streaming_autoplay_name.to_string(),
@@ -1786,7 +1786,7 @@ mod tests {
     assert!(app.availability(requirement).is_available());
   }
 
-  #[cfg(feature = "streaming")]
+  #[cfg(any(feature = "streaming", feature = "youtube-music"))]
   #[test]
   fn autoplay_shows_under_youtube_music_with_no_spotify_session() {
     let mut app = App::default();

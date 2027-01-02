@@ -55,7 +55,7 @@ pub(super) async fn start(
 /// Load the list as far as `offset`, start there, and load the rest behind it.
 async fn start_from(app: &Arc<Mutex<App>>, mut songs: Songs, offset: Option<usize>, number: u64) {
   let mut rows = Rows::new();
-  while rows.is_empty() || rows.len() <= offset.unwrap_or(0) {
+  while !rows.iter().skip(offset.unwrap_or(0)).any(Option::is_some) {
     match songs.next_page().await {
       Ok(Some(page)) => rows.extend(page),
       Ok(None) => break,
@@ -299,6 +299,29 @@ mod tests {
     let session = guard.progressive_playback.as_ref().unwrap();
     assert_eq!((session.index, session.advancing), (4, true));
     assert_eq!(session.context.as_deref(), Some(LIST));
+  }
+
+  #[tokio::test]
+  async fn a_list_starts_at_its_first_page_with_a_song_that_can_play() {
+    use crate::infra::ytmusic::test_answers;
+    let test = session_app_with(&["old"], |_, body| match body["continuation"].as_str() {
+      Some(_) => Ok(next_playlist_page(&["a", "b"], None)),
+      None => {
+        let rows = vec![test_answers::deleted_row("gone")];
+        Ok(test_answers::playlist_of_rows(
+          "List",
+          false,
+          rows,
+          Some("2"),
+        ))
+      }
+    })
+    .await;
+    test.play_on();
+    let app = &test.mock.app;
+    let start = IoEvent::StartPlayback(Some(LIST.to_string()), None, None);
+    assert!(route_event(app, &start).await);
+    wait_for(app, |app| names(app) == ["a", "b"]).await;
   }
 
   #[tokio::test]

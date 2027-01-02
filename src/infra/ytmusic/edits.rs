@@ -267,7 +267,7 @@ async fn settle<F: Future<Output = ytmusic::Result<()>>>(
 /// Change the playlists of the sidebar. A list that is on its way from the
 /// server can be older than the change, so it does not land. When the sidebar
 /// has only the first page of that list, it reads the list again.
-fn change_sidebar(app: &mut App, change: impl FnOnce(&mut Vec<PlaylistInfo>)) {
+fn change_sidebar(app: &mut App, change: impl Fn(&mut Vec<PlaylistInfo>)) {
   let count = app.all_playlists().len();
   let is_whole = app
     .playlists()
@@ -282,8 +282,8 @@ fn change_sidebar(app: &mut App, change: impl FnOnce(&mut Vec<PlaylistInfo>)) {
 fn show_playlist(app: &mut App, playlist: PlaylistInfo) {
   change_sidebar(app, |playlists| {
     match playlists.iter_mut().find(|row| row.uri == playlist.uri) {
-      Some(row) => *row = playlist,
-      None => playlists.insert(0, playlist),
+      Some(row) => *row = playlist.clone(),
+      None => playlists.insert(0, playlist.clone()),
     }
   });
 }

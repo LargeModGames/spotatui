@@ -22,7 +22,7 @@ pub async fn open(request: &Request, seed: Option<&str>, first: Option<TrackInfo
   let Some(mut app) = request.library().await else {
     return Ok(());
   };
-  if !app.radio_is_wanted(seed) {
+  if !app.radio_is_wanted(seed) || !open.is_on_source(&app) {
     return Ok(());
   }
   let songs = result?;
@@ -145,6 +145,22 @@ mod tests {
     open(&mock.request(), Some("ytmusic:track:song-1"), None)
       .await
       .unwrap();
+    assert!(mock.app.lock().await.track_table.tracks.is_empty());
+    assert!(starts(&mock).is_empty());
+  }
+
+  #[tokio::test]
+  async fn a_radio_does_not_land_after_a_source_switch() {
+    let mock = Mock::with_app(|app, _, _| {
+      app.set_active_source(crate::core::source::Source::Local);
+      Ok(watch_page(&["song-1"], None))
+    })
+    .await;
+    let id = "ytmusic:track:song-1";
+    let mut app = mock.app.lock().await;
+    app.load_recommendations_for_track_id(id.to_string(), String::new(), true);
+    drop(app);
+    open(&mock.request(), Some(id), None).await.unwrap();
     assert!(mock.app.lock().await.track_table.tracks.is_empty());
     assert!(starts(&mock).is_empty());
   }

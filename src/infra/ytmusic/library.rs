@@ -106,6 +106,7 @@ where
   let (mut start, mut token) = known.map_or((0, None), |(start, token)| (start, Some(token)));
   let mut count = None;
   let mut seen = super::PageTokens::default();
+  let edits = request.service.edits();
   loop {
     let answer = of_account(request, read(token.clone()).await);
     if token.is_some() && answer.as_ref().is_err_and(is_refused) {
@@ -120,7 +121,10 @@ where
       .next
       .filter(|next| !request.service.earlier_token(list, start, next) && seen.is_new(next));
     let end = start + page.items.len() as u32;
-    request.service.remember_page(list, end, next.clone());
+    // An edit during the read made its tokens old.
+    if request.service.edits() == edits {
+      request.service.remember_page(list, end, next.clone());
+    }
     if end > offset || next.is_none() {
       let before = offset.saturating_sub(start) as usize;
       return Ok(Some(Rows {
@@ -548,7 +552,7 @@ pub async fn check_likes(request: &Request, uris: &[String]) -> Result<()> {
     match answer {
       // The user changed a like during the call: ask again.
       Ok(_) if app.liked_state_epoch != epoch => {}
-      // A row with no rating tells nothing, so it takes no like away.
+      // The server tells a rating only for a liked song, and a row without one takes no like away.
       Ok(tracks) => {
         note_likes(&mut app, &tracks, epoch);
         waiting.drain(..batch.len());
@@ -719,15 +723,6 @@ mod tests {
     } })
   }
 
-  fn deleted(entry: &str) -> Value {
-    json!({ "musicResponsiveListItemRenderer": {
-      "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
-        { "text": "Song deleted" }
-      ] } } }],
-      "playlistItemData": { "playlistSetVideoId": entry }
-    } })
-  }
-
   fn first_songs(rows: Vec<Value>, next: Option<&str>) -> Answer {
     Ok(test_answers::playlist_of_rows("List", false, rows, next))
   }
@@ -787,7 +782,10 @@ mod tests {
   /// Three pages with one song twice and a deleted entry.
   fn three_pages(body: &Value) -> Answer {
     match target(body) {
-      "VLPLlist" => first_songs(vec![song("a", "s1"), deleted("s2")], Some("two")),
+      "VLPLlist" => first_songs(
+        vec![song("a", "s1"), test_answers::deleted_row("s2")],
+        Some("two"),
+      ),
       "two" => later_songs(vec![song("b", "s3"), song("a", "s4")], Some("three")),
       "three" => later_songs(vec![song("c", "s5")], None),
       _ => Err(400),
@@ -1374,7 +1372,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_list_with_no_song_sends_no_request_to_spotify() {
-    let mock = Mock::signed_in(|_, _| first_songs(vec![deleted("s1")], None)).await;
+    let mock =
+      Mock::signed_in(|_, _| first_songs(vec![test_answers::deleted_row("s1")], None)).await;
     open_list(&mock).await;
     let request = mock.request();
     playlist_page(&request, LIST, 0).await.unwrap();
@@ -1512,7 +1511,10 @@ mod tests {
 
   fn liked_pages(body: &Value) -> Answer {
     match target(body) {
-      "VLLM" => first_songs(vec![song("a", "s1"), deleted("s2")], Some("two")),
+      "VLLM" => first_songs(
+        vec![song("a", "s1"), test_answers::deleted_row("s2")],
+        Some("two"),
+      ),
       "two" => later_songs(vec![song("b", "s3")], Some("three")),
       "three" => later_songs(vec![song("c", "s4")], None),
       _ => Err(400),
@@ -1641,6 +1643,18 @@ mod tests {
       app.liked_song_ids_set().iter().collect::<Vec<_>>(),
       [&known]
     );
+  }
+
+  #[tokio::test]
+  async fn a_page_from_before_an_edit_leaves_no_token() {
+    let mock = Mock::with_app(|app, _, body| {
+      app.youtube_music().unwrap().forget_pages(LIST);
+      three_pages(body)
+    })
+    .await;
+    open_list(&mock).await;
+    playlist_page(&mock.request(), LIST, 0).await.unwrap();
+    assert!(mock.service.nearest_page(LIST, 2).is_none());
   }
 
   #[tokio::test]

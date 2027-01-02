@@ -155,7 +155,7 @@ pub struct PopupStrings {
   pub ytmusic_account_title: &'static str,
   pub ytmusic_signed_in_as_template: &'static str,
   pub ytmusic_sign_out: &'static str,
-  pub ytmusic_account_controls_template: &'static str,
+  pub ytmusic_channel_controls_template: &'static str,
 }
 
 pub const EN: PopupStrings = PopupStrings {
@@ -311,7 +311,7 @@ pub const EN: PopupStrings = PopupStrings {
   ytmusic_account_title: "YouTube Music Account",
   ytmusic_signed_in_as_template: "Signed in as {name}",
   ytmusic_sign_out: "Sign out",
-  ytmusic_account_controls_template: "Enter choose | q cancel | {down}/{up} or arrows move",
+  ytmusic_channel_controls_template: "Enter choose | q cancel | {down}/{up} or arrows move",
 };
 
 // Keep ..EN so new English fields compile before their translations are added.
@@ -459,7 +459,7 @@ pub const ZH_HANS: PopupStrings = PopupStrings {
   ytmusic_account_title: "YouTube Music 账号",
   ytmusic_signed_in_as_template: "已登录为 {name}",
   ytmusic_sign_out: "退出登录",
-  ytmusic_account_controls_template: "Enter 选择 | q 取消 | {down}/{up} 或方向键移动",
+  ytmusic_channel_controls_template: "Enter 选择 | q 取消 | {down}/{up} 或方向键移动",
   soloist_offer_not_now: "暂不",
   soloist_offer_set_up: "配置 Soloist",
   soloist_offer_step_download: "1. Soloist 路径：从 Spotify 下载。",
@@ -619,7 +619,7 @@ pub const ZH_HANT: PopupStrings = PopupStrings {
   ytmusic_account_title: "YouTube Music 帳號",
   ytmusic_signed_in_as_template: "已登入為 {name}",
   ytmusic_sign_out: "登出",
-  ytmusic_account_controls_template: "Enter 選擇 | q 取消 | {down}/{up} 或方向鍵移動",
+  ytmusic_channel_controls_template: "Enter 選擇 | q 取消 | {down}/{up} 或方向鍵移動",
   soloist_offer_not_now: "暫不",
   soloist_offer_set_up: "設定 Soloist",
   soloist_offer_step_download: "1. Soloist 路徑：從 Spotify 下載。",
@@ -736,9 +736,9 @@ impl PopupStrings {
     super::format_template(self.ytmusic_signed_in_as_template, &[("name", name)])
   }
 
-  pub fn ytmusic_account_controls(&self, down: &str, up: &str) -> String {
+  pub fn ytmusic_channel_controls(&self, down: &str, up: &str) -> String {
     super::format_template(
-      self.ytmusic_account_controls_template,
+      self.ytmusic_channel_controls_template,
       &[("down", down), ("up", up)],
     )
   }

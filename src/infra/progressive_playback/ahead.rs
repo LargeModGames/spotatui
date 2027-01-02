@@ -50,7 +50,7 @@ impl ProgressivePlayback {
   }
 
   /// Make the track that started with no gap the current one. False when none did.
-  pub(super) fn take_started(&mut self) -> bool {
+  pub(crate) fn take_started(&mut self) -> bool {
     if !matches!(&self.ahead, Ahead::Waiting(next) if next.queued.plays()) {
       return false;
     }
@@ -70,12 +70,29 @@ impl ProgressivePlayback {
     true
   }
 
+  /// Take the next track back. True when it started in this moment and is the current one now.
+  pub(super) fn drop_ahead(&mut self) -> bool {
+    if matches!(&self.ahead, Ahead::Waiting(next) if !next.queued.take_back()) {
+      return self.take_started();
+    }
+    self.ahead = Ahead::Idle;
+    false
+  }
+
   /// Take the waiting track back when its row moved.
   #[cfg(feature = "youtube-music")]
   pub(super) fn check_ahead(&mut self) {
     if matches!(&self.ahead, Ahead::Waiting(next) if !self.is_at(next.index, &next.uri)) {
-      self.ahead = Ahead::Idle;
+      self.drop_ahead();
     }
+  }
+}
+
+/// Repeat One plays the current track again, so nothing may start behind it.
+pub(crate) fn repeats_one(app: &mut App) {
+  let session = app.progressive_playback.as_mut();
+  if session.is_some_and(ProgressivePlayback::drop_ahead) {
+    announce(app);
   }
 }
 
@@ -114,7 +131,10 @@ pub fn on_tick(app: &mut App) {
   if stops {
     // Drop even a track that is already queued in the sink. On natural end the
     // normal advance still chooses the right row, but it starts paused.
-    s.ahead = Ahead::Idle;
+    if s.drop_ahead() {
+      announce(app);
+      return;
+    }
     if is_finished && queue_is_empty {
       s.resume_at = Some(ResumePoint {
         position_ms: 0,
@@ -138,8 +158,9 @@ pub fn on_tick(app: &mut App) {
       None => false,
     },
     Ahead::Waiting(waiting) => {
-      if next != Some(waiting.index) {
-        s.ahead = Ahead::Idle;
+      if next != Some(waiting.index) && s.drop_ahead() {
+        announce(app);
+        return;
       }
       false
     }
@@ -184,7 +205,8 @@ pub(super) async fn prepare(app: &Arc<Mutex<App>>) {
       }
     };
     let mut guard = app.lock().await;
-    if guard.queue_owns_playback() {
+    let repeats_one = guard.decoded_repeat == RepeatMode::Track;
+    if guard.queue_owns_playback() || repeats_one || !guard.native_queue().is_empty() {
       return;
     }
     let Some(s) = guard
@@ -219,6 +241,7 @@ pub(super) async fn prepare(app: &Arc<Mutex<App>>) {
 pub(super) mod tests {
   use super::super::testing::{session_app, tone, track, wait_for, wait_for_the_end};
   use super::*;
+  use crate::core::queue::SuspendedContext;
 
   fn ahead(app: &App) -> &Ahead {
     &app.progressive_playback.as_ref().unwrap().ahead
@@ -275,6 +298,53 @@ pub(super) mod tests {
     let session = app.progressive_playback.as_ref().unwrap();
     assert_eq!(session.quality.as_deref(), Some("AAC 128"));
     assert!(matches!(session.ahead, Ahead::Idle) && !session.advancing);
+  }
+
+  #[tokio::test]
+  async fn a_second_press_on_the_queue_keeps_the_place_of_the_list() {
+    let test = session_app(&["a"]).await;
+    let mut app = test.mock.app.lock().await;
+    let session = app.progressive_playback.as_mut().unwrap();
+    session.resume_at = Some(ResumePoint {
+      position_ms: 9_000,
+      paused: false,
+    });
+    for _ in 0..2 {
+      app.suspend_active_decoded_context_mid_track();
+    }
+    assert!(matches!(
+      app.queue_suspended,
+      Some(SuspendedContext::Progressive {
+        resume_index: Some(0),
+        resume_position_ms: 9_000
+      })
+    ));
+  }
+
+  #[tokio::test]
+  async fn repeat_one_takes_the_next_track_back_unless_it_plays_already() {
+    let test = session_app(&["a", "b"]).await;
+    let app = &test.mock.app;
+    wait_behind(&mut *app.lock().await, 1);
+    let mut guard = app.lock().await;
+    // Off, Context, Track
+    guard.repeat();
+    assert!(matches!(ahead(&guard), Ahead::Waiting(_)));
+    guard.repeat();
+    assert!(matches!(ahead(&guard), Ahead::Idle));
+
+    wait_behind(&mut guard, 1);
+    drop(guard);
+    test.play_out();
+    wait_for(
+      app,
+      |app| matches!(ahead(app), Ahead::Waiting(next) if next.queued.plays()),
+    )
+    .await;
+    let mut guard = app.lock().await;
+    let session = guard.progressive_playback.as_mut().unwrap();
+    assert!(session.drop_ahead());
+    assert_eq!(session.index, 1);
   }
 
   #[tokio::test]

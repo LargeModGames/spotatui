@@ -319,6 +319,11 @@ impl QueuedTrack {
     self.0.load(Ordering::SeqCst) == Self::PLAYS
   }
 
+  /// False when the track already plays.
+  pub fn take_back(&self) -> bool {
+    Self::become_if_waiting(&self.0, Self::TAKEN_BACK)
+  }
+
   /// Leaves the state "waits" for `state`. False when it was left before.
   fn become_if_waiting(track: &AtomicU8, state: u8) -> bool {
     track
@@ -1012,9 +1017,13 @@ impl LocalPlayer {
       if *self.pending_seek.lock().unwrap() != target {
         return;
       }
-      // A stage that started during the wait brings another track.
-      if self.stage_is_current(stage) {
-        let _ = self.seek(position);
+      // A stage that started during the wait brings another track, in a player of its own.
+      let sink = {
+        let _transition = self.stage_transition.lock().unwrap();
+        self.stage_is_current(stage).then(|| self.live_player())
+      };
+      if let Some(Ok(sink)) = sink {
+        let _ = self.seek_in(sink, position);
       }
       self
         .pending_seek
@@ -1095,7 +1104,18 @@ impl LocalPlayer {
         return Ok(());
       }
     }
-    let sink = self.live_player()?;
+    self.seek_in(self.live_player()?, pos)
+  }
+
+  #[cfg_attr(
+    not(any(
+      feature = "local-files",
+      feature = "subsonic",
+      feature = "progressive-playback"
+    )),
+    allow(dead_code)
+  )]
+  fn seek_in(&self, sink: Arc<Player>, pos: Duration) -> Result<()> {
     // rodio keeps a seek queued on an empty player and applies it to the
     // next source appended. A seek with nothing loaded should have no effect.
     if sink.empty() {

@@ -259,10 +259,14 @@ impl App {
   /// Change the rows of a flat list at once. A refresh in flight is older than
   /// the change, so it does not land.
   #[cfg(feature = "youtube-music")]
-  pub(crate) fn change_flat_playlists(&mut self, change: impl FnOnce(&mut Vec<PlaylistInfo>)) {
+  pub(crate) fn change_flat_playlists(&mut self, change: impl Fn(&mut Vec<PlaylistInfo>)) {
     let (playlist_id, _, index) = self.playlist_selection();
     self.playlist_refresh_generation = self.playlist_refresh_generation.wrapping_add(1);
     change(self.all_playlists_mut());
+    if let Some((playlists, _, items)) = &mut self.library.playlists_before_refresh {
+      change(playlists);
+      *items = build_flat_playlist_items(playlists);
+    }
     *self.playlist_folder_items_mut() = build_flat_playlist_items(&self.all_playlists);
     self.restore_playlist_selection((playlist_id, 0, index));
     self.plugin_data_generations.bump(PluginDataKind::Playlists);
@@ -1253,7 +1257,7 @@ impl App {
 
   /// Show a fetched saved-albums page; `first` starts the list over so a
   /// refetched first page drops the stale later pages.
-  pub(crate) fn store_saved_albums_page(&mut self, page: Paged<SavedAlbumInfo>, first: bool) {
+  pub(crate) fn store_saved_albums_page(&mut self, mut page: Paged<SavedAlbumInfo>, first: bool) {
     // Every album on a saved-albums page is saved, so the album page's
     // heart can show its state without a separate save check.
     for saved_album in &page.items {
@@ -1272,6 +1276,18 @@ impl App {
       }
     }
     let albums = &mut library.saved_albums;
+    // An album that was saved meanwhile is already on top of the list.
+    let others = albums
+      .pages
+      .iter()
+      .filter(|other| other.offset != page.offset);
+    let shown: HashSet<String> = others
+      .flat_map(|other| &other.items)
+      .filter_map(|row| row.album.id.clone())
+      .collect();
+    page
+      .items
+      .retain(|row| row.album.id.as_ref().is_none_or(|id| !shown.contains(id)));
     match albums
       .pages
       .iter()
@@ -1645,6 +1661,28 @@ mod tests {
     assert_eq!(app.playlist_folder_items().len(), 2);
   }
 
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_failed_refresh_keeps_a_playlist_that_was_created_during_it() {
+    let mut app = App::default();
+    let playlists = ["a", "b"].map(|id| playlist_info(id, id, "me", false));
+    let first_page = || Paged {
+      items: playlists[..1].to_vec(),
+      ..Default::default()
+    };
+    let complete = app.begin_playlists_refresh(first_page(), true);
+    assert!(app.finish_playlists_refresh(complete, playlists.to_vec(), None, None));
+
+    app.begin_playlists_refresh(first_page(), true);
+    app.change_flat_playlists(|rows| rows.insert(0, playlist_info("new", "new", "me", false)));
+    let failed = app.begin_playlists_refresh(first_page(), true);
+    app.abort_playlists_refresh(failed);
+
+    let names: Vec<_> = app.all_playlists().iter().map(|row| &row.name).collect();
+    assert_eq!(names, ["new", "a", "b"]);
+    assert_eq!(app.playlist_folder_items().len(), 3);
+  }
+
   #[test]
   fn an_older_history_read_lands_only_until_a_newer_one_lands() {
     let mut app = App::default();
@@ -1900,6 +1938,20 @@ mod tests {
       .filter_map(|a| a.album.id.as_deref())
       .collect();
     assert_eq!(ids, ["new", "mid", "old", "undated"]);
+  }
+
+  #[test]
+  fn a_later_page_does_not_bring_an_album_that_moved_to_the_top() {
+    let mut app = App::default();
+    app.store_saved_albums_page(saved_album_page(0, &["a", "b"], true), true);
+    let again = saved_album_page(0, &["c"], false).items.remove(0);
+    app.show_saved_album(again, true);
+    app.store_saved_albums_page(saved_album_page(2, &["c", "d"], false), false);
+
+    let pages = app.library().saved_albums.pages.iter();
+    let rows = pages.flat_map(|page| &page.items);
+    let copies = rows.filter(|row| row.album.id.as_deref() == Some("c"));
+    assert_eq!(copies.count(), 1);
   }
 
   #[test]

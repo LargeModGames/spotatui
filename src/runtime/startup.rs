@@ -821,6 +821,11 @@ pub(super) async fn shutdown_frontend(
   history_collector: crate::infra::history::HistoryCollectorHandle,
   restore_frontend: impl FnOnce(&mut Driver),
 ) {
+  // The next track can play already, and the snapshot must name the one that plays.
+  #[cfg(feature = "progressive-playback")]
+  if let Some(session) = &mut app.lock().await.progressive_playback {
+    session.take_started();
+  }
   // Snapshot before tearing down the player, then wait outside the App lock.
   let final_write = driver.checkpoint_session(
     &*app.lock().await,

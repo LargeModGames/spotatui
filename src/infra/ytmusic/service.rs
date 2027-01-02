@@ -36,6 +36,8 @@ pub struct Service {
   /// Rises with each sign-in, sign-out and channel switch.
   account: AtomicU64,
   lists: SyncMutex<HashMap<String, ListState>>,
+  /// Counts the times that a list was forgotten.
+  edits: AtomicU64,
   playlists: SyncMutex<super::pages::Recent>,
   /// The track URIs whose rating the server told already.
   rated: SyncMutex<HashSet<String>>,
@@ -60,6 +62,7 @@ impl Service {
       credentials,
       account: AtomicU64::new(0),
       lists: SyncMutex::default(),
+      edits: AtomicU64::default(),
       playlists: SyncMutex::default(),
       rated: SyncMutex::default(),
       changed: SyncMutex::default(),
@@ -268,13 +271,19 @@ impl Service {
 
   /// Forget the pages and rows of a list that changed.
   pub fn forget_list(&self, list: &str) {
+    self.edits.fetch_add(1, Ordering::SeqCst);
     lock(&self.playlists).forget(list);
     lock(&self.lists).remove(list);
+  }
+
+  pub(super) fn edits(&self) -> u64 {
+    self.edits.load(Ordering::SeqCst)
   }
 
   /// Forget the page tokens of a list that changed. The rows stay known,
   /// because the screen shows them until a new page lands.
   pub(crate) fn forget_pages(&self, list: &str) {
+    self.edits.fetch_add(1, Ordering::SeqCst);
     lock(&self.playlists).forget(list);
     if let Some(state) = lock(&self.lists).get_mut(list) {
       state.tokens.clear();

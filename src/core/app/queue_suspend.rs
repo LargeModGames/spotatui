@@ -138,6 +138,15 @@ impl App {
     {
       return;
     }
+    #[cfg(feature = "progressive-playback")]
+    if self.progressive_playback.is_some()
+      && matches!(
+        self.queue_suspended,
+        Some(crate::core::queue::SuspendedContext::Progressive { .. })
+      )
+    {
+      return;
+    }
     #[cfg(feature = "youtube")]
     #[allow(clippy::needless_return)]
     if let Some(s) = self.youtube_playback.as_mut() {

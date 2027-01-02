@@ -80,7 +80,12 @@ impl<'a> Open<'a> {
   }
 
   fn is_wanted(&self, app: &App) -> bool {
-    app.page_is_wanted(self.item) && app.active_source == self.source
+    app.page_is_wanted(self.item) && self.is_on_source(app)
+  }
+
+  /// Whether the source that the user browsed at the start still shows.
+  pub(super) fn is_on_source(&self, app: &App) -> bool {
+    app.active_source == self.source
   }
 
   /// Show the screen of the page, if the user is still where the open began.

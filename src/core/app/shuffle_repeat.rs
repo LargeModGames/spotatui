@@ -111,11 +111,11 @@ impl App {
     if !self.active_queueable_decoded_source() {
       return false;
     }
-    self.decoded_repeat = match state {
+    self.change_decoded_repeat(match state {
       Rs::Off => RepeatMode::Off,
       Rs::Context => RepeatMode::Context,
       Rs::Track => RepeatMode::Track,
-    };
+    });
     true
   }
 
@@ -146,8 +146,16 @@ impl App {
     if !self.active_queueable_decoded_source() {
       return false;
     }
-    self.decoded_repeat = mode;
+    self.change_decoded_repeat(mode);
     true
+  }
+
+  fn change_decoded_repeat(&mut self, mode: RepeatMode) {
+    self.decoded_repeat = mode;
+    #[cfg(feature = "progressive-playback")]
+    if mode == RepeatMode::Track {
+      crate::infra::progressive_playback::repeats_one(self);
+    }
   }
 
   pub fn shuffle(&mut self) {
@@ -224,7 +232,7 @@ impl App {
     // player-global decoded repeat instead, mirroring Spotify's
     // Off -> Repeat All -> Repeat One -> Off.
     if self.active_queueable_decoded_source() {
-      self.decoded_repeat = self.decoded_repeat.next();
+      self.change_decoded_repeat(self.decoded_repeat.next());
       let label = match self.decoded_repeat {
         RepeatMode::Off => self.strings().status.app.repeat_off,
         RepeatMode::Context => self.strings().status.app.repeat_all,

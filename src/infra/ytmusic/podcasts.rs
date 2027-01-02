@@ -42,9 +42,11 @@ pub(super) async fn saved(request: &Request, refresh: bool) -> Result<()> {
   let mut seen = PageTokens::default();
   while request.is_current() {
     listed.extend(page.items.iter().map(map::show));
-    let Some(token) = page.next.filter(|token| seen.is_new(token)) else {
+    let Some(token) = page.next else {
       break;
     };
+    // A list that is not complete must not replace the old one.
+    seen.visit(&token)?;
     page = client.library_podcasts_next(&token).await?;
   }
   if let Some(mut app) = request.library().await {
@@ -416,6 +418,29 @@ mod tests {
     assert_eq!(app.saved_show_ids_set().len(), 1);
     assert_eq!(app.selected_show_id(), None);
     assert!(app.library().show_episodes.pages.is_empty());
+  }
+
+  #[tokio::test]
+  async fn a_cycle_in_the_library_keeps_the_old_shows() {
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let mock = Mock::signed_in(move |_, _| {
+      let card = |id| test_answers::card("PODCAST_SHOW_DETAIL_PAGE", id, json!([]));
+      match calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+        0 => Ok(library("MPSPPLtalk")),
+        1 => Ok(test_answers::one_column(
+          json!([{ "gridRenderer": { "items": [card("MPSPPLother")] } }]),
+          Some("again"),
+        )),
+        _ => Ok(test_answers::next_sections(
+          json!([{ "gridRenderer": { "items": [card("MPSPPLother")] } }]),
+          Some("again"),
+        )),
+      }
+    })
+    .await;
+    saved(&mock.request(), true).await.unwrap();
+    let _ = saved(&mock.request(), true).await;
+    assert!(mock.app.lock().await.saved_show_ids_set().contains(TALK));
   }
 
   #[tokio::test]

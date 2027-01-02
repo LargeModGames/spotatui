@@ -356,10 +356,10 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
       ["SENTINEL_NAME_中"]
     );
     check!(
-      "popups.ytmusic_account_controls",
+      "popups.ytmusic_channel_controls",
       strings
         .popups
-        .ytmusic_account_controls("SENTINEL_DOWN_中", "SENTINEL_UP_中"),
+        .ytmusic_channel_controls("SENTINEL_DOWN_中", "SENTINEL_UP_中"),
       ["SENTINEL_DOWN_中", "SENTINEL_UP_中"]
     );
     check!(

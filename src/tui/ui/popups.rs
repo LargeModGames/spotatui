@@ -1360,7 +1360,7 @@ fn draw_youtube_music_account_dialog(f: &mut Frame<'_>, app: &App) {
       .iter()
       .position(|row| Some(row) == choice),
     empty: "",
-    footer: popups.ytmusic_account_controls(
+    footer: popups.ytmusic_channel_controls(
       &app.user_config.keys.move_down.to_string(),
       &app.user_config.keys.move_up.to_string(),
     ),

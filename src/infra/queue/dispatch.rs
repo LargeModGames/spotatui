@@ -876,7 +876,7 @@ struct Fetched {
   stream: Option<crate::infra::audio::PreparedStream>,
 }
 
-#[cfg(any(feature = "subsonic", feature = "youtube"))]
+#[cfg(feature = "queue-download")]
 impl From<tempfile::NamedTempFile> for Fetched {
   fn from(file: tempfile::NamedTempFile) -> Self {
     Self {
