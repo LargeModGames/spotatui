@@ -9,14 +9,14 @@ import {
   type KeyboardEvent,
 } from "react";
 import type { TrackInfo } from "./bindings/TrackInfo";
-import { clock, sourceOf } from "./format";
+import { canLike, clock, isAccountSource, sourceOf } from "./format";
 import { Glyph } from "./Icon";
 import "./ListPage.css";
 import type { OpenView } from "./nav";
 import { rowKeyAt } from "./sortModel";
 import { SourceBadge } from "./SourceBadge";
 import { TrackActionsContext, TrackMenu, type TrackActions } from "./TrackMenu";
-import { spotifyTrack, trackMenu, type RowContext } from "./trackMenuModel";
+import { trackMenu, type RowContext } from "./trackMenuModel";
 import { Cover, inRow, stop } from "./ui";
 import { ROW_HEIGHT, useRowWindow } from "./useRowWindow";
 
@@ -165,7 +165,7 @@ export const TrackTable = memo(function TrackTable({
                     {track.name}
                   </span>
                   <span className="artists">
-                    {source && source !== "Spotify" && (
+                    {source && !isAccountSource(source) && (
                       <SourceBadge s={s} source={source} />
                     )}
                     {track.explicit && (
@@ -180,9 +180,7 @@ export const TrackTable = memo(function TrackTable({
               </span>
               {showAlbum && (
                 <span className="album" title={track.album}>
-                  {open &&
-                  sourceOf(track.uri) === "Spotify" &&
-                  track.album_id ? (
+                  {open && isAccountSource(source) && track.album_id ? (
                     <LinkButton
                       title={track.album}
                       onClick={() =>
@@ -245,11 +243,11 @@ export const TrackTable = memo(function TrackTable({
   );
 });
 
-/** The artist names; on a Spotify row each one with an id is a link when `open` is given. */
+/** The artist names; on an account's row each one with an id is a link when `open` is given. */
 function Artists({ track, open }: { track: TrackInfo; open?: OpenView }) {
   if (
     !open ||
-    sourceOf(track.uri) !== "Spotify" ||
+    !isAccountSource(sourceOf(track.uri)) ||
     !track.artist_refs.some((artist) => artist.id)
   )
     return <span>{track.artists.join(", ")}</span>;
@@ -299,7 +297,7 @@ function LinkButton({
   );
 }
 
-/** The heart of a Spotify row: filled when liked; a click saves or removes the track. */
+/** The heart of a row that can be liked: filled when liked; a click saves or removes the track. */
 function RowHeart({
   s = EN,
   track,
@@ -309,10 +307,10 @@ function RowHeart({
   track: TrackInfo;
   actions: TrackActions;
 }) {
-  if (!spotifyTrack(track) || !track.uri)
-    return <span className="time-space" />;
   const uri = track.uri;
-  const liked = track.id !== null && actions.liked.has(track.id);
+  if (track.id === null || !canLike(uri))
+    return <span className="time-space" />;
+  const liked = actions.liked.has(track.id);
   return (
     <button
       type="button"

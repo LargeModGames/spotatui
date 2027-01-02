@@ -10,9 +10,14 @@ import type { TrackInfo } from "./TrackInfo";
 /**
  * Every source's sidebar list; the page shows the one for the active source.
  */
-export type SourcePlaylists = { spotify: Array<PlaylistInfo>, 
+export type SourcePlaylists = { 
 /**
- * Loaded Spotify playlist URIs, in local pin order.
+ * The playlists of the shown account: YouTube Music's while it is the source, else Spotify's.
+ * The pins, albums, artists, folders and `editable` below belong to the same account.
+ */
+spotify: Array<PlaylistInfo>, 
+/**
+ * Loaded playlist URIs, in local pin order.
  */
 pinned: Array<string>, local: Array<PlaylistInfo>, subsonic: Array<PlaylistInfo>, qobuz: Array<PlaylistInfo>, youtube: Array<PlaylistInfo>, 
 /**
@@ -29,7 +34,7 @@ apple_music_uncounted: Array<string>,
  */
 radio: Array<TrackInfo>, 
 /**
- * Spotify's saved albums cached so far; `OpenLibrary(Albums)` fetches them.
+ * The saved albums cached so far; `OpenLibrary(Albums)` fetches them.
  */
 saved_albums: Array<AlbumInfo>, 
 /**
@@ -37,7 +42,7 @@ saved_albums: Array<AlbumInfo>,
  */
 saved_albums_has_more: boolean, 
 /**
- * Spotify's followed artists cached so far; `OpenLibrary(Artists)` fetches them.
+ * The followed artists cached so far; `OpenLibrary(Artists)` fetches them.
  */
 followed_artists: Array<ArtistInfo>, 
 /**
@@ -45,7 +50,7 @@ followed_artists: Array<ArtistInfo>,
  */
 followed_artists_has_more: boolean, 
 /**
- * Spotify's saved podcast shows cached so far; `OpenLibrary(Podcasts)` fetches them.
+ * The active library's saved podcast shows cached so far; `OpenLibrary(Podcasts)` fetches them.
  */
 saved_shows: Array<ShowInfo>, 
 /**
@@ -57,7 +62,7 @@ saved_shows_has_more: boolean,
  */
 saved_show_ids: Array<string>, 
 /**
- * The URIs of the Spotify playlists the user can add tracks to.
+ * The URIs of the playlists the user can add tracks to.
  */
 editable: Array<string>, 
 /**

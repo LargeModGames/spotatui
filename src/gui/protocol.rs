@@ -7,7 +7,7 @@ pub(crate) mod mobile_home;
 use crate::core::action::Action;
 use crate::core::app::{
   AnnouncementLevel, App, BrowseCategory, BrowsePage, DiscoverShelf, DisplayDomain,
-  DisplayRevisions, SessionPlay,
+  DisplayRevisions, PlaybackOwner, SessionPlay, YouTubeMusicAccount,
 };
 use crate::core::first_run::compiled_in_sources;
 use crate::core::gui_layout::GuiLayout;
@@ -161,7 +161,7 @@ pub(crate) enum ServerMessage {
     rev: u64,
     payload: RecentlyPlayedPayload,
   },
-  /// The liked Spotify track ids among the rows the page can show: the track
+  /// The liked track ids among the rows the page can show: the track
   /// table, the album, the artist's top tracks, recently played and Liked Songs.
   /// When since is present, the payload holds only additions to that revision.
   LikedMarks {
@@ -398,6 +398,7 @@ const GUI_SETTINGS: &[(&str, &str)] = &[
   ("behavior.local_music_path", "sources"),
   ("behavior.ytdlp_path", "sources"),
   ("behavior.qobuz_quality", "sources"),
+  ("behavior.ytmusic_history", "sources"),
   ("behavior.disable_auto_update", "updates"),
   ("behavior.auto_update_delay", "updates"),
 ];
@@ -458,6 +459,10 @@ pub(crate) struct PlaybackPayload {
   #[cfg_attr(all(test, feature = "gui"), ts(optional))]
   preview: Option<mobile_home::TrackPreview>,
   volume: u32,
+  /// This phone makes the sound, so its own volume buttons are the control.
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional, as = "Option<bool>"))]
+  phone_volume: bool,
   device: Option<String>,
   liked: bool,
 }
@@ -475,12 +480,16 @@ pub(crate) struct NowPlaying {
   is_live: bool,
   shuffle: bool,
   repeat: String,
-  /// The Spotify play context (album, playlist or artist); `null` for a raw list, a queue slot or another source.
+  /// The Spotify or YouTube Music play context (album, playlist or artist); `null` for a raw list, a queue slot or another source.
   context_uri: Option<String>,
   /// The play context's name for "Playing from": Spotify's own, else the library playlist, the album, Liked Songs or the context's artist; `null` when unknown or when `context_uri` is `null`.
   context_name: Option<String>,
-  /// The delivered Qobuz stream quality, such as `FLAC 24/96`; `null` for every other source.
+  /// The delivered stream quality of Qobuz, YouTube Music or Soloist, such as `FLAC 24/96`; `null` for every other source.
   quality: Option<String>,
+  /// The entry of a YouTube Music song, with the ids of its album and its artists.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  song: Option<TrackInfo>,
 }
 
 #[derive(Clone, Serialize)]
@@ -490,6 +499,9 @@ pub(crate) struct QueuePayload {
   #[serde(serialize_with = "serialize_tracks")]
   native: Arc<Vec<TrackInfo>>,
   now: Option<TrackInfo>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  youtube_music: Option<Vec<TrackInfo>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -554,8 +566,15 @@ pub(crate) struct SoloistPairingGuide {
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct SourcePayload {
   active: Source,
+  /// The number of the shown YouTube Music library: another one after each sign-in,
+  /// sign-out and channel change. Absent while the Spotify library shows.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
+  library_epoch: Option<u64>,
   /// The sources compiled into this build, in display order.
   compiled: Vec<Source>,
+  spotify_connected: bool,
+  youtube_music: YouTubeMusicAccount,
 }
 
 // These snapshots share rows with App. Serialize the rows themselves.
@@ -601,10 +620,10 @@ fn spotify_tracks(tracks: &[TrackInfo]) -> bool {
 pub(crate) struct LikedSongs {
   #[serde(serialize_with = "serialize_tracks")]
   tracks: Arc<Vec<TrackInfo>>,
-  /// The library's total as Spotify reports it; 0 before the first page.
+  /// The library's total as the account reports it; 0 before the first page.
   total: u32,
   has_more: bool,
-  /// False without a Spotify session: the list cannot load.
+  /// False without a session for the shown library: the list cannot load.
   available: bool,
   /// False until the first page landed; an empty list before that is still loading.
   loaded: bool,
@@ -653,8 +672,10 @@ pub(crate) enum LibraryNode {
 #[derive(Serialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct SourcePlaylists {
+  /// The playlists of the shown account: YouTube Music's while it is the source, else Spotify's.
+  /// The pins, albums, artists, folders and `editable` below belong to the same account.
   spotify: Vec<PlaylistInfo>,
-  /// Loaded Spotify playlist URIs, in local pin order.
+  /// Loaded playlist URIs, in local pin order.
   pinned: Vec<String>,
   local: Vec<PlaylistInfo>,
   subsonic: Vec<PlaylistInfo>,
@@ -667,21 +688,21 @@ pub(crate) struct SourcePlaylists {
   apple_music_uncounted: Vec<String>,
   /// Stations are playable rows (`radio:<url>`), not playlists.
   radio: Vec<TrackInfo>,
-  /// Spotify's saved albums cached so far; `OpenLibrary(Albums)` fetches them.
+  /// The saved albums cached so far; `OpenLibrary(Albums)` fetches them.
   saved_albums: Vec<AlbumInfo>,
   /// `LoadMore(SavedAlbums)` fetches the next page.
   saved_albums_has_more: bool,
-  /// Spotify's followed artists cached so far; `OpenLibrary(Artists)` fetches them.
+  /// The followed artists cached so far; `OpenLibrary(Artists)` fetches them.
   followed_artists: Vec<ArtistInfo>,
   /// `LoadMore(SavedArtists)` fetches the next page.
   followed_artists_has_more: bool,
-  /// Spotify's saved podcast shows cached so far; `OpenLibrary(Podcasts)` fetches them.
+  /// The active library's saved podcast shows cached so far; `OpenLibrary(Podcasts)` fetches them.
   saved_shows: Vec<ShowInfo>,
   /// `LoadMore(SavedShows)` fetches the next page.
   saved_shows_has_more: bool,
   /// The ids of the saved shows among every show the app has seen.
   saved_show_ids: Vec<String>,
-  /// The URIs of the Spotify playlists the user can add tracks to.
+  /// The URIs of the playlists the user can add tracks to.
   editable: Vec<String>,
   /// The Spotify playlists in their folders; `null` without the rootlist, so the flat list stands.
   folders: Option<Vec<LibraryNode>>,
@@ -743,9 +764,9 @@ pub(crate) struct SearchPayload {
   artists: Vec<ArtistInfo>,
   albums: Vec<AlbumInfo>,
   playlists: Vec<PlaylistInfo>,
-  /// Podcast shows; only a Spotify search finds them.
+  /// Podcast shows; only a Spotify or YouTube Music search finds them.
   shows: Vec<ShowInfo>,
-  /// The Spotify track ids among `tracks` that are in Liked Songs.
+  /// The track ids among `tracks` that are in Liked Songs.
   liked: Vec<String>,
 }
 
@@ -897,7 +918,7 @@ pub(crate) struct PodcastPage {
   loaded: bool,
   /// The episodes cached so far, newest first.
   episodes: Vec<EpisodeInfo>,
-  /// The show's episode count as Spotify reports it.
+  /// The reported episode count, or the number loaded so far.
   total: u32,
   /// `LoadMore(ShowEpisodes)` fetches the next page.
   has_more: bool,
@@ -939,7 +960,9 @@ pub(crate) struct PartyPayload {
   phase: PartyPhase,
   /// Present while hosting or joined.
   room: Option<PartyRoom>,
-  /// False without a Spotify session: a party cannot start or join.
+  /// The provider chosen when the room opened, or the one a new room will use.
+  source: Source,
+  /// Whether this provider can start or join a party.
   available: bool,
 }
 
@@ -1246,6 +1269,7 @@ pub(super) fn encode(message: &ServerMessage, covers: &CoverLinks) -> String {
     // episodes and mixed private mirrors on the recursive path.
     ServerMessage::Queue { rev, payload }
       if CoverLinks::all_public(payload.now.as_slice())
+        && CoverLinks::all_public(payload.youtube_music.as_deref().unwrap_or_default())
         && payload
           .spotify
           .currently_playing
@@ -1406,6 +1430,12 @@ fn channel_update(
           spotify,
           native: displayed_tracks(view.native, app),
           now: view.now.map(|track| track.displayed(app.strings())),
+          youtube_music: view.youtube_music.map(|tracks| {
+            tracks
+              .iter()
+              .map(|track| track.displayed(app.strings()))
+              .collect()
+          }),
         }),
       }
     }
@@ -1413,7 +1443,10 @@ fn channel_update(
       rev,
       payload: SourcePayload {
         active: app.active_source,
+        library_epoch: app.shown_youtube_music_library(),
         compiled: compiled_in_sources(),
+        spotify_connected: app.spotify_connected,
+        youtube_music: app.youtube_music_account().clone(),
       },
     },
     DisplayDomain::Library => ServerMessage::Library {
@@ -1789,7 +1822,8 @@ fn party(app: &App) -> PartyPayload {
       guests: session.guests.clone(),
       shared_control: session.control_mode == ControlMode::SharedControl,
     }),
-    available: app.spotify_connected,
+    source: app.party_source(),
+    available: app.party_available(),
   }
 }
 
@@ -1886,7 +1920,7 @@ fn search(app: &App) -> SearchPayload {
 
 #[derive(Default)]
 pub(super) struct LikedCursor {
-  series: u64,
+  series: Option<u64>,
   pages: usize,
   all_spotify: bool,
   marks_rev: Option<u64>,
@@ -1920,7 +1954,7 @@ pub(super) fn liked_snapshot(app: &App) -> ServerMessage {
 
 fn liked(app: &App, cursor: &mut LikedCursor) -> LikedSongs {
   let (series, prefix) = app.saved_pages_for_display();
-  let skip = if series == cursor.series && cursor.pages <= prefix.len() {
+  let skip = if cursor.series == Some(series) && cursor.pages <= prefix.len() {
     cursor.pages
   } else {
     0
@@ -1945,7 +1979,7 @@ fn liked(app: &App, cursor: &mut LikedCursor) -> LikedSongs {
   });
   // Every private image must stay registered for the whole revision.
   // Only public prefixes can safely be omitted from the next update.
-  cursor.series = series;
+  cursor.series = Some(series);
   cursor.all_spotify = (skip == 0 || cursor.all_spotify) && spotify_tracks(&tracks);
   cursor.pages = if CoverLinks::all_public(&tracks) {
     prefix.len()
@@ -1953,13 +1987,18 @@ fn liked(app: &App, cursor: &mut LikedCursor) -> LikedSongs {
     0
   };
   let pages = &app.library().saved_tracks.pages;
+  let sessions = app.sessions();
   LikedSongs {
     prefix_len: (keep > 0).then_some(keep),
     playback_window: playback_window(keep + tracks.len(), cursor.all_spotify),
     tracks,
     total: pages.first().map_or(0, |page| page.total),
     has_more: prefix.last().is_some_and(|page| page.next.is_some()),
-    available: app.spotify_connected,
+    available: if app.active_source == Source::YouTubeMusic {
+      sessions.youtube_music
+    } else {
+      sessions.spotify
+    },
     loaded: !pages.is_empty(),
   }
 }
@@ -2204,11 +2243,18 @@ fn playback(app: &App) -> PlaybackPayload {
       },
       context_name: context_name.clone(),
       quality: quality.clone(),
+      song: app.playing_youtube_music_track().cloned(),
     }),
     volume: *volume,
+    phone_volume: phone_volume(app, IS_PHONE),
     device: device.clone(),
     liked: *liked,
   }
+}
+
+/// Whether the sound comes from this `phone`, or will when its parked player resumes.
+fn phone_volume(app: &App, phone: bool) -> bool {
+  phone && (app.playback_owner() != PlaybackOwner::Spotify || app.native_parked_here())
 }
 
 /// A phone needs concrete RGB values even for roles left to the terminal.
@@ -2583,6 +2629,7 @@ mod tests {
         native: Arc::new(vec![public.clone()]),
         spotify,
         now,
+        youtube_music: None,
       }),
     };
     let podcast = QueueItemSnapshot {
@@ -2674,6 +2721,7 @@ mod tests {
             payload: Box::new(QueuePayload {
               native: tracks,
               now: None,
+              youtube_music: None,
               spotify: QueueSnapshot::default(),
             }),
           },
@@ -3318,6 +3366,74 @@ mod tests {
     }
   }
 
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn the_queue_follows_the_playing_list_and_keeps_user_additions_separate() {
+    let test =
+      crate::infra::progressive_playback::testing::session_app(&["One", "Two", "Three"]).await;
+    let mut app = test.mock.app.lock().await;
+    app.progressive_playback.as_mut().unwrap().context = Some("ytmusic:playlist:LM".into());
+    app.push_test_native_queue_track(crate::core::test_helpers::queued_track(
+      "ytmusic:track:q",
+      "Queued",
+    ));
+    app.note_display_changes();
+    let messages = resync(&app, None);
+    let queue = &pushed(&messages, "queue")["payload"];
+    assert_eq!(queue["native"][0]["name"], "Queued");
+    assert_eq!(queue["youtube_music"][0]["name"], "Two");
+    assert_eq!(queue["youtube_music"][1]["name"], "Three");
+    assert_eq!(
+      pushed(&messages, "playback")["payload"]["item"]["context_name"],
+      app.strings().sidebar.liked_songs
+    );
+    let before = app.display_revisions();
+    app.set_active_source(Source::Spotify);
+    app.progressive_playback.as_mut().unwrap().index = 1;
+    app.note_display_changes();
+    let updated = diff(&before, &app, Language::En);
+    assert_eq!(
+      pushed(&updated, "queue")["payload"]["youtube_music"][0]["name"],
+      "Three"
+    );
+    app.apply(Action::RefreshQueue);
+    assert!(!test
+      .mock
+      .events
+      .try_iter()
+      .any(|e| matches!(e, IoEvent::GetQueue)));
+  }
+
+  #[cfg(all(feature = "youtube-music", feature = "streaming"))]
+  #[tokio::test]
+  async fn a_youtube_music_song_carries_its_pages_and_its_list_until_a_queued_song_plays() {
+    let test = crate::infra::progressive_playback::testing::session_app(&["Song"]).await;
+    let mut app = test.mock.app.lock().await;
+    let session = app.progressive_playback.as_mut().unwrap();
+    session.tracks[0].album_id = Some("ytmusic:album:MPREb_1".to_string());
+    session.context = Some("ytmusic:playlist:PL1".to_string());
+    app.note_display_changes();
+    let item = &pushed(&resync(&app, None), "playback")["payload"]["item"];
+    assert_eq!(item["song"]["album_id"], "ytmusic:album:MPREb_1");
+    assert_eq!(item["context_uri"], "ytmusic:playlist:PL1");
+
+    app.queue_now = Some(crate::infra::queue::QueueNowPlaying::Spotify {
+      track: crate::core::test_helpers::queued_track("spotify:track:q", "Queued"),
+    });
+    assert_eq!(app.playing_youtube_music_track(), None);
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn only_a_phone_that_makes_the_sound_has_no_volume_of_its_own() {
+    let (remote, _rx) = app();
+    assert!(!phone_volume(&remote, true));
+    let test = crate::infra::progressive_playback::testing::session_app(&["Song"]).await;
+    let here = test.mock.app.lock().await;
+    assert!(phone_volume(&here, true));
+    assert!(!phone_volume(&here, false));
+  }
+
   #[test]
   fn a_loaded_liked_songs_page_pushes_the_liked_channel_and_not_the_library() {
     let (mut app, _rx) = app();
@@ -3615,6 +3731,95 @@ mod tests {
   }
 
   #[test]
+  fn a_liked_youtube_music_result_is_marked() {
+    let (mut app, _rx) = app();
+    let mut track = crate::core::test_helpers::queued_track("ytmusic:track:abc", "One");
+    track.id = track.uri.clone();
+    app.set_search_results(crate::core::app::SearchResult {
+      tracks: Some(Paged {
+        items: vec![track],
+        ..Default::default()
+      }),
+      ..Default::default()
+    });
+    app
+      .liked_song_ids_set_mut()
+      .insert("ytmusic:track:abc".to_string());
+    app.note_display_changes();
+
+    let search = &pushed(&resync(&app, None), "search")["payload"];
+
+    assert_eq!(search["liked"], serde_json::json!(["ytmusic:track:abc"]));
+  }
+
+  #[test]
+  fn a_youtube_music_sign_in_reaches_the_page_and_opens_liked_songs() {
+    use crate::core::app::{YouTubeMusicAccount, YouTubeMusicChannel};
+    let (mut app, _rx) = app();
+    let dir = tempfile::tempdir().unwrap();
+    app.state_path = Some(dir.path().join("state.yml"));
+    app.set_active_source(Source::YouTubeMusic);
+    let before = app.display_revisions();
+    assert_eq!(
+      pushed(&resync(&app, None), "liked")["payload"]["available"],
+      false
+    );
+
+    app.set_youtube_music_account(YouTubeMusicAccount {
+      signed_in: true,
+      signing_in: false,
+      channels: vec![YouTubeMusicChannel {
+        id: None,
+        name: "Sam".to_string(),
+        handle: Some("@sam".to_string()),
+        image_url: None,
+        selected: true,
+      }],
+    });
+
+    let messages = diff(&before, &app, Language::En);
+    let account = &pushed(&messages, "source")["payload"]["youtube_music"];
+    assert_eq!(account["signed_in"], true);
+    assert_eq!(account["channels"][0]["name"], "Sam");
+    assert_eq!(pushed(&messages, "liked")["payload"]["available"], true);
+  }
+
+  #[test]
+  fn an_emptied_youtube_music_library_reaches_the_page_as_another_one() {
+    let (mut app, _rx) = app();
+    let dir = tempfile::tempdir().unwrap();
+    app.state_path = Some(dir.path().join("state.yml"));
+    let source = |messages: &[ServerMessage]| pushed(messages, "source")["payload"].clone();
+    app.clear_youtube_music_library();
+    assert!(source(&resync(&app, None)).get("library_epoch").is_none());
+
+    app.set_active_source(Source::YouTubeMusic);
+    let first = source(&resync(&app, None))["library_epoch"].clone();
+    assert!(first.is_u64());
+    let before = app.display_revisions();
+    app.clear_youtube_music_library();
+
+    let messages = diff(&before, &app, Language::En);
+    assert_ne!(source(&messages)["library_epoch"], first);
+  }
+
+  #[test]
+  fn liked_songs_of_the_spotify_library_ignore_the_youtube_music_sign_in() {
+    use crate::core::app::YouTubeMusicAccount;
+    let (mut app, _rx) = app();
+    app.spotify_connected = false;
+    app.set_youtube_music_account(YouTubeMusicAccount {
+      signed_in: true,
+      ..Default::default()
+    });
+
+    assert_eq!(
+      pushed(&resync(&app, None), "liked")["payload"]["available"],
+      false
+    );
+  }
+
+  #[test]
   fn selecting_a_different_source_clears_stale_search_results_over_the_wire() {
     let (mut app, _rx) = app();
     let dir = tempfile::tempdir().unwrap();
@@ -3734,11 +3939,34 @@ mod tests {
     let (mut app, _rx) = app();
     app.spotify_connected = false;
 
-    let party = &pushed(&resync(&app, None), "party")["payload"];
+    let messages = resync(&app, None);
+    let party = &pushed(&messages, "party")["payload"];
 
     assert_eq!(party["phase"], "disconnected");
+    assert_eq!(party["source"], "Spotify");
     assert!(party["room"].is_null());
     assert_eq!(party["available"], false);
+    assert_eq!(
+      pushed(&messages, "source")["payload"]["spotify_connected"],
+      false
+    );
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_youtube_music_party_is_available_without_implying_a_spotify_login() {
+    let (mut app, _rx) = app();
+    app.spotify_connected = false;
+    let before = app.display_revisions();
+    app.set_active_source(Source::YouTubeMusic);
+    let messages = diff(&before, &app, Language::En);
+    let party = &pushed(&messages, "party")["payload"];
+    assert_eq!(party["source"], "YouTubeMusic");
+    assert_eq!(party["available"], true);
+    assert_eq!(
+      pushed(&messages, "source")["payload"]["spotify_connected"],
+      false
+    );
   }
 
   #[test]

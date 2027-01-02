@@ -201,7 +201,7 @@ for (const [language, table] of [
     });
     await expect(select).toHaveValue("recently_played");
     await expect(select.locator("option")).toHaveText([
-      table.gui.sort_spotify,
+      "Spotify",
       table.gui.sort_recently_played,
       table.gui.sort_name,
     ]);

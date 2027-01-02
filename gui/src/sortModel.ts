@@ -3,6 +3,7 @@ import type { Action } from "./bindings/Action";
 import type { PlaybackWindow } from "./bindings/PlaybackWindow";
 import type { Source } from "./bindings/Source";
 import type { TrackInfo } from "./bindings/TrackInfo";
+import { isAccountSource, YOUTUBE_MUSIC_LIKED } from "./format";
 import { listPlayRequest, playRequest } from "./libraryModel";
 
 export type SortField =
@@ -133,7 +134,7 @@ export function rowKeyAt(tracks: TrackInfo[]) {
   };
 }
 
-/** The remove action for a row of a list: an editable Spotify playlist or a YouTube one. */
+/** The remove action for a row of a list: an editable playlist of an account or a YouTube one. */
 export function removeAction(
   list: { source: Source; uri: string } | null,
   editable: string[],
@@ -154,7 +155,8 @@ export function removeAction(
         }
       : null;
   }
-  if (list.source !== "Spotify" || !editable.includes(list.uri)) return null;
+  if (!isAccountSource(list.source) || !editable.includes(list.uri))
+    return null;
   const position = positions?.[original];
   if (position === undefined || !track.uri) return null;
   return {
@@ -162,7 +164,8 @@ export function removeAction(
   };
 }
 
-/** Play from a shown row: the list's own request in loaded order, the shown URIs once reordered. */
+/** Play from a shown row: the list's own request in loaded order, the shown URIs once reordered.
+ * A null list is Liked Songs, which has a context only for a YouTube Music song. */
 export function shownPlayRequest(
   list: { source: Source; uri: string } | null,
   reordered: boolean,
@@ -170,6 +173,8 @@ export function shownPlayRequest(
   index: number,
   window?: PlaybackWindow,
 ): Action | null {
+  if (!list && shown[index]?.uri?.startsWith("ytmusic:track:"))
+    list = { source: "YouTubeMusic", uri: YOUTUBE_MUSIC_LIKED };
   return list && !reordered
     ? listPlayRequest(list.source, list.uri, shown, index)
     : playRequest(shown, index, window);

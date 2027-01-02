@@ -34,6 +34,8 @@ describe("main additions share the active language table", () => {
         <Discover
           s={s}
           discover={discover}
+          source="Spotify"
+          library={null}
           connected={false}
           active={false}
           open={() => {}}

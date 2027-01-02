@@ -267,7 +267,7 @@ function Track({
       id={`stats-track-${index}`}
       aria-selected={selected}
       aria-disabled={playable(row.uri) ? undefined : true}
-      title={playable(row.uri) ? undefined : s.stats_spotify_only}
+      title={playable(row.uri) ? undefined : s.stats_account_only}
       className="line track"
       onClick={onPick}
       onDoubleClick={onPlay}

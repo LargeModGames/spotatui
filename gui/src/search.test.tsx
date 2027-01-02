@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { sourcePayload } from "../e2e/fixtures";
 import type { SearchPayload } from "./bindings/SearchPayload";
 import type { TrackInfo } from "./bindings/TrackInfo";
 import { Search } from "./Search";
@@ -57,7 +58,10 @@ const render = (search: SearchPayload | null, waiting = false) =>
     <Search
       search={search}
       waiting={waiting}
-      source={{ active: "Spotify", compiled: ["Spotify", "Local", "YouTube"] }}
+      source={sourcePayload("Spotify", {
+        compiled: ["Spotify", "Local", "YouTube"],
+        spotify_connected: true,
+      })}
       playingUri="spotify:track:2"
       run={() => {}}
       query="kygo"

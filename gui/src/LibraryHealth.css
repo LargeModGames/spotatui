@@ -109,7 +109,7 @@
 
 .link-row {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) repeat(4, 100px) 120px;
+  grid-template-columns: 24px minmax(0, 1fr) repeat(var(--sources), 100px) 120px;
   column-gap: 8px;
   align-items: center;
   height: 48px;
@@ -277,7 +277,7 @@
   }
 
   .link-row {
-    grid-template-columns: 24px minmax(0, 1fr) repeat(4, 80px);
+    grid-template-columns: 24px minmax(0, 1fr) repeat(var(--sources), 80px);
   }
 
   .link-row .when {

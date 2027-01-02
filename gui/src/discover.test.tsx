@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { DiscoverPayload } from "./bindings/DiscoverPayload";
+import type { Source } from "./bindings/Source";
 import { Discover } from "./Discover";
 
 const payload: DiscoverPayload = {
@@ -32,10 +33,12 @@ const payload: DiscoverPayload = {
   ],
 };
 
-const render = (discover: DiscoverPayload | null) =>
+const render = (discover: DiscoverPayload | null, source: Source = "Spotify") =>
   renderToStaticMarkup(
     <Discover
       discover={discover}
+      source={source}
+      library={null}
       connected={false}
       active={false}
       open={() => {}}
@@ -58,6 +61,12 @@ describe("Discover", () => {
       '<p class="empty" role="status">Loading…</p>',
     );
     expect(render({ ...payload, shelves: [] })).toContain("Nothing here yet.");
+  });
+
+  it("names YouTube Music on its home page", () => {
+    const html = render(payload, "YouTubeMusic");
+    expect(html).toContain("The home page of YouTube Music.");
+    expect(html).not.toContain("Spotify");
   });
 
   it("asks for a Spotify session without one", () => {

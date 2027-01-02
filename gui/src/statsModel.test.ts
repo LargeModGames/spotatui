@@ -62,6 +62,7 @@ describe("statsModel", () => {
     expect(groupThousands(1043)).toBe("1\u00a0043");
     expect(groupThousands(293)).toBe("293");
     expect(playable("spotify:track:1")).toBe(true);
+    expect(playable("ytmusic:track:1")).toBe(true);
     expect(playable("file:///a.flac")).toBe(false);
   });
 });

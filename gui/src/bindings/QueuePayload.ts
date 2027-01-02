@@ -2,4 +2,4 @@
 import type { QueueSnapshot } from "./QueueSnapshot";
 import type { TrackInfo } from "./TrackInfo";
 
-export type QueuePayload = { spotify: QueueSnapshot, native: Array<TrackInfo>, now: TrackInfo | null, };
+export type QueuePayload = { spotify: QueueSnapshot, native: Array<TrackInfo>, now: TrackInfo | null, youtube_music?: Array<TrackInfo>, };

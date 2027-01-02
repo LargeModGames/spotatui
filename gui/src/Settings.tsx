@@ -1,16 +1,19 @@
-import { EN, type GuiStrings, fmt } from "./i18n";
+import { EN, type GuiStrings, fmt, sourceLabel } from "./i18n";
 import { memo, useState } from "react";
 import type { Action } from "./bindings/Action";
 import type { SettingRow } from "./bindings/SettingRow";
 import type { UpdateAsk } from "./bindings/UpdateAsk";
 import type { UpdateStatus } from "./bindings/UpdateStatus";
+import type { YouTubeMusicAccount } from "./bindings/YouTubeMusicAccount";
 import "./Settings.css";
 import { commitValue, sections, setSetting, updateLine } from "./settingsModel";
+import { AccountRow } from "./YouTubeMusic";
 
-/** The Settings page: the desktop app's Behavior rows by group, and the updater. */
+/** The Settings page: the desktop app's Behavior rows by group, the YouTube Music account, and the updater. */
 export const Settings = memo(function Settings({
   s = EN,
   rows,
+  youtubeMusic = null,
   update,
   version,
   send,
@@ -18,13 +21,28 @@ export const Settings = memo(function Settings({
 }: {
   s?: GuiStrings;
   rows: SettingRow[] | null;
+  /** Null while YouTube Music is not used. */
+  youtubeMusic?: YouTubeMusicAccount | null;
   update: UpdateStatus | null;
   version: string | null;
   send: (action: Action) => void;
   onUpdate: (ask: UpdateAsk) => void;
 }) {
   const [query, setQuery] = useState("");
-  const shown = sections(rows ?? [], update !== null, query, s);
+  const shown = sections(
+    rows ?? [],
+    update !== null,
+    query,
+    s,
+    youtubeMusic &&
+      [
+        sourceLabel("YouTubeMusic", s),
+        s.sign_in,
+        s.sign_out,
+        s.channel,
+        ...youtubeMusic.channels.map((channel) => channel.name),
+      ].join(" "),
+  );
   return (
     <div className="settings" tabIndex={-1} data-focus>
       <h1>{s.settings}</h1>
@@ -50,6 +68,9 @@ export const Settings = memo(function Settings({
               version={version}
               onUpdate={onUpdate}
             />
+          )}
+          {section.account && youtubeMusic && (
+            <AccountRow s={s} account={youtubeMusic} send={send} />
           )}
           {section.rows.map((row) => (
             <div key={row.id} className="setting-row">

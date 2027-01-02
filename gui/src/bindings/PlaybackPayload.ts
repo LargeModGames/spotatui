@@ -2,4 +2,8 @@
 import type { NowPlaying } from "./NowPlaying";
 import type { TrackPreview } from "./TrackPreview";
 
-export type PlaybackPayload = { item: NowPlaying | null, preview?: TrackPreview, volume: number, device: string | null, liked: boolean, };
+export type PlaybackPayload = { item: NowPlaying | null, preview?: TrackPreview, volume: number, 
+/**
+ * This phone makes the sound, so its own volume buttons are the control.
+ */
+phone_volume?: boolean, device: string | null, liked: boolean, };
