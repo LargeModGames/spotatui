@@ -12,6 +12,19 @@ pub struct QueueState {
 #[cfg(feature = "streaming")]
 const MAX_RELOADS: u8 = 2;
 
+/// What the Spotify queue slot makes of a native load. A song that is queued twice has the
+/// same URI in both loads, and Spotify can play a song under another ID.
+#[cfg(feature = "streaming")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SlotLoad {
+  /// The slot's own load.
+  Own,
+  /// The slot replaced this load.
+  Stale,
+  /// A newer load, for example of Spirc, or there is no Spotify slot.
+  Other,
+}
+
 impl App {
   pub(crate) fn spotify_queue(&self) -> Option<&QueueState> {
     self.queue.as_ref()
@@ -99,6 +112,20 @@ impl App {
     self.last_native_seek = None;
     self.song_progress_ms = u128::from(position);
     self.anchor_native_position(position, false);
+  }
+
+  /// Compare the load of a player event with the newest load of the slot. IDs only grow, and
+  /// the slot has none while its load waits for a reconnect.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn slot_load(&self, newest: Option<u64>, load: u64) -> SlotLoad {
+    if !self.queue_now_is_spotify() {
+      return SlotLoad::Other;
+    }
+    match newest {
+      Some(own) if load == own => SlotLoad::Own,
+      Some(own) if load > own => SlotLoad::Other,
+      _ => SlotLoad::Stale,
+    }
   }
 
   /// Where a reload of the published slot must start: the saved position until
@@ -733,9 +760,9 @@ impl App {
   ///
   /// A queued Spotify track plays via a direct `player.load` (no Spirc context),
   /// so Spirc may try to advance to the next context track on its own when the
-  /// queued track ends. Given the base62 id of the track librespot just switched
-  /// to, this returns `Some(uri)` to reissue the queued track (Spirc fought
-  /// back), or `None` to leave playback alone. Bounded by
+  /// queued track ends. Given the load and the base62 id of the track librespot
+  /// just switched to, this returns `Some(uri)` to reissue the queued track (Spirc
+  /// fought back), or `None` to leave playback alone. Bounded by
   /// [`Self::spotify_queue_guard_reloads`] so a genuinely-gone track can't wedge
   /// a reload loop; the budget resets whenever the queued track is confirmed
   /// playing. See Risk #1 in the plan — the mitigation is pending a live
@@ -743,11 +770,14 @@ impl App {
   #[cfg(feature = "streaming")]
   pub(crate) fn spotify_queue_guard_reload_uri(
     &mut self,
+    load: SlotLoad,
     playing_base62_id: &str,
   ) -> Option<String> {
     let queued_uri = self.spotify_queue_uri()?.to_owned();
-    let queued_id = base62_id_of(&queued_uri);
-    if queued_id == playing_base62_id {
+    if load == SlotLoad::Stale {
+      return None;
+    }
+    if load == SlotLoad::Own || base62_id_of(&queued_uri) == playing_base62_id {
       // The queued track is (re)confirmed playing: clear the retry budget.
       self.spotify_queue_guard_reloads = 0;
       return None;
@@ -1109,7 +1139,7 @@ mod tests {
 
     let playing_uri = "spotify:track:queued".to_string();
     assert_eq!(
-      app.spotify_queue_guard_reload_uri(base62_id_of(&playing_uri)),
+      app.spotify_queue_guard_reload_uri(SlotLoad::Other, base62_id_of(&playing_uri)),
       None,
       "the queued track's own TrackChanged must not trigger a reload"
     );
@@ -1136,7 +1166,7 @@ mod tests {
     assert_eq!(app.spotify_queue_guard_reloads, 0);
     assert!(
       app
-        .spotify_queue_guard_reload_uri("some-other-track-id")
+        .spotify_queue_guard_reload_uri(SlotLoad::Other, "some-other-track-id")
         .is_none(),
       "an empty slot must never reissue the finished track"
     );
@@ -1257,26 +1287,97 @@ mod tests {
     });
 
     // Same track (base62 id): no reissue, budget stays clear.
-    assert_eq!(app.spotify_queue_guard_reload_uri("queued"), None);
+    assert_eq!(
+      app.spotify_queue_guard_reload_uri(SlotLoad::Other, "queued"),
+      None
+    );
     assert_eq!(app.spotify_queue_guard_reloads, 0);
 
     // Spirc switched away: reissue our track, up to the cap, then stop.
     assert_eq!(
-      app.spotify_queue_guard_reload_uri("other").as_deref(),
+      app
+        .spotify_queue_guard_reload_uri(SlotLoad::Other, "other")
+        .as_deref(),
       Some("spotify:track:queued")
     );
     assert_eq!(
-      app.spotify_queue_guard_reload_uri("other").as_deref(),
+      app
+        .spotify_queue_guard_reload_uri(SlotLoad::Other, "other")
+        .as_deref(),
       Some("spotify:track:queued")
     );
     assert!(!app.queue_guard_gave_up());
-    assert_eq!(app.spotify_queue_guard_reload_uri("other"), None);
-    assert_eq!(app.spotify_queue_guard_reload_uri("other"), None);
+    assert_eq!(
+      app.spotify_queue_guard_reload_uri(SlotLoad::Other, "other"),
+      None
+    );
+    assert_eq!(
+      app.spotify_queue_guard_reload_uri(SlotLoad::Other, "other"),
+      None
+    );
     assert!(app.queue_guard_gave_up());
 
     // The queued track being confirmed playing again resets the budget.
-    assert_eq!(app.spotify_queue_guard_reload_uri("queued"), None);
+    assert_eq!(
+      app.spotify_queue_guard_reload_uri(SlotLoad::Other, "queued"),
+      None
+    );
     assert_eq!(app.spotify_queue_guard_reloads, 0);
+  }
+
+  #[cfg(feature = "streaming")]
+  fn saved_position(app: &App) -> Option<u32> {
+    let resume = app.current_persisted_session().unwrap().queue.resume;
+    resume.map(|resume| resume.position_ms)
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_load_belongs_to_the_slot_only_when_the_slot_started_it() {
+    let mut app = App::default();
+    assert_eq!(app.slot_load(None, 1), SlotLoad::Other);
+    app.start_spotify_queue_slot(queue_track(Some("spotify:track:a"), "First"), 0, true);
+    assert_eq!(app.slot_load(Some(2), 2), SlotLoad::Own);
+    assert_eq!(app.slot_load(Some(2), 1), SlotLoad::Stale);
+    assert_eq!(app.slot_load(Some(2), 3), SlotLoad::Other);
+    // The slot's load waits for a reconnect, so every report is of an older load.
+    assert_eq!(app.slot_load(None, 3), SlotLoad::Stale);
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_song_under_another_id_plays_on_and_keeps_its_position() {
+    let behavior = crate::core::user_config::StartupBehavior::Continue;
+    let mut app = app_with_a_loading_song(behavior, false);
+    for _ in 0..4 {
+      assert_eq!(
+        app.spotify_queue_guard_reload_uri(SlotLoad::Own, "alternative"),
+        None
+      );
+    }
+    // librespot reports the play state under the requested ID.
+    app.observe_native_playback_state("spotify:track:queued".into(), 700, true);
+    app.anchor_native_position(900, false);
+    assert!(!app.queue_guard_gave_up());
+    assert_eq!(saved_position(&app), Some(900));
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn a_song_that_takes_the_player_over_does_not_give_the_slot_its_position() {
+    let behavior = crate::core::user_config::StartupBehavior::Continue;
+    let mut restored = app_with_a_loading_song(behavior, false);
+    let mut started = App::default();
+    started.start_spotify_queue_slot(queue_track(Some("spotify:track:queued"), "Queued"), 0, true);
+    for app in [&mut restored, &mut started] {
+      while !app.queue_guard_gave_up() {
+        app.spotify_queue_guard_reload_uri(SlotLoad::Other, "other");
+      }
+      app.anchor_native_position(900, false);
+    }
+    // The restored song never played, so its old position still holds.
+    assert_eq!(saved_position(&restored), Some(700));
+    assert_eq!(saved_position(&started), None);
   }
 
   #[cfg(feature = "streaming")]

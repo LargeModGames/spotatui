@@ -631,11 +631,11 @@ async fn play_queued_spotify(
       p.pause();
     }
   }
-  // Publish the slot *before* the load, so librespot events arriving during it
-  // are classified correctly: the stray-playback guard sees a Spotify slot and
-  // lets this track start, and a Spirc self-advance racing the load is caught
-  // by the reload guard instead of slipping through an empty slot.
-  let (player, playing, position) = {
+  // Publish the slot and load its track under one lock, so librespot events are
+  // classified correctly: the stray-playback guard sees a Spotify slot and lets
+  // this track start, a Spirc self-advance racing the load is caught by the
+  // reload guard, and an event of the load before this one cannot pass as the slot's.
+  let (playing, loaded) = {
     let mut guard = app.lock().await;
     // An automatic successor inherits the queue's pause even across players.
     let playing = guard.queue_slot_desired_playing;
@@ -646,21 +646,21 @@ async fn play_queued_spotify(
       0
     };
     guard.set_queue_skip_origin(skip_origin);
-    let player = guard.streaming_player.clone().filter(|p| p.is_available());
-    if player.is_none() {
+    let Some(player) = guard.streaming_player.clone().filter(|p| p.is_available()) else {
       // A parked start would replay before the slot, and its start clears it.
       guard.pending_start_playback = None;
       guard.reacquire_parked_backend_for_queue_slot();
+      return true;
+    };
+    player.activate();
+    let loaded = player.load_uri_at(uri, playing, position);
+    if loaded.is_err() {
+      // Unpublish so the failed slot can't shadow the next item (or the resume).
+      guard.drop_failed_spotify_slot();
     }
-    (player, playing, position)
+    (playing, loaded)
   };
-  let Some(player) = player else {
-    return true;
-  };
-  player.activate();
-  if let Err(e) = player.load_uri_at(uri, playing, position) {
-    // Unpublish so the failed slot can't shadow the next item (or the resume).
-    app.lock().await.drop_failed_spotify_slot();
+  if let Err(e) = loaded {
     set_status(
       app,
       crate::infra::app_strings(app)
@@ -717,20 +717,21 @@ pub async fn replay_published_spotify_slot(app: &Arc<Mutex<App>>) -> bool {
   }
   // The slot was paused when the backend was replaced: reload it without
   // starting playback so resume works against a loaded track.
-  let player = {
-    app
-      .lock()
-      .await
-      .streaming_player
-      .clone()
-      .filter(|p| p.is_available())
+  let loaded = {
+    let mut guard = app.lock().await;
+    let Some(player) = guard.streaming_player.clone().filter(|p| p.is_available()) else {
+      return false;
+    };
+    player.activate();
+    let loaded = player.load_uri_at(&uri, false, position);
+    if loaded.is_ok() {
+      guard.native_is_playing = Some(false);
+    } else {
+      guard.requeue_restored_song();
+    }
+    loaded
   };
-  let Some(player) = player else {
-    return false;
-  };
-  player.activate();
-  if let Err(e) = player.load_uri_at(&uri, false, position) {
-    app.lock().await.requeue_restored_song();
+  if let Err(e) = loaded {
     set_status(
       app,
       crate::infra::app_strings(app)
@@ -742,7 +743,6 @@ pub async fn replay_published_spotify_slot(app: &Arc<Mutex<App>>) -> bool {
     .await;
     return false;
   }
-  app.lock().await.native_is_playing = Some(false);
   true
 }
 

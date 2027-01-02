@@ -229,7 +229,8 @@ impl App {
       if let Some(resume) = &self.loading_queue_resume {
         return Some(resume.clone());
       }
-      if self.native_unavailable_halt.is_some() {
+      // After the guard gave up, the clock belongs to a song that is not in the slot.
+      if self.native_unavailable_halt.is_some() || self.queue_guard_gave_up() {
         return None;
       }
       let (context_uri, resume_track_uri) = match &self.queue_suspended {

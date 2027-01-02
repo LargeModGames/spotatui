@@ -1,4 +1,4 @@
-use crate::core::app::{self, App, NativeTrackKind};
+use crate::core::app::{self, App, NativeTrackKind, SlotLoad};
 #[cfg(all(feature = "macos-media", target_os = "macos"))]
 use crate::infra::macos_media;
 #[cfg(all(feature = "mpris", target_os = "linux"))]
@@ -786,7 +786,8 @@ async fn handle_player_events(
   let mut key_refusals: u32 = 0;
   const UNAVAILABLE_ESCALATION_THRESHOLD: u32 = 3;
   let mut loading_track: Option<String> = None;
-  let mut loaded_slot: Option<String> = None;
+  // TrackChanged is the only event of a load that does not carry its ID.
+  let mut current_load: Option<u64> = None;
   #[cfg(target_os = "ios")]
   if let Some(uri) = player.resume().and_then(|saved| {
     saved
@@ -951,6 +952,10 @@ async fn handle_player_events(
       }
     };
 
+    if let PlayerEvent::PlayRequestIdChanged { play_request_id } = &event {
+      current_load = Some(*play_request_id);
+    }
+
     if !is_current_streaming_player(&app, &player).await {
       continue;
     }
@@ -1040,7 +1045,18 @@ async fn handle_player_events(
       event,
       PlayerEvent::PositionChanged { .. } | PlayerEvent::Preloading { .. }
     );
+    // librespot reports the pause of a playlist only after its sink is empty, so the
+    // queue song can already have the slot. Its clock and play state are its own.
+    let stale = match event.get_play_request_id().or(current_load) {
+      Some(load) => app.lock().await.slot_load(player.direct_load(), load) == SlotLoad::Stale,
+      None => false,
+    };
     match event {
+      PlayerEvent::Playing { .. }
+      | PlayerEvent::Paused { .. }
+      | PlayerEvent::Stopped { .. }
+      | PlayerEvent::TrackChanged { .. }
+        if stale => {}
       PlayerEvent::Playing {
         play_request_id: _,
         track_id,
@@ -1185,13 +1201,14 @@ async fn handle_player_events(
         }
       }
       PlayerEvent::Seeked {
-        play_request_id: _,
+        play_request_id,
         track_id,
         position_ms,
       } => {
         {
           let mut app = app.lock().await;
-          if report_is_from_another_song(&app, &track_id) {
+          let load = app.slot_load(player.direct_load(), play_request_id);
+          if report_is_from_another_song(&app, load, &track_id) {
             continue;
           }
           app.seek_ms = None;
@@ -1328,19 +1345,19 @@ async fn handle_player_events(
         // context track on its own. If that happened, reissue the queued track
         // (bounded). NOTE: pending the live experiment in the plan (Risk #1),
         // this mitigation is unverified without a real Spotify session.
-        let reload_uri = app.spotify_queue_guard_reload_uri(&playing_id);
-        let slot_desired_playing = app.queue_slot_desired_playing;
-        let slot_position = app.queue_slot_load_position();
+        let load = current_load.map_or(SlotLoad::Other, |load| {
+          app.slot_load(player.direct_load(), load)
+        });
+        if let Some(uri) = app.spotify_queue_guard_reload_uri(load, &playing_id) {
+          info!("spirc advanced off the queued track; reissuing {}", uri);
+          reissue_published_queue_slot(&app, &player, &uri);
+        }
         let end_of_track_transition_advanced = pending_end_of_track
           .as_deref()
           .is_some_and(|previous| app.native_transition_has_advanced(previous));
         drop(app);
         if end_of_track_transition_advanced {
           pending_end_of_track = None;
-        }
-        if let Some(uri) = reload_uri {
-          info!("spirc advanced off the queued track; reissuing {}", uri);
-          reissue_published_queue_slot(&player, &uri, slot_desired_playing, slot_position);
         }
       }
       PlayerEvent::Stopped { .. } => {
@@ -1378,7 +1395,10 @@ async fn handle_player_events(
           app.dispatch(IoEvent::GetCurrentPlayback);
         }
       }
-      PlayerEvent::EndOfTrack { track_id, .. } => {
+      PlayerEvent::EndOfTrack {
+        track_id,
+        play_request_id,
+      } => {
         #[cfg(all(feature = "mpris", target_os = "linux"))]
         if let Some(ref mpris) = mpris_manager {
           mpris.set_stopped();
@@ -1402,33 +1422,34 @@ async fn handle_player_events(
         // Full `lock().await`, not `try_lock`: this arm decides whether the
         // native queue takes over, and a dropped decision here strands the
         // queue (nothing advances, nothing continues).
-        let mut reissue_queue_slot: Option<(String, bool, u32)> = None;
         let mut end_decision = "ensure-playback-continues";
         let should_ensure_playback = {
           let mut app = app.lock().await;
+          let load = app.slot_load(player.direct_load(), play_request_id);
           if let Some(ref mut ctx) = app.current_playback_context {
             ctx.is_playing = false;
           }
           app.song_progress_ms = 0;
           app.last_track_id = None;
           app.native_track_info = None;
-          if app.user_config.behavior.stop_after_current_track {
+          if load == SlotLoad::Stale {
+            // The slot's load is on its way or waits for a reconnect, and a
+            // rebuild replays the slot. An advance here would consume it.
+            end_decision = "replaced-by-queue-slot";
+            false
+          } else if app.user_config.behavior.stop_after_current_track {
             end_decision = "stop-after-current";
             app.pending_stop_after_track = true;
             app.set_native_playback_intent(false);
             false
-          } else if let Some(uri) = app.spotify_queue_guard_reload_uri(&previous_track_id) {
-            // The published Spotify queue slot is not the track that just
-            // ended, so the slot never started (its direct load was deferred
-            // during an in-place reconnect and possibly discarded). Reissue it
-            // instead of letting the advance below consume the never-played
-            // item; the guard's reload budget bounds the retries.
+          } else if let Some(uri) = app.spotify_queue_guard_reload_uri(load, &previous_track_id) {
+            // Another song took the player from the published Spotify queue slot
+            // and ended. Reissue the slot instead of letting the advance below
+            // consume the never-played item; the guard's reload budget bounds
+            // the retries.
             end_decision = "reissue-queue-slot";
-            reissue_queue_slot = Some((
-              uri,
-              app.queue_slot_desired_playing,
-              app.queue_slot_load_position(),
-            ));
+            info!("another track ended over the queue slot; reissuing {}", uri);
+            reissue_published_queue_slot(&app, &player, &uri);
             false
           } else if app.handle_native_spotify_track_end() {
             end_decision = "native-queue-takeover";
@@ -1453,14 +1474,6 @@ async fn handle_player_events(
           }
         };
         info!("end of track {}: {}", previous_track_id, end_decision);
-
-        if let Some((uri, desired_playing, position_ms)) = reissue_queue_slot {
-          info!(
-            "queue slot did not start before the previous track ended; reissuing {}",
-            uri
-          );
-          reissue_published_queue_slot(&player, &uri, desired_playing, position_ms);
-        }
 
         if should_ensure_playback {
           pending_end_of_track = Some(previous_track_id.clone());
@@ -1504,13 +1517,14 @@ async fn handle_player_events(
         }
       }
       PlayerEvent::PositionChanged {
+        play_request_id,
         track_id,
         position_ms,
-        ..
       } => {
         {
           let mut app = app.lock().await;
-          if !apply_position_report(&mut app, &track_id, position_ms) {
+          let load = app.slot_load(player.direct_load(), play_request_id);
+          if !apply_position_report(&mut app, load, &track_id, position_ms) {
             continue;
           }
           shared_position.store(position_ms as u64, Ordering::Relaxed);
@@ -1600,7 +1614,9 @@ async fn handle_player_events(
         return;
       }
       PlayerEvent::Unavailable {
-        track_id, reason, ..
+        track_id,
+        reason,
+        play_request_id,
       } => {
         if unavailable_is_transport_related(transport_recovery_pending, player.connection_state()) {
           info!(
@@ -1620,46 +1636,52 @@ async fn handle_player_events(
         last_progress_at = Instant::now();
         let keys_refused = account_refuses_keys(reason, &mut key_refusals);
 
+        // One lock for the whole failure, so the pump cannot publish a newer queue song
+        // between the check and the stop or the advance.
+        let mut app = app.lock().await;
+        if app.slot_load(player.direct_load(), play_request_id) == SlotLoad::Stale {
+          info!(
+            "native load failed for track {}; a newer queue song has the slot",
+            track_id
+          );
+          continue;
+        }
+        if app.queue_owns_playback() && !app.queue_now_is_spotify() {
+          // A decoded queue song plays. Only stop a run of failed loads behind it.
+          consecutive_unavailable += 1;
+          if consecutive_unavailable >= UNAVAILABLE_ESCALATION_THRESHOLD {
+            player.stop();
+          }
+          continue;
+        }
+
         // Clear the ghost native track and the request/watchdog together so an
         // unavailable track cannot be replayed as a supposed session failure.
-        {
-          let mut app = app.lock().await;
-          let slot = app.queue_now_track().and_then(|track| track.uri.as_deref());
-          if !reason.can_skip()
-            && failure_is_older_than_the_slot(slot, loaded_slot.as_deref(), &track_id.to_string())
-          {
-            info!(
-              "native load blocked for track {}; a newer queue song has the slot",
-              track_id
-            );
-            continue;
-          }
-          app.song_progress_ms = 0;
-          app.native_track_info = None;
-          app.end_native_shuffle_start(app::base62_id_of(&track_id.to_string()));
-          app.native_load_watchdog = None;
-          app.native_restore_pending = None;
-          app.pending_start_playback = None;
-          app.native_backend_pending = false;
-          if let Some(ref mut ctx) = app.current_playback_context {
-            ctx.is_playing = false;
-          }
-          if !reason.can_skip() {
-            // The player has already stopped. Another Stop could cancel a
-            // newer selection. Disarm recovery and explain why it went quiet.
-            let message = if keys_refused {
-              app.offer_soloist_setup();
-              app.strings().status.infra.native_many_unavailable
-            } else {
-              app.strings().status.infra.native_load_blocked
-            };
-            app.halt_native_after_unavailable(message);
-            app.set_error_status_message(message, 20);
-            progress_watchdog_armed = false;
-            pending_end_of_track = None;
-            consecutive_unavailable = 0;
-            continue;
-          }
+        app.song_progress_ms = 0;
+        app.native_track_info = None;
+        app.end_native_shuffle_start(app::base62_id_of(&track_id.to_string()));
+        app.native_load_watchdog = None;
+        app.native_restore_pending = None;
+        app.pending_start_playback = None;
+        app.native_backend_pending = false;
+        if let Some(ref mut ctx) = app.current_playback_context {
+          ctx.is_playing = false;
+        }
+        if !reason.can_skip() {
+          // The player has already stopped. Another Stop could cancel a
+          // newer selection. Disarm recovery and explain why it went quiet.
+          let message = if keys_refused {
+            app.offer_soloist_setup();
+            app.strings().status.infra.native_many_unavailable
+          } else {
+            app.strings().status.infra.native_load_blocked
+          };
+          app.halt_native_after_unavailable(message);
+          app.set_error_status_message(message, 20);
+          progress_watchdog_armed = false;
+          pending_end_of_track = None;
+          consecutive_unavailable = 0;
+          continue;
         }
 
         consecutive_unavailable += 1;
@@ -1677,26 +1699,20 @@ async fn handle_player_events(
         // player before Spirc's next load retries on the next Unavailable.
         if consecutive_unavailable >= UNAVAILABLE_ESCALATION_THRESHOLD {
           player.stop();
-          let mut app = app.lock().await;
           let message = app.strings().status.infra.native_many_unavailable;
           app.halt_native_after_unavailable(message);
           progress_watchdog_armed = false;
           pending_end_of_track = None;
         } else {
-          app
-            .lock()
-            .await
-            .skip_unavailable_queue_song(&track_id.to_string());
+          app.skip_unavailable_queue_song(&track_id.to_string());
         }
 
         // Emit on the threshold transitions only (== not >=) so we don't spam the
         // same message on every auto-skip during an account-wide failure.
         if consecutive_unavailable == 1 {
-          let mut app = app.lock().await;
           let strings = app.strings();
           app.set_status_message(strings.status.infra.native_skip_unavailable, 6);
         } else if consecutive_unavailable == UNAVAILABLE_ESCALATION_THRESHOLD {
-          let mut app = app.lock().await;
           let strings = app.strings();
           app.set_status_message(strings.status.infra.native_many_unavailable, 20);
           app.offer_soloist_setup();
@@ -1709,9 +1725,6 @@ async fn handle_player_events(
       } => {
         loading_track = Some(track_id.to_string());
         let mut app = app.lock().await;
-        if app.spotify_queue_uri() == loading_track.as_deref() {
-          loaded_slot.clone_from(&loading_track);
-        }
         app.observe_native_loading(track_id.to_string(), position_ms);
         if app.native_load_watchdog.is_some() {
           app.native_load_watchdog = Some(std::time::Instant::now());
@@ -1786,23 +1799,24 @@ fn stop_disarms_watchdog(session_lost: bool) -> bool {
 /// Reissue the published Spotify queue slot, honoring its desired-playing
 /// state: a slot the user paused is reloaded silently so a stale Spirc event
 /// cannot restart it.
-fn reissue_published_queue_slot(
-  player: &Arc<StreamingPlayer>,
-  uri: &str,
-  desired_playing: bool,
-  position_ms: u32,
-) {
-  if let Err(e) = player.load_uri_at(uri, desired_playing, position_ms) {
+fn reissue_published_queue_slot(app: &App, player: &Arc<StreamingPlayer>, uri: &str) {
+  let playing = app.queue_slot_desired_playing;
+  if let Err(e) = player.load_uri_at(uri, playing, app.queue_slot_load_position()) {
     info!("failed to reissue queued Spotify track: {}", e);
   }
 }
 
 /// An old report can still be queued when the next slot resets its clock.
-fn report_is_from_another_song(app: &App, track: &librespot_core::SpotifyUri) -> bool {
-  !app.queue_guard_gave_up()
-    && app
-      .spotify_queue_uri()
-      .is_some_and(|uri| uri != track.to_string())
+fn report_is_from_another_song(
+  app: &App,
+  load: SlotLoad,
+  track: &librespot_core::SpotifyUri,
+) -> bool {
+  load == SlotLoad::Stale
+    || (!app.queue_guard_gave_up()
+      && app
+        .spotify_queue_uri()
+        .is_some_and(|uri| uri != track.to_string()))
 }
 
 /// One refused key can be a short service limit. A second one in a row is the account.
@@ -1817,10 +1831,11 @@ fn account_refuses_keys(reason: LoadFailure, refusals: &mut u32) -> bool {
 
 fn apply_position_report(
   app: &mut App,
+  load: SlotLoad,
   track: &librespot_core::SpotifyUri,
   position_ms: u32,
 ) -> bool {
-  if report_is_from_another_song(app, track) {
+  if report_is_from_another_song(app, load, track) {
     return false;
   }
   // A report decoded before a local seek must not pull the clock back.
@@ -1834,15 +1849,6 @@ fn apply_position_report(
 /// A failed preload also sends Unavailable; only a failed load names the track of the last Loading event.
 fn unavailable_is_for_the_loading_track(loading: Option<&str>, unavailable: &str) -> bool {
   loading.is_none_or(|loading| loading == unavailable)
-}
-
-/// Next can publish a queue song that is not loaded yet before the old load reports its failure.
-fn failure_is_older_than_the_slot(
-  slot: Option<&str>,
-  loaded_slot: Option<&str>,
-  failed: &str,
-) -> bool {
-  slot.is_some_and(|slot| slot != failed && loaded_slot != Some(slot))
 }
 
 fn unavailable_is_transport_related(
@@ -3880,6 +3886,7 @@ mod tests {
 
   #[test]
   fn a_late_position_from_the_previous_track_cannot_move_the_queue_clock() {
+    use crate::core::app::SlotLoad::{Other, Own, Stale};
     use crate::core::test_helpers::queued_track;
     use librespot_core::SpotifyUri;
 
@@ -3887,16 +3894,19 @@ mod tests {
     let current = SpotifyUri::from_uri("spotify:track:0000000000000000000002").unwrap();
     let mut app = App::default();
     app.start_spotify_queue_slot(queued_track(&current.to_string(), "Current"), 0, true);
-    assert!(super::report_is_from_another_song(&app, &old));
-    assert!(!super::apply_position_report(&mut app, &old, 60_000));
+    assert!(super::report_is_from_another_song(&app, Other, &old));
+    // The queue can hold the same song twice, so the URI of a stale load can match.
+    for (load, track) in [(Other, &old), (Stale, &old), (Stale, &current)] {
+      assert!(!super::apply_position_report(&mut app, load, track, 60_000));
+    }
     assert_eq!(app.native_position_ms(Instant::now()), Some(0));
-    assert!(super::apply_position_report(&mut app, &current, 3_000));
+    assert!(super::apply_position_report(&mut app, Own, &current, 3_000));
     assert!(app.native_position_ms(Instant::now()).unwrap() >= 3_000);
     // The guard stopped its reloads, so the other song is the audible one.
     for _ in 0..3 {
-      app.spotify_queue_guard_reload_uri("0000000000000000000001");
+      app.spotify_queue_guard_reload_uri(Other, "0000000000000000000001");
     }
-    assert!(super::apply_position_report(&mut app, &old, 60_000));
+    assert!(super::apply_position_report(&mut app, Other, &old, 60_000));
   }
 
   #[test]
@@ -3924,18 +3934,6 @@ mod tests {
       None,
       "spotify:track:queued"
     ));
-  }
-
-  #[test]
-  fn a_late_blocked_load_does_not_stop_the_queue_song_that_replaced_it() {
-    let late = super::failure_is_older_than_the_slot;
-    let (old, slot) = ("spotify:track:old", "spotify:track:slot");
-    assert!(late(Some(slot), None, old));
-    assert!(late(Some("file:///decoded.flac"), Some(old), old));
-    // The slot's own load failed, or another device replaced the slot's song.
-    assert!(!late(Some(slot), Some(slot), slot));
-    assert!(!late(Some(slot), Some(slot), old));
-    assert!(!late(None, None, old));
   }
 
   #[test]

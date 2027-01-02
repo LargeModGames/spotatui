@@ -37,6 +37,11 @@ default once a second, and `write` reopens on the new default when it moved.
   (`native_playback_generation`, `native_shuffle_generation`) and event handlers
   confirm `Arc::ptr_eq` against the current player before writing - stale writes
   from a replaced backend are the recurring bug class.
+- The Spotify queue slot knows its song by the play request ID of its direct load
+  (`StreamingPlayer::direct_load`, `App::slot_load`), not by the URI: the queue can
+  hold a song twice, and `TrackChanged` names the track that Spotify plays instead
+  of a relinked one. Call `load_uri_at` under the `App` lock that publishes or
+  reloads the slot, or an event of the old load passes as the new one's.
 - librespot reports full `spotify:track:<id>` URIs while app state uses bare
   base62 ids: normalize with `base62_id_of` at the event boundary
   (`spotify:local:` URIs stay whole).

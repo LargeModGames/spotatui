@@ -259,7 +259,12 @@ enum DeferredPlayerCommand {
 }
 
 impl DeferredPlayerCommand {
-  fn apply(self, spirc: &Spirc, player: &Player) -> std::result::Result<(), librespot_core::Error> {
+  fn apply(
+    self,
+    spirc: &Spirc,
+    player: &Player,
+    direct_load: &mut Option<u64>,
+  ) -> std::result::Result<(), librespot_core::Error> {
     match self {
       Self::Load(request) => spirc.load(request),
       // Play/Pause go to both the Player and Spirc: Spirc's handlers no-op
@@ -294,7 +299,7 @@ impl DeferredPlayerCommand {
       Self::Activate => spirc.activate(),
       Self::Transfer(request) => spirc.transfer(request),
       Self::DirectLoad(uri, start_playing, position_ms) => {
-        player.load(uri, start_playing, position_ms);
+        *direct_load = Some(player.load(uri, start_playing, position_ms));
         Ok(())
       }
     }
@@ -314,6 +319,8 @@ impl DeferredPlayerCommand {
 struct SpircCommandRouter {
   mode: SpircCommandMode,
   deferred: Vec<DeferredPlayerCommand>,
+  /// The play request ID of the newest direct load. `None` while a reconnect holds it back.
+  direct_load: Option<u64>,
 }
 
 impl Default for SpircCommandRouter {
@@ -321,6 +328,7 @@ impl Default for SpircCommandRouter {
     Self {
       mode: SpircCommandMode::Connected,
       deferred: Vec::new(),
+      direct_load: None,
     }
   }
 }
@@ -516,7 +524,9 @@ async fn run_spirc_supervisor(mut ctx: SpircSupervisorContext) {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
           for command in commands {
-            if let Err(error) = command.apply(&connection.spirc, &ctx.player) {
+            if let Err(error) =
+              command.apply(&connection.spirc, &ctx.player, &mut router.direct_load)
+            {
               warn!("deferred native command failed after fast reconnect: {error:?}");
             }
           }
@@ -1187,10 +1197,15 @@ impl StreamingPlayer {
       .unwrap_or_else(std::sync::PoisonError::into_inner);
     match router.mode {
       SpircCommandMode::Connected => self
-        .with_connection(|connection| command.apply(&connection.spirc, &self.player))
+        .with_connection(|connection| {
+          command.apply(&connection.spirc, &self.player, &mut router.direct_load)
+        })
         .map_err(|error| anyhow!("Native playback command failed: {error:?}")),
       SpircCommandMode::Reconnecting => {
         command.apply_to_buffered_player(&self.player);
+        if matches!(command, DeferredPlayerCommand::DirectLoad(..)) {
+          router.direct_load = None;
+        }
         router.deferred.push(command);
         Ok(())
       }
@@ -1254,6 +1269,16 @@ impl StreamingPlayer {
       playing,
       position_ms,
     ))
+  }
+
+  /// The load that the queue slot started last, to compare with the play request ID of an event.
+  /// Only a caller that loads under the `App` lock keeps the two in step.
+  pub(crate) fn direct_load(&self) -> Option<u64> {
+    self
+      .command_router
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+      .direct_load
   }
 
   /// Load a new playback context/tracks via Spotify Connect (Spirc).
