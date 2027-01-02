@@ -132,8 +132,8 @@ impl App {
     }
   }
 
-  /// Where a reload of the published slot must start: the saved position until
-  /// the player confirms a restored song, else the beginning.
+  /// Where a reload of the published slot must start: the position kept for it until
+  /// the player confirms the song, else the beginning.
   #[cfg(feature = "streaming")]
   pub(crate) fn queue_slot_load_position(&self) -> u32 {
     self
@@ -152,8 +152,8 @@ impl App {
     position
   }
 
-  /// Keep the position of the slot's song over a rebuild of the backend, for the saved
-  /// session and for the replay. The teardown resets the clock.
+  /// Keep the position of the slot's song before the clock resets, for the saved session and
+  /// for the next load of the song: the backend goes, or Spirc plays another song over the slot.
   #[cfg(feature = "streaming")]
   pub(crate) fn hold_queue_slot_position(&mut self) {
     if self.queue_now_is_spotify() {
@@ -161,7 +161,7 @@ impl App {
     }
   }
 
-  /// Clear a slot that did not load. A restored song goes back to the queue.
+  /// Clear a slot that did not load. A song with a kept position goes back to the queue.
   #[cfg(feature = "streaming")]
   pub(crate) fn drop_failed_spotify_slot(&mut self) {
     self.native_is_playing = Some(false);
@@ -170,7 +170,7 @@ impl App {
     }
   }
 
-  /// Return a restored song that did not load to the queue with its saved position. Any other slot stays.
+  /// Return a song that did not load to the queue with the position kept for it. Any other slot stays.
   #[cfg(feature = "streaming")]
   pub(crate) fn requeue_restored_song(&mut self) -> bool {
     let Some(QueueNowPlaying::Spotify { track }) = &self.queue_now else {
@@ -1414,15 +1414,16 @@ mod tests {
     let mut restored = app_with_a_loading_song(behavior, false);
     let mut started = App::default();
     started.start_spotify_queue_slot(queue_track(Some("spotify:track:queued"), "Queued"), 0, true);
-    for app in [&mut restored, &mut started] {
+    started.anchor_native_position(600, false);
+    for (app, kept) in [(&mut restored, 700), (&mut started, 600)] {
       while !app.queue_guard_gave_up() {
+        app.hold_queue_slot_position();
+        app.anchor_native_position(900, false);
         app.spotify_queue_guard_reload_uri(SlotLoad::Other, "other");
+        assert_eq!(app.queue_slot_load_position(), kept);
       }
-      app.anchor_native_position(900, false);
+      assert_eq!(saved_position(app), Some(kept));
     }
-    // The restored song never played, so its old position still holds.
-    assert_eq!(saved_position(&restored), Some(700));
-    assert_eq!(saved_position(&started), None);
   }
 
   #[cfg(feature = "streaming")]

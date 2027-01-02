@@ -1293,6 +1293,12 @@ async fn handle_player_events(
         }
 
         let mut app = app.lock().await;
+        let load = current_load.map_or(SlotLoad::Other, |load| {
+          app.slot_load(player.direct_load(), load)
+        });
+        if load == SlotLoad::Other {
+          app.hold_queue_slot_position();
+        }
         // A TrackChanged proves the session is processing loads: disarm the
         // zombie-session watchdog.
         if app.native_restore_pending.is_none() {
@@ -1345,9 +1351,6 @@ async fn handle_player_events(
         // context track on its own. If that happened, reissue the queued track
         // (bounded). NOTE: pending the live experiment in the plan (Risk #1),
         // this mitigation is unverified without a real Spotify session.
-        let load = current_load.map_or(SlotLoad::Other, |load| {
-          app.slot_load(player.direct_load(), load)
-        });
         if let Some(uri) = app.spotify_queue_guard_reload_uri(load, &playing_id) {
           info!("spirc advanced off the queued track; reissuing {}", uri);
           reissue_published_queue_slot(&app, &player, &uri);
