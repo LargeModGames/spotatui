@@ -1,0 +1,1 @@
+- **Playlist sync reads the master twice before it removes a song**: one incomplete answer of the service could remove songs from the mirror that were still in the master. When the two reads differ, the run now removes nothing and says so. When the answer to a removal gets lost, the next run no longer takes your own second copy of the song.

@@ -1,12 +1,12 @@
 # Playlist Sync
 
 Playlist sync keeps one playlist copied onto other sources. You pick a **master**
-playlist and one or more **mirrors**, and every run makes the mirrors hold the
-same tracks as the master.
+playlist and one or more **mirrors**, and every run adds the tracks that a
+mirror does not have yet and removes the ones that left the master.
 
-Spotify, Qobuz, Subsonic and YouTube can each be a master or a mirror. Local
-Files and Internet Radio cannot be linked: a local playlist is a directory on
-disk, and radio has stations rather than playlists.
+Spotify, Qobuz, Subsonic and YouTube can each be a master or a mirror. Local Files, Internet Radio and Apple Music cannot be linked: a local
+playlist is a directory on disk, radio has stations rather than playlists, and
+spotatui does not edit Apple Music playlists.
 
 ## What a link is
 
@@ -16,8 +16,8 @@ A **link** is one master playlist plus its mirrors:
 - Each mirror is a playlist on another source that the sync writes. Put a mirror
   on a different source from the master; mirroring a source onto itself has
   nothing to resolve.
-- Each mirror keeps its own match cache, so adding a second mirror never makes
-  the first one search again.
+- Each mirror keeps its own match cache, so adding a second mirror does not make
+  the first one search for its matched tracks again.
 - A link with no mirrors is skipped.
 
 Links live in `playlist_sync.yml`, described under [The file](#the-file).
@@ -26,7 +26,8 @@ Links live in `playlist_sync.yml`, described under [The file](#the-file).
 
 The sync is one way. On every run:
 
-- Tracks added to the master are appended to each mirror, in master order.
+- Tracks added to the master are appended to each mirror, in master order. A
+  track that the master holds twice is added once.
 - Tracks removed from the master are removed from each mirror.
 - A row the sync paired with a master track, or added itself, follows the
   master from then on: when the track leaves the master, that row goes. A row
@@ -41,39 +42,72 @@ The sync is one way. On every run:
 
 Nothing is ever copied back from a mirror onto the master.
 
+Before a run removes anything, it reads the master a second time. When the two
+reads differ, or when one fails, the run removes nothing, and the next run looks
+again. When the
+answer to a removal is lost, the next run counts the copies on the mirror first,
+so it does not take your own copy too.
+
+## Both directions
+
+To carry changes both ways, make two links: from the first playlist to the
+second one, and from the second one back. For the second link, press `d` and
+switch to the source of the second playlist, press `M` on that playlist and pick
+the source of the first one: the sync finds the first playlist also when the two
+names differ, as long as it is your own. Each link adds what its master has. A
+pair that one link knows also counts for the other, so no song is added a second
+time under another version.
+
+The links run in the order of the file, and the first one decides about
+removals:
+
+- A track that you remove from the first playlist leaves both playlists. When the
+  first link cannot remove it yet, the second link does not bring it back.
+- A track that you remove from the second playlist comes back. The second link
+  never removes anything from the first playlist, also when the first link cannot
+  put the track back.
+- A track that came from the second playlist counts for the first link from the
+  next run on. When you remove it from the first playlist before that run, it
+  comes back once.
+- When the second playlist holds a track twice, a removal takes one copy, and the
+  other copy brings the track back to the first playlist.
+
+A track that an earlier link still has to put back on a playlist counts as
+present there. So a write that fails in one link removes nothing through the next
+one. Remove a link that you no longer use, because its tracks count too.
+
 ## How tracks are matched
 
-For each master track the sync searches the mirror source and takes the first
-candidate that is the same recording:
+For each master track that has no pair yet, the sync searches the mirror source
+and takes the best candidate that is the same recording:
 
-1. **ISRC exact.** The recording code both tracks carry, compared with case and
-   separators ignored. On Spotify the ISRC is searched first, so a match costs
-   one call.
-2. **Title, first artist and duration.** Title and first artist have to be equal
-   once lowercased with punctuation collapsed, and the two durations have to be
-   within two seconds. The search and comparison can drop trailing parentheses,
-   brackets or ` - …` suffixes from the master title, including collaborator
-   credits, `- Mono` and `(Bonus Track)`. A suffix stays when it contains one
-   of the full words `live`, `acoustic`, `demo`, `instrumental`, `remix` or
-   `mix`, regardless of case. Collaborator credits are still stripped when a
-   name contains one of those words. A candidate that reports no duration
-   matches on title and artist alone.
-3. **Nothing else.** A live version or a cover carrying the same title is left
-   unmatched rather than silently substituted.
+1. **ISRC.** The recording code that both tracks carry.
+2. **Title, artist and duration.** The durations can differ by two seconds.
+   - A label for the same recording does not count, such as `- 2011 Remaster`,
+     `- Mono`, `(Bonus Track)` or the name of a guest.
+   - A label for another recording does count. A live, acoustic or remix version,
+     another part and a re-recording such as `(Taylor's Version)` never match the
+     original.
+   - The first artist of one track has to be credited on the other one.
+3. **Nothing else.** A cover by another artist is left unmatched rather than
+   silently substituted, and so is a live version when its title or its duration
+   shows it.
 
-YouTube carries no ISRC, so it has its own rule. The video title has to contain
-the master title, with the same trailing suffixes optional. A video on the
-artist's own channel (spaces, case and symbols in the channel name ignored)
-wins when its known duration is within three
-seconds. Failing that, a video on any other channel is taken only when both
-durations are known and within two seconds, which is what a re-upload of the
-same audio looks like.
+Before it searches, the sync looks at the rows that the mirror already holds, and
+this check is stricter: "Song (Spanish Version)" on the mirror does not stand in
+for "Song".
+
+YouTube has a rule of its own. The video title has to contain the master title. A
+video on the artist's own channel or on a ` - Topic` channel wins when its duration
+is close. A video on any other channel is taken only when the durations are within
+two seconds.
 
 Every resolved pair is remembered per mirror. If an add fails, its search result
-is kept for retry. The pair follows the master once sync sees the track on the
-mirror or successfully adds it. On the first YouTube run, sync searches YouTube
-Music once per track it needs to place, and `yt-dlp` only when that search
-fails. The status line counts the progress.
+is kept for retry. The pair follows the
+master once sync sees the track on the mirror or successfully adds it. On the first
+run of a YouTube mirror, sync searches YouTube Music once per track it needs to
+place, and `yt-dlp` only when that search fails for another reason than a rate
+limit.
 
 An upgrade from version 1 of `playlist_sync.yml` treats saved matches as
 candidates. A cached pair can follow a later master removal after a sync sees
@@ -84,49 +118,60 @@ the first sync drops its migrated pair. Remove it from the mirror by hand.
 ## Unmatched tracks
 
 A master track with no mirror track is listed per mirror on the Playlist sync
-screen, with one of three reasons:
+screen, with one of three reasons. The screen shows the first ones, and
+`playlist_sync.yml` holds all of them under `unmatched`.
 
 | Reason | Meaning |
 |--------|---------|
-| No candidate | The mirror source returned nothing that is the same recording |
-| Not syncable | The master track cannot be mirrored at all, such as a local file in a Spotify playlist or a podcast episode |
-| Search failed | The search itself failed, and the message is what the source said |
+| `no match` | The mirror source returned nothing that is the same recording |
+| `cannot sync` | The master track cannot be mirrored at all, such as a local file in a Spotify playlist or a podcast episode |
+| `search failed` | The search itself failed, and the message is what the source said |
 
 The list is rebuilt on every run, so a track that becomes available simply stops
 appearing, and a failed search is tried again next run. A track with no
-candidate is searched again only on a run you start yourself (`s` on the sync
-screen, or the CLI); the startup run keeps last time's verdict, so a long
-unmatched list does not cost a search per track on every launch.
+match is searched again only on a run you start yourself (`s` on the sync
+screen, **Sync all now** in the browser page and the desktop app, a new mirror, or
+the CLI); the startup run keeps last time's verdict, so a long unmatched list does
+not cost a search per track on every launch.
 
 ## Making a link
 
-In the sidebar, highlight the playlist that is the master and press `M`. A
-picker lists the other sources that can take a mirror: the ones compiled into
+In the terminal app, switch to the source of the master (`d`), highlight that
+playlist in the sidebar and press `M`. The browser page and the desktop app can run
+and remove links, but not make one.
+
+A picker lists the other sources that can take a mirror: the ones compiled into
 this build, with Spotify only while a session exists and Subsonic only with a
-server configured. Enter looks for a playlist of yours with the master's name
-on that source and adopts it, or creates an empty one when there is none;
-then it records the link and starts a run. An adopted playlist keeps every
-track it already has: the run pairs them with the master by ISRC, title and
-duration before it searches anything, adds what is missing, and leaves every
-row that matches nothing in the master alone. A paired row follows the master
-from then on, like a row the sync added. Enter also opens the sync screen, where the run's progress shows. Press
-`m` on the same master again to add a second mirror to the same link.
+server configured. A source that already
+mirrors this playlist is left out. Enter looks for a playlist of yours on that
+source and adopts it: the one that a link already copies to the master, or else one
+with the master's name. When there is none, it creates an empty one. Then it
+records the link and starts a run. An adopted playlist keeps every track it already
+has: the run pairs them with the master by ISRC, or by title, artist and duration,
+before it searches anything, adds what is missing, and leaves every row that
+matches nothing in the master alone. A paired row follows the master from then on,
+like a row the sync added. Enter also opens the sync screen, where the run's
+progress shows. Press `M` on the same master again to add a second mirror to the
+same link.
 
 The **Playlist sync** row in the Library block of the sidebar opens the sync
 screen at any time; the row sits below Stats, so move the cursor down inside
 the Library block to reach it. The screen shows one row per link, and for the
-highlighted link each mirror's counts, its last run, and the unmatched tracks
-with their reason. With the screen focused, `s` runs every link now and `D`
+highlighted link each mirror's counts, its last run, and the first unmatched
+tracks with their reason. With the screen focused, `s` runs every link now and `D`
 removes the highlighted link after a confirmation; the mirror playlists stay
-where they are. The help menu (`?`) lists both keys under "Playlist sync".
+where they are. The help menu (`?`) lists both keys under "Playlist sync". In the
+browser page and the desktop app, the same list is under **Library health**.
 
 ## Running a sync
 
-Three triggers, and no timer:
+A new link runs at once. After that there are three triggers, and no timer:
 
-- **TUI startup.** A run starts in the background when spotatui launches, so the
-  interface stays usable while it works.
-- **The Playlist sync screen.** `s` runs every link on demand.
+- **Startup.** A run starts in the background when spotatui launches, in the
+  terminal, the browser page and the desktop app, so the interface stays usable
+  while it works.
+- **The Playlist sync screen.** `s` runs every link on demand. In the browser page
+  and the desktop app, the button is **Sync all now**.
 - **The CLI.** `spotatui sync`, below.
 
 One run at a time: a second trigger while a run is in flight answers
@@ -135,10 +180,15 @@ One run at a time: a second trigger while a run is in flight answers
 
 A mirror receives its tracks in batches of ten as they resolve, and the file
 is saved after every batch, so a run cut short by quitting continues where it
-stopped on the next start. A YouTube mirror is the slow one: spotatui sends at
-most one YouTube Music search per second, so a long playlist takes minutes on
-its first run. When YouTube Music rate limits spotatui, the run stops and the
-next run continues. The status bar counts the progress every ten tracks.
+stopped on the next start. The status bar counts the progress every ten searched
+tracks.
+
+A YouTube mirror is the slow one, because every track needs a search on the first
+run, so a long playlist can take minutes. It sends about one search per second.
+
+When YouTube Music rate limits spotatui, the run stops and keeps what it found, and
+the next run continues. Wait before you start it: spotatui sends nothing for one
+minute, and longer after each further limit, up to 30 minutes.
 
 ## The CLI
 
@@ -151,18 +201,20 @@ spotatui sync --dry-run            # report the changes, write nothing
 `--link` trims whitespace and looks for an exact link ID first. If no ID matches,
 it looks up the master playlist name ignoring case.
 
-`--dry-run` does every read and every search and prints what it would do. It
-writes nothing at all, not even the match cache, so the next real run repeats
-those searches.
+`--dry-run` does every read and every search and prints how many tracks each link
+would add and remove, and how many have no match. It writes nothing at all, not even
+the match cache, so the next real run repeats those searches. It needs a link that
+exists, and making one with `M` already starts a real run.
 
 The command needs no Spotify login when no link uses Spotify, so a Qobuz to
-Subsonic link syncs on a machine with no Spotify session (a fresh install
-still asks for the Spotify app credentials once, like every command). A link
-whose source is not connected, not logged in, not configured, or not compiled
-into your build is **skipped** with a message, and a skip is not a failure.
+Subsonic link syncs on a machine with no Spotify session. A link whose source is
+not connected, not logged in, not configured, not reachable, or not compiled into
+your build is **skipped** with a message, and so is a link whose master changes
+during the run. A skip is not a failure.
 
 Exit code: zero when every link ran or was skipped, non-zero when a link failed,
-for instance when a write was rejected or a rate limit stopped the run.
+for instance when a write was rejected or a rate limit stopped the run. It is also
+non-zero when `--link` names no link or the file cannot be read.
 
 ## The file
 
@@ -175,7 +227,7 @@ A missing file means no links. A malformed file is reported and never
 overwritten, so a hand edit that went wrong stays yours to fix.
 
 You can write a link by hand. The fields a run fills in are optional (`matches`,
-`pending_matches`, `unmatched`, and `last_run`).
+`pending_matches`, `removing`, `unmatched`, and `last_run`).
 
 ```yaml
 version: 2
@@ -197,8 +249,7 @@ links:
 ```
 
 - `id` is any string, unique in the file. It is what `--link` matches exactly.
-- `source` is one of `Spotify`, `Qobuz`, `Subsonic`, `YouTube`, spelled exactly
-  like that.
+- `source` is one of `Spotify`, `Qobuz`, `Subsonic`, `YouTube`, spelled exactly like that.
 - `playlist_uri` is the URI spotatui uses for that playlist:
   `spotify:playlist:<id>`, `qobuz:playlist:<id>`, `subsonic:playlist:<id>`, or
   `youtube:playlist:<id>` from `youtube_playlists.yml`.
@@ -211,3 +262,4 @@ links:
   no lock file, so do not run the CLI while the app is syncing.
 - **A YouTube mirror is local only.** It is the `youtube_playlists.yml` file on
   this machine, not a playlist in a YouTube account, so your phone never sees it.
+
