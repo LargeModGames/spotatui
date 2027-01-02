@@ -1,0 +1,1 @@
+- **The GUI names the right device while another source plays**: after Spotify played on another device, the player bar still named that device while Local Files, Subsonic, Internet Radio, YouTube or Qobuz played on this computer. It now shows the name of your spotatui device.
