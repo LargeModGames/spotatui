@@ -34,7 +34,6 @@ pub fn youtube_music_account_rows(app: &App) -> Vec<YouTubeMusicRequest> {
 }
 
 /// The id of the item that plays now, as the rows of an account provider have it.
-#[allow(dead_code)]
 pub fn playing_row_id(app: &App) -> Option<String> {
   if let Some(track) = app.playing_youtube_music_item() {
     return track.uri.clone();

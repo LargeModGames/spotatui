@@ -1,5 +1,6 @@
-use crate::core::app::SearchResult;
-use crate::core::plugin_api::PlayableInfo;
+use crate::core::app::{account_uri, App, SearchResult};
+use crate::core::plugin_api::{PlayableInfo, PlaylistInfo};
+use crate::core::source::Source;
 use crate::core::user_config::UserConfig;
 use crate::infra::network::{IoEvent, Network};
 
@@ -21,6 +22,24 @@ pub struct CliApp {
 impl CliApp {
   pub fn new(net: Network, config: UserConfig) -> Self {
     Self { net, config }
+  }
+
+  /// Asks the account provider that answers `event`, like `App::dispatch`.
+  /// YouTube Music tells a failure in the status line, so it is read there.
+  pub(super) async fn ask(&mut self, event: IoEvent) -> Result<()> {
+    let event = self.net.app.lock().await.address_to_provider(event);
+    let youtube_music = matches!(event, IoEvent::YtMusic(_));
+    self.net.handle_network_event(event).await;
+    let app = self.net.app.lock().await;
+    if !youtube_music || !app.status_message_is_error() {
+      return Ok(());
+    }
+    let message = app.status_message().unwrap_or_default();
+    let strings = &app.strings().status.infra;
+    if [strings.ytmusic_needs_sign_in, strings.ytmusic_session_ended].contains(&message) {
+      return Err(anyhow!("{message}. Run `spotatui youtube-music sign-in`"));
+    }
+    Err(anyhow!("{message}"))
   }
 
   async fn is_a_saved_track(&mut self, id: &str) -> Result<bool> {
@@ -128,8 +147,8 @@ impl CliApp {
   }
 
   // spotatui list ...
-  pub async fn list(&mut self, item: Type, format: &str, limit: usize) -> String {
-    match item {
+  pub async fn list(&mut self, item: Type, format: &str, limit: usize) -> Result<String> {
+    Ok(match item {
       Type::Device => {
         if let Some(devices) = self.net.app.lock().await.devices() {
           devices
@@ -152,10 +171,9 @@ impl CliApp {
         }
       }
       Type::Playlist => {
-        self.net.handle_network_event(IoEvent::GetPlaylists).await;
-        if let Some(playlists) = &self.net.app.lock().await.playlists() {
+        self.ask(IoEvent::GetPlaylists).await?;
+        if let Some(playlists) = listed_playlists(&*self.net.app.lock().await) {
           playlists
-            .items
             .iter()
             .take(limit)
             .map(|p| {
@@ -171,10 +189,7 @@ impl CliApp {
         }
       }
       Type::Liked => {
-        self
-          .net
-          .handle_network_event(IoEvent::GetCurrentSavedTracks(None))
-          .await;
+        self.ask(IoEvent::GetCurrentSavedTracks(None)).await?;
         let liked_songs = self
           .net
           .app
@@ -200,7 +215,7 @@ impl CliApp {
       }
       // Enforced by clap
       _ => unreachable!(),
-    }
+    })
   }
 
   // spotatui list --playlist-tracks URI [--limit N]
@@ -504,19 +519,26 @@ impl CliApp {
     }
   }
 
-  // spotatui play -n NAME ...
-  pub async fn play(&mut self, name: String, item: Type, queue: bool, random: bool) -> Result<()> {
+  async fn search(&mut self, text: &str) -> Result<()> {
     let source_rev = self.net.app.lock().await.source_revision();
     self
-      .net
-      .handle_network_event(IoEvent::GetSearchResults(name.clone(), None, source_rev))
-      .await;
-    // Get the uri of the first found
-    // item + the offset or return an error message
-    let uri = {
-      let app = self.net.app.lock().await;
-      first_result_uri(app.search_results(), &item, &name)?
-    };
+      .ask(IoEvent::GetSearchResults(
+        text.to_string(),
+        None,
+        source_rev,
+      ))
+      .await
+  }
+
+  /// The URI of the first match, or an error message.
+  pub(super) async fn find(&mut self, name: &str, item: &Type) -> Result<String> {
+    self.search(name).await?;
+    first_result_uri(self.net.app.lock().await.search_results(), item, name)
+  }
+
+  // spotatui play -n NAME ...
+  pub async fn play(&mut self, name: String, item: Type, queue: bool, random: bool) -> Result<()> {
+    let uri = self.find(&name, &item).await?;
 
     // Play or queue the uri
     self.play_uri(uri, queue, random).await;
@@ -525,15 +547,17 @@ impl CliApp {
   }
 
   // spotatui search SEARCH ...
-  pub async fn query(&mut self, search: String, format: String, item: Type) -> String {
-    let source_rev = self.net.app.lock().await.source_revision();
-    self
-      .net
-      .handle_network_event(IoEvent::GetSearchResults(search.clone(), None, source_rev))
-      .await;
+  pub async fn query(
+    &mut self,
+    search: String,
+    format: String,
+    item: Type,
+    limit: usize,
+  ) -> Result<String> {
+    self.search(&search).await?;
 
     let app = self.net.app.lock().await;
-    match item {
+    Ok(match item {
       Type::Playlist => {
         if let Some(results) = app
           .search_results()
@@ -544,6 +568,7 @@ impl CliApp {
           results
             .items
             .iter()
+            .take(limit)
             .map(|r| {
               self.format_output(
                 format.clone(),
@@ -566,6 +591,7 @@ impl CliApp {
           results
             .items
             .iter()
+            .take(limit)
             .map(|r| {
               self.format_output(
                 format.clone(),
@@ -588,6 +614,7 @@ impl CliApp {
           results
             .items
             .iter()
+            .take(limit)
             .map(|r| {
               self.format_output(
                 format.clone(),
@@ -610,6 +637,7 @@ impl CliApp {
           results
             .items
             .iter()
+            .take(limit)
             .map(|r| {
               self.format_output(
                 format.clone(),
@@ -632,6 +660,7 @@ impl CliApp {
           results
             .items
             .iter()
+            .take(limit)
             .map(|r| {
               self.format_output(
                 format.clone(),
@@ -646,7 +675,7 @@ impl CliApp {
       }
       // Enforced by clap
       _ => unreachable!(),
-    }
+    })
   }
 }
 
@@ -753,10 +782,10 @@ fn first_result_uri(results: &SearchResult, item: &Type, name: &str) -> Result<S
     // Enforced by clap.
     _ => unreachable!(),
   };
-  Ok(format!("spotify:{kind}:{id}"))
+  Ok(account_uri(kind, id))
 }
 
-fn random_offset(total: u32) -> Option<usize> {
+pub(super) fn random_offset(total: u32) -> Option<usize> {
   (total > 0).then(|| rand::random_range(0..total) as usize)
 }
 
@@ -776,17 +805,27 @@ fn parse_query_limit(max: &str, ceiling: u32) -> Result<u32> {
 }
 
 /// `--limit` for `--playlist-tracks` counts tracks, not one page, so it has no ceiling.
-fn parse_track_limit(max: &str) -> Result<u32> {
+pub(super) fn parse_track_limit(max: &str) -> Result<u32> {
   match max.parse::<u32>() {
     Ok(num) if num >= 1 => Ok(num),
     _ => Err(anyhow!("limit must be a number of tracks, 1 or more")),
   }
 }
 
+/// The playlists that `list` shows. A page of YouTube Music is shorter than the
+/// highest `--limit`, so its whole list counts.
+fn listed_playlists(app: &App) -> Option<&[PlaylistInfo]> {
+  let first_page = app.playlists().as_ref()?;
+  match app.active_source {
+    Source::YouTubeMusic => Some(app.all_playlists()),
+    _ => Some(&first_page.items),
+  }
+}
+
 /// The position `playback --seek` jumps to, in ms. Saturates instead of
 /// overflowing, so a huge value lands past the track's end and the caller
 /// skips to the next track instead of seeking back near the start.
-fn seek_target(seconds_str: &str, current_pos: u32) -> u32 {
+pub(super) fn seek_target(seconds_str: &str, current_pos: u32) -> u32 {
   let seconds = match seconds_str.parse::<i32>() {
     Ok(s) => s.unsigned_abs(),
     Err(_) => 0,
@@ -857,9 +896,9 @@ fn album_share_url(item: Option<&PlayableItem>) -> Result<String> {
 #[cfg(test)]
 mod tests {
   use super::{
-    album_share_url, device_id_by_name, first_result_uri, parse_query_limit, parse_track_limit,
-    playable_format_type, playlist_items_total, random_offset, seek_target, track_share_url,
-    SearchResult, Type,
+    album_share_url, device_id_by_name, first_result_uri, listed_playlists, parse_query_limit,
+    parse_track_limit, playable_format_type, playlist_items_total, random_offset, seek_target,
+    track_share_url, App, SearchResult, Source, Type,
   };
   use crate::cli::util::{render_format, Format};
   use crate::core::plugin_api::{EpisodeInfo, PlayableInfo};
@@ -875,6 +914,22 @@ mod tests {
   fn a_track_limit_refuses_zero_and_non_numbers() {
     for max in ["0", "-1", "ten", ""] {
       assert!(parse_track_limit(max).is_err(), "{max}");
+    }
+  }
+
+  #[test]
+  fn list_shows_all_pages_of_the_youtube_music_playlists() {
+    let playlist = |id: &str| playlist_info(id, id, "me", false);
+    for (source, expected) in [(Source::YouTubeMusic, 2), (Source::Spotify, 1)] {
+      let mut app = App::default();
+      app.set_active_source(source);
+      assert!(listed_playlists(&app).is_none());
+      *app.playlists_mut() = Some(Paged {
+        items: vec![playlist("one")],
+        ..Default::default()
+      });
+      *app.all_playlists_mut() = vec![playlist("one"), playlist("two")];
+      assert_eq!(listed_playlists(&app).unwrap().len(), expected);
     }
   }
 

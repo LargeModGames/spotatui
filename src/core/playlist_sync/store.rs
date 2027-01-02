@@ -258,16 +258,16 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE_NAME);
     let mut link = sample_link();
-    link.mirrors[0].endpoint = endpoint(Source::YouTube, "youtube:playlist:PLroad");
+    link.mirrors[0].endpoint = endpoint(Source::YouTubeMusic, "ytmusic:playlist:PLroad");
     let file = PlaylistSyncFile {
       links: vec![link],
       ..Default::default()
     };
     save(&path, &file).unwrap();
     let yaml = std::fs::read_to_string(&path).unwrap();
-    assert!(yaml.contains("source: YouTube\n"));
+    assert!(yaml.contains("source: YouTubeMusic\n"));
 
-    let newer = yaml.replace("source: YouTube\n", "source: FutureSource\n");
+    let newer = yaml.replace("source: YouTubeMusic\n", "source: FutureSource\n");
     std::fs::write(&path, &newer).unwrap();
     let error = format!("{:#}", load(&path).unwrap_err());
     assert!(error.contains("unknown variant `FutureSource`"), "{error}");

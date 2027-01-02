@@ -178,6 +178,7 @@ mod tests {
     for source in [
       Source::Spotify,
       Source::YouTube,
+      Source::YouTubeMusic,
       Source::Subsonic,
       Source::Radio,
       Source::Local,

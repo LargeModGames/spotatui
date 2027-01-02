@@ -1,4 +1,5 @@
 use crate::core::app::{ActiveBlock, App};
+use crate::core::source::Source;
 use ratatui::{
   layout::{Constraint, Layout, Rect},
   style::{Modifier, Style},
@@ -20,6 +21,11 @@ pub fn draw_discover(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     ),
   );
   let theme = app.user_config.theme;
+  let screens = app.strings().screens;
+  let (loading, info_title) = match app.active_source {
+    Source::YouTubeMusic => (screens.loading, screens.discover),
+    _ => (screens.made_for_you_loading, screens.made_for_you),
+  };
 
   let [list_area, info_area] = layout_chunk.layout(&Layout::vertical([
     Constraint::Min(8),
@@ -50,7 +56,7 @@ pub fn draw_discover(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   }
   if items.is_empty() {
     let message = if app.discover_loading() {
-      app.strings().screens.made_for_you_loading
+      loading
     } else {
       app.strings().screens.discover_empty
     };
@@ -106,7 +112,7 @@ pub fn draw_discover(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
       Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
-          app.strings().screens.made_for_you,
+          info_title,
           Style::default().fg(theme.inactive.into()),
         ))
         .border_style(Style::default().fg(theme.inactive.into())),
@@ -174,6 +180,16 @@ mod tests {
         }
       }
     }
+  }
+
+  #[test]
+  fn the_home_of_youtube_music_is_not_made_for_you() {
+    let (mut app, _rx) = crate::core::test_helpers::app_on_youtube_music(false);
+    app.fetch_discover();
+    assert!(app.discover_loading());
+    let screen = rendered(&app);
+    assert!(screen.contains("│Loading…"), "{screen}");
+    assert!(!screen.contains("Made For You"), "{screen}");
   }
 
   #[test]

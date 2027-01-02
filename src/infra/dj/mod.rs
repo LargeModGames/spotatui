@@ -49,6 +49,7 @@ pub mod setup;
 /// verbatim, and the in-TUI DJ's agent loop drives the same table.
 pub mod tools;
 
+use crate::core::source::Source;
 pub use brief::{dedupe_key, library_key};
 
 /// Cap on the avoid-library crawl. A listener with more saved tracks than this
@@ -67,7 +68,7 @@ pub struct DjLibrary {
   /// [`library_key`] per track, so a suggestion can be rejected before it costs a
   /// catalogue search.
   pub keys: std::collections::HashSet<String>,
-  /// Spotify track IDs, for the exact gate after a suggestion resolves. Catches
+  /// Track IDs as in `TrackInfo::id`, for the exact gate after a suggestion resolves. Catches
   /// the case the key set misses: the model named the track differently enough to
   /// normalise apart, but search landed on the copy they own.
   pub ids: std::collections::HashSet<String>,
@@ -80,6 +81,15 @@ pub struct DjLibrary {
 }
 
 impl DjLibrary {
+  /// Adds one track. `false` when the index is full.
+  fn add(&mut self, key: String, id: Option<String>) -> bool {
+    self.keys.insert(key);
+    self.ids.extend(id);
+    self.tracks += 1;
+    self.truncated |= self.tracks >= MAX_LIBRARY_TRACKS;
+    self.tracks < MAX_LIBRARY_TRACKS
+  }
+
   /// One line for the transcript, so the cost of the crawl is visible.
   pub fn summary_with(&self, strings: &crate::core::i18n::Strings) -> String {
     let mut text = strings.status.infra.dj_indexed(self.tracks, self.playlists);
@@ -91,6 +101,26 @@ impl DjLibrary {
       }
     }
     text
+  }
+}
+
+/// The playlist snapshot of one account provider, behind [`DjState::avoid_library`].
+#[derive(Clone, Debug, Default)]
+pub struct LibraryIndex {
+  /// `None` until the crawl has run; built lazily, since it costs one API call per
+  /// 100 playlist tracks and a listener who never turns the filter on should never
+  /// pay it.
+  pub library: Option<DjLibrary>,
+  /// A crawl is in flight. Guards against a second one being dispatched behind it
+  /// (the toggle and the first turn can both ask).
+  pub indexing: bool,
+}
+
+impl LibraryIndex {
+  /// No crawl ran or runs.
+  #[cfg_attr(not(feature = "ai-dj"), allow(dead_code))]
+  pub fn is_cold(&self) -> bool {
+    self.library.is_none() && !self.indexing
   }
 }
 
@@ -292,13 +322,8 @@ pub struct DjState {
   /// which mode you want depends on the ask: "more like this" wants their
   /// favourites in scope, "find me something new" does not.
   pub avoid_library: bool,
-  /// The playlist snapshot behind [`Self::avoid_library`]. `None` until the crawl
-  /// has run; built lazily, since it costs one API call per 100 playlist tracks
-  /// and a listener who never turns the filter on should never pay it.
-  pub library: Option<DjLibrary>,
-  /// A crawl is in flight. Guards against a second one being dispatched behind it
-  /// (the toggle and the first turn can both ask).
-  pub library_indexing: bool,
+  pub spotify_index: LibraryIndex,
+  pub youtube_music_index: LibraryIndex,
   /// What the turn holding [`Self::thinking`] is, so the auto-queue toggle can
   /// abandon a refill without abandoning a question the listener asked.
   pub turn_kind: TurnKind,
@@ -324,6 +349,21 @@ impl DjState {
     self.generation = self.generation.wrapping_add(1);
     self.bump_revision();
     self.generation
+  }
+
+  /// The playlist index of an account provider.
+  pub fn index(&self, provider: Source) -> &LibraryIndex {
+    match provider {
+      Source::YouTubeMusic => &self.youtube_music_index,
+      _ => &self.spotify_index,
+    }
+  }
+
+  pub fn index_mut(&mut self, provider: Source) -> &mut LibraryIndex {
+    match provider {
+      Source::YouTubeMusic => &mut self.youtube_music_index,
+      _ => &mut self.spotify_index,
+    }
   }
 
   pub fn bump_revision(&mut self) {

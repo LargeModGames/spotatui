@@ -4,7 +4,7 @@ use mlua::{Lua, LuaSerdeExt, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::core::action::{Action, NavTarget, RepeatSetting};
-use crate::core::app::PluginDataKind;
+use crate::core::app::{split_account_uri, PluginDataKind};
 use crate::core::plugin_api::{self, PluginPopup, PopupLine};
 use crate::core::theme::ThemeField;
 use crate::core::user_config::parse_theme_item;
@@ -438,7 +438,7 @@ pub(super) fn install_api(
   {
     let shared = shared.clone();
     let play_uri = lua.create_function(move |_, uri: String| {
-      let action = if uri.starts_with("spotify:track:") || uri.starts_with("spotify:episode:") {
+      let action = if is_track_uri(&uri) {
         Action::PlayUris {
           uris: vec![uri],
           offset: None,
@@ -447,7 +447,7 @@ pub(super) fn install_api(
         Action::PlayContext { uri, offset: None }
       } else {
         return Err(mlua::Error::RuntimeError(format!(
-          "spotatui.play_uri: expected a spotify:track/episode/album/playlist/artist/show uri, got '{uri}'"
+          "spotatui.play_uri: expected a spotify:track/episode/album/playlist/artist/show or ytmusic:track/episode/album/playlist/artist/show uri, got '{uri}'"
         )));
       };
       shared.effects.borrow_mut().push(action);
@@ -463,7 +463,7 @@ pub(super) fn install_api(
     let play_context = lua.create_function(move |_, (uri, offset): (String, Option<usize>)| {
       if !is_context_uri(&uri) {
         return Err(mlua::Error::RuntimeError(format!(
-          "spotatui.play_context: expected a spotify:album/playlist/artist/show uri, got '{uri}'"
+          "spotatui.play_context: expected a spotify:album/playlist/artist/show or ytmusic:album/playlist/artist/show uri, got '{uri}'"
         )));
       }
       shared
@@ -910,12 +910,17 @@ fn install_timer(
   Ok(())
 }
 
-/// True for Spotify container URIs playable as a context.
+/// True for the URIs of one track or episode of Spotify or YouTube Music.
+fn is_track_uri(uri: &str) -> bool {
+  matches!(split_account_uri(uri), Some(("track" | "episode", _)))
+}
+
+/// True for the container URIs of Spotify and YouTube Music playable as a context.
 fn is_context_uri(uri: &str) -> bool {
-  uri.starts_with("spotify:album:")
-    || uri.starts_with("spotify:playlist:")
-    || uri.starts_with("spotify:artist:")
-    || uri.starts_with("spotify:show:")
+  matches!(
+    split_account_uri(uri),
+    Some(("album" | "playlist" | "artist" | "show", _))
+  )
 }
 
 fn require_nonempty(function_name: &str, arg_name: &str, value: &str) -> mlua::Result<()> {

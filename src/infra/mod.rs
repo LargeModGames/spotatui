@@ -45,7 +45,6 @@ pub mod subsonic;
 pub mod video;
 #[cfg(feature = "youtube")]
 pub mod youtube;
-#[allow(dead_code, unused_imports)]
 #[cfg(feature = "youtube-music")]
 pub mod ytmusic;
 

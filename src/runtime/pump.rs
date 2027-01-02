@@ -291,9 +291,9 @@ pub(super) async fn start_tokio(
     // Resolve the YouTube fallbacks using the pump's current login before
     // moving their read-only search to the lane that has no Spotify client.
     let use_service_lane = Network::runs_on_service_lane(&io_event);
-    #[cfg(all(feature = "youtube", any(feature = "ai-dj", feature = "mcp-server")))]
+    #[cfg(any(feature = "ai-dj", feature = "mcp-server"))]
     let use_service_lane = use_service_lane
-      || matches!(&io_event, IoEvent::DjToolCall(request) if network.uses_youtube_tool_search(&request.call));
+      || matches!(&io_event, IoEvent::DjToolCall(request) if network.searches_without_spotify(&request.call));
     if use_service_lane {
       // Only the latest track needs these reads. Keep their independent
       // identity checks too, since an older task may already be finishing.
@@ -1241,7 +1241,7 @@ exec sleep 30"#,
       seen + 1
     );
     tokio::time::timeout(Duration::from_secs(2), async {
-      while !app.lock().await.dj.library_indexing {
+      while !app.lock().await.dj.spotify_index.indexing {
         tokio::time::sleep(Duration::from_millis(10)).await;
       }
     })

@@ -1,18 +1,28 @@
-### Alternative sources (Local / Subsonic / Radio / YouTube / Qobuz)
+### Alternative sources (Local / Subsonic / Radio / YouTube / Qobuz / YouTube Music)
 
-- All five decode through **one** shared rodio sink, `LocalPlayer`
+- All six decode through **one** shared rodio sink, `LocalPlayer`
   (`src/infra/audio/player.rs`), where the decoded-source rodio types live. The
   only other file that names them is the Windows-only native-streaming sink,
   `src/infra/player/sink.rs` (see `src/infra/player/AGENTS.md`); nothing on the
   decoded-source path touches rodio outside `audio/player.rs`.
   Subsonic and YouTube download each track to a `NamedTempFile` first (YouTube by
-  shelling out to `yt-dlp`); Radio streams through a non-seekable ring buffer.
+  shelling out to `yt-dlp`); Radio streams through a non-seekable ring buffer;
+  Qobuz and YouTube Music play a track while it downloads (`progressive.rs`).
+- A second stream can wait in the sink behind the playing one
+  (`LocalPlayer::queue_next`), so the two play with no gap. Its `QueuedTrack`
+  says when it plays, and a drop of a waiting one takes it back. A stream of
+  another format is refused: rodio plays its first block in the old format.
+- A track change cancels the streams in the sink before it clears them: the
+  clear waits for the audio thread, and a stalled stream holds that thread.
+  The next track gets a new rodio `Player`, because a seek or a clear that the
+  old track did not answer stays in its `Player`.
 - Set the `advancing` flag synchronously before dispatching a track change: the
   sink is empty for the whole decode/download, and the tick would otherwise
   re-fire auto-advance and skip several tracks.
 - Per-source playback state is one `Option` field on `App`
   (`local_playback`, …), published only on success; position/pause are read live
-  from the player at render time.
+  from the player at render time. The progressive session (Qobuz, YouTube Music)
+  is the exception: see `src/infra/progressive_playback/AGENTS.md`.
 - `App.active_source` (`core/source.rs`) is **browse scope only** - it never
   changes playback routing, so switching sources must not interrupt playback.
 - OS integrations (MPRIS, SMTC, macOS Now Playing, Discord RPC, window title) all
@@ -48,8 +58,9 @@
   already paused - a default that merely moved means the user plugged
   something in and keeps playing) and dispatches `ReplayCurrentTrack`. The
   path that stages the track applies `resume_at` itself
-  (`infra::queue::restage`), so no `Seek` or `PausePlayback` is ever queued
-  blind behind work that ends in `play()`. That recovery must stay *before*
+  (`infra::queue::restage`, or `commit_fetch` of the progressive session), so no
+  `Seek` or `PausePlayback` is ever queued blind behind work that ends in
+  `play()`. That recovery must stay *before*
   every advance block: a dead sink never drains, so `is_finished()` is false
   and would otherwise read as a still-playing track. The queue slot has no
   replay event: a removal clears `queue_slot_desired_playing`, which the
