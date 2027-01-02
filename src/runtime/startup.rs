@@ -74,11 +74,50 @@ fn resolve_discord_app_id(user_config: &UserConfig) -> Option<String> {
     .or_else(|| Some(DEFAULT_DISCORD_CLIENT_ID.to_string()))
 }
 
+/// What macOS was last told. While playing, it moves the position on by itself.
+#[cfg(all(feature = "macos-media", target_os = "macos"))]
+struct MacosPlayState {
+  is_playing: bool,
+  position_ms: u64,
+  at: std::time::Instant,
+}
+
+/// Publish a pause, a resume or a seek at once, and the running position once a second.
+#[cfg(all(feature = "macos-media", target_os = "macos"))]
+fn publish_macos_play_state(
+  manager: &macos_media::MacMediaManager,
+  last: &mut Option<MacosPlayState>,
+  is_playing: bool,
+  position_ms: u64,
+  now: std::time::Instant,
+) {
+  let is_current = last.as_ref().is_some_and(|last| {
+    if !is_playing {
+      return !last.is_playing && last.position_ms == position_ms;
+    }
+    // The app's own clock moves in ticks, so a small difference is no seek.
+    let ran_ms = now.saturating_duration_since(last.at).as_millis() as u64;
+    last.is_playing && ran_ms < 1_000 && (last.position_ms + ran_ms).abs_diff(position_ms) < 500
+  });
+  if is_current {
+    return;
+  }
+  manager.set_playback_status(is_playing);
+  manager.set_position(position_ms);
+  *last = Some(MacosPlayState {
+    is_playing,
+    position_ms,
+    at: now,
+  });
+}
+
 #[cfg(all(feature = "macos-media", target_os = "macos"))]
 fn update_macos_metadata(
   manager: &macos_media::MacMediaManager,
   last_metadata: &mut Option<MacosMetadata>,
+  last_play_state: &mut Option<MacosPlayState>,
   app: &App,
+  now: std::time::Instant,
 ) {
   // Music publishes its own entry while it owns playback.
   if app.apple_music_owns_playback() {
@@ -133,10 +172,10 @@ fn update_macos_metadata(
         metadata.image_url,
       );
       *last_metadata = Some(new_metadata);
+      *last_play_state = None;
     }
 
-    manager.set_playback_status(is_playing);
-    manager.set_position(position_ms);
+    publish_macos_play_state(manager, last_play_state, is_playing, position_ms, now);
     return;
   }
 
@@ -159,8 +198,25 @@ fn update_macos_metadata(
         snapshot.metadata.image_url,
       );
       *last_metadata = Some(new_metadata);
+      // New metadata replaces the whole entry: no position, and a running clock.
+      *last_play_state = None;
     }
+
+    // librespot's player events publish its play state and position. Soloist,
+    // another Spotify device and the decoded sources send no such events.
+    if app.is_streaming_active && !app.active_decoded_source() {
+      *last_play_state = None;
+      return;
+    }
+    publish_macos_play_state(
+      manager,
+      last_play_state,
+      snapshot.is_playing,
+      snapshot.progress_ms as u64,
+      now,
+    );
   } else if last_metadata.is_some() {
+    manager.set_stopped();
     *last_metadata = None;
   }
 }
@@ -467,20 +523,27 @@ pub(super) async fn prepare_frontend(boot: Boot) -> FrontendHandles {
   }
 
   // Keep Now Playing metadata (including artwork URL from Web API playback state)
-  // synchronized with Control Center.
+  // synchronized with Control Center. A short poll ensures that the widgets'
+  // icons are responsive to playing state changes.
   #[cfg(all(feature = "macos-media", target_os = "macos"))]
   if let Some(ref macos_media) = macos_media_manager {
     let macos_media_for_metadata = Arc::clone(macos_media);
     let app_for_macos_metadata = Arc::clone(&app);
     tokio::spawn(async move {
       let mut last_metadata: Option<MacosMetadata> = None;
-      let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(1));
+      let mut last_play_state: Option<MacosPlayState> = None;
+      let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(100));
 
       loop {
         interval.tick().await;
-        if let Ok(app) = app_for_macos_metadata.try_lock() {
-          update_macos_metadata(&macos_media_for_metadata, &mut last_metadata, &app);
-        }
+        let app = app_for_macos_metadata.lock().await;
+        update_macos_metadata(
+          &macos_media_for_metadata,
+          &mut last_metadata,
+          &mut last_play_state,
+          &app,
+          std::time::Instant::now(),
+        );
       }
     });
   }
@@ -1910,6 +1973,198 @@ async fn route_decoded_windows_event(
     }
   }
   true
+}
+
+#[cfg(all(test, feature = "macos-media", target_os = "macos"))]
+mod macos_now_playing_tests {
+  use super::*;
+  use crate::core::test_helpers::playing_with_art;
+  use macos_media::{MacMediaCommand, MacMediaManager};
+  use std::time::{Duration, Instant};
+  use tokio::sync::mpsc::UnboundedReceiver;
+
+  struct Poll {
+    manager: MacMediaManager,
+    commands: UnboundedReceiver<MacMediaCommand>,
+    last_metadata: Option<MacosMetadata>,
+    last_play_state: Option<MacosPlayState>,
+    now: Instant,
+  }
+
+  impl Poll {
+    fn new() -> Self {
+      let (manager, commands) = MacMediaManager::detached();
+      Self {
+        manager,
+        commands,
+        last_metadata: None,
+        last_play_state: None,
+        now: Instant::now(),
+      }
+    }
+
+    /// One poll of `app`, and what it published.
+    fn run(&mut self, app: &App) -> Vec<MacMediaCommand> {
+      update_macos_metadata(
+        &self.manager,
+        &mut self.last_metadata,
+        &mut self.last_play_state,
+        app,
+        self.now,
+      );
+      std::iter::from_fn(|| self.commands.try_recv().ok()).collect()
+    }
+  }
+
+  /// Soloist, like any device but librespot, leaves `is_streaming_active` off.
+  fn app_on_a_connect_device(is_playing: bool, position_ms: u128) -> App {
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(std::time::SystemTime::now()));
+    let mut context = playing_with_art("a", "u");
+    context.is_playing = is_playing;
+    app.current_playback_context = Some(context);
+    app.song_progress_ms = position_ms;
+    app
+  }
+
+  #[test]
+  fn a_new_track_publishes_its_play_state_and_position_after_its_metadata() {
+    let published = Poll::new().run(&app_on_a_connect_device(true, 42_000));
+
+    assert!(
+      matches!(
+        published[..],
+        [
+          MacMediaCommand::SetMetadata { .. },
+          MacMediaCommand::SetPlaybackStatus(true),
+          MacMediaCommand::SetPosition(42_000),
+        ]
+      ),
+      "{published:?}"
+    );
+  }
+
+  #[test]
+  fn a_pause_is_published_once() {
+    let mut poll = Poll::new();
+    poll.run(&app_on_a_connect_device(true, 42_000));
+    let paused = app_on_a_connect_device(false, 42_500);
+
+    let published = poll.run(&paused);
+    assert!(
+      matches!(
+        published[..],
+        [
+          MacMediaCommand::SetPlaybackStatus(false),
+          MacMediaCommand::SetPosition(42_500),
+        ]
+      ),
+      "{published:?}"
+    );
+    assert!(poll.run(&paused).is_empty());
+  }
+
+  #[test]
+  fn steady_playback_publishes_its_position_once_a_second() {
+    let mut poll = Poll::new();
+    poll.run(&app_on_a_connect_device(true, 42_000));
+
+    poll.now += Duration::from_millis(900);
+    // The app's own clock moves in ticks, so it can trail a little.
+    let published = poll.run(&app_on_a_connect_device(true, 42_750));
+    assert!(published.is_empty(), "{published:?}");
+
+    poll.now += Duration::from_millis(100);
+    let published = poll.run(&app_on_a_connect_device(true, 43_000));
+    assert!(
+      matches!(
+        published[..],
+        [
+          MacMediaCommand::SetPlaybackStatus(true),
+          MacMediaCommand::SetPosition(43_000),
+        ]
+      ),
+      "{published:?}"
+    );
+  }
+
+  #[test]
+  fn a_seek_is_published_by_the_next_poll() {
+    // Paused, macOS runs no clock, so even a short seek counts.
+    for (is_playing, target) in [
+      (true, 47_100),
+      (true, 37_100),
+      (false, 47_000),
+      (false, 42_250),
+    ] {
+      let mut poll = Poll::new();
+      poll.run(&app_on_a_connect_device(is_playing, 42_000));
+      poll.now += Duration::from_millis(100);
+
+      let published = poll.run(&app_on_a_connect_device(is_playing, target));
+      assert!(
+        matches!(
+          published[..],
+          [
+            MacMediaCommand::SetPlaybackStatus(_),
+            MacMediaCommand::SetPosition(position),
+          ] if u128::from(position) == target
+        ),
+        "{published:?}"
+      );
+    }
+  }
+
+  /// New metadata replaces the whole entry and starts its clock.
+  #[test]
+  fn a_track_change_while_paused_publishes_the_pause_again() {
+    let mut poll = Poll::new();
+    let mut app = app_on_a_connect_device(false, 0);
+    poll.run(&app);
+    let mut next = playing_with_art("b", "v");
+    next.is_playing = false;
+    app.current_playback_context = Some(next);
+
+    let published = poll.run(&app);
+    assert!(
+      matches!(
+        published[..],
+        [
+          MacMediaCommand::SetMetadata { .. },
+          MacMediaCommand::SetPlaybackStatus(false),
+          MacMediaCommand::SetPosition(0),
+        ]
+      ),
+      "{published:?}"
+    );
+  }
+
+  #[test]
+  fn librespot_play_state_is_left_to_its_player_events() {
+    let mut app = app_on_a_connect_device(true, 42_000);
+    app.is_streaming_active = true;
+
+    let published = Poll::new().run(&app);
+    assert!(
+      matches!(published[..], [MacMediaCommand::SetMetadata { .. }]),
+      "{published:?}"
+    );
+  }
+
+  #[test]
+  fn an_entry_with_nothing_left_to_describe_is_removed_once() {
+    let mut poll = Poll::new();
+    let mut app = app_on_a_connect_device(true, 42_000);
+    poll.run(&app);
+    app.current_playback_context = None;
+
+    let published = poll.run(&app);
+    assert!(
+      matches!(published[..], [MacMediaCommand::SetStopped]),
+      "{published:?}"
+    );
+    assert!(poll.run(&app).is_empty());
+  }
 }
 
 #[cfg(all(
