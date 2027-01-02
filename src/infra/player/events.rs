@@ -1654,6 +1654,8 @@ async fn handle_player_events(
           // A decoded queue song plays. Only stop a run of failed loads behind it.
           consecutive_unavailable += 1;
           if consecutive_unavailable >= UNAVAILABLE_ESCALATION_THRESHOLD {
+            // The next failure stops again, or tells the user when the queue is done.
+            consecutive_unavailable = UNAVAILABLE_ESCALATION_THRESHOLD - 1;
             player.stop();
           }
           continue;
