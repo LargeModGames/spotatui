@@ -1104,7 +1104,9 @@ async fn liked_lookup_worker_task(app: Arc<Mutex<App>>) {
               guard.liked_song_ids_set_mut().insert(id);
             }
             Some(false) => {
-              guard.liked_song_ids_set_mut().remove(&id);
+              let removed = guard.liked_song_ids_set_mut().remove(&id);
+              // A Liked Songs page still in flight can be older and name this track.
+              guard.liked_state_epoch = guard.liked_state_epoch.wrapping_add(u64::from(removed));
             }
             None => {}
           }
@@ -3129,6 +3131,48 @@ mod tests {
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].id.as_deref(), Some(kept.as_str()));
     assert!(!app.saved_tracks_prefetch_in_flight.contains(&20));
+  }
+
+  #[tokio::test]
+  async fn a_saved_tracks_page_in_flight_cannot_restore_a_heart_that_a_lookup_removed() {
+    use crate::infra::network::requests::fake::use_in_memory_spotify;
+
+    let stale = saved_tracks_page(20, 20, false);
+    let mut fresh = stale.clone();
+    let removed = fresh.items.remove(0).track.id.unwrap().id().to_string();
+    let _spotify = use_in_memory_spotify(vec![
+      ("me/library/contains", None, json!([false])),
+      (
+        "me/tracks",
+        Some("20"),
+        serde_json::to_value(stale).unwrap(),
+      ),
+      (
+        "me/tracks",
+        Some("20"),
+        serde_json::to_value(fresh).unwrap(),
+      ),
+    ]);
+    let mut app = App::default();
+    app.reset_saved_tracks_view();
+    app.liked_song_ids_set_mut().insert(removed.clone());
+    app.liked_lookup_pending.insert(removed.clone());
+    let generation = app.saved_tracks_prefetch_generation;
+    let app = Arc::new(Mutex::new(app));
+
+    // Both requests are out before the lookup answers.
+    tokio::join!(biased;
+      liked_lookup_worker_task(Arc::clone(&app)),
+      prefetch_saved_tracks_page_task(Arc::clone(&app), 20, 20, generation),
+    );
+
+    let app = app.lock().await;
+    assert!(!app.liked_song_ids_set().contains(&removed));
+    assert_eq!(
+      app.library().saved_tracks.pages[0].items.len(),
+      1,
+      "the page was not read again"
+    );
   }
 
   #[tokio::test]
