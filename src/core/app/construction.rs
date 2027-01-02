@@ -90,6 +90,10 @@ impl Default for App {
       queue_suspended: None,
       #[cfg(feature = "queue")]
       queue_now: None,
+      #[cfg(feature = "audio-decode-queue")]
+      manual_queue_skip_origin: None,
+      #[cfg(feature = "audio-decode-queue")]
+      queue_output_epoch: 0,
       #[cfg(feature = "streaming")]
       spotify_queue_guard_reloads: 0,
       #[cfg(feature = "queue")]

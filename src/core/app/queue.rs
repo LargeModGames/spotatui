@@ -121,6 +121,8 @@ impl App {
         self.suspend_native_spotify_context_mid_track();
       }
     }
+    #[cfg(feature = "queue")]
+    self.request_queue_successor_playback(None);
     self.dispatch(IoEvent::AdvanceNativeQueue);
   }
 
@@ -170,6 +172,87 @@ impl App {
     }
   }
 
+  #[cfg(feature = "audio-decode-queue")]
+  pub(crate) fn next_queue_fetch_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static QUEUE_FETCH_SEQ: AtomicU64 = AtomicU64::new(0);
+    QUEUE_FETCH_SEQ.fetch_add(1, Ordering::Relaxed)
+  }
+
+  /// The outgoing slot still owns the player until its replacement is published.
+  /// Its pending load must not resume it using the next item's play request.
+  #[cfg(feature = "queue")]
+  pub(crate) fn request_queue_successor_playback(&mut self, skip_origin: Option<u64>) {
+    #[cfg(feature = "audio-decode-queue")]
+    if let Some(QueueNowPlaying::Decoded(slot)) = self.queue_now.as_mut() {
+      // A selection also supersedes any Next queued after staging finished.
+      if slot.advancing || skip_origin.is_none() {
+        slot.fetch_id = Self::next_queue_fetch_id();
+      }
+    }
+    self.set_queue_skip_origin(skip_origin);
+    self.queue_slot_desired_playing = true;
+  }
+
+  /// The ID shared by a decoded queue item and its automatic advance events.
+  #[cfg(feature = "audio-decode-queue")]
+  pub(crate) fn queue_now_decoded_fetch_id(&self) -> Option<u64> {
+    match self.queue_now.as_ref() {
+      Some(QueueNowPlaying::Decoded(slot)) => Some(slot.fetch_id),
+      _ => None,
+    }
+  }
+
+  pub(crate) fn queue_output_epoch(&self) -> u64 {
+    #[cfg(feature = "audio-decode-queue")]
+    {
+      self.queue_output_epoch
+    }
+    #[cfg(not(feature = "audio-decode-queue"))]
+    {
+      0
+    }
+  }
+
+  #[cfg(feature = "audio-decode-queue")]
+  pub(crate) fn pause_queue_after_output_removal(&mut self) {
+    self.queue_output_epoch = self.queue_output_epoch.wrapping_add(1);
+    self.queue_slot_desired_playing = false;
+  }
+
+  pub(super) fn queue_skip_event(&self) -> IoEvent {
+    let output_epoch = self.queue_output_epoch();
+    #[cfg(feature = "audio-decode-queue")]
+    if let Some(origin) = self.queue_skip_origin() {
+      return IoEvent::SkipDecodedQueueTrack(origin, output_epoch);
+    }
+    IoEvent::SkipToNativeQueue(output_epoch)
+  }
+
+  /// Manual skips can follow a previous manual skip to its successor. Other
+  /// advances start a new chain, so a pending skip cannot act on their slot.
+  #[cfg(feature = "queue")]
+  pub(crate) fn queue_skip_origin(&self) -> Option<u64> {
+    #[cfg(feature = "audio-decode-queue")]
+    if self.queue_owns_playback() {
+      return self
+        .manual_queue_skip_origin
+        .or_else(|| self.queue_now_decoded_fetch_id());
+    }
+    None
+  }
+
+  /// Publish the skip chain together with its new slot under the same lock.
+  #[cfg(feature = "queue")]
+  pub(crate) fn set_queue_skip_origin(&mut self, origin: Option<u64>) {
+    #[cfg(feature = "audio-decode-queue")]
+    {
+      self.manual_queue_skip_origin = origin;
+    }
+    #[cfg(not(feature = "audio-decode-queue"))]
+    let _ = origin;
+  }
+
   /// Whether the queue slot is playing a Spotify track via native streaming.
   /// While true, librespot owns the sink and any still-`Some` decoded
   /// `*_playback` struct is a *suspended* context that must stay invisible to
@@ -187,6 +270,37 @@ impl App {
     #[cfg(not(feature = "streaming"))]
     {
       false
+    }
+  }
+
+  /// Apply a transport request to the current queue slot. Its intent carries
+  /// over to automatic successors and native backend recovery.
+  #[cfg(feature = "queue")]
+  pub(crate) fn set_queue_slot_playing(&mut self, playing: bool) {
+    self.queue_slot_desired_playing = playing;
+    #[cfg(feature = "audio-decode-queue")]
+    if let Some(player) = self.queue_now_decoded_player() {
+      if playing {
+        player.resume();
+      } else {
+        player.pause();
+      }
+    }
+    #[cfg(feature = "streaming")]
+    if self.queue_now_is_spotify() {
+      if let Some(player) = &self.streaming_player {
+        if playing {
+          player.play();
+        } else {
+          player.pause();
+        }
+      }
+      self.native_is_playing = Some(playing);
+      self.set_native_playback_intent(playing);
+      if playing {
+        // After a failed reacquire, Play can retry the parked queue slot.
+        self.reacquire_parked_backend_for_queue_slot();
+      }
     }
   }
 
@@ -231,6 +345,7 @@ impl App {
   /// the caller can stop it). Clears [`Self::queue_now`] either way.
   #[cfg(feature = "audio-decode-queue")]
   pub fn take_queue_now_decoded_player(&mut self) -> Option<Arc<crate::infra::audio::LocalPlayer>> {
+    self.manual_queue_skip_origin = None;
     match self.queue_now.take() {
       Some(QueueNowPlaying::Decoded(d)) => Some(d.player),
       _ => None,
@@ -308,6 +423,7 @@ impl App {
       // queue slot takes the sink.
       self.pause_native_playback();
       self.song_progress_ms = 0;
+      self.queue_slot_desired_playing = true;
       self.dispatch(IoEvent::AdvanceNativeQueue);
       return true;
     }

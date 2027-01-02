@@ -1794,7 +1794,7 @@ mod tests {
 
       assert_eq!(outcome.is_error, !queued, "{}", outcome.text);
       if queued {
-        assert!(matches!(rx.try_recv(), Ok(IoEvent::AdvanceNativeQueue)));
+        assert!(matches!(rx.try_recv(), Ok(IoEvent::SkipToNativeQueue(_))));
       } else {
         assert_eq!(outcome.text, refusal);
         assert!(rx.try_recv().is_err());
@@ -1826,7 +1826,7 @@ mod tests {
 
       assert!(!outcome.is_error, "{}", outcome.text);
       match rx.try_recv() {
-        Ok(IoEvent::AdvanceNativeQueue) => assert!(queued),
+        Ok(IoEvent::SkipToNativeQueue(_)) => assert!(queued),
         Ok(IoEvent::NextTrack) => assert!(!queued),
         _ => panic!("expected a skip"),
       }

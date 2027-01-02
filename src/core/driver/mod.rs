@@ -594,18 +594,23 @@ impl Driver {
       use crate::infra::audio::Reopen;
       use crate::infra::queue::QueueNowPlaying;
       let lost = match app.queue_now.as_ref() {
-        Some(QueueNowPlaying::Decoded(d)) if d.player.device_lost() => Some((
-          std::sync::Arc::clone(&d.player),
-          d.player.device_removed() || d.player.is_paused(),
-        )),
+        Some(QueueNowPlaying::Decoded(d)) if d.player.device_lost() => {
+          Some((std::sync::Arc::clone(&d.player), d.player.device_removed()))
+        }
         _ => None,
       };
-      if let Some((player, paused)) = lost {
-        match player.recover_device() {
+      if let Some((player, removed)) = lost {
+        let paused = removed || player.is_paused();
+        let outcome = player.recover_device();
+        if paused && matches!(outcome, Reopen::Reopened | Reopen::GaveUp) {
+          if removed {
+            app.pause_queue_after_output_removal();
+          } else {
+            app.queue_slot_desired_playing = false;
+          }
+        }
+        match outcome {
           Reopen::Reopened => {
-            if paused {
-              app.queue_slot_desired_playing = false;
-            }
             app.set_status_message(
               if paused {
                 app.strings().status.app.audio_device_paused
@@ -622,9 +627,6 @@ impl Driver {
           // queue uses: clearing `queue_now` here would strand the suspended
           // context (latched `advancing`) and the remaining queued items.
           Reopen::GaveUp => {
-            if paused {
-              app.queue_slot_desired_playing = false;
-            }
             app.dispatch_decoded_followup(IoEvent::FinishNativeQueue);
             app.set_status_message(app.strings().status.infra.audio_disconnected, 8);
           }
@@ -644,12 +646,12 @@ impl Driver {
           if plan::native_queue_advance_due(d.player.is_finished(), d.advancing) =>
         {
           d.advancing = true; // atomic check-and-set: one dispatch only
-          true
+          Some(d.fetch_id)
         }
-        _ => false,
+        _ => None,
       };
-      if advance {
-        app.dispatch_decoded_followup(IoEvent::AdvanceNativeQueue);
+      if let Some(fetch_id) = advance {
+        app.dispatch_decoded_followup(IoEvent::AdvanceDecodedQueueTrack(fetch_id));
       }
     }
 
@@ -690,7 +692,7 @@ impl Driver {
     // next tick would re-dispatch and skip several tracks per advance.
     #[cfg(feature = "audio-decode-queue")]
     macro_rules! decoded_auto_advance {
-      ($app:ident, $playback:ident, $queue:ident) => {
+      ($app:ident, $playback:ident, $queue:ident, $next:expr $(, $pending:ident)?) => {
         if !$app.queue_owns_playback() {
           use crate::infra::queue::next_index;
           let queue_len = $app.native_queue.len();
@@ -708,11 +710,12 @@ impl Driver {
             Some(plan::DecodedAdvance::Dispatch { replay }) => {
               if let Some(s) = $app.$playback.as_mut() {
                 s.advancing = true; // atomic check-and-set: one dispatch only
+                $(s.$pending = !replay;)?
               }
               $app.dispatch_decoded_followup(if replay {
                 IoEvent::ReplayCurrentTrack
               } else {
-                IoEvent::NextTrack
+                $next
               });
             }
             Some(plan::DecodedAdvance::SuspendToQueue) => {
@@ -721,6 +724,7 @@ impl Driver {
               $app.suspend_active_decoded_context_for_skip(
                 crate::infra::queue::SuspendCause::AutoAdvance,
               );
+              $app.queue_slot_desired_playing = true;
               $app.dispatch_decoded_followup(IoEvent::AdvanceNativeQueue);
             }
             Some(plan::DecodedAdvance::Teardown) => {
@@ -733,13 +737,25 @@ impl Driver {
       };
     }
     #[cfg(feature = "local-files")]
-    decoded_auto_advance!(app, local_playback, queue);
+    decoded_auto_advance!(app, local_playback, queue, IoEvent::NextTrack);
     #[cfg(feature = "subsonic")]
-    decoded_auto_advance!(app, subsonic_playback, tracks);
+    decoded_auto_advance!(
+      app,
+      subsonic_playback,
+      tracks,
+      IoEvent::AdvanceRemoteContext,
+      auto_next_pending
+    );
     #[cfg(feature = "qobuz")]
-    decoded_auto_advance!(app, qobuz_playback, tracks);
+    decoded_auto_advance!(
+      app,
+      qobuz_playback,
+      tracks,
+      IoEvent::AdvanceRemoteContext,
+      auto_next_pending
+    );
     #[cfg(feature = "youtube")]
-    decoded_auto_advance!(app, youtube_playback, tracks);
+    decoded_auto_advance!(app, youtube_playback, tracks, IoEvent::NextTrack);
 
     // Apply any shuffle toggle that was deferred while a track change was in
     // flight, now that the advance may have committed (a cheap no-op when the
