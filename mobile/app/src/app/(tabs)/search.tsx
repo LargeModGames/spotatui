@@ -20,6 +20,7 @@ import { useTerminal } from '@/terminal/term';
 import { colors, fonts, type } from '@/theme';
 import { openHit, useBrowseCategories, useSearch } from '@/useSearch';
 import { useVisitedTab } from '@/useVisitedTab';
+import { useShownLibrary } from '@/youtubeMusic';
 
 /** Songs shown under All; the Songs chip shows every hit. */
 const ALL_SONGS = 4;
@@ -31,7 +32,8 @@ const ARTISTS_FIRST = 4;
 const START_TILES = 8;
 
 export default function SearchTab() {
-  return useVisitedTab() ? <SearchScreen /> : null;
+  const { key } = useShownLibrary();
+  return useVisitedTab() ? <SearchScreen key={key} /> : null;
 }
 
 function SearchScreen() {
@@ -92,7 +94,7 @@ function Start() {
   );
 }
 
-/** Spotify's Browse categories as tiles in their own colors; a tile opens the page of its category. */
+/** The Browse categories as tiles in their own colors; a tile opens the page of its category. */
 function Browse() {
   const term = useTerminal();
   const categories = useBrowseCategories();
@@ -106,7 +108,7 @@ function Browse() {
       tint={category.color}
       onPress={() => router.push({
         pathname: '/browse/[id]',
-        params: { id: category.uri.split(':')[2], name: category.title, color: category.color ?? '' },
+        params: { id: category.uri, name: category.title, color: category.color ?? '' },
       })}
     />
   ));

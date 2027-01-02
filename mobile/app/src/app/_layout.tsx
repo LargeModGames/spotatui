@@ -8,6 +8,7 @@ import type { Connection } from '@gui/connection';
 import { showsOnboarding } from '@gui/connection';
 
 import { Onboarding } from '@/components/Onboarding';
+import { StatusLine } from '@/components/StatusLine';
 import { currentAttempt, retry } from '@/core';
 import { CoreProvider, useConnectionSend, useCoreSelect } from '@/core-context';
 import { TermProvider, useTerminal } from '@/terminal/term';
@@ -46,6 +47,7 @@ export default function RootLayout() {
           <Gate>
             <TermProvider>
               <Screens />
+              <StatusLine />
             </TermProvider>
           </Gate>
         </CoreProvider>

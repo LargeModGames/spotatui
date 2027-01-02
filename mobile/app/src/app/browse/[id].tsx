@@ -6,13 +6,14 @@ import { BottomShade } from '@/components/BottomShade';
 import { BackButton } from '@/components/Controls';
 import { MINI_PLAYER_SPACE, MiniPlayer } from '@/components/MiniPlayer';
 import { Card, Shelf } from '@/components/Shelf';
+import { openPage } from '@/collections';
 import { Block, Key, Line, T } from '@/terminal/kit';
 import { Page } from '@/terminal/Playbar';
 import { useTerminal } from '@/terminal/term';
 import { colors, TOUCH, type } from '@/theme';
-import { openBrowseItem, useBrowsePage } from '@/useSearch';
+import { useBrowsePage } from '@/useSearch';
 
-/** One page of Spotify's Browse: shelves of playlists, albums and the pages below it. `name` and `color` come along from the tile. */
+/** One page of Browse: shelves of playlists, albums and the pages below it. `name` and `color` come along from the tile. */
 export default function BrowseScreen() {
   const term = useTerminal();
   const { item, page, failed, ask, title, color } = useBrowsePage();
@@ -20,7 +21,7 @@ export default function BrowseScreen() {
   const shelves = page?.shelves.map((shelf, index) => (
     <Shelf key={`${index}-${shelf.title}`} title={shelf.title}>
       {shelf.items.map((entry, at) => (
-        <Card key={`${at}-${entry.uri}`} image={entry.image_url} title={entry.name} subtitle={entry.subtitle ?? ''} onPress={() => openBrowseItem(entry)} />
+        <Card key={`${at}-${entry.uri}`} image={entry.image_url} title={entry.name} subtitle={entry.subtitle ?? ''} onPress={() => openPage(entry.uri, entry.name, entry.image_url)} />
       ))}
     </Shelf>
   ));

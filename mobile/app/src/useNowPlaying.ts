@@ -1,12 +1,13 @@
 import { router, useIsFocused } from 'expo-router';
 import { useEffect } from 'react';
 
+import { canLike, isAccountSource, sourceOf } from '@gui/format';
 import { upNext } from '@gui/libraryModel';
 
 import { openCollection } from '@/collections';
 import { useChannel, useSend } from '@/core-context';
 import { openMenu } from '@/menu';
-import { isSpotify, usePlayback } from '@/playback';
+import { usePlayback } from '@/playback';
 
 /** Closes the player and opens a page, as Spotify does. */
 function leaveTo(kind: 'artist' | 'album', id: string | null, name: string, image?: string | null) {
@@ -24,14 +25,15 @@ export function useQueue() {
   useEffect(() => {
     if (focused) send('RefreshQueue');
   }, [focused, uri, send]);
-  return { send, item, playback, queue, next: upNext(queue, isSpotify(uri)) };
+  return { send, item, playback, queue, next: upNext(queue, sourceOf(uri) === 'Spotify') };
 }
 
 /** The data and the actions of the player, for each look. */
 export function useNowPlaying() {
   const { send, playback, item, queue, next } = useQueue();
-  // The playback item has no ids; the queue's current song has them, in the native slot or in Spotify's queue.
-  const now = isSpotify(item?.uri) ? ([queue?.now, queue?.spotify.currently_playing?.track].find((track) => track?.uri === item?.uri) ?? null) : null;
+  const known = isAccountSource(sourceOf(item?.uri ?? null));
+  // The playback item has no ids; the entry of a YouTube Music song has them, or the native slot, or Spotify's queue.
+  const now = known ? ([item?.song, queue?.now, queue?.spotify.currently_playing?.track].find((track) => track?.uri === item?.uri) ?? null) : null;
   const artists = (now?.artist_refs ?? []).flatMap(({ id, name }) => (id ? [{ id, name }] : []));
   const openAlbum = now?.album_id ? () => leaveTo('album', now.album_id, now.album, now.image_url) : undefined;
   const openArtist =
@@ -52,7 +54,7 @@ export function useNowPlaying() {
               ],
             });
   const liked = !!playback?.liked;
-  const like = isSpotify(item?.uri) ? {
+  const like = canLike(item?.uri ?? null) ? {
     onPress: () => send('ToggleSaveCurrentItem'),
     label: liked ? 'Remove from Liked Songs' : 'Save to Liked Songs',
     liked,
