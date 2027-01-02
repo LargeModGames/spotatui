@@ -312,8 +312,7 @@ pub(super) async fn prepare_frontend(boot: Boot) -> FrontendHandles {
   if !restore_queue.waiting.is_empty() {
     let mut guard = app.lock().await;
     guard.restore_session_queue(restore_queue);
-    #[cfg(feature = "streaming")]
-    if !streaming_attempted || restore_playback.is_some() {
+    if restore_playback.is_some() {
       guard.cancel_queue_restore();
     }
   }

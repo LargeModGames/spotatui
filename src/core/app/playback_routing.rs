@@ -234,7 +234,6 @@ impl App {
 
   /// A newer playback intent supersedes a pending session restore.
   pub(crate) fn invalidate_startup_restore(&mut self) {
-    #[cfg(feature = "streaming")]
     self.cancel_queue_restore();
     #[cfg(feature = "internet-radio")]
     {

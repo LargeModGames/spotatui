@@ -93,7 +93,6 @@ impl Default for App {
       devices: None,
       queue: None,
       native_queue: Arc::default(),
-      #[cfg(feature = "streaming")]
       pending_queue_resume: None,
       #[cfg(feature = "streaming")]
       loading_queue_resume: None,

@@ -416,7 +416,7 @@ fn reconcile_native_idle_device_if_preferred(
   player: &crate::infra::player::StreamingPlayer,
   recovery: &mut NativeIdleRecoveryState,
 ) {
-  if !player.is_connected() || !app.native_should_drive() {
+  if !player.is_connected() || !app.native_should_drive() || app.startup_decides_queue_restore() {
     return;
   }
 

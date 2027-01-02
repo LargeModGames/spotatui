@@ -252,7 +252,6 @@ pub struct App {
   native_queue: Arc<Vec<TrackInfo>>,
   /// The first queue row was playing at shutdown. Valid only until an edit of
   /// that row, a newer playback request or a startup check of the Connect devices.
-  #[cfg(feature = "streaming")]
   pending_queue_resume: Option<crate::core::persisted_playback::SpotifyQueueResume>,
   /// Keep the original checkpoint until the player confirms the restored slot.
   #[cfg(feature = "streaming")]
@@ -845,7 +844,6 @@ impl App {
   fn try_dispatch(&mut self, action: IoEvent) -> bool {
     // `is_loading` will be set to false again after the async action has finished in network.rs
     self.is_loading = true;
-    #[cfg(any(feature = "internet-radio", feature = "streaming"))]
     if action.supersedes_startup_restore() {
       #[cfg(feature = "streaming")]
       if matches!(

@@ -38,12 +38,9 @@ impl App {
   /// Edit the rows from `first` on. The saved song is row 0, so later rows leave its restore alone.
   pub(super) fn native_queue_mut_from(&mut self, first: usize) -> &mut Vec<TrackInfo> {
     self.display_revisions.bump(DisplayDomain::Queue);
-    #[cfg(feature = "streaming")]
     if first == 0 {
       self.cancel_queue_restore();
     }
-    #[cfg(not(feature = "streaming"))]
-    let _ = first;
     Arc::make_mut(&mut self.native_queue)
   }
 
@@ -54,10 +51,7 @@ impl App {
   ) {
     self.display_revisions.bump(DisplayDomain::Queue);
     self.native_queue = queue.waiting;
-    #[cfg(feature = "streaming")]
-    {
-      self.pending_queue_resume = queue.resume;
-    }
+    self.pending_queue_resume = queue.resume;
   }
 
   #[cfg(test)]
@@ -68,7 +62,6 @@ impl App {
     });
   }
 
-  #[cfg(feature = "streaming")]
   pub(crate) fn cancel_queue_restore(&mut self) {
     self.pending_queue_resume = None;
   }
@@ -81,6 +74,13 @@ impl App {
   #[cfg(feature = "streaming")]
   pub(crate) fn queue_restore_pending(&self) -> bool {
     self.pending_queue_resume.is_some()
+  }
+
+  /// Startup still looks for the device that plays the saved song. A claim of the idle device
+  /// in that time would take the song's place.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn startup_decides_queue_restore(&self) -> bool {
+    self.native_backend_pending && self.queue_restore_pending()
   }
 
   #[cfg(feature = "streaming")]
@@ -420,7 +420,6 @@ impl App {
     if !self.native_queue.is_empty() {
       self.display_revisions.bump(DisplayDomain::Queue);
       self.native_queue = Arc::default();
-      #[cfg(feature = "streaming")]
       self.cancel_queue_restore();
     }
     #[cfg(feature = "ai-dj")]
@@ -932,6 +931,40 @@ mod tests {
       .queue
       .resume
       .is_none());
+  }
+
+  #[cfg(feature = "streaming")]
+  #[test]
+  fn an_idle_device_waits_for_startup_only_while_startup_runs() {
+    let mut app = app_with_a_saved_song();
+    app.native_backend_pending = true;
+    assert!(app.startup_decides_queue_restore());
+    // The device lookup failed. The position stays for the next launch, and the device is free.
+    app.native_backend_pending = false;
+    assert!(!app.startup_decides_queue_restore());
+    assert!(app.queue_restore_pending());
+  }
+
+  #[test]
+  fn a_launch_that_cannot_resume_the_song_keeps_its_position_until_it_is_used() {
+    let queue = crate::core::persisted_playback::SessionQueue {
+      waiting: Arc::new(vec![queue_track(Some("spotify:track:queued"), "Queued")]),
+      resume: Some(crate::core::persisted_playback::SpotifyQueueResume {
+        account: "listener".into(),
+        position_ms: 700,
+        paused: false,
+        context_uri: None,
+        resume_track_uri: None,
+      }),
+      ..Default::default()
+    };
+    let mut app = App::default();
+    app.restore_session_queue(queue.clone());
+    assert_eq!(app.current_persisted_session().unwrap().queue, queue);
+    app.dispatch(IoEvent::StartPlayback(None, None, None));
+    let saved = app.current_persisted_session().unwrap().queue;
+    assert_eq!(saved.waiting, queue.waiting);
+    assert!(saved.resume.is_none());
   }
 
   #[test]
