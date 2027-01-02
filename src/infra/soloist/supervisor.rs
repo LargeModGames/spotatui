@@ -17,7 +17,7 @@ use tokio::sync::{oneshot, Mutex, MutexGuard, Notify};
 use tokio_tungstenite::tungstenite::{Message, Result as WsResult};
 
 use super::auth::ApiKey;
-use super::link::{QueuedCommand, SoloistLink, StreamQuality, VolumeGate};
+use super::link::{CommandTarget, QueuedCommand, SoloistLink, StreamQuality, VolumeGate};
 use super::logline::{self, LogEvent};
 use super::process::{self, Exit, SpawnFailure, SpawnPlan};
 use super::protocol::{self, Command, Event, Status};
@@ -313,7 +313,7 @@ async fn write_commands<S>(
   let mut gate = VolumeGate::default();
   loop {
     let deadline = gate.deadline();
-    let queued = tokio::select! {
+    let mut queued = tokio::select! {
       command = commands.recv() => match command {
         Some(queued @ QueuedCommand { command: Command::SetVolume(volume), .. }) => {
           match gate.offer(volume, Instant::now()) {
@@ -327,15 +327,24 @@ async fn write_commands<S>(
       _ = sleep_until(deadline) => match gate.due(Instant::now()) {
         Some(volume) => QueuedCommand {
           command: Command::SetVolume(volume),
-          activity_generation: None,
+          target: CommandTarget::Any,
+          written_at: None,
         },
         None => continue,
       },
     };
-    // Check the activity generation after the sink is ready.
+    // Check the transport's target after the sink is ready.
     if poll_fn(|cx| sink.poll_ready_unpin(cx)).await.is_err() {
       break;
     }
+    if queued
+      .written_at
+      .as_ref()
+      .is_some_and(oneshot::Sender::is_closed)
+    {
+      continue;
+    }
+    let written_at = queued.written_at.take();
     let Some(link) = link.upgrade() else {
       break;
     };
@@ -348,6 +357,9 @@ async fn write_commands<S>(
     };
     if submitted.is_err() || sink.flush().await.is_err() {
       break;
+    }
+    if let Some(written_at) = written_at {
+      let _ = written_at.send(Instant::now());
     }
   }
 }
@@ -1070,6 +1082,79 @@ mod job {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  async fn a_seek_is_reported_written_only_after_the_socket_flushes() {
+    let (link, commands) = SoloistLink::test_pair("dev");
+    let uri = "spotify:track:current";
+    link.apply(&Event::Device { is_active: true });
+    link.apply(&Event::Track {
+      uri: Some(uri.into()),
+      is_episode: false,
+    });
+    let mut completion = link
+      .send_for_item(
+        Command::Seek(450),
+        uri.into(),
+        link.active_item_generation().unwrap(),
+      )
+      .unwrap();
+    let (start, started) = oneshot::channel::<()>();
+    let (release, flushing) = oneshot::channel::<()>();
+    let sink = futures::sink::unfold(Some((start, flushing)), |signals, _| async move {
+      if let Some((start, flushing)) = signals {
+        start.send(()).unwrap();
+        flushing.await.unwrap();
+      }
+      Ok::<_, std::convert::Infallible>(None)
+    });
+    let writer = tokio::spawn(write_commands(
+      Box::pin(sink),
+      commands,
+      Arc::downgrade(&link),
+    ));
+    started.await.unwrap();
+    assert!(matches!(
+      completion.try_recv(),
+      Err(oneshot::error::TryRecvError::Empty)
+    ));
+
+    let before_flush = Instant::now();
+    release.send(()).unwrap();
+    assert!(completion.await.unwrap() >= before_flush);
+    drop(link);
+    writer.await.unwrap();
+  }
+
+  #[tokio::test]
+  async fn a_seek_whose_receipt_was_abandoned_is_never_written_to_the_socket() {
+    let (link, mut commands) = SoloistLink::test_pair("dev");
+    let uri = "spotify:track:current";
+    link.apply(&Event::Device { is_active: true });
+    link.apply(&Event::Track {
+      uri: Some(uri.into()),
+      is_episode: false,
+    });
+    let item = link.active_item_generation().unwrap();
+    let abandoned = link
+      .send_for_item(Command::Seek(450), uri.into(), item)
+      .unwrap();
+    drop(abandoned);
+    let wanted = Command::Seek(900);
+    let receipt = link.send_for_item(wanted, uri.into(), item).unwrap();
+    commands.close();
+
+    let (sink, mut written) = futures::channel::mpsc::unbounded::<Message>();
+    write_commands(sink, commands, Arc::downgrade(&link)).await;
+
+    assert_eq!(
+      written.next().await,
+      Some(Message::Text(wanted.to_json().into())),
+      "only the seek with a waiting receipt should be written"
+    );
+    assert!(written.next().await.is_none());
+    receipt.await.unwrap();
+  }
 
   #[tokio::test]
   async fn queued_pauses_and_deactivation_do_not_survive_a_handoff() {

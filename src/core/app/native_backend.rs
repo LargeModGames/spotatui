@@ -323,10 +323,27 @@ impl App {
     }
   }
 
+  /// Connect can keep reporting the old player while its replacement starts.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn retire_native_device(&mut self) {
+    let cached_id = self.native_device_id.take();
+    if let Some(snapshot) = &mut self.native_playback_recovery {
+      let id = self
+        .streaming_player
+        .as_ref()
+        .map(|player| player.device_id())
+        .or(cached_id);
+      if let Some(id) = id {
+        snapshot.disconnected_device_id = Some(id);
+      }
+    }
+  }
+
   /// The teardown half of a forced recovery, for a caller that chose the
   /// restore intent itself. `restore_playback` false asks for an idle device.
   #[cfg(feature = "streaming")]
   fn tear_down_native_for_recovery(&mut self, reselect_device: bool, restore_playback: bool) {
+    self.retire_native_device();
     if let Some(player) = self.streaming_player.take() {
       // Stop the old spirc before dropping our reference so the dead session
       // doesn't linger as a ghost Connect device (#297).
@@ -338,7 +355,6 @@ impl App {
     // the replacement player.
     self.is_streaming_active = false;
     self.native_activation_pending = false;
-    self.native_device_id = None;
     self.native_is_playing = Some(false);
     self.native_track_info = None;
     self.native_playback_origin = None;
@@ -581,7 +597,12 @@ impl App {
   #[cfg(feature = "streaming")]
   pub(crate) fn exclude_recovery_time_from_parked_start(&mut self, duration: Duration) {
     self.native_rebuild_started_at = None;
-    let Some(pending) = self.pending_start_playback.as_mut() else {
+    let Some(pending) = self.pending_start_playback.as_mut().or_else(|| {
+      self
+        .parked_spotify_resume
+        .as_mut()
+        .map(|resume| &mut resume.start)
+    }) else {
       return;
     };
     let age = Instant::now().saturating_duration_since(pending.pressed_at);
@@ -593,12 +614,16 @@ impl App {
   /// request the other would still accept.
   #[cfg(feature = "streaming")]
   pub(crate) fn pending_start_is_expired(&self) -> bool {
-    let now = Instant::now();
-    let credit = self.in_flight_recovery_credit(now);
     self
       .pending_start_playback
       .as_ref()
-      .is_some_and(|pending| pending.expired_at(now, credit))
+      .is_some_and(|pending| self.start_is_expired(pending))
+  }
+
+  #[cfg(feature = "streaming")]
+  pub(super) fn start_is_expired(&self, start: &StartPlaybackRequest) -> bool {
+    let now = Instant::now();
+    start.expired_at(now, self.in_flight_recovery_credit(now))
   }
 
   /// Replay a parked StartPlayback through the normal dispatch path. No-op
@@ -862,10 +887,10 @@ impl App {
   }
 
   /// The native position at `now`, or `None` before librespot reported one.
-  /// A seek the throttle still holds is where the playbar already is.
+  /// Outside the queue, the playbar previews a seek the throttle still holds.
   pub(crate) fn native_position_ms(&self, now: Instant) -> Option<u32> {
     let clock = self.native_clock?;
-    if let Some(pending) = self.pending_native_seek {
+    if let Some(seek::PendingNativeSeek::Direct(pending)) = self.pending_native_seek {
       return Some(pending);
     }
     let duration_ms = self
@@ -1018,7 +1043,7 @@ mod tests {
     let (tx, _rx) = channel();
     let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
     app.anchor_native_position(15_000, true);
-    app.pending_native_seek = Some(20_000);
+    app.pending_native_seek = Some(seek::PendingNativeSeek::Direct(20_000));
     assert_eq!(app.native_position_ms(Instant::now()), Some(20_000));
   }
 

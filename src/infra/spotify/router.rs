@@ -227,7 +227,7 @@ async fn run(
     Route::AddPlaylistItems(id) => playlists::add_items(session, &id, body).await,
     Route::RemovePlaylistItems(id) => playlists::remove_items(session, &id, body).await,
     Route::Search => search::search(session, query).await,
-    Route::PlaybackState => player::playback_state(session).await,
+    Route::PlaybackState => player::playback_state(session, query).await,
     Route::Devices => player::devices(session).await,
     Route::Queue => player::queue(session).await,
     Route::Play => player::play(session, query, body).await,

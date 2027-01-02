@@ -50,6 +50,10 @@ impl App {
       self.dispatch(IoEvent::StartPlayback(None, None, None));
       return;
     }
+    // A direct resume can supersede a bound Pause without changing the snapshot generation.
+    self
+      .pending_spotify_playing
+      .take_if(|request| !request.enabled && request.device_id().is_some());
     self.arm_native_play_intent();
     if let Some(player) = &self.streaming_player {
       player.play();
@@ -205,6 +209,11 @@ impl App {
       return;
     }
 
+    #[cfg(feature = "streaming")]
+    if self.cancel_parked_spotify_resume() {
+      return;
+    }
+
     // A pulled-back playback plays before Spotify confirms this device (#693).
     #[cfg(feature = "streaming")]
     if self.native_handed_off() && self.native_is_playing == Some(true) {
@@ -242,6 +251,8 @@ impl App {
     // backend plays nothing, whatever a stale poll says.
     let is_playing = if self.native_parked_here() {
       false
+    } else if let Some(playing) = self.spotify_control_state(SpotifyControl::Playing) {
+      playing
     } else if self.is_streaming_active {
       self
         .native_is_playing
@@ -729,7 +740,8 @@ mod tests {
 
     app.toggle_playback();
 
-    assert!(matches!(rx.try_recv(), Ok(IoEvent::PausePlayback)));
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::SpotifyControl(request))
+      if request.control == SpotifyControl::Playing && !request.enabled));
   }
 
   /// When the native queue slot owns playback, `next_track` advances the queue
