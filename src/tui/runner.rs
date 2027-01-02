@@ -467,6 +467,16 @@ pub async fn start_ui(
   let mut cursor_may_be_visible = true;
 
   loop {
+    // The cursor must be invisible while the frame diff is written. Ratatui
+    // applies the diff first and shows or hides the cursor afterwards, so a
+    // cursor left visible by the previous frame travels over every freshly
+    // written cell run and shows up as a strobing block inside the animated
+    // banner. Hide it here, before the app lock; the draw closure below
+    // re-shows it at the input position after the write.
+    if cursor_may_be_visible {
+      terminal.hide_cursor()?;
+    }
+
     let title_update = {
       let mut app = app.lock().await;
 
@@ -480,15 +490,6 @@ pub async fn start_ui(
       #[cfg(feature = "cover-art")]
       crate::tui::cover_art::sync(&app.cover_art);
 
-      // The cursor must be invisible while the frame diff is written. Ratatui
-      // applies the diff first and shows or hides the cursor afterwards, so a
-      // cursor left visible by the previous frame travels over every freshly
-      // written cell run and shows up as a strobing block inside the animated
-      // banner. Hide it here; the draw closure below re-shows it at the input
-      // position after the write.
-      if cursor_may_be_visible {
-        terminal.hide_cursor()?;
-      }
       cursor_may_be_visible = frame_may_show_cursor(active_block);
 
       #[cfg(any(feature = "milkdrop", feature = "youtube-video"))]
