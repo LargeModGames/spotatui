@@ -1849,12 +1849,12 @@ mod cache_refresh_tests {
     for name in ["Track A", "Track B"] {
       playing(&mut app, name);
       app.native_is_playing = Some(true);
-      app.queue = Some(crate::core::app::QueueState {
+      app.set_spotify_queue(Some(crate::core::app::QueueState {
         currently_playing: None,
         queue: vec![crate::core::plugin_api::PlayableInfo::Track(track(
           name, name,
         ))],
-      });
+      }));
       app
         .plugin_data_generations
         .bump(crate::core::app::PluginDataKind::Search);
@@ -1873,7 +1873,7 @@ mod cache_refresh_tests {
 
     playing(&mut app, "Track C");
     app.native_is_playing = Some(false);
-    app.queue = None;
+    app.set_spotify_queue(None);
     app.set_search_results(crate::core::app::SearchResult {
       tracks: Some(crate::core::pagination::Paged {
         items: vec![track("spotify:track:needle", "Needle")],
@@ -2374,7 +2374,7 @@ mod data_read_tests {
     let now = Instant::now();
     engine.process_data_requests_for_test(&mut app, now);
 
-    app.queue = Some(crate::core::app::QueueState {
+    app.set_spotify_queue(Some(crate::core::app::QueueState {
       currently_playing: Some(crate::core::plugin_api::PlayableInfo::Track(track(
         "uri:now",
         "Now Playing",
@@ -2382,7 +2382,7 @@ mod data_read_tests {
       queue: vec![crate::core::plugin_api::PlayableInfo::Track(track(
         "uri:next", "Next Up",
       ))],
-    });
+    }));
     app.plugin_data_generations.bump(PluginDataKind::Queue);
     engine.process_data_requests_for_test(&mut app, now + Duration::from_millis(1));
 

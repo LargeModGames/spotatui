@@ -131,7 +131,9 @@ pub(crate) fn deferred_streaming_startup(ctx: DeferredStreamingContext) {
     // recovery claimed it while init was running.
     let mut app = app.lock().await;
     if finish_startup_pending(&mut app, startup_generation, started) {
-      app.run_spotify_startup_behavior(remaining_behavior, initial_shuffle_enabled);
+      app.keep_queue_restore(|app| {
+        app.run_spotify_startup_behavior(remaining_behavior, initial_shuffle_enabled)
+      });
       // A StartPlayback parked during init replays now — against the native
       // backend when it exists, else through the normal Connect path.
       app.replay_pending_start_playback();
@@ -161,6 +163,28 @@ fn resume_on_transfer(app: &App, event: &StartupDeviceEvent, native_id: &str) ->
     StartupDeviceEvent::Transfer { device_id, .. } => device_id == native_id,
   };
   local && app.native_startup_is_idle()
+}
+
+/// A direct queue load cannot follow a transfer to a different device.
+/// Continue and Pause have no startup transfer, so check the saved target.
+fn queue_targets_local(
+  event: Option<&StartupDeviceEvent>,
+  saved: Option<&str>,
+  cached: Option<&str>,
+  devices: Option<&[rspotify::model::device::Device]>,
+  native: &str,
+) -> bool {
+  let local = |id: &str| id.is_empty() || id == native;
+  devices.is_some_and(|rows| {
+    rows
+      .iter()
+      .all(|d| !d.is_active || d.id.as_deref() == Some(native))
+  }) && cached.is_none_or(local)
+    && match event {
+      Some(StartupDeviceEvent::Transfer { device_id, .. }) => device_id == native,
+      Some(StartupDeviceEvent::AutoSelectStreaming { .. }) => true,
+      None => saved.is_none_or(local),
+    }
 }
 
 /// Return the startup behavior that still needs to run after device selection.
@@ -229,6 +253,7 @@ async fn deferred_streaming_startup_inner(
       streaming_player.shutdown();
       return behavior;
     }
+    app_mut.set_native_account(streaming_player.session().username());
     app_mut.streaming_player = Some(Arc::clone(&streaming_player));
   }
 
@@ -252,11 +277,14 @@ async fn deferred_streaming_startup_inner(
   // started; the decision's outcome now dispatches through the pump.
   let device_name = streaming_player.device_name().to_string();
   let device_id = streaming_player.device_id();
-  let saved_device_id = ctx.app.lock().await.saved_spotify_device_id();
-  // Only an external saved target needs a live availability check. If
-  // Connect is already up, still prime the picker from its local snapshot.
-  let needs_devices = ctx.device_startup_behavior == StartupBehavior::Play
-    && saved_device_id.as_deref().is_some_and(|id| id != device_id);
+  let (saved_device_id, restoring) = {
+    let app = ctx.app.lock().await;
+    (app.saved_spotify_device_id(), app.queue_restore_pending())
+  };
+  // Queue restore must rule out an active remote device even for a local target.
+  let needs_devices = restoring
+    || (ctx.device_startup_behavior == StartupBehavior::Play
+      && saved_device_id.as_deref().is_some_and(|id| id != device_id));
   let devices = if needs_devices || session::current_observer().is_some() {
     spotify_get_typed_for::<rspotify::model::device::DevicePayload>("me/player/devices", &[])
       .await
@@ -279,8 +307,44 @@ async fn deferred_streaming_startup_inner(
     app_mut.strings(),
   );
 
+  let local = !app_mut.native_queue().is_empty()
+    && queue_targets_local(
+      startup_decision.event.as_ref(),
+      app_mut.saved_spotify_device_id().as_deref(),
+      app_mut.cached_playback_device_id(),
+      devices.as_ref().map(|payload| payload.devices.as_slice()),
+      &device_id,
+    );
+  let devices_known = devices.is_some();
   if let Some(devices) = devices {
     app_mut.set_devices(devices);
+  }
+  // The queued song was direct-loaded. A Connect transfer would instead
+  // load the suspended playlist and race the direct load.
+  if let Some(policy) = behavior.filter(|_| local) {
+    if app_mut.resume_saved_queue(policy, |uri, playing, position| {
+      if playing {
+        streaming_player.activate();
+      }
+      streaming_player.load_uri_at(uri, playing, position)
+    }) {
+      if app_mut.queue_now_is_spotify() {
+        // Volume and the clock need the device now, not after the first poll.
+        app_mut.mark_native_streaming_device_available(
+          device_id,
+          device_name,
+          streaming_player.get_volume(),
+        );
+        if app_mut.queue_slot_desired_playing {
+          crate::infra::queue::dispatch::preload_next_queued_spotify(&app_mut);
+        }
+      }
+      return None;
+    }
+  }
+  // A failed lookup does not prove a conflict: keep the saved position for the next launch.
+  if devices_known {
+    app_mut.cancel_queue_restore();
   }
   if let Some(message) = startup_decision.status_message {
     app_mut.set_status_message(message, 5);
@@ -292,7 +356,7 @@ async fn deferred_streaming_startup_inner(
     if resume_here {
       streaming_player.play_after_transfer();
     }
-    app_mut.dispatch(event.into_io_event());
+    app_mut.keep_queue_restore(|app| app.dispatch(event.into_io_event()));
     if resume_here {
       app_mut.dispatch(IoEvent::Shuffle(ctx.initial_shuffle_enabled));
       return None;
@@ -306,6 +370,26 @@ async fn deferred_streaming_startup_inner(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_saved_queue_does_not_replace_an_external_connect_session() {
+    let remote = StartupDeviceEvent::Transfer {
+      device_id: "phone".into(),
+      persist_device_id: true,
+    };
+    let local = StartupDeviceEvent::AutoSelectStreaming {
+      device_name: "spotatui".into(),
+      persist_device_id: true,
+    };
+    let targets_local =
+      |event, saved, cached| queue_targets_local(event, saved, cached, Some(&[]), "native");
+    assert!(!targets_local(Some(&remote), None, None));
+    assert!(!targets_local(None, Some("phone"), None));
+    assert!(!targets_local(Some(&local), None, Some("phone")));
+    assert!(targets_local(Some(&local), None, None));
+    assert!(targets_local(None, Some("native"), None));
+    assert!(!queue_targets_local(None, None, None, None, "native"));
+  }
 
   #[test]
   fn only_a_local_startup_transfer_can_resume_the_previous_track() {

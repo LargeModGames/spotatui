@@ -5,7 +5,7 @@ import {
   type ReactNode,
 } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Action } from "./bindings/Action";
 import type { AlbumInfo } from "./bindings/AlbumInfo";
 import type { PlaylistInfo } from "./bindings/PlaylistInfo";
@@ -547,6 +547,38 @@ describe("LibraryPanel focus after a library push", () => {
 });
 
 describe("PlaylistRows", () => {
+  // hostElements invokes PlaylistRows outside a React render.
+  beforeEach(() => {
+    hooks.active = true;
+    hooks.cursor = 0;
+    hooks.values = [];
+    hooks.layout = [];
+  });
+  afterEach(() => {
+    hooks.active = false;
+    hooks.values = [];
+    hooks.layout = [];
+  });
+
+  it("uses the current navigation history when a playlist button is reused", () => {
+    const first = rows("Spotify");
+    const click = titled(first.tree, "Jam").props.onClick as () => void;
+    for (const effect of hooks.layout) effect();
+    hooks.cursor = 0;
+    hooks.layout = [];
+    const second = rows("Spotify", { view: { page: "liked" } });
+    titled(second.tree, "Jam");
+    for (const effect of hooks.layout) effect();
+    click();
+    expect(first.open).not.toHaveBeenCalled();
+    expect(second.open).toHaveBeenCalledWith({
+      page: "playlist",
+      uri: "spotify:playlist:jam",
+      name: "Jam",
+      source: "Spotify",
+    });
+  });
+
   it("marks a pin at the root and inside a folder with the translated accessible label", () => {
     const { tree } = rows("Spotify", {
       playlists: {

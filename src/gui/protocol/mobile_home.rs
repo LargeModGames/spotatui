@@ -220,7 +220,7 @@ impl Home {
     if app.playlists().is_none() || app.recently_played.is_none() {
       return None;
     }
-    let shelves = app.discover_view().shelves.as_ref()?;
+    let shelves = app.discover_view().shelves.as_deref()?;
     Some(Self {
       account: account.to_owned(),
       playlists: playlists(app).spotify,

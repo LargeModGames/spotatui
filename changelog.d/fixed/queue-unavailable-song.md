@@ -1,0 +1,1 @@
+- **An unavailable song no longer stops the queue**. When Spotify cannot play a queued song, the next song in the queue starts. The playbar also keeps its position when Spotify does not answer a status request.

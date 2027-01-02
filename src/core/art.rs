@@ -88,7 +88,7 @@ pub enum CoverArtStatus {
   Failed,
 }
 
-/// Downloads and decodes the cover-art image at `url`, off any external lock.
+/// Downloads and decodes the cover at `url` and extracts its theme colors off-lock.
 ///
 /// This is a **free function** on purpose: it borrows no `App` state, so its
 /// `.await` points can be reached with the `App` mutex fully dropped. The
@@ -103,7 +103,12 @@ pub enum CoverArtStatus {
 /// only a hint and `bytes()` would buffer an arbitrarily large body, so the
 /// [`MAX_COVER_ART_BYTES`] cap is enforced on the declared size first and
 /// again while accumulating the actual bytes.
-pub async fn fetch_and_decode(url: &str) -> anyhow::Result<image::DynamicImage> {
+pub async fn fetch_and_decode(
+  url: &str,
+) -> anyhow::Result<(
+  image::DynamicImage,
+  Option<super::cover_theme::AlbumPalette>,
+)> {
   info!("getting new cover art image...");
 
   let res = client()?
@@ -136,7 +141,25 @@ pub async fn fetch_and_decode(url: &str) -> anyhow::Result<image::DynamicImage> 
   }
   debug!("finished reading response: {} bytes", file.len());
 
-  decode_bounded(&file)
+  // Aborting a request cannot cancel an already running blocking task.
+  // Keep the permit in that task so rapid skips can't pile up large decodes.
+  static DECODE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+  let permit = DECODE.acquire().await?;
+  tokio::task::spawn_blocking(move || {
+    let _permit = permit;
+    decode_bounded(&file).map(with_palette)
+  })
+  .await?
+}
+
+pub(crate) fn with_palette(
+  img: image::DynamicImage,
+) -> (
+  image::DynamicImage,
+  Option<super::cover_theme::AlbumPalette>,
+) {
+  let palette = super::cover_theme::extract_palette(&img);
+  (img, palette)
 }
 
 /// Decode a downloaded cover-art body with strict dimension limits, so a

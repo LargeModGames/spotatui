@@ -1,0 +1,1 @@
+- **Queued Spotify songs keep their place**. Seeking in a queued song uses the length of that song, not of the playlist song under it. A reconnect continues the song where it was, and a song that Spotify plays under another ID no longer starts up to three times.

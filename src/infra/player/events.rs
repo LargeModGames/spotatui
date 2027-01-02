@@ -1,11 +1,11 @@
-use crate::core::app::{self, App, NativeTrackKind};
+use crate::core::app::{self, App, NativeTrackKind, SlotLoad};
 #[cfg(all(feature = "macos-media", target_os = "macos"))]
 use crate::infra::macos_media;
 #[cfg(all(feature = "mpris", target_os = "linux"))]
 use crate::infra::mpris;
 use crate::infra::network::IoEvent;
 use crate::infra::player::{
-  PlayerEvent, SessionDisconnectReason, StreamingBuildError, StreamingConfig,
+  LoadFailure, PlayerEvent, SessionDisconnectReason, StreamingBuildError, StreamingConfig,
   StreamingConnectionState, StreamingPlayer,
 };
 use log::{info, warn};
@@ -511,6 +511,7 @@ impl RecoveryBackend for LibrespotBackend {
     if reacquired {
       ctx.shared_is_playing.store(false, Ordering::Relaxed);
     }
+    app.set_native_account(player.session().username());
     app.streaming_player = Some(player);
   }
 
@@ -782,8 +783,11 @@ async fn handle_player_events(
   // single genuinely-unavailable track only trips the mild message and resets on
   // the next successful Playing.
   let mut consecutive_unavailable: u32 = 0;
+  let mut key_refusals: u32 = 0;
   const UNAVAILABLE_ESCALATION_THRESHOLD: u32 = 3;
   let mut loading_track: Option<String> = None;
+  // TrackChanged is the only event of a load that does not carry its ID.
+  let mut current_load: Option<u64> = None;
   #[cfg(target_os = "ios")]
   if let Some(uri) = player.resume().and_then(|saved| {
     saved
@@ -824,7 +828,7 @@ async fn handle_player_events(
   watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
   let playback_transition_generation = Arc::new(AtomicU64::new(0));
 
-  loop {
+  'events: loop {
     let event = tokio::select! {
       maybe_event = event_rx.recv() => match maybe_event {
         Some(event) => event,
@@ -948,6 +952,10 @@ async fn handle_player_events(
       }
     };
 
+    if let PlayerEvent::PlayRequestIdChanged { play_request_id } = &event {
+      current_load = Some(*play_request_id);
+    }
+
     if !is_current_streaming_player(&app, &player).await {
       continue;
     }
@@ -1039,10 +1047,10 @@ async fn handle_player_events(
     );
     match event {
       PlayerEvent::Playing {
-        play_request_id: _,
+        play_request_id,
         track_id,
         position_ms,
-      } => {
+      } => 'report: {
         // While a decoded source or a *decoded* queue slot owns the sink, or the
         // native queue is mid-handoff, librespot must stay paused. The handoff
         // pauses Spirc, but a
@@ -1059,32 +1067,21 @@ async fn handle_player_events(
           if stray_over_owner {
             player.pause();
             app.lock().await.set_native_playback_intent(false);
-            continue;
+            continue 'events;
           }
         }
 
         // Playback is actually working: reset the failure streak.
         consecutive_unavailable = 0;
+        key_refusals = 0;
         shared_is_playing.store(true, Ordering::Relaxed);
         let track_uri = track_id.to_string();
 
-        #[cfg(all(feature = "mpris", target_os = "linux"))]
-        if let Some(ref mpris) = mpris_manager {
-          mpris.set_playback_status(true);
-        }
-
-        #[cfg(all(feature = "macos-media", target_os = "macos"))]
-        if let Some(ref macos_media) = macos_media_manager {
-          macos_media.set_playback_status(true);
-        }
-
-        #[cfg(all(feature = "windows-media", target_os = "windows"))]
-        if let Some(ref windows_media) = windows_media_manager {
-          windows_media.set_playback_status(true);
-        }
-
         {
           let mut app = app.lock().await;
+          if report_is_stale(&app, &player, play_request_id) {
+            break 'report;
+          }
           app.native_is_playing = Some(true);
           app.confirm_native_shuffle_start(app::base62_id_of(&track_uri));
           app.clear_native_unavailable_halt();
@@ -1126,38 +1123,44 @@ async fn handle_player_events(
             app.dispatch(IoEvent::PausePlayback);
           }
         }
-      }
-      PlayerEvent::Paused {
-        play_request_id: _,
-        track_id,
-        position_ms,
-      } => {
-        if player.take_play_after_transfer() {
-          player.play();
-          continue;
-        }
-        shared_is_playing.store(false, Ordering::Relaxed);
-        let track_uri = track_id.to_string();
 
         #[cfg(all(feature = "mpris", target_os = "linux"))]
         if let Some(ref mpris) = mpris_manager {
-          mpris.set_playback_status(false);
+          mpris.set_playback_status(true);
         }
 
         #[cfg(all(feature = "macos-media", target_os = "macos"))]
         if let Some(ref macos_media) = macos_media_manager {
-          macos_media.set_playback_status(false);
+          macos_media.set_playback_status(true);
         }
 
         #[cfg(all(feature = "windows-media", target_os = "windows"))]
         if let Some(ref windows_media) = windows_media_manager {
-          windows_media.set_playback_status(false);
+          windows_media.set_playback_status(true);
         }
+      }
+      PlayerEvent::Paused {
+        play_request_id,
+        track_id,
+        position_ms,
+      } => 'report: {
+        if player.take_play_after_transfer() {
+          player.play();
+          continue 'events;
+        }
+        // An old song's pause also tells the recovery watchdog that the player is quiet.
+        shared_is_playing.store(false, Ordering::Relaxed);
+        let track_uri = track_id.to_string();
 
         {
           let mut app = app.lock().await;
+          if report_is_stale(&app, &player, play_request_id) {
+            break 'report;
+          }
           app.native_is_playing = Some(false);
           app.confirm_native_shuffle_start(app::base62_id_of(&track_uri));
+          // Only a loaded track pauses, so a resume works again.
+          app.clear_native_unavailable_halt();
           app.observe_native_position(position_ms, false);
           let restore_confirmed = app.observe_native_playback_state(track_uri, position_ms, false);
           if app.native_restore_pending.is_none() {
@@ -1177,24 +1180,33 @@ async fn handle_player_events(
           }
           app.instant_since_last_current_playback_poll = std::time::Instant::now();
         }
-      }
-      PlayerEvent::Seeked {
-        play_request_id: _,
-        track_id: _,
-        position_ms,
-      } => {
+
+        #[cfg(all(feature = "mpris", target_os = "linux"))]
+        if let Some(ref mpris) = mpris_manager {
+          mpris.set_playback_status(false);
+        }
+
         #[cfg(all(feature = "macos-media", target_os = "macos"))]
         if let Some(ref macos_media) = macos_media_manager {
-          macos_media.set_position(position_ms as u64);
+          macos_media.set_playback_status(false);
         }
 
         #[cfg(all(feature = "windows-media", target_os = "windows"))]
         if let Some(ref windows_media) = windows_media_manager {
-          windows_media.set_position(position_ms as u64);
+          windows_media.set_playback_status(false);
         }
-
+      }
+      PlayerEvent::Seeked {
+        play_request_id,
+        track_id,
+        position_ms,
+      } => {
         {
           let mut app = app.lock().await;
+          let load = app.slot_load(player.direct_load(), play_request_id);
+          if report_is_from_another_song(&app, load, &track_id) {
+            continue;
+          }
           app.seek_ms = None;
           // A newer local seek already moved the clock; a Seeked for an older target must not pull it back.
           if !app.native_seek_settling() {
@@ -1208,8 +1220,18 @@ async fn handle_player_events(
           }
           app.instant_since_last_current_playback_poll = std::time::Instant::now();
         }
+
+        #[cfg(all(feature = "macos-media", target_os = "macos"))]
+        if let Some(ref macos_media) = macos_media_manager {
+          macos_media.set_position(position_ms as u64);
+        }
+
+        #[cfg(all(feature = "windows-media", target_os = "windows"))]
+        if let Some(ref windows_media) = windows_media_manager {
+          windows_media.set_position(position_ms as u64);
+        }
       }
-      PlayerEvent::TrackChanged { audio_item } => {
+      PlayerEvent::TrackChanged { audio_item } => 'report: {
         playback_transition_generation.fetch_add(1, Ordering::Relaxed);
         use librespot_metadata::audio::UniqueFields;
 
@@ -1233,40 +1255,15 @@ async fn handle_player_events(
           }
         };
 
-        #[cfg(all(feature = "mpris", target_os = "linux"))]
-        if let Some(ref mpris) = mpris_manager {
-          mpris.set_metadata(
-            &audio_item.name,
-            &artists,
-            &album,
-            audio_item.duration_ms,
-            None,
-          );
-        }
-
-        #[cfg(all(feature = "macos-media", target_os = "macos"))]
-        if let Some(ref macos_media) = macos_media_manager {
-          macos_media.set_metadata(
-            &audio_item.name,
-            &artists,
-            &album,
-            audio_item.duration_ms,
-            None,
-          );
-        }
-
-        #[cfg(all(feature = "windows-media", target_os = "windows"))]
-        if let Some(ref windows_media) = windows_media_manager {
-          windows_media.set_metadata(
-            &audio_item.name,
-            &artists,
-            &album,
-            audio_item.duration_ms as u64,
-            None,
-          );
-        }
-
         let mut app = app.lock().await;
+        let load = current_load.map_or(SlotLoad::Other, |load| {
+          app.slot_load(player.direct_load(), load)
+        });
+        match load {
+          SlotLoad::Stale => break 'report,
+          SlotLoad::Other => app.hold_queue_slot_position(),
+          SlotLoad::Own => {}
+        }
         // A TrackChanged proves the session is processing loads: disarm the
         // zombie-session watchdog.
         if app.native_restore_pending.is_none() {
@@ -1319,8 +1316,10 @@ async fn handle_player_events(
         // context track on its own. If that happened, reissue the queued track
         // (bounded). NOTE: pending the live experiment in the plan (Risk #1),
         // this mitigation is unverified without a real Spotify session.
-        let reload_uri = app.spotify_queue_guard_reload_uri(&playing_id);
-        let slot_desired_playing = app.queue_slot_desired_playing;
+        if let Some(uri) = app.spotify_queue_guard_reload_uri(load, &playing_id) {
+          info!("spirc advanced off the queued track; reissuing {}", uri);
+          reissue_published_queue_slot(&app, &player, &uri);
+        }
         let end_of_track_transition_advanced = pending_end_of_track
           .as_deref()
           .is_some_and(|previous| app.native_transition_has_advanced(previous));
@@ -1328,12 +1327,59 @@ async fn handle_player_events(
         if end_of_track_transition_advanced {
           pending_end_of_track = None;
         }
-        if let Some(uri) = reload_uri {
-          info!("spirc advanced off the queued track; reissuing {}", uri);
-          reissue_published_queue_slot(&player, &uri, slot_desired_playing).await;
+
+        #[cfg(all(feature = "mpris", target_os = "linux"))]
+        if let Some(ref mpris) = mpris_manager {
+          mpris.set_metadata(
+            &audio_item.name,
+            &artists,
+            &album,
+            audio_item.duration_ms,
+            None,
+          );
+        }
+
+        #[cfg(all(feature = "macos-media", target_os = "macos"))]
+        if let Some(ref macos_media) = macos_media_manager {
+          macos_media.set_metadata(
+            &audio_item.name,
+            &artists,
+            &album,
+            audio_item.duration_ms,
+            None,
+          );
+        }
+
+        #[cfg(all(feature = "windows-media", target_os = "windows"))]
+        if let Some(ref windows_media) = windows_media_manager {
+          windows_media.set_metadata(
+            &audio_item.name,
+            &artists,
+            &album,
+            audio_item.duration_ms as u64,
+            None,
+          );
         }
       }
-      PlayerEvent::Stopped { .. } => {
+      PlayerEvent::Stopped {
+        play_request_id, ..
+      } => 'report: {
+        {
+          let mut app = app.lock().await;
+          if report_is_stale(&app, &player, play_request_id) {
+            break 'report;
+          }
+          if let Some(ref mut ctx) = app.current_playback_context {
+            ctx.is_playing = false;
+          }
+          // The next poll copies this flag over the API's play state, so a
+          // stale `Some(true)` would report the stopped player as playing.
+          app.native_is_playing = Some(false);
+          app.song_progress_ms = 0;
+          app.last_track_id = None;
+          app.native_track_info = None;
+        }
+
         #[cfg(all(feature = "mpris", target_os = "linux"))]
         if let Some(ref mpris) = mpris_manager {
           mpris.set_stopped();
@@ -1349,26 +1395,16 @@ async fn handle_player_events(
           windows_media.set_stopped();
         }
 
-        {
-          let mut app = app.lock().await;
-          if let Some(ref mut ctx) = app.current_playback_context {
-            ctx.is_playing = false;
-          }
-          // The next poll copies this flag over the API's play state, so a
-          // stale `Some(true)` would report the stopped player as playing.
-          app.native_is_playing = Some(false);
-          app.song_progress_ms = 0;
-          app.last_track_id = None;
-          app.native_track_info = None;
-        }
-
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
 
         if let Ok(mut app) = app.try_lock() {
           app.dispatch(IoEvent::GetCurrentPlayback);
         }
       }
-      PlayerEvent::EndOfTrack { track_id, .. } => {
+      PlayerEvent::EndOfTrack {
+        track_id,
+        play_request_id,
+      } => {
         #[cfg(all(feature = "mpris", target_os = "linux"))]
         if let Some(ref mpris) = mpris_manager {
           mpris.set_stopped();
@@ -1392,29 +1428,34 @@ async fn handle_player_events(
         // Full `lock().await`, not `try_lock`: this arm decides whether the
         // native queue takes over, and a dropped decision here strands the
         // queue (nothing advances, nothing continues).
-        let mut reissue_queue_slot: Option<(String, bool)> = None;
         let mut end_decision = "ensure-playback-continues";
         let should_ensure_playback = {
           let mut app = app.lock().await;
+          let load = app.slot_load(player.direct_load(), play_request_id);
           if let Some(ref mut ctx) = app.current_playback_context {
             ctx.is_playing = false;
           }
           app.song_progress_ms = 0;
           app.last_track_id = None;
           app.native_track_info = None;
-          if app.user_config.behavior.stop_after_current_track {
+          if load == SlotLoad::Stale {
+            // The slot's load is on its way or waits for a reconnect, and a
+            // rebuild replays the slot. An advance here would consume it.
+            end_decision = "replaced-by-queue-slot";
+            false
+          } else if app.user_config.behavior.stop_after_current_track {
             end_decision = "stop-after-current";
             app.pending_stop_after_track = true;
             app.set_native_playback_intent(false);
             false
-          } else if let Some(uri) = app.spotify_queue_guard_reload_uri(&previous_track_id) {
-            // The published Spotify queue slot is not the track that just
-            // ended, so the slot never started (its direct load was deferred
-            // during an in-place reconnect and possibly discarded). Reissue it
-            // instead of letting the advance below consume the never-played
-            // item; the guard's reload budget bounds the retries.
+          } else if let Some(uri) = app.spotify_queue_guard_reload_uri(load, &previous_track_id) {
+            // Another song took the player from the published Spotify queue slot
+            // and ended. Reissue the slot instead of letting the advance below
+            // consume the never-played item; the guard's reload budget bounds
+            // the retries.
             end_decision = "reissue-queue-slot";
-            reissue_queue_slot = Some((uri, app.queue_slot_desired_playing));
+            info!("another track ended over the queue slot; reissuing {}", uri);
+            reissue_published_queue_slot(&app, &player, &uri);
             false
           } else if app.handle_native_spotify_track_end() {
             end_decision = "native-queue-takeover";
@@ -1439,14 +1480,6 @@ async fn handle_player_events(
           }
         };
         info!("end of track {}: {}", previous_track_id, end_decision);
-
-        if let Some((uri, desired_playing)) = reissue_queue_slot {
-          info!(
-            "queue slot did not start before the previous track ended; reissuing {}",
-            uri
-          );
-          reissue_published_queue_slot(&player, &uri, desired_playing).await;
-        }
 
         if should_ensure_playback {
           pending_end_of_track = Some(previous_track_id.clone());
@@ -1490,18 +1523,17 @@ async fn handle_player_events(
         }
       }
       PlayerEvent::PositionChanged {
-        play_request_id: _,
-        track_id: _,
+        play_request_id,
+        track_id,
         position_ms,
       } => {
-        shared_position.store(position_ms as u64, Ordering::Relaxed);
         {
           let mut app = app.lock().await;
-          // A report decoded before a local seek must not pull the clock back.
-          if !app.native_seek_settling() {
-            app.set_native_recovery_position(position_ms);
-            app.observe_native_position(position_ms, true);
+          let load = app.slot_load(player.direct_load(), play_request_id);
+          if !apply_position_report(&mut app, load, &track_id, position_ms) {
+            continue;
           }
+          shared_position.store(position_ms as u64, Ordering::Relaxed);
         }
 
         #[cfg(all(feature = "mpris", target_os = "linux"))]
@@ -1587,7 +1619,11 @@ async fn handle_player_events(
         }
         return;
       }
-      PlayerEvent::Unavailable { track_id, .. } => {
+      PlayerEvent::Unavailable {
+        track_id,
+        reason,
+        play_request_id,
+      } => {
         if unavailable_is_transport_related(transport_recovery_pending, player.connection_state()) {
           info!(
             "native playback unavailable for track {} while the session transport is down; deferring to connection recovery",
@@ -1603,36 +1639,67 @@ async fn handle_player_events(
           continue;
         }
 
-        // librespot emits Unavailable when a track can't be loaded — including
-        // when Spotify rejects the audio key (`error audio key 0 1`), which makes
-        // decryption fail. This was previously dropped by the `_` arm, so the
-        // failure was completely silent (#282). Surface it to the user.
-        consecutive_unavailable += 1;
         last_progress_at = Instant::now();
+        let keys_refused = account_refuses_keys(reason, &mut key_refusals);
+
+        // One lock for the whole failure, so the pump cannot publish a newer queue song
+        // between the check and the stop or the advance.
+        let mut app = app.lock().await;
+        if report_is_stale(&app, &player, play_request_id) {
+          info!(
+            "native load failed for track {}; a newer queue song has the slot",
+            track_id
+          );
+          continue;
+        }
+        if app.queue_owns_playback() && !app.queue_now_is_spotify() {
+          // A decoded queue song plays. Only stop a run of failed loads behind it.
+          consecutive_unavailable += 1;
+          if consecutive_unavailable >= UNAVAILABLE_ESCALATION_THRESHOLD {
+            // The next failure stops again, or tells the user when the queue is done.
+            consecutive_unavailable = UNAVAILABLE_ESCALATION_THRESHOLD - 1;
+            player.stop();
+          }
+          continue;
+        }
 
         // Clear the ghost native track and the request/watchdog together so an
         // unavailable track cannot be replayed as a supposed session failure.
-        {
-          let mut app = app.lock().await;
-          app.song_progress_ms = 0;
-          app.native_track_info = None;
-          app.end_native_shuffle_start(app::base62_id_of(&track_id.to_string()));
-          app.native_load_watchdog = None;
-          app.native_restore_pending = None;
-          app.pending_start_playback = None;
-          app.native_backend_pending = false;
-          if let Some(ref mut ctx) = app.current_playback_context {
-            ctx.is_playing = false;
-          }
+        app.song_progress_ms = 0;
+        app.native_track_info = None;
+        app.end_native_shuffle_start(app::base62_id_of(&track_id.to_string()));
+        app.native_load_watchdog = None;
+        app.native_restore_pending = None;
+        app.pending_start_playback = None;
+        app.native_backend_pending = false;
+        if let Some(ref mut ctx) = app.current_playback_context {
+          ctx.is_playing = false;
+        }
+        if !reason.can_skip() {
+          // The player has already stopped. Another Stop could cancel a
+          // newer selection. Disarm recovery and explain why it went quiet.
+          let message = if keys_refused {
+            app.offer_soloist_setup();
+            app.strings().status.infra.native_many_unavailable
+          } else {
+            app.strings().status.infra.native_load_blocked
+          };
+          app.halt_native_after_unavailable(message);
+          app.set_error_status_message(message, 20);
+          progress_watchdog_armed = false;
+          pending_end_of_track = None;
+          consecutive_unavailable = 0;
+          continue;
         }
 
+        consecutive_unavailable += 1;
         info!(
           "native playback unavailable (track {}, consecutive {})",
           track_id, consecutive_unavailable
         );
 
         // Once several consecutive tracks fail to load (genuinely unavailable,
-        // e.g. region-locked or the audio-key block), halt playback instead of
+        // e.g. region-locked), halt playback instead of
         // letting librespot auto-skip through the entire queue at machine speed;
         // that stampede hammers Spotify and can get the account rate-limited.
         // A pause only makes Spirc's next load a paused one; a stop cancels that
@@ -1640,19 +1707,20 @@ async fn handle_player_events(
         // player before Spirc's next load retries on the next Unavailable.
         if consecutive_unavailable >= UNAVAILABLE_ESCALATION_THRESHOLD {
           player.stop();
-          app.lock().await.halt_native_after_unavailable();
+          let message = app.strings().status.infra.native_many_unavailable;
+          app.halt_native_after_unavailable(message);
           progress_watchdog_armed = false;
           pending_end_of_track = None;
+        } else {
+          app.skip_unavailable_queue_song(&track_id.to_string());
         }
 
         // Emit on the threshold transitions only (== not >=) so we don't spam the
         // same message on every auto-skip during an account-wide failure.
         if consecutive_unavailable == 1 {
-          let mut app = app.lock().await;
           let strings = app.strings();
           app.set_status_message(strings.status.infra.native_skip_unavailable, 6);
         } else if consecutive_unavailable == UNAVAILABLE_ESCALATION_THRESHOLD {
-          let mut app = app.lock().await;
           let strings = app.strings();
           app.set_status_message(strings.status.infra.native_many_unavailable, 20);
           app.offer_soloist_setup();
@@ -1739,19 +1807,58 @@ fn stop_disarms_watchdog(session_lost: bool) -> bool {
 /// Reissue the published Spotify queue slot, honoring its desired-playing
 /// state: a slot the user paused is reloaded silently so a stale Spirc event
 /// cannot restart it.
-async fn reissue_published_queue_slot(
-  player: &Arc<StreamingPlayer>,
-  uri: &str,
-  desired_playing: bool,
-) {
-  let result = if desired_playing {
-    player.play_uri(uri).await
-  } else {
-    player.load_uri_paused(uri).await
-  };
-  if let Err(e) = result {
+fn reissue_published_queue_slot(app: &App, player: &Arc<StreamingPlayer>, uri: &str) {
+  let playing = app.queue_slot_desired_playing;
+  if let Err(e) = player.load_uri_at(uri, playing, app.queue_slot_load_position()) {
     info!("failed to reissue queued Spotify track: {}", e);
   }
+}
+
+/// librespot reports the pause of a playlist only after its sink is empty, so a queue song can
+/// already have the slot. Its clock and play state are its own. Check this under the lock
+/// that applies the report.
+fn report_is_stale(app: &App, player: &StreamingPlayer, load: u64) -> bool {
+  app.slot_load(player.direct_load(), load) == SlotLoad::Stale
+}
+
+/// An old report can still be queued when the next slot resets its clock.
+fn report_is_from_another_song(
+  app: &App,
+  load: SlotLoad,
+  track: &librespot_core::SpotifyUri,
+) -> bool {
+  load == SlotLoad::Stale
+    || (!app.queue_guard_gave_up()
+      && app
+        .spotify_queue_uri()
+        .is_some_and(|uri| uri != track.to_string()))
+}
+
+/// One refused key can be a short service limit. A second one in a row is the account.
+fn account_refuses_keys(reason: LoadFailure, refusals: &mut u32) -> bool {
+  *refusals = if reason == LoadFailure::AudioKey {
+    *refusals + 1
+  } else {
+    0
+  };
+  *refusals >= 2
+}
+
+fn apply_position_report(
+  app: &mut App,
+  load: SlotLoad,
+  track: &librespot_core::SpotifyUri,
+  position_ms: u32,
+) -> bool {
+  if report_is_from_another_song(app, load, track) {
+    return false;
+  }
+  // A report decoded before a local seek must not pull the clock back.
+  if !app.native_seek_settling() {
+    app.set_native_recovery_position(position_ms);
+    app.observe_native_position(position_ms, true);
+  }
+  true
 }
 
 /// A failed preload also sends Unavailable; only a failed load names the track of the last Loading event.
@@ -1942,6 +2049,7 @@ async fn disconnect_streaming_player(
     app_lock.forget_queue_slot_after_handoff();
   }
 
+  app_lock.hold_queue_slot_position();
   app_lock.streaming_player = None;
   // Stop the old Connect session so it doesn't linger as a ghost device (#297).
   player.shutdown();
@@ -2747,7 +2855,7 @@ mod tests {
       app.native_backend_pending = true;
       let handoff = app.begin_apple_music_handoff();
       assert!(app.finish_apple_music_handoff(handoff));
-      app.native_queue = vec![queued_track("spotify:track:queued", "Queued")];
+      app.restore_native_queue(vec![queued_track("spotify:track:queued", "Queued")]);
       let app = Arc::new(tokio::sync::Mutex::new(app));
       let (ctx, recovery_tx) = recovery_context(Arc::clone(&app));
       {
@@ -3790,6 +3898,41 @@ mod tests {
   fn a_stop_at_the_end_of_the_list_disarms_the_watchdog_unless_the_session_is_lost() {
     assert!(stop_disarms_watchdog(false));
     assert!(!stop_disarms_watchdog(true));
+  }
+
+  #[test]
+  fn a_late_position_from_the_previous_track_cannot_move_the_queue_clock() {
+    use crate::core::app::SlotLoad::{Other, Own, Stale};
+    use crate::core::test_helpers::queued_track;
+    use librespot_core::SpotifyUri;
+
+    let old = SpotifyUri::from_uri("spotify:track:0000000000000000000001").unwrap();
+    let current = SpotifyUri::from_uri("spotify:track:0000000000000000000002").unwrap();
+    let mut app = App::default();
+    app.start_spotify_queue_slot(queued_track(&current.to_string(), "Current"), 0, true);
+    assert!(super::report_is_from_another_song(&app, Other, &old));
+    // The queue can hold the same song twice, so the URI of a stale load can match.
+    for (load, track) in [(Other, &old), (Stale, &old), (Stale, &current)] {
+      assert!(!super::apply_position_report(&mut app, load, track, 60_000));
+    }
+    assert_eq!(app.native_position_ms(Instant::now()), Some(0));
+    assert!(super::apply_position_report(&mut app, Own, &current, 3_000));
+    assert!(app.native_position_ms(Instant::now()).unwrap() >= 3_000);
+    // The guard stopped its reloads, so the other song is the audible one.
+    for _ in 0..3 {
+      app.spotify_queue_guard_reload_uri(Other, "0000000000000000000001");
+    }
+    assert!(super::apply_position_report(&mut app, Other, &old, 60_000));
+  }
+
+  #[test]
+  fn only_a_second_refused_key_in_a_row_points_at_the_account() {
+    let mut refusals = 0;
+    let mut refused = |reason| super::account_refuses_keys(reason, &mut refusals);
+    assert!(!refused(super::LoadFailure::AudioKey));
+    assert!(!refused(super::LoadFailure::ResourceExhausted));
+    assert!(!refused(super::LoadFailure::AudioKey));
+    assert!(refused(super::LoadFailure::AudioKey));
   }
 
   #[test]

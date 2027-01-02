@@ -938,7 +938,7 @@ mod tests {
   fn a_configured_year_column_shows_in_the_song_table() {
     let mut app = App::default();
     app.user_config.tables.songs = vec![column("title"), column("year")];
-    app.track_table.tracks = vec![dated(Some("1997-01-20"))];
+    app.track_table.tracks = vec![dated(Some("1997-01-20"))].into();
 
     let content = rendered_with(&app, Rect::new(0, 0, 60, 6), draw_song_table);
     assert!(content.contains("Year"), "header: {content}");
@@ -948,7 +948,7 @@ mod tests {
   #[test]
   fn song_table_fills_rows_below_scroll_padding() {
     let mut app = App::default();
-    app.track_table.tracks = (0..30).map(track).collect();
+    app.track_table.tracks = (0..30).map(track).collect::<Vec<_>>().into();
     app.view.track_table_index = 15;
 
     // Height 12 with the default scroll padding of 5: the scroll offset math
@@ -979,7 +979,7 @@ mod tests {
   #[test]
   fn song_table_view_stays_anchored_until_cursor_hits_top() {
     let mut app = App::default();
-    app.track_table.tracks = (0..30).map(track).collect();
+    app.track_table.tracks = (0..30).map(track).collect::<Vec<_>>().into();
 
     let area = Rect::new(0, 0, 80, 12);
     let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
@@ -1129,7 +1129,7 @@ mod tests {
   fn song_table(text_emphasis: bool) -> App {
     let mut app = App::default();
     app.user_config.behavior.enable_text_emphasis = text_emphasis;
-    app.track_table.tracks = (0..3).map(track).collect();
+    app.track_table.tracks = (0..3).map(track).collect::<Vec<_>>().into();
     app
   }
 

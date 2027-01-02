@@ -546,7 +546,7 @@ async fn remove_track_from_playlist(app: &Arc<Mutex<App>>, playlist_ref: &str, v
       let mut guard = app.lock().await;
       // Keep the open track table in sync with the file.
       if guard.youtube_open_playlist.as_deref() == Some(playlist_ref) {
-        guard.track_table.tracks = remaining;
+        guard.track_table.tracks = remaining.into();
         guard.clamp_track_table_cursor();
       }
       {

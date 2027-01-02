@@ -60,7 +60,7 @@ directory, for example `$XDG_CACHE_HOME/spotatui/streaming_cache` when
 
 ## Tracks fail one after another
 
-If track after track fails with "couldn't be played natively" and the [log](configuration.md#logging) shows `error audio key 0 1`, Spotify refuses librespot the audio keys for your account. A spotatui update cannot change that. After three failed tracks in a row, spotatui offers to set up [Soloist](soloist.md), Spotify's own player, which plays those accounts.
+If playback stops for each track you select and the [log](configuration.md#logging) shows `error audio key 0 1`, Spotify refuses librespot the audio keys for your account. A spotatui update cannot change that. After a second failed track in a row, spotatui offers to set up [Soloist](soloist.md), Spotify's own player, which plays those accounts.
 
 ## No sound
 

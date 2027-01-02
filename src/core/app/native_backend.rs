@@ -307,7 +307,9 @@ impl App {
     if self.native_backend_pending {
       return;
     }
-    let restore = !self.spotify_playing_elsewhere() && self.native_playback_recovery.is_some();
+    // A queued song over an idle app has no snapshot, for example after a startup restore.
+    let restore = !self.spotify_playing_elsewhere()
+      && (self.native_playback_recovery.is_some() || self.queue_now_is_spotify());
     match reconnect_route(
       restore,
       self.native_backend_parked(),
@@ -327,6 +329,11 @@ impl App {
   /// restore intent itself. `restore_playback` false asks for an idle device.
   #[cfg(feature = "streaming")]
   fn tear_down_native_for_recovery(&mut self, reselect_device: bool, restore_playback: bool) {
+    self.hold_queue_slot_position();
+    if !restore_playback {
+      // Nothing loads the slot again, so its song goes back to the queue.
+      self.requeue_restored_song();
+    }
     if let Some(player) = self.streaming_player.take() {
       // Stop the old spirc before dropping our reference so the dead session
       // doesn't linger as a ghost Connect device (#297).
@@ -840,6 +847,9 @@ impl App {
   /// A local seek: librespot plays from `position_ms` now, and its reports for a moment are older.
   pub(crate) fn record_native_seek(&mut self, position_ms: u32) {
     self.last_native_seek = Some(Instant::now());
+    if let Some(resume) = &mut self.loading_queue_resume {
+      resume.position_ms = position_ms;
+    }
     self.set_native_recovery_position(position_ms);
     self.jump_native_position(position_ms);
   }
@@ -1408,6 +1418,61 @@ mod tests {
       "no snapshot was adopted"
     );
     assert!(app.native_backend_pending);
+  }
+
+  /// What can wait under a queued Spotify song.
+  fn suspended_contexts() -> Vec<Option<crate::core::queue::SuspendedContext>> {
+    vec![
+      None,
+      #[cfg(feature = "local-files")]
+      Some(crate::core::queue::SuspendedContext::Local {
+        resume_index: Some(0),
+        resume_position_ms: 0,
+      }),
+    ]
+  }
+
+  #[test]
+  fn reconnect_replays_a_queued_song_at_its_position_without_a_snapshot() {
+    for suspended in suspended_contexts() {
+      let (mut app, mut requests) = app_with_supervisor();
+      app.queue_suspended = suspended;
+      app.start_spotify_queue_slot(queue_track(Some("spotify:track:queued"), "Queued"), 0, true);
+      app.anchor_native_position(600, false);
+
+      app.reconnect_native_streaming();
+
+      assert!(next_request(&mut requests).restore_playback);
+      assert_eq!(app.queue_slot_load_position(), 600);
+      // A quit during the rebuild saves the same position.
+      let saved = app.current_persisted_session().unwrap().queue.resume;
+      assert_eq!(saved.unwrap().position_ms, 600);
+    }
+  }
+
+  #[test]
+  fn reconnect_returns_a_queued_song_to_the_queue_while_another_device_plays() {
+    for suspended in suspended_contexts() {
+      let decoded = suspended.is_some();
+      let (mut app, mut requests) = app_with_supervisor();
+      app.queue_suspended = suspended;
+      app.start_spotify_queue_slot(
+        queue_track(Some("spotify:track:queued"), "Queued"),
+        0,
+        false,
+      );
+      app.anchor_native_position(600, false);
+      app.current_playback_context = Some(phone_playing(true));
+
+      app.reconnect_native_streaming();
+
+      assert!(!next_request(&mut requests).restore_playback);
+      assert!(app.queue_now.is_none());
+      assert_eq!(app.queue_suspended.is_some(), decoded);
+      let saved = app.current_persisted_session().unwrap().queue;
+      assert_eq!(saved.waiting[0].name, "Queued");
+      assert_eq!(saved.resume.unwrap().position_ms, 600);
+    }
   }
 
   #[test]

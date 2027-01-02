@@ -808,7 +808,7 @@ pub fn recently_played_snapshot(app: &App) -> Vec<TrackInfo> {
 /// The Spotify playback queue. An unavailable queue (no active device) maps to
 /// an empty snapshot rather than an error.
 pub fn queue_snapshot(app: &App) -> QueueSnapshot {
-  let Some(queue) = app.queue.as_ref() else {
+  let Some(queue) = app.spotify_queue() else {
     return QueueSnapshot::default();
   };
   QueueSnapshot {

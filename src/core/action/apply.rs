@@ -26,12 +26,12 @@ impl App {
         let playing = matches!(action, Action::Play);
         // Music has its own intent before a loading start produces a snapshot.
         if self.apple_music_owns_playback() {
-          self.invalidate_radio_restore();
+          self.invalidate_startup_restore();
           self.set_apple_music_playing(playing);
         } else if effective_is_playing(self) != playing {
           self.toggle_playback();
         } else {
-          self.invalidate_radio_restore();
+          self.invalidate_startup_restore();
         }
       }
       Action::TogglePlayback => self.toggle_playback(),

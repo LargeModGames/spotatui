@@ -37,6 +37,12 @@ impl App {
     }
   }
 
+  /// `position_ms` inside the song that plays. Under a queued song, the cached playback is the
+  /// playlist below it, or nothing after a startup restore.
+  fn seek_target(&self, position_ms: u32) -> Option<u32> {
+    Some(position_ms.min(self.playing_duration_ms()?))
+  }
+
   pub fn seek_forwards(&mut self) {
     if self.apple_music_owns_playback() {
       self.seek_to(
@@ -65,26 +71,13 @@ impl App {
       }
       return;
     }
-    if let Some(CurrentPlaybackContext {
-      item: Some(item), ..
-    }) = &self.current_playback_context
-    {
-      let duration_ms = match item {
-        PlayableItem::Track(track) => track.duration.num_milliseconds() as u32,
-        PlayableItem::Episode(episode) => episode.duration.num_milliseconds() as u32,
-        _ => return,
-      };
-
-      let old_progress = match self.seek_ms {
-        Some(seek_ms) => seek_ms,
-        None => self.song_progress_ms,
-      };
-
-      let new_progress = min(
-        (old_progress as u32).saturating_add(self.user_config.behavior.seek_milliseconds),
-        duration_ms,
-      );
-
+    let old_progress = match self.seek_ms {
+      Some(seek_ms) => seek_ms,
+      None => self.song_progress_ms,
+    };
+    if let Some(new_progress) = self.seek_target(
+      (old_progress as u32).saturating_add(self.user_config.behavior.seek_milliseconds),
+    ) {
       self.seek_ms = Some(new_progress as u128);
 
       // Use native streaming player for instant control (bypasses event channel latency)
@@ -196,17 +189,7 @@ impl App {
       }
       return;
     }
-    if let Some(CurrentPlaybackContext {
-      item: Some(item), ..
-    }) = &self.current_playback_context
-    {
-      let duration_ms = match item {
-        PlayableItem::Track(track) => track.duration.num_milliseconds() as u32,
-        PlayableItem::Episode(episode) => episode.duration.num_milliseconds() as u32,
-        _ => return,
-      };
-
-      let new_progress = position_ms.min(duration_ms);
+    if let Some(new_progress) = self.seek_target(position_ms) {
       self.seek_ms = Some(new_progress as u128);
 
       // Use native streaming player for instant control (bypasses event channel latency)
@@ -288,7 +271,8 @@ impl App {
 
   /// Queue an API-based seek with throttling (for external device control)
   fn queue_api_seek(&mut self, position_ms: u32) {
-    if self.native_parked_here() {
+    // Only the native player plays a queued song, so the Web API would move another device.
+    if self.native_parked_here() || self.queue_now_is_spotify() {
       self.seek_ms = None;
       self.refuse_parked_gesture();
       return;
@@ -445,6 +429,33 @@ mod tests {
 
     // No player is attached, so the value waits; the point is that it is kept.
     assert_eq!(app.pending_native_seek, Some(5_000));
+  }
+
+  #[test]
+  fn a_seek_in_a_queued_song_uses_the_length_of_that_song() {
+    let (mut app, _rx) = app_with_spotify_queue_slot();
+    for context in [
+      None,
+      Some(playing_track_context(full_track("ctx", "Context"))),
+    ] {
+      app.current_playback_context = context;
+      assert_eq!(app.seek_target(400), Some(400));
+      assert_eq!(app.seek_target(5_000), Some(1_000));
+    }
+  }
+
+  #[test]
+  fn a_seek_in_a_queued_song_without_a_live_player_reaches_no_other_device() {
+    let seeks: [fn(&mut App); 3] = [App::seek_forwards, App::seek_backwards, |app| {
+      app.seek_to(400)
+    }];
+    for seek in seeks {
+      let (mut app, rx) = app_with_spotify_queue_slot();
+      seek(&mut app);
+      assert!(rx.try_recv().is_err());
+      assert!(app.seek_ms.is_none());
+      assert_eq!(app.status_message(), Some("Press play to resume Spotify"));
+    }
   }
 
   #[test]

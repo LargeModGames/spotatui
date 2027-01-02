@@ -97,9 +97,10 @@ impl LocalPlaybackState {
 }
 
 use anyhow::{Context, Result};
+use lofty::config::ParseOptions;
 use lofty::file::TaggedFileExt;
 use lofty::prelude::*;
-use lofty::read_from_path;
+use lofty::probe::Probe;
 use url::Url;
 
 use crate::core::plugin_api::{ArtistRef, PlaylistInfo, TrackInfo};
@@ -248,7 +249,10 @@ impl MediaSource for LocalSource {
 
     // Sort alphabetically for stable ordering across runs. The relative names
     // carry `/`, so a parent folder's playlists stay grouped together.
-    playlists.sort_by(|a, b| name_order(&a.name, &b.name));
+    // Avoid allocating two keys per row for an already ordered directory.
+    if !playlists.is_sorted_by(|a, b| name_order(&a.name, &b.name).is_le()) {
+      playlists.sort_by_cached_key(|p| (p.name.to_lowercase(), p.name.clone()));
+    }
 
     // Prepend a synthetic "(root)" entry when the root directory itself
     // contains at least one audio file, so loose files are browsable.
@@ -289,6 +293,16 @@ impl MediaSource for LocalSource {
   ///
   /// Does blocking I/O: callers run it on the blocking pool.
   async fn tracks(&self, playlist_uri: &str) -> Result<Vec<TrackInfo>> {
+    self.scan_tracks(playlist_uri, || false)
+  }
+}
+
+impl LocalSource {
+  fn scan_tracks(
+    &self,
+    playlist_uri: &str,
+    cancelled: impl Fn() -> bool,
+  ) -> Result<Vec<TrackInfo>> {
     let dir_path = file_uri_to_path(playlist_uri)
       .with_context(|| format!("parsing playlist URI: {playlist_uri}"))?;
 
@@ -297,22 +311,32 @@ impl MediaSource for LocalSource {
 
     let mut tracks = Vec::new();
     for entry in entries {
+      if cancelled() {
+        return Ok(Vec::new());
+      }
       let entry = entry.context("reading directory entry")?;
       if let Some(ScanEntry::Audio(path)) = classify(&entry) {
         tracks.push(track_info_from_path(&path));
       }
     }
 
-    // Sort by track_number, then by name.
-    // track_number = 0 means "no tag" — sort those after all explicitly
-    // numbered tracks (so track 1, 2, ... N appear before untagged files).
-    tracks.sort_by(|a, b| {
-      let key = |n: u32| if n == 0 { u32::MAX } else { n };
-      key(a.track_number)
-        .cmp(&key(b.track_number))
-        .then_with(|| name_order(&a.name, &b.name))
-    });
+    sort_tracks(&mut tracks);
     Ok(tracks)
+  }
+}
+
+fn sort_tracks(tracks: &mut [TrackInfo]) {
+  // Sort by track_number, then by name.
+  // track_number = 0 means "no tag" — sort those after all explicitly
+  // numbered tracks (so track 1, 2, ... N appear before untagged files).
+  let key = |n: u32| if n == 0 { u32::MAX } else { n };
+  if !tracks.is_sorted_by(|a, b| {
+    key(a.track_number)
+      .cmp(&key(b.track_number))
+      .then_with(|| name_order(&a.name, &b.name))
+      .is_le()
+  }) {
+    tracks.sort_by_cached_key(|t| (key(t.track_number), t.name.to_lowercase(), t.name.clone()));
   }
 }
 
@@ -335,7 +359,12 @@ fn track_info_from_path(path: &Path) -> TrackInfo {
     .to_string();
 
   // Try to read tags; if lofty fails, return minimal metadata.
-  let tagged = match read_from_path(path) {
+  // A directory scan needs tags and duration. Read pictures only on demand.
+  let tagged = match Probe::open(path).and_then(|probe| {
+    probe
+      .options(ParseOptions::new().read_cover_art(false))
+      .read()
+  }) {
     Ok(t) => t,
     Err(_) => {
       return TrackInfo {
@@ -498,11 +527,17 @@ pub(crate) fn extract_embedded_cover(path: &Path) -> Result<image::DynamicImage>
 /// The first embedded cover picture of a local audio file, undecoded and at most `max_bytes`; synchronous file I/O.
 #[cfg_attr(not(any(feature = "gui", feature = "art-decode")), allow(dead_code))]
 pub(crate) fn embedded_cover_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
-  let tagged = read_from_path(path).with_context(|| format!("reading tags from {:?}", path))?;
-  let tag = tagged
-    .primary_tag()
-    .or_else(|| tagged.first_tag())
-    .context("file has no tags")?;
+  let mut tagged = Probe::open(path)
+    .and_then(|probe| {
+      probe
+        .options(ParseOptions::new().read_properties(false))
+        .read()
+    })
+    .with_context(|| format!("reading tags from {:?}", path))?;
+  let tag = match tagged.primary_tag_mut() {
+    Some(tag) => tag,
+    None => tagged.first_tag_mut().context("file has no tags")?,
+  };
   let picture = tag
     .pictures()
     .first()
@@ -511,7 +546,7 @@ pub(crate) fn embedded_cover_bytes(path: &Path, max_bytes: usize) -> Result<Vec<
     picture.data().len() <= max_bytes,
     "embedded cover art is over {max_bytes} bytes"
   );
-  Ok(picture.data().to_vec())
+  Ok(tag.remove_picture(0).into_data())
 }
 
 /// How many directory levels below the music root the scan descends: the
@@ -730,9 +765,20 @@ mod tests {
 
   #[test]
   fn uri_round_trip() {
-    let path = PathBuf::from("/home/user/music/track.mp3");
+    let (path, expected) = if cfg!(windows) {
+      (
+        r"C:\home\user\music\track.mp3",
+        "file:///C:/home/user/music/track.mp3",
+      )
+    } else {
+      (
+        "/home/user/music/track.mp3",
+        "file:///home/user/music/track.mp3",
+      )
+    };
+    let path = PathBuf::from(path);
     let uri = path_to_file_uri(&path);
-    assert_eq!(uri, "file:///home/user/music/track.mp3");
+    assert_eq!(uri, expected);
     let back = file_uri_to_path(&uri).unwrap();
     assert_eq!(back, path);
   }
@@ -1054,6 +1100,86 @@ mod tests {
   }
 
   #[test]
+  fn a_tagged_track_lists_without_its_pictures_and_serves_the_first_one_on_demand() {
+    use lofty::config::WriteOptions;
+    use lofty::picture::{MimeType, Picture, PictureType};
+    use lofty::tag::{Tag, TagType};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("song.wav");
+    write_wav(&path, 44_100, 4_410);
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.set_title("Σong".into());
+    tag.set_album("Album".into());
+    tag.set_artist("Artist".into());
+    tag.set_track(7);
+    let front = [0xff, 0xd8, 0xff, 0xeb, 0xff, 0xd9];
+    for (kind, data) in [
+      (PictureType::CoverFront, front.to_vec()),
+      (PictureType::CoverBack, vec![0; 128]),
+    ] {
+      tag.push_picture(
+        Picture::unchecked(data)
+          .mime_type(MimeType::Jpeg)
+          .pic_type(kind)
+          .build(),
+      );
+    }
+    tag.save_to_path(&path, WriteOptions::default()).unwrap();
+
+    let track = track_info_from_path(&path);
+    assert_eq!(track.name, "Σong");
+    assert_eq!(track.artists, ["Artist"]);
+    assert_eq!(track.album, "Album");
+    assert_eq!(track.track_number, 7);
+    assert_eq!(track.duration_ms, 100);
+    assert!(track.image_url.is_none());
+    assert_eq!(embedded_cover_bytes(&path, front.len()).unwrap(), front);
+    assert!(embedded_cover_bytes(&path, front.len() - 1).is_err());
+  }
+
+  #[test]
+  fn cached_track_keys_preserve_unicode_order_numbering_and_stable_ties() {
+    let mut rows = crate::core::test_helpers::perf_tracks(8);
+    for (row, (n, name)) in rows.iter_mut().zip([
+      (0, "α"),
+      (1, "z"),
+      (0, "Α"),
+      (2, "Å"),
+      (1, "A"),
+      (1, "a"),
+      (1, "A"),
+      (1, "ΟΣ"),
+    ]) {
+      row.name = name.to_owned();
+      row.track_number = n;
+    }
+    let expected: Vec<_> = [4, 6, 5, 1, 7, 3, 2, 0].map(|i| rows[i].clone()).into();
+    sort_tracks(&mut rows);
+    assert_eq!(rows, expected);
+    sort_tracks(&mut rows);
+    assert_eq!(rows, expected);
+  }
+
+  #[test]
+  fn replacing_a_local_scan_stops_before_reading_the_next_file() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..4 {
+      write_wav(&dir.path().join(format!("{i}.wav")), 44_100, 100);
+    }
+    let source = LocalSource::new(dir.path());
+    let calls = std::cell::Cell::new(0);
+    let tracks = source
+      .scan_tracks(&path_to_file_uri(dir.path()), || {
+        calls.set(calls.get() + 1);
+        calls.get() > 1
+      })
+      .unwrap();
+    assert!(tracks.is_empty());
+    assert_eq!(calls.get(), 2);
+  }
+
+  #[test]
   fn track_metadata_keeps_all_explicit_artist_values() {
     use lofty::config::WriteOptions;
     use lofty::tag::{ItemValue, Tag, TagItem, TagType};
@@ -1070,7 +1196,7 @@ mod tests {
       )));
     }
     tag.save_to_path(&path, WriteOptions::default()).unwrap();
-    let read = read_from_path(&path).unwrap();
+    let read = lofty::read_from_path(&path).unwrap();
     let artists: Vec<_> = read
       .tag(TagType::Id3v2)
       .unwrap()

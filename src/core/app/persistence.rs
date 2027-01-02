@@ -201,19 +201,74 @@ impl App {
     if playback.is_none() && self.native_queue.is_empty() && queue_now_track.is_none() {
       return None;
     }
-    // A track playing through the queue slot has been popped off `native_queue`;
-    // prepend it so a mid-queue quit resumes it (it re-enters the queue on the
-    // next launch).
-    let mut queue = self.native_queue.clone();
-    if let Some(track) = queue_now_track {
-      queue.insert(0, track.clone());
-    }
+    let queue = crate::core::persisted_playback::SessionQueue {
+      current: queue_now_track.cloned(),
+      waiting: Arc::clone(&self.native_queue),
+      resume: if playback.is_none() {
+        self.spotify_queue_checkpoint()
+      } else {
+        None
+      },
+    };
     Some(crate::core::persisted_playback::PersistedSession { playback, queue })
+  }
+
+  pub(super) fn spotify_queue_checkpoint(
+    &self,
+  ) -> Option<crate::core::persisted_playback::SpotifyQueueResume> {
+    if !self.queue_owns_playback() {
+      // The deferred player has not registered yet, or this launch cannot resume the song.
+      return self.pending_queue_resume.clone();
+    }
+    #[cfg(feature = "streaming")]
+    {
+      use crate::core::queue::SuspendedContext;
+      if !self.queue_now_is_spotify() {
+        return None;
+      }
+      if let Some(resume) = &self.loading_queue_resume {
+        return Some(resume.clone());
+      }
+      // After the guard gave up, the clock belongs to a song that is not in the slot.
+      if self.native_unavailable_halt.is_some() || self.queue_guard_gave_up() {
+        return None;
+      }
+      let (context_uri, resume_track_uri) = match &self.queue_suspended {
+        // A client-side shuffle generation is process-local. Use its saved
+        // fallback, just as when that generation is retired during recovery.
+        Some(
+          SuspendedContext::Spotify {
+            context_uri,
+            resume_track_uri,
+          }
+          | SuspendedContext::SpotifyShuffled {
+            context_uri,
+            resume_track_uri,
+            ..
+          },
+        ) => (context_uri.clone(), resume_track_uri.clone()),
+        // A decoded context has its own record.
+        _ => (None, None),
+      };
+      Some(crate::core::persisted_playback::SpotifyQueueResume {
+        account: self.native_account.clone(),
+        position_ms: self
+          .native_position_ms(Instant::now())
+          .unwrap_or_else(|| u32::try_from(self.song_progress_ms).unwrap_or(u32::MAX)),
+        paused: !self.queue_slot_desired_playing,
+        context_uri,
+        resume_track_uri,
+      })
+    }
+    #[cfg(not(feature = "streaming"))]
+    {
+      None
+    }
   }
 
   /// Cheap presence check for `current_persisted_session`: same decision
   /// logic, no snapshot allocation. Lets the tick loop skip building the
-  /// snapshot (which clones the whole native queue) unless a save is due.
+  /// snapshot (which may clone decoded context tracks) unless a save is due.
   pub fn has_persistable_session(&self) -> bool {
     self.has_persistable_playback()
       || !self.native_queue.is_empty()

@@ -1,7 +1,7 @@
 import { Share } from 'react-native';
 
 import type { Action } from '@gui/bindings/Action';
-import type { PlaylistInfo } from '@gui/bindings/PlaylistInfo';
+import type { SourcePlaylists } from '@gui/bindings/SourcePlaylists';
 import type { TrackInfo } from '@gui/bindings/TrackInfo';
 import { trackMenu, type MenuEntry, type RowContext } from '@gui/trackMenuModel';
 
@@ -24,9 +24,8 @@ export function useTrackMenu(likedSongs = false) {
   const send = useSend();
   const library = useChannel('library');
   const marks = useChannel('liked_marks');
-  const editable = (library?.spotify ?? []).filter((playlist) => library?.editable.includes(playlist.uri));
   const isLiked = (track: TrackInfo) => likedSongs || (!!track.id && !!marks?.includes(track.id));
-  const open = (track: TrackInfo, context?: RowContext) => openTrackMenu(track, isLiked(track), editable, send, context);
+  const open = (track: TrackInfo, context?: RowContext) => openTrackMenu(track, isLiked(track), library, send, context);
   return { library, isLiked, open };
 }
 
@@ -34,7 +33,7 @@ export function useTrackMenu(likedSongs = false) {
 function openTrackMenu(
   track: TrackInfo,
   liked: boolean,
-  playlists: PlaylistInfo[],
+  library: SourcePlaylists | undefined,
   send: (action: Action) => void,
   context: RowContext = {},
 ) {
@@ -59,6 +58,10 @@ function openTrackMenu(
         return [];
     }
   };
+  // The destinations are only used here. Filtering on each album or playlist
+  // render used to scan the entire editable list for every library row.
+  const editable = new Set(library?.editable);
+  const playlists = library?.spotify.filter((playlist) => editable.has(playlist.uri)) ?? [];
   openMenu({
     title: track.name,
     subtitle: track.artists.join(', '),

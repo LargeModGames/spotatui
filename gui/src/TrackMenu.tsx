@@ -22,7 +22,7 @@ export interface TrackActions {
   send: (action: Action) => void;
   open: OpenView;
   /** The liked Spotify track ids among the rows on screen. */
-  liked: ReadonlySet<string>;
+  liked: Pick<ReadonlySet<string>, "has">;
   /** The Spotify playlists the user can add tracks to. */
   playlists: PlaylistInfo[];
 }

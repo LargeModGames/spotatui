@@ -173,6 +173,9 @@
 }
 
 .library-row {
+  /* Keep every button in tab order. Offscreen rows reserve a 48px cover plus padding. */
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 48px;
   display: flex;
   align-items: center;
   gap: 12px;

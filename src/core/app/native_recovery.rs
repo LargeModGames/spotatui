@@ -236,8 +236,8 @@ impl App {
   }
 
   #[cfg(feature = "streaming")]
-  pub(crate) fn halt_native_after_unavailable(&mut self) {
-    self.native_unavailable_halt = true;
+  pub(crate) fn halt_native_after_unavailable(&mut self, message: &'static str) {
+    self.native_unavailable_halt = Some(message);
     self.native_is_playing = Some(false);
     // A backend rebuild or a queue-slot replay must not start the halted playback again.
     self.set_native_playback_intent(false);
@@ -246,16 +246,15 @@ impl App {
 
   #[cfg(feature = "streaming")]
   pub(crate) fn clear_native_unavailable_halt(&mut self) {
-    self.native_unavailable_halt = false;
+    self.native_unavailable_halt = None;
   }
 
   /// A resume after the guard's stop does nothing in librespot, so say why instead.
   #[cfg(feature = "streaming")]
-  pub(super) fn refuse_resume_after_unavailable_halt(&mut self) -> bool {
-    if !self.native_unavailable_halt {
+  pub(crate) fn refuse_resume_after_unavailable_halt(&mut self) -> bool {
+    let Some(message) = self.native_unavailable_halt else {
       return false;
-    }
-    let message = self.strings().status.infra.native_many_unavailable;
+    };
     self.set_status_message(message, 20);
     true
   }
@@ -473,6 +472,11 @@ impl App {
     position_ms: u32,
     is_playing: bool,
   ) -> bool {
+    if self.spotify_queue_uri() == Some(track_uri.as_str())
+      && self.native_unavailable_halt.is_none()
+    {
+      self.loading_queue_resume = None;
+    }
     let restore_matches = self.native_restore_event_matches(&track_uri);
     let restore_confirmed = self.native_restore_pending.as_ref().is_some_and(|attempt| {
       attempt.generation
@@ -592,7 +596,7 @@ mod tests {
     let mut app = App::default();
     assert!(!app.refuse_resume_after_unavailable_halt());
 
-    app.halt_native_after_unavailable();
+    app.halt_native_after_unavailable(app.strings().status.infra.native_many_unavailable);
     assert!(app.refuse_resume_after_unavailable_halt());
     assert_eq!(app.native_is_playing, Some(false));
     assert_eq!(
@@ -600,6 +604,18 @@ mod tests {
       Some(crate::core::i18n::EN.status.infra.native_many_unavailable)
     );
 
+    app.clear_native_unavailable_halt();
+    assert!(!app.refuse_resume_after_unavailable_halt());
+  }
+
+  #[test]
+  fn a_blocked_load_stays_stopped_without_claiming_the_track_is_unavailable() {
+    let mut app = App::default();
+    let message = app.strings().status.infra.native_load_blocked;
+    app.halt_native_after_unavailable(message);
+    assert!(!app.queue_slot_desired_playing);
+    assert!(app.refuse_resume_after_unavailable_halt());
+    assert_eq!(app.status_message(), Some(message));
     app.clear_native_unavailable_halt();
     assert!(!app.refuse_resume_after_unavailable_halt());
   }
@@ -616,7 +632,7 @@ mod tests {
       RepeatState::Off,
     );
 
-    app.halt_native_after_unavailable();
+    app.halt_native_after_unavailable(app.strings().status.infra.native_many_unavailable);
 
     assert!(app
       .native_playback_recovery

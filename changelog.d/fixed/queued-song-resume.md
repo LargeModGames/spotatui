@@ -1,0 +1,1 @@
+- **Resume the queued song when switching between the desktop app and TUI**. When you exit normally during local Spotify playback with Librespot, the other client can pick up the same queue item at its saved position. Play, Pause and Continue follow your startup setting. Queues saved by older versions stay in their original waiting order.

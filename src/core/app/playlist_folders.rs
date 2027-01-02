@@ -1,5 +1,29 @@
 use super::*;
 
+/// A projection of the current level. Only indices are retained, never
+/// copies of playlist metadata. Content writers drop it before mutating.
+pub(super) struct PlaylistDisplayOrder {
+  source: Source,
+  folder: usize,
+  order: SidebarPlaylistOrder,
+  grouped: bool,
+  community_enabled: bool,
+  pins: Vec<String>,
+  community: bool,
+  indices: Vec<usize>,
+}
+
+impl PlaylistDisplayOrder {
+  fn matches(&self, app: &App) -> bool {
+    self.source == app.active_source
+      && self.folder == app.current_playlist_folder_id
+      && self.order == app.runtime_state.playlist_sidebar_order
+      && self.grouped == app.user_config.behavior.group_folders_first
+      && self.community_enabled == app.user_config.behavior.pin_community_playlist
+      && self.pins == app.pinned_playlist_uris()
+  }
+}
+
 /// The public "spotatui community" playlist pinned to the top of the Spotify
 /// playlists sidebar.
 pub const COMMUNITY_PLAYLIST_ID: &str = "0tjRxKAUgoz95pWeW17wYx";
@@ -123,73 +147,99 @@ impl App {
     self.pop_navigation_stack();
   }
 
+  /// Rendering, selection and hit testing must see the same sorted level.
+  fn playlist_order(&self) -> std::cell::Ref<'_, PlaylistDisplayOrder> {
+    let order = &self.playlist_display_order;
+    if !order
+      .borrow()
+      .as_ref()
+      .is_some_and(|cache| cache.matches(self))
+    {
+      order.replace(Some(self.build_playlist_order()));
+    }
+    std::cell::Ref::map(order.borrow(), |cache| cache.as_ref().unwrap())
+  }
+
   /// Get the number of items visible in the current folder level.
   pub fn get_playlist_display_count(&self) -> usize {
-    self.get_playlist_display_items().len()
+    let order = self.playlist_order();
+    order.indices.len() + usize::from(order.community)
   }
 
   /// Get a visible item by display index in the current folder.
   pub fn get_playlist_display_item_at(&self, display_index: usize) -> Option<&PlaylistFolderItem> {
-    self
-      .get_playlist_display_items()
-      .into_iter()
-      .nth(display_index)
+    let order = self.playlist_order();
+    if order.community && display_index == 0 {
+      return Some(&self.community_pin_item);
+    }
+    let i = order
+      .indices
+      .get(display_index - usize::from(order.community))?;
+    self.playlist_folder_items.get(*i)
   }
 
-  /// Get visible playlist items in the current folder (used by UI rendering).
-  ///
-  /// Single source of truth for the visible order: rendering and index-based
-  /// selection (keyboard + mouse) both go through it, so they can never
-  /// disagree. When `group_folders_first` is set, folders are hoisted to the
-  /// top via a stable sort, preserving each group's relative order.
   pub fn get_playlist_display_items(&self) -> Vec<&PlaylistFolderItem> {
-    let mut items: Vec<&PlaylistFolderItem> = self
-      .playlist_folder_items
-      .iter()
-      .filter(|item| self.is_playlist_item_visible_in_current_folder(item))
-      .collect();
-    let at_spotify_root =
-      self.active_source == Source::Spotify && self.current_playlist_folder_id == 0;
-    let pinned: Vec<_> = if at_spotify_root {
-      present_pins(self.pinned_playlist_uris(), |uri| {
-        self.playlist_folder_items.iter().any(|item| {
-          self
-            .get_playlist_for_item(item)
-            .is_some_and(|p| p.uri == uri)
-        })
-      })
+    let order = self.playlist_order();
+    order
+      .community
+      .then_some(&self.community_pin_item)
       .into_iter()
-      .filter_map(|uri| {
-        self.playlist_folder_items.iter().find(|item| {
+      .chain(
+        order
+          .indices
+          .iter()
+          .map(|&i| &self.playlist_folder_items[i]),
+      )
+      .collect()
+  }
+
+  fn build_playlist_order(&self) -> PlaylistDisplayOrder {
+    let entries = &self.playlist_folder_items;
+    let mut items: Vec<_> = entries
+      .iter()
+      .enumerate()
+      .filter_map(|(i, item)| {
+        self
+          .is_playlist_item_visible_in_current_folder(item)
+          .then_some(i)
+      })
+      .collect();
+    let pins = if self.active_source == Source::Spotify && self.current_playlist_folder_id == 0 {
+      present_pins(
+        self.pinned_playlist_uris(),
+        entries.iter().enumerate().filter_map(|(i, item)| {
           self
             .get_playlist_for_item(item)
-            .is_some_and(|p| p.uri == uri)
-        })
-      })
-      .collect()
+            .map(|p| (p.uri.as_str(), i))
+        }),
+      )
     } else {
       Vec::new()
     };
-    // Remove pins before sorting, so their former slots cannot shift folders.
-    items = pinned_first(Vec::new(), items, |item| {
-      at_spotify_root
-        && self
-          .get_playlist_for_item(item)
-          .is_some_and(|p| self.is_playlist_pinned(&p.uri))
-    });
+    // Remove pins before sorting so their former slots cannot shift folders.
+    if !pins.is_empty() {
+      let pinned: HashSet<_> = pins.iter().map(|(uri, _)| *uri).collect();
+      items = pinned_first(Vec::new(), items, |&i| {
+        self
+          .get_playlist_for_item(&entries[i])
+          .is_some_and(|p| pinned.contains(p.uri.as_str()))
+      });
+    }
     if self.user_config.behavior.group_folders_first {
-      items.sort_by_key(|item| !matches!(item, PlaylistFolderItem::Folder(_)));
+      items.sort_by_key(|&i| !matches!(entries[i], PlaylistFolderItem::Folder(_)));
     }
-    self.sort_sidebar_playlist_slots(&mut items, |item| match item {
-      PlaylistFolderItem::Playlist { index, .. } => self.all_playlists.get(*index),
-      PlaylistFolderItem::Folder(_) | PlaylistFolderItem::CommunityPin => None,
-    });
-    items.splice(0..0, pinned);
-    // Injected after sorting so the pin is always row 0, regardless of grouping.
-    if self.community_pin_visible() {
-      items.insert(0, &self.community_pin_item);
+    self.sort_sidebar_playlist_slots(&mut items, |&i| self.get_playlist_for_item(&entries[i]));
+    items.splice(0..0, pins.into_iter().map(|(_, i)| i));
+    PlaylistDisplayOrder {
+      source: self.active_source,
+      folder: self.current_playlist_folder_id,
+      order: self.runtime_state.playlist_sidebar_order,
+      grouped: self.user_config.behavior.group_folders_first,
+      community_enabled: self.user_config.behavior.pin_community_playlist,
+      pins: self.pinned_playlist_uris().to_vec(),
+      community: self.community_pin_visible(),
+      indices: items,
     }
-    items
   }
 
   pub(crate) fn pinned_playlist_uris(&self) -> &[String] {
@@ -408,6 +458,7 @@ impl App {
     }
     let selected = self.selected_sidebar_item();
     self.playlist_last_listens = listens;
+    self.playlist_display_order.take();
     self.restore_sidebar_item(selected);
     if self.runtime_state.playlist_sidebar_order == SidebarPlaylistOrder::RecentlyPlayed {
       self.display_revisions.bump(DisplayDomain::Library);
@@ -433,6 +484,7 @@ impl App {
     self
       .playlist_last_listens
       .insert(uri.to_string(), record.ended_at);
+    self.playlist_display_order.take();
     self.restore_sidebar_item(selected);
     if self.runtime_state.playlist_sidebar_order == SidebarPlaylistOrder::RecentlyPlayed {
       self.display_revisions.bump(DisplayDomain::Library);
@@ -979,6 +1031,30 @@ mod tests {
         PlaylistFolderItem::Playlist { index, .. } => app.all_playlists[*index].name.clone(),
       })
       .collect()
+  }
+
+  #[test]
+  fn sidebar_order_tracks_content_changes_and_pin_replacements_of_the_same_size() {
+    let mut app = sidebar_app();
+    app.apply_sort_field(SortContext::SidebarPlaylists, SortField::Name);
+    assert_eq!(sidebar_names(&app)[1], "Alpha");
+    app.all_playlists_mut()[0].name = "A".to_string();
+    assert_eq!(sidebar_names(&app)[1], "A");
+
+    app.runtime_state.pinned_playlists = vec![app.all_playlists[4].uri.clone()];
+    assert_eq!(sidebar_names(&app)[1], "Inner Zulu");
+    app.runtime_state.pinned_playlists[0] = app.all_playlists[5].uri.clone();
+    assert_eq!(sidebar_names(&app)[1], "inner alpha");
+    app.active_source = Source::Local;
+    assert_eq!(sidebar_names(&app)[0], "A");
+    app.playlist_folder_items_mut().swap(0, 1);
+    assert_eq!(sidebar_names(&app)[0], "Folder");
+    assert_eq!(app.get_playlist_display_count(), 5);
+    assert!(matches!(
+      app.get_playlist_display_item_at(0),
+      Some(PlaylistFolderItem::Folder(_))
+    ));
+    assert!(app.get_playlist_display_item_at(5).is_none());
   }
 
   #[test]

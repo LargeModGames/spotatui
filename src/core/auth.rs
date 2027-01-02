@@ -80,13 +80,41 @@ pub(crate) fn write_private_file_atomic(path: &Path, contents: &[u8]) -> Result<
 /// Publish a complete private file only if no writer has created the target.
 pub(crate) fn write_private_file_if_absent(path: &Path, contents: &[u8]) -> Result<()> {
   write_private_file_with(path, contents, |tmp, target| {
-    let result = fs::hard_link(tmp, target);
-    let _ = fs::remove_file(tmp);
-    match result {
-      Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+    match publish_initial_file(tmp, target) {
+      Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+        let _ = fs::remove_file(tmp);
+        Ok(())
+      }
       result => result,
     }
   })
+}
+
+fn publish_initial_file(tmp: &Path, target: &Path) -> std::io::Result<()> {
+  #[cfg(windows)]
+  {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{Foundation::MAX_PATH, Storage::FileSystem::MoveFileExW};
+
+    // Unlinking a temporary hard link can leave the next state save unable
+    // to replace the file. Move the sibling without REPLACE_EXISTING instead.
+    // Leave long paths to std's extended Windows path handling below.
+    let wide = |path: &Path| path.as_os_str().encode_wide().collect::<Vec<_>>();
+    let mut from = wide(tmp);
+    let mut to = wide(target);
+    if from.len().max(to.len()) < MAX_PATH as usize && !from.contains(&0) && !to.contains(&0) {
+      from.push(0);
+      to.push(0);
+      // SAFETY: both UTF-16 paths are terminated and live through the call.
+      if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+      }
+      return Ok(());
+    }
+  }
+  fs::hard_link(tmp, target)?;
+  let _ = fs::remove_file(tmp);
+  Ok(())
 }
 
 fn write_private_file_with(
@@ -164,6 +192,46 @@ mod tests {
   #[cfg(windows)]
   use std::os::windows::fs::symlink_file;
   use std::path::PathBuf;
+
+  #[test]
+  fn competing_initial_writers_publish_one_whole_file_and_remove_their_temps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("état.yml");
+    let ready = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+      for n in 1..=4 {
+        let (ready, path) = (&ready, &path);
+        scope.spawn(move || {
+          ready.wait();
+          write_private_file_if_absent(path, &[n; 4096]).unwrap();
+        });
+      }
+    });
+    let bytes = fs::read(&path).unwrap();
+    assert!((1..=4).contains(&bytes[0]));
+    assert_eq!(bytes, [bytes[0]; 4096]);
+    write_private_file_if_absent(&path, b"stale").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    write_private_file_atomic(&path, b"next").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"next");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn initial_file_preserves_extended_path_support() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut folder = dir.path().to_path_buf();
+    for _ in 0..4 {
+      folder.push("a".repeat(75));
+    }
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("state.yml");
+    write_private_file_if_absent(&path, b"initial").unwrap();
+    write_private_file_if_absent(&path, b"second").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"initial");
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+  }
 
   #[test]
   fn a_test_build_has_no_cached_login() {

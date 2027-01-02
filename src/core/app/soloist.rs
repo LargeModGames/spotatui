@@ -69,7 +69,7 @@ impl App {
     behavior: Option<crate::core::user_config::StartupBehavior>,
     shuffle: bool,
   ) {
-    self.run_spotify_startup_behavior(behavior, shuffle);
+    self.keep_queue_restore(|app| app.run_spotify_startup_behavior(behavior, shuffle));
     self.replay_pending_start_playback();
   }
 
@@ -820,6 +820,25 @@ mod tests {
     app.user_config.behavior.playback_engine = PlaybackEngine::Soloist;
     app.offer_soloist_setup();
     assert!(!app.soloist_offer_shows());
+  }
+
+  #[test]
+  fn a_startup_play_through_soloist_keeps_the_saved_queue_position() {
+    use crate::core::persisted_playback::{SessionQueue, SpotifyQueueResume};
+    let mut app = make_app_simple();
+    app.restore_session_queue(SessionQueue {
+      waiting: std::sync::Arc::new(vec![queue_track(Some("spotify:track:a"), "a")]),
+      resume: Some(SpotifyQueueResume {
+        account: "listener".into(),
+        position_ms: 700,
+        paused: false,
+        context_uri: None,
+        resume_track_uri: None,
+      }),
+      ..Default::default()
+    });
+    app.soloist_logged_in(Some(crate::core::user_config::StartupBehavior::Play), false);
+    assert!(app.queue_restore_pending());
   }
 
   #[test]

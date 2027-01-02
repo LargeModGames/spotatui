@@ -55,13 +55,16 @@ export interface QueueKey {
 
 /** The row of the followed track nearest its index, or the index kept in range. */
 export function queueRow(native: TrackInfo[], want: QueueCursor): number {
-  let row = -1;
-  native.forEach((track, index) => {
-    if (want.uri === null || track.uri !== want.uri) return;
-    if (row < 0 || Math.abs(index - want.index) < Math.abs(row - want.index))
-      row = index;
-  });
-  return row >= 0 ? row : clampCursor(want.index, native.length);
+  const from = clampCursor(want.index, native.length);
+  if (want.uri === null) return from;
+  for (let distance = 0; distance < native.length; distance++) {
+    const left = from - distance;
+    const right = from + distance;
+    if (left >= 0 && native[left].uri === want.uri) return left;
+    if (distance > 0 && right < native.length && native[right].uri === want.uri)
+      return right;
+  }
+  return from;
 }
 
 /** The terminal queue menu's keys; null for a key the list does not use. */

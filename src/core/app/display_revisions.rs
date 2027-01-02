@@ -149,7 +149,6 @@ impl DisplayRevisions {
     *slot = slot.wrapping_add(1);
   }
 
-  #[cfg(any(test, feature = "gui"))]
   pub fn get(&self, domain: DisplayDomain) -> u64 {
     match domain {
       DisplayDomain::PaneLayout => self.pane_layout,
@@ -208,8 +207,14 @@ impl App {
 
   /// The queue view the Queue revision counted.
   #[cfg(feature = "gui")]
-  pub(crate) fn queue_view(&self) -> &(Option<QueueState>, Vec<TrackInfo>, Option<TrackInfo>) {
-    &self.queue_view
+  pub(crate) fn queue_view(
+    &self,
+  ) -> (
+    &Option<QueueState>,
+    &Arc<Vec<TrackInfo>>,
+    &Option<TrackInfo>,
+  ) {
+    (&self.queue, &self.native_queue, &self.queue_track_view)
   }
 
   #[cfg(feature = "gui")]

@@ -348,7 +348,8 @@ impl CavaBuilder {
       let left = AudioData::new(treble_buffer_size);
       let right = match self.audio_channels {
         Channels::Mono => None,
-        Channels::Stereo => Some(AudioData::new(treble_buffer_size)),
+        // Share the immutable FFT plans. Each channel keeps its own buffers.
+        Channels::Stereo => Some(left.clone()),
       };
       (left, right)
     };
@@ -548,6 +549,7 @@ impl CavaBuilder {
   }
 }
 
+#[derive(Clone)]
 struct AudioData<F: FftNum> {
   p_bass: Arc<dyn RealToComplex<F>>,
   p_mid: Arc<dyn RealToComplex<F>>,
@@ -610,6 +612,22 @@ fn compute_hann_window(buffer_size: usize) -> Box<[f64]> {
 mod tests {
   mod audio_data {
     use crate::infra::audio::cavacore::AudioData;
+
+    #[test]
+    fn stereo_shares_plans_but_never_channel_samples() {
+      use crate::infra::audio::cavacore::{CavaBuilder, Channels};
+      use std::sync::Arc;
+      let cava = CavaBuilder::default()
+        .audio_channels(Channels::Stereo)
+        .build()
+        .unwrap();
+      let right = cava.right.unwrap();
+      assert!(Arc::ptr_eq(&cava.left.p_bass, &right.p_bass));
+      assert!(Arc::ptr_eq(&cava.left.p_mid, &right.p_mid));
+      assert!(Arc::ptr_eq(&cava.left.p_treble, &right.p_treble));
+      assert_ne!(cava.left.in_bass.as_ptr(), right.in_bass.as_ptr());
+      assert_ne!(cava.left.out_bass.as_ptr(), right.out_bass.as_ptr());
+    }
 
     #[test]
     fn buffer_size() {

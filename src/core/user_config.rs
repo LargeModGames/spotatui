@@ -393,13 +393,13 @@ impl ArtworkBackground {
 }
 
 /// Controls the playback state on startup, both for Spotify and for a persisted
-/// non-Spotify session (local/Subsonic/radio/YouTube) that spotatui resumes on
-/// launch.
+/// session (local/Subsonic/radio/YouTube or a queued Spotify song) that spotatui
+/// resumes on launch.
 #[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartupBehavior {
-  /// Restore the last state: leave Spotify playback as-is, and resume a persisted
-  /// non-Spotify session to the exact play/pause state it had when spotatui last
+  /// Restore the last state: leave other Spotify playback as-is, and resume a persisted
+  /// session to the exact play/pause state it had when spotatui last
   /// closed (a track playing at exit resumes playing). This is the default.
   #[default]
   Continue,
@@ -2778,7 +2778,7 @@ impl UserConfig {
 
       let config_yml: UserConfigString = serde_yaml::from_str(&config_string)?;
 
-      if let Some(keybindings) = config_yml.keybindings.clone() {
+      if let Some(keybindings) = config_yml.keybindings {
         self.load_keybindings(keybindings)?;
       }
 

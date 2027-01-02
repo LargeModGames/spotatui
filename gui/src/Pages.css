@@ -42,6 +42,13 @@
   background-clip: text;
   color: transparent;
   animation: welcome-gradient 4s linear infinite;
+  will-change: transform;
+}
+
+.welcome-banner.animated[data-offscreen],
+.shell:has(> .room-layer) .welcome-banner.animated {
+  animation-play-state: paused;
+  will-change: auto;
 }
 
 @keyframes welcome-gradient {

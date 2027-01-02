@@ -4,7 +4,7 @@
 
 ## When to use it
 
-- **Native streaming cannot play your account.** Tracks fail one after another and the [log](configuration.md#logging) shows `error audio key 0 1`. Spotify refuses librespot the audio keys for some accounts. After three failed tracks in a row, spotatui offers to set up Soloist.
+- **Native streaming cannot play your account.** Each track you select fails and the [log](configuration.md#logging) shows `error audio key 0 1`. Spotify refuses librespot the audio keys for some accounts. After a second failed track in a row, spotatui offers to set up Soloist.
 - **You want lossless audio.** Soloist streams FLAC where your plan and country have Spotify lossless.
 
 ## What you need

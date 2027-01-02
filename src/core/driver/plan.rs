@@ -11,8 +11,8 @@ use crate::core::art::CoverArtStatus;
 use crate::infra::queue::{advance_decision, Decision, RepeatMode};
 use std::time::{Duration, Instant};
 
-/// How often the active non-Spotify playback session is persisted to
-/// `last_session.yml` while it keeps playing.
+/// How often the driver checks for changes to playback and the native queue.
+/// The writer coalesces small progress updates on a playing Spotify queue.
 const SESSION_SAVE_INTERVAL: Duration = Duration::from_secs(3);
 
 /// What the session persister should do this tick.

@@ -79,6 +79,7 @@ export function VisualizerScreen({
   const frame = useRef<{ audio: Audio; at: number } | null>(null);
   /** When the page last asked for frames: the wait for audio counts from there. */
   const asked = useRef(0);
+  const repaint = useRef<(() => void) | null>(null);
   const latestProps = useRef({
     item,
     position,
@@ -89,7 +90,8 @@ export function VisualizerScreen({
   // The draw loop reads the newest props without starting again.
   useEffect(() => {
     latestProps.current = { item, position, waiting: screens.audio_waiting };
-  });
+    repaint.current?.();
+  }, [item, position, screens.audio_waiting]);
 
   const choose = (next: Style) => chooseStyle(pageStorage(), next);
 
@@ -97,7 +99,10 @@ export function VisualizerScreen({
     const element = canvas.current;
     if (!element) return;
     let settle = 0;
-    const check = () => setShown(!document.hidden && element.clientWidth > 0);
+    const check = () => {
+      setShown(!document.hidden && element.clientWidth > 0);
+      repaint.current?.();
+    };
     const observer = new ResizeObserver(([entry]) => {
       check();
       const next = entry.contentRect.width;
@@ -109,18 +114,24 @@ export function VisualizerScreen({
     });
     observer.observe(element);
     document.addEventListener("visibilitychange", check);
+    window.addEventListener("resize", check);
+    document.fonts?.addEventListener("loadingdone", check);
     return () => {
       clearTimeout(settle);
       observer.disconnect();
       document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("resize", check);
+      document.fonts?.removeEventListener("loadingdone", check);
     };
   }, [available]);
 
   useEffect(() => {
     if (!active || !available || !shown || !feed) return;
     asked.current = performance.now();
+    repaint.current?.();
     return feed.watch(({ payload, at }) => {
       frame.current = { audio: audioOf(payload), at };
+      repaint.current?.();
     });
   }, [active, available, shown, feed]);
 
@@ -141,7 +152,9 @@ export function VisualizerScreen({
     let last: number | null = null;
     let held: number[] = [];
     let request = 0;
+    let dt = 0;
     const draw = (now: number) => {
+      request = 0;
       const w = element.clientWidth;
       const h = element.clientHeight;
       const scale = window.devicePixelRatio || 1;
@@ -156,7 +169,7 @@ export function VisualizerScreen({
       const latest = frame.current;
       const sound =
         latest !== null && now - latest.at < STALE_MS ? latest.audio : SILENT;
-      const dt = stepSeconds(last, now);
+      if (last !== null) dt = stepSeconds(last, now);
       const bars = barCount(style, w);
       held = settleBands(held, sound.bands, dt);
       const { item, position, waiting } = latestProps.current;
@@ -181,10 +194,30 @@ export function VisualizerScreen({
         ctx.fillStyle = rgba([179, 179, 179], 0.8);
         ctx.fillText(waiting, w / 2, h - 8);
       }
-      request = requestAnimationFrame(draw);
+      // Keep motion and the waiting message live. Once paused at rest,
+      // only a new frame, track, size or label can change the picture.
+      // The eased meter and needles approach zero asymptotically.
+      if (
+        item?.is_playing ||
+        sound.wave.length ||
+        held.some((value) => value > 0) ||
+        state.peaks.some((peak) => peak.value > 0) ||
+        state.meter > 1e-8 ||
+        state.needles.some((value) => value > 1e-8) ||
+        (!answered && now - asked.current <= WAITING_MS)
+      ) {
+        request = requestAnimationFrame(draw);
+      } else {
+        // Resume with the last frame step, excluding time spent asleep.
+        last = null;
+      }
     };
-    request = requestAnimationFrame(draw);
+    repaint.current = () => {
+      if (!request) request = requestAnimationFrame(draw);
+    };
+    repaint.current();
     return () => {
+      repaint.current = null;
       cancelAnimationFrame(request);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, element.width, element.height);

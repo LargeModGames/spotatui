@@ -1,7 +1,7 @@
 use super::*;
 
 /// One tile of Spotify's "Browse all" page: a genre, a mood or another page of shelves.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct BrowseCategory {
   /// `spotify:page:<id>`.
@@ -13,7 +13,7 @@ pub struct BrowseCategory {
 }
 
 /// One card of a browse page: a playlist, an album, or a page below this one.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct BrowseItem {
   /// `spotify:playlist:<id>`, `spotify:album:<id>` or `spotify:page:<id>`.
@@ -25,7 +25,7 @@ pub struct BrowseItem {
 }
 
 /// One titled row of a browse page.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct BrowseShelf {
   pub title: String,
@@ -33,7 +33,7 @@ pub struct BrowseShelf {
 }
 
 /// An opened browse page.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub struct BrowsePage {
   /// `spotify:page:<id>`.
@@ -51,13 +51,13 @@ pub struct BrowseView {
   pub available: bool,
   pub categories_loading: bool,
   /// `None` until the first fetch lands.
-  pub categories: Option<Vec<BrowseCategory>>,
+  pub categories: Option<Arc<Vec<BrowseCategory>>>,
   /// The page a fetch runs for.
   pub page_loading: Option<String>,
   /// The page whose last fetch failed.
   pub page_failed: Option<String>,
   /// The page of the last fetch that landed.
-  pub page: Option<BrowsePage>,
+  pub page: Option<Arc<BrowsePage>>,
 }
 
 impl App {
@@ -72,8 +72,10 @@ impl App {
   /// End a fetch, or a dropped one; `None` keeps the tiles already shown.
   pub(crate) fn end_browse_categories_fetch(&mut self, categories: Option<Vec<BrowseCategory>>) {
     self.browse_categories_loading = false;
-    if categories.is_some() {
-      self.browse_categories = categories;
+    if let Some(categories) = categories {
+      if self.browse_categories.as_deref() != Some(&categories) {
+        self.browse_categories = Some(Arc::new(categories));
+      }
     }
   }
 
@@ -103,7 +105,11 @@ impl App {
     }
     let uri = self.browse_page_loading.take();
     match page {
-      Some(page) => self.browse_page = Some(page),
+      Some(page) => {
+        if self.browse_page.as_deref() != Some(&page) {
+          self.browse_page = Some(Arc::new(page));
+        }
+      }
       None => self.browse_page_failed = uri,
     }
     true
@@ -195,7 +201,7 @@ mod tests {
     app.end_browse_categories_fetch(Some(categories()));
     app.fetch_browse_categories();
     assert_eq!(fetches(&rx), 0);
-    assert_eq!(app.browse_categories, Some(categories()));
+    assert_eq!(app.browse_categories.as_deref(), Some(&categories()));
   }
 
   #[test]
@@ -210,7 +216,7 @@ mod tests {
 
     app.end_browse_categories_fetch(Some(categories()));
     app.end_browse_categories_fetch(None);
-    assert_eq!(app.browse_categories, Some(categories()));
+    assert_eq!(app.browse_categories.as_deref(), Some(&categories()));
   }
 
   #[test]
@@ -239,7 +245,7 @@ mod tests {
     assert_eq!(app.browse_page_loading.as_deref(), Some("spotify:page:b"));
 
     app.end_browse_page_fetch(b, Some(page("spotify:page:b")));
-    assert_eq!(app.browse_page, Some(page("spotify:page:b")));
+    assert_eq!(app.browse_page.as_deref(), Some(&page("spotify:page:b")));
     assert_eq!(app.browse_page_loading, None);
   }
 
@@ -257,7 +263,7 @@ mod tests {
     assert_eq!(fetches(&rx), 0);
 
     app.end_browse_page_fetch(third, Some(page("spotify:page:a")));
-    assert_eq!(app.browse_page, Some(page("spotify:page:a")));
+    assert_eq!(app.browse_page.as_deref(), Some(&page("spotify:page:a")));
     assert_eq!(app.browse_page_loading, None);
   }
 
@@ -270,12 +276,48 @@ mod tests {
 
     app.end_browse_page_fetch(b, None);
 
-    assert_eq!(app.browse_page, Some(page("spotify:page:a")));
+    assert_eq!(app.browse_page.as_deref(), Some(&page("spotify:page:a")));
     assert_eq!(app.browse_page_loading, None);
     assert_eq!(app.browse_page_failed.as_deref(), Some("spotify:page:b"));
     open(&mut app, "spotify:page:b");
     assert_eq!(fetches(&rx), 3);
     assert_eq!(app.browse_page_failed, None);
+  }
+
+  #[test]
+  fn published_shelves_share_data_and_equal_responses_stay_quiet() {
+    let mut app = App::default();
+    let shelves = crate::core::test_helpers::discover_shelves();
+    app.end_discover_fetch(Some(shelves.clone()));
+    app.end_browse_categories_fetch(Some(categories()));
+    assert!(app.end_browse_page_fetch(0, Some(page("spotify:page:a"))));
+    app.note_display_changes();
+    let initial = app.display_revisions();
+    app.end_discover_fetch(Some(shelves));
+    app.end_browse_categories_fetch(Some(categories()));
+    assert!(app.end_browse_page_fetch(0, Some(page("spotify:page:a"))));
+    app.note_display_changes();
+    for domain in [DisplayDomain::Discover, DisplayDomain::Browse] {
+      assert_eq!(app.display_revisions().get(domain), initial.get(domain));
+    }
+    assert!(Arc::ptr_eq(
+      app.discover_shelves.as_ref().unwrap(),
+      app.discover_view.shelves.as_ref().unwrap()
+    ));
+    assert!(Arc::ptr_eq(
+      app.browse_categories.as_ref().unwrap(),
+      app.browse_view.categories.as_ref().unwrap()
+    ));
+    assert!(Arc::ptr_eq(
+      app.browse_page.as_ref().unwrap(),
+      app.browse_view.page.as_ref().unwrap()
+    ));
+    assert!(app.end_browse_page_fetch(0, Some(page("spotify:page:b"))));
+    app.note_display_changes();
+    assert_eq!(
+      app.display_revisions().get(DisplayDomain::Browse),
+      initial.get(DisplayDomain::Browse) + 1
+    );
   }
 
   #[test]
@@ -298,7 +340,7 @@ mod tests {
     let generation = open(&mut app, "spotify:page:a");
     app.note_display_changes();
     assert_eq!(revision(&app), start + 2);
-    assert_eq!(app.browse_view().categories, Some(categories()));
+    assert_eq!(app.browse_view().categories.as_deref(), Some(&categories()));
     assert_eq!(
       app.browse_view().page_loading.as_deref(),
       Some("spotify:page:a")
@@ -307,7 +349,10 @@ mod tests {
     app.end_browse_page_fetch(generation, Some(page("spotify:page:a")));
     app.note_display_changes();
     assert_eq!(revision(&app), start + 3);
-    assert_eq!(app.browse_view().page, Some(page("spotify:page:a")));
+    assert_eq!(
+      app.browse_view().page.as_deref(),
+      Some(&page("spotify:page:a"))
+    );
     assert_eq!(app.browse_view().page_loading, None);
   }
 }

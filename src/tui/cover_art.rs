@@ -37,7 +37,7 @@ impl PluginCoverArtFit {
 static RENDERER: OnceLock<CoverArtRenderer> = OnceLock::new();
 
 /// Probe the terminal for its image protocol and install the process-wide
-/// renderer. Called from `start_ui` after `ratatui::init()`: the probe is a
+/// renderer. Called from `start_ui` after terminal setup. The probe is a
 /// stdio round-trip and must not run during `App` construction.
 pub fn init_renderer() {
   RENDERER.get_or_init(|| {

@@ -407,6 +407,9 @@ fn peer_uid(table: &str, peer_port: u16, local_port: u16) -> Option<u32> {
 // The callback's error type is tungstenite's `ErrorResponse`, large by its API.
 #[allow(clippy::result_large_err)]
 async fn open_socket(stream: TcpStream, raw: Vec<u8>, server: &Server) -> Result<()> {
+  // Consecutive small channel updates can otherwise wait for a delayed ACK
+  // on the loopback socket, particularly on Android.
+  let _ = stream.set_nodelay(true);
   let (read_half, write_half) = stream.into_split();
   let replay = tokio::io::join(Cursor::new(raw).chain(read_half), write_half);
   let mut admission = None;

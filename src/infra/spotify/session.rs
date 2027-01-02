@@ -33,6 +33,7 @@ pub struct SpotifySession {
   client_token: Mutex<Option<tokio::task::JoinHandle<()>>>,
   observer: OnceCell<Arc<Observer>>,
   profile: Mutex<Option<(Instant, Value)>>,
+  pub(super) collections: super::library::Collections,
   pub(super) rootlist: Mutex<Option<Arc<super::playlists::Rootlist>>>,
   /// Profile names of playlist owners, by username.
   pub(super) owner_names: Mutex<HashMap<String, String>>,
@@ -46,6 +47,7 @@ impl SpotifySession {
       client_token: Mutex::new(client_token),
       observer: OnceCell::new(),
       profile: Mutex::new(None),
+      collections: Default::default(),
       rootlist: Mutex::new(None),
       owner_names: Mutex::new(HashMap::new()),
     }

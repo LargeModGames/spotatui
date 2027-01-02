@@ -51,19 +51,26 @@ fn save_config_or_warn(user_config: &UserConfig, onboarding: &dyn Onboarding) ->
 /// Explicit completion wins. Only an absent marker uses the upgrade rule: a
 /// state file, its recovery backup or an old `client.yml` means setup is done.
 /// A state file written before the picker carries an explicit `false` instead.
-pub(crate) fn is_first_run(state_path: &Path, legacy_client_path: Option<&Path>) -> bool {
-  let Ok(state) = crate::core::state::load(state_path) else {
-    return false;
-  };
-  !state.first_run_complete.unwrap_or_else(|| {
+pub(crate) fn load_startup_state(
+  state_path: &Path,
+  legacy_client_path: Option<&Path>,
+) -> Result<(PersistedRuntimeState, bool)> {
+  let state = crate::core::state::load(state_path)?;
+  let first = !state.first_run_complete.unwrap_or_else(|| {
     state_path.exists()
       || state_path.with_extension("yml.bak").exists()
       || legacy_client_path.is_some_and(Path::exists)
-  })
+  });
+  Ok((state, first))
+}
+
+#[cfg(test)]
+pub(crate) fn is_first_run(state_path: &Path, legacy_client_path: Option<&Path>) -> bool {
+  load_startup_state(state_path, legacy_client_path).is_ok_and(|(_, first)| first)
 }
 
 /// Run the interactive first-run source picker; the caller checks
-/// [`is_first_run`] first. `true` when the user picked Spotify, so boot logs
+/// [`load_startup_state`] first. `true` when the user picked Spotify, so boot logs
 /// in now.
 pub async fn run_first_run_picker(
   user_config: &mut UserConfig,

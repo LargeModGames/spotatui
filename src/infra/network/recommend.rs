@@ -122,12 +122,11 @@ impl RecommendationNetwork for Network {
         if !track_check.is_empty() {
           app.dispatch(IoEvent::CurrentUserSavedTracksContains(track_check));
         }
-        app.track_table.tracks = full_tracks.iter().map(TrackInfo::from).collect();
-
-        // Prepend the seed track if available so user knows context
-        if let Some(track) = *first_track {
-          app.track_table.tracks.insert(0, track);
-        }
+        app.track_table.tracks = (*first_track)
+          .into_iter()
+          .chain(full_tracks.iter().map(TrackInfo::from))
+          .collect::<Vec<_>>()
+          .into();
         app.track_table.context = Some(TrackTableContext::RecommendedTracks);
         app.set_radio_seed_id(match (&seed_artists, &seed_tracks) {
           (None, Some(tracks)) => tracks.first().map(|id| id.id().to_string()),

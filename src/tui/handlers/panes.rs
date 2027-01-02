@@ -661,7 +661,8 @@ mod tests {
     fixture.track_table.tracks = vec![
       TrackInfo::from(&full_track("0000000000000000000001", "Track 1")),
       TrackInfo::from(&full_track("0000000000000000000002", "Track 2")),
-    ];
+    ]
+    .into();
     fixture.view.track_table_index = 0;
     fixture.user_config.keys.move_down = Key::Right;
 

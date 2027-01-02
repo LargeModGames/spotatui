@@ -1,6 +1,6 @@
 {
   "name": "spotatui-mobile",
-  "main": "expo-router/entry",
+  "main": "index.js",
   "version": "1.0.0",
   "dependencies": {
     "@expo/ui": "~57.0.23",

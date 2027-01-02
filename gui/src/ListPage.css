@@ -101,7 +101,6 @@
   grid-template-columns: 24px minmax(0, 6fr) minmax(0, 4fr) minmax(120px, 1fr);
   column-gap: 16px;
   align-items: center;
-  height: 56px;
   padding: 0 16px;
   border-radius: 4px;
   color: var(--sub);
@@ -132,6 +131,17 @@
 
 .track-rows .track-row {
   cursor: default;
+}
+
+.track-rows.windowed {
+  position: relative;
+  overflow-anchor: none;
+}
+
+.track-rows.windowed .track-row {
+  position: absolute;
+  inset-inline: 0;
+  scroll-margin-top: 36px;
 }
 
 .track-rows .track-row:hover {

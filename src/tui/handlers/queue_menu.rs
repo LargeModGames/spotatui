@@ -27,7 +27,7 @@ pub fn handler(key: Key, app: &mut App) {
 }
 
 pub(super) fn queue_item_uri(app: &App, position: usize) -> Option<String> {
-  app.native_queue.get(position).and_then(|t| t.uri.clone())
+  app.native_queue().get(position).and_then(|t| t.uri.clone())
 }
 
 /// Jump to the selected queue row and move the selection to the new head.
@@ -48,10 +48,10 @@ pub(super) fn play_selected(app: &mut App) {
 /// Total selectable rows: the now-playing header plus every queue item, or the
 /// Spotify queue rows the screen shows for an external device.
 fn row_count(app: &App) -> usize {
-  1 + if app.native_queue.is_empty() && app.spotify_external_device_active() {
-    app.queue.as_ref().map_or(0, |q| q.queue.len())
+  1 + if app.native_queue().is_empty() && app.spotify_external_device_active() {
+    app.spotify_queue().map_or(0, |q| q.queue.len())
   } else {
-    app.native_queue.len()
+    app.native_queue().len()
   }
 }
 
@@ -89,7 +89,7 @@ fn reorder(delta: i32, app: &mut App) {
     return;
   }
   let idx = selected - 1;
-  let len = app.native_queue.len();
+  let len = app.native_queue().len();
   let Some(uri) = queue_item_uri(app, idx) else {
     return;
   };
@@ -209,7 +209,7 @@ mod tests {
     let mut app = app_with_queue(&["A", "B"]);
     app.view.queue_selected_index = 0;
     remove_selected(&mut app);
-    assert_eq!(app.native_queue.len(), 2);
+    assert_eq!(app.native_queue().len(), 2);
   }
 
   #[test]
@@ -218,8 +218,8 @@ mod tests {
     // Select last item (row 2 => native_queue[1] == "B").
     app.view.queue_selected_index = 2;
     remove_selected(&mut app);
-    assert_eq!(app.native_queue.len(), 1);
-    assert_eq!(app.native_queue[0].name, "A");
+    assert_eq!(app.native_queue().len(), 1);
+    assert_eq!(app.native_queue()[0].name, "A");
     // Selection clamped from 2 to the new max (row 1).
     assert_eq!(app.view.queue_selected_index, 1);
   }
@@ -232,7 +232,7 @@ mod tests {
     reorder(1, &mut app);
     assert_eq!(
       app
-        .native_queue
+        .native_queue()
         .iter()
         .map(|t| t.name.as_str())
         .collect::<Vec<_>>(),
@@ -250,7 +250,7 @@ mod tests {
     reorder(-1, &mut app);
     assert_eq!(
       app
-        .native_queue
+        .native_queue()
         .iter()
         .map(|t| t.name.as_str())
         .collect::<Vec<_>>(),
@@ -265,12 +265,12 @@ mod tests {
     // First item can't move up.
     app.view.queue_selected_index = 1;
     reorder(-1, &mut app);
-    assert_eq!(app.native_queue[0].name, "A");
+    assert_eq!(app.native_queue()[0].name, "A");
     assert_eq!(app.view.queue_selected_index, 1);
     // Last item can't move down.
     app.view.queue_selected_index = 2;
     reorder(1, &mut app);
-    assert_eq!(app.native_queue[1].name, "B");
+    assert_eq!(app.native_queue()[1].name, "B");
     assert_eq!(app.view.queue_selected_index, 2);
     // Now-playing row is non-actionable.
     app.view.queue_selected_index = 0;
@@ -286,7 +286,7 @@ mod tests {
     handler(Key::Enter, &mut app);
     assert_eq!(
       app
-        .native_queue
+        .native_queue()
         .iter()
         .map(|t| t.name.as_str())
         .collect::<Vec<_>>(),
@@ -300,7 +300,7 @@ mod tests {
     let mut app = app_with_queue(&["A", "B"]);
     app.view.queue_selected_index = 0;
     handler(Key::Enter, &mut app);
-    assert_eq!(app.native_queue.len(), 2);
+    assert_eq!(app.native_queue().len(), 2);
     assert_eq!(app.view.queue_selected_index, 0);
   }
 }
