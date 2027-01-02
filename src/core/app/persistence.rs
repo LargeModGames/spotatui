@@ -213,7 +213,7 @@ impl App {
     Some(crate::core::persisted_playback::PersistedSession { playback, queue })
   }
 
-  fn spotify_queue_checkpoint(
+  pub(super) fn spotify_queue_checkpoint(
     &self,
   ) -> Option<crate::core::persisted_playback::SpotifyQueueResume> {
     if !self.queue_owns_playback() {

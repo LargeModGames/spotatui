@@ -307,7 +307,9 @@ impl App {
     if self.native_backend_pending {
       return;
     }
-    let restore = !self.spotify_playing_elsewhere() && self.native_playback_recovery.is_some();
+    // A queued song over an idle app has no snapshot, for example after a startup restore.
+    let restore = !self.spotify_playing_elsewhere()
+      && (self.native_playback_recovery.is_some() || self.queue_now_is_spotify());
     match reconnect_route(
       restore,
       self.native_backend_parked(),
@@ -327,6 +329,7 @@ impl App {
   /// restore intent itself. `restore_playback` false asks for an idle device.
   #[cfg(feature = "streaming")]
   fn tear_down_native_for_recovery(&mut self, reselect_device: bool, restore_playback: bool) {
+    self.hold_queue_slot_position();
     if let Some(player) = self.streaming_player.take() {
       // Stop the old spirc before dropping our reference so the dead session
       // doesn't linger as a ghost Connect device (#297).
@@ -1411,6 +1414,26 @@ mod tests {
       "no snapshot was adopted"
     );
     assert!(app.native_backend_pending);
+  }
+
+  #[test]
+  fn reconnect_replays_a_queued_song_at_its_position_without_a_snapshot() {
+    let (tx, _rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    let (recovery_tx, mut recovery_rx) = tokio::sync::mpsc::unbounded_channel();
+    app.streaming_recovery_tx = Some(recovery_tx);
+    app.start_spotify_queue_slot(queue_track(Some("spotify:track:queued"), "Queued"), 0, true);
+    app.anchor_native_position(600, false);
+
+    app.reconnect_native_streaming();
+
+    assert!(recovery_rx
+      .try_recv()
+      .is_ok_and(|request| request.restore_playback));
+    assert_eq!(app.queue_slot_load_position(), 600);
+    // A quit during the rebuild saves the same position.
+    let saved = app.current_persisted_session().unwrap().queue.resume;
+    assert_eq!(saved.unwrap().position_ms, 600);
   }
 
   #[test]

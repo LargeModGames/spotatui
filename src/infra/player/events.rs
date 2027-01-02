@@ -2034,6 +2034,7 @@ async fn disconnect_streaming_player(
     app_lock.forget_queue_slot_after_handoff();
   }
 
+  app_lock.hold_queue_slot_position();
   app_lock.streaming_player = None;
   // Stop the old Connect session so it doesn't linger as a ghost device (#297).
   player.shutdown();

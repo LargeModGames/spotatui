@@ -152,6 +152,15 @@ impl App {
     position
   }
 
+  /// Keep the position of the slot's song over a rebuild of the backend, for the saved
+  /// session and for the replay. The teardown resets the clock.
+  #[cfg(feature = "streaming")]
+  pub(crate) fn hold_queue_slot_position(&mut self) {
+    if self.queue_now_is_spotify() {
+      self.loading_queue_resume = self.spotify_queue_checkpoint();
+    }
+  }
+
   /// Clear a slot that did not load. A restored song goes back to the queue.
   #[cfg(feature = "streaming")]
   pub(crate) fn drop_failed_spotify_slot(&mut self) {
