@@ -5,10 +5,11 @@ help menu, press the search key (`/` by default) to filter rows by key,
 description, or context; matching text is highlighted in the visible rows.
 Press `Enter` to apply the filter and `Esc` to clear it.
 
-The menu lists what the active source and your Spotify session can do. A
-rebindable key that needs more stays listed with a suffix such as
-`(needs Spotify)` or `(not for Local Files)`; a fixed key of a screen the
-source cannot reach is left out until you switch source or log in.
+The menu lists what the active source and your Spotify or YouTube Music login
+can do. A rebindable key that needs more stays listed with a suffix such as
+`(needs Spotify)`, `(needs a YouTube Music sign-in)` or `(not for Local Files)`;
+a fixed key of a screen the source cannot reach is left out until you switch
+source or log in.
 
 The same search key filters the Settings screen, so you can jump to a setting
 instead of scrolling for it. The query is fuzzy: its characters only have to
@@ -68,7 +69,7 @@ key and its default from `UserConfig::new`. The five AI DJ keys live in the
 | Save settings | `Alt-s` | `save_settings` |
 | Listening party | `Ctrl-p` | `listening_party` |
 | Like / save track | `F` | `like_track` |
-| Pin / unpin a Spotify sidebar playlist | `t` | `pin_playlist` |
+| Pin / unpin a Spotify or YouTube Music sidebar playlist | `t` | `pin_playlist` |
 | Generate recap | `R` | `generate_recap` |
 
 Change the pin key in **Settings → Keybindings → Pin / Unpin Playlist** or with
