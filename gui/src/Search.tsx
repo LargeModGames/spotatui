@@ -15,7 +15,7 @@ import type { SearchPayload } from "./bindings/SearchPayload";
 import type { ShowInfo } from "./bindings/ShowInfo";
 import type { SourcePayload } from "./bindings/SourcePayload";
 import type { TrackInfo } from "./bindings/TrackInfo";
-import { clock, sourceOf } from "./format";
+import { clock, isAccountSong, isAccountSource, sourceOf } from "./format";
 import { Glyph } from "./Icon";
 import { KeyHints } from "./KeyHints";
 import { clampCursor, playRequest, step } from "./libraryModel";
@@ -301,19 +301,19 @@ function play(uri: string | null, send: Send) {
   if (uri) send({ PlayContext: { uri, offset: null } });
 }
 
-/** The page id of a Spotify hit; other sources have no artist or album page, so their hits play. */
-function spotifyId(id: string | null, uri: string | null): string | null {
-  return id !== null && sourceOf(uri) === "Spotify" ? id : null;
+/** The page id of an account's hit; other sources have no artist or album page, so their hits play. */
+function pageId(id: string | null, uri: string | null): string | null {
+  return id !== null && isAccountSource(sourceOf(uri)) ? id : null;
 }
 
 function openArtist(artist: ArtistInfo, open: OpenView, send: Send) {
-  const id = spotifyId(artist.id, artist.uri);
+  const id = pageId(artist.id, artist.uri);
   if (id) open({ page: "artist", id, name: artist.name });
   else play(artist.uri, send);
 }
 
 function openAlbum(album: AlbumInfo, open: OpenView, send: Send) {
-  const id = spotifyId(album.id, album.uri);
+  const id = pageId(album.id, album.uri);
   if (id) open({ page: "album", id });
   else play(album.uri, send);
 }
@@ -434,7 +434,7 @@ function PlaylistCard({
   open: OpenView;
   send: Send;
 }) {
-  const spotify = sourceOf(playlist.uri) === "Spotify";
+  const source = sourceOf(playlist.uri);
   return (
     <Card
       s={s}
@@ -444,12 +444,12 @@ function PlaylistCard({
         playlist.owner ? fmt(s.by_owner, { owner: playlist.owner }) : s.playlist
       }
       onOpen={() =>
-        spotify
+        source && isAccountSource(source)
           ? open({
               page: "playlist",
               uri: playlist.uri,
               name: playlist.name,
-              source: "Spotify",
+              source,
             })
           : play(playlist.uri, send)
       }
@@ -563,7 +563,7 @@ const ResultTracks = memo(function ResultTracks({
           const now = playingUri !== null && track.uri === playingUri;
           const mine =
             track.id !== null &&
-            (track.uri ?? "").startsWith("spotify:track:") &&
+            isAccountSong(track.uri) &&
             likedIds.has(track.id);
           return (
             <div

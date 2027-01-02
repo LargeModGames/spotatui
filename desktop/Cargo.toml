@@ -36,6 +36,7 @@ spotatui = { path = "..", default-features = false, features = [
   "subsonic",
   "internet-radio",
   "youtube",
+  "youtube-music",
   "qobuz",
   "soloist",
   "apple-music",

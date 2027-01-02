@@ -49,6 +49,23 @@ const page = (has_more: boolean, count: number): PodcastPage => ({
 });
 
 describe("episodePlay", () => {
+  it("skips unavailable episodes even when the row has an id", () => {
+    const rows = [
+      { ...episode("ytmusic:episode:unavailable"), is_playable: false },
+      episode("ytmusic:episode:next"),
+    ];
+    expect(newestEpisode(rows)).toBe(1);
+    expect(episodePlay(rows, 0, "ytmusic:show:PLtalk")).toBeNull();
+  });
+
+  it("starts a YouTube Music episode in its show, including later pages", () => {
+    const context = "ytmusic:show:PLtalk";
+    const track = "ytmusic:episode:episode0001";
+    expect(episodePlay([episode(track)], 0, context)).toEqual({
+      PlayTrackInContext: { context, track },
+    });
+  });
+
   it("plays every episode with a uri and counts the offset among them", () => {
     const episodes = [
       episode("spotify:episode:a"),
@@ -171,6 +188,15 @@ describe("longDescription", () => {
 });
 
 describe("links", () => {
+  it("uses YouTube Music for a podcast and its episodes", () => {
+    expect(showLink("ytmusic:show:PLtalk")).toBe(
+      "https://music.youtube.com/browse/MPSPPLtalk",
+    );
+    expect(episodeLink("ytmusic:episode:episode0001")).toBe(
+      "https://music.youtube.com/podcast/episode0001",
+    );
+  });
+
   it("builds the open.spotify.com show and episode links", () => {
     expect(showLink("s")).toBe("https://open.spotify.com/show/s");
     expect(episodeLink("e")).toBe("https://open.spotify.com/episode/e");

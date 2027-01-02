@@ -15,10 +15,10 @@ ran: boolean,
  */
 query: string | null, tracks: Array<TrackInfo>, artists: Array<ArtistInfo>, albums: Array<AlbumInfo>, playlists: Array<PlaylistInfo>, 
 /**
- * Podcast shows; only a Spotify search finds them.
+ * Podcast shows; only a Spotify or YouTube Music search finds them.
  */
 shows: Array<ShowInfo>, 
 /**
- * The Spotify track ids among `tracks` that are in Liked Songs.
+ * The track ids among `tracks` that are in Liked Songs.
  */
 liked: Array<string>, };

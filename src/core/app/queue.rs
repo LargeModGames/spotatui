@@ -15,7 +15,6 @@ pub(crate) struct QueueView<'a> {
   pub spotify: Option<&'a QueueState>,
   pub native: &'a Arc<Vec<TrackInfo>>,
   pub now: Option<&'a TrackInfo>,
-  #[allow(dead_code)]
   pub youtube_music: Option<&'a [TrackInfo]>,
 }
 

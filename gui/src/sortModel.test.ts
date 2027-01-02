@@ -180,6 +180,22 @@ describe("removeAction", () => {
     expect(removeAction(rips, [rips.uri], positions, tracks[0], 0)).toBeNull();
   });
 
+  it("removes an editable YouTube Music playlist row at its loaded position", () => {
+    const own = {
+      source: "YouTubeMusic" as const,
+      uri: "ytmusic:playlist:mix",
+    };
+    const song = track("Song", ["Adele"], "21", 1, "ytmusic:track:abc");
+    expect(removeAction(own, [own.uri], [0, 1], song, 1)).toEqual({
+      RemoveTrackFromPlaylist: {
+        playlist: own.uri,
+        track: "ytmusic:track:abc",
+        position: 1,
+      },
+    });
+    expect(removeAction(own, [], [0, 1], song, 1)).toBeNull();
+  });
+
   it("removes a YouTube row by its video id", () => {
     const list = { source: "YouTube" as const, uri: "youtube:playlist:y1" };
     const video = {
@@ -254,6 +270,22 @@ describe("shownPlayRequest", () => {
     });
     expect(shufflePlayRequest(rows, () => 0, window)).toEqual({
       PlayUris: { uris: rows.slice(1, 101).map(({ uri }) => uri), offset: 0 },
+    });
+  });
+
+  it("plays the Liked Songs of YouTube Music as a list only in the loaded order", () => {
+    const liked = ["a", "b"].map((id) => ({
+      ...tracks[0],
+      uri: `ytmusic:track:${id}`,
+    }));
+    expect(shownPlayRequest(null, false, liked, 1)).toEqual({
+      PlayTrackInContext: {
+        context: "ytmusic:playlist:LM",
+        track: "ytmusic:track:b",
+      },
+    });
+    expect(shownPlayRequest(null, true, liked, 1)).toEqual({
+      PlayUris: { uris: ["ytmusic:track:a", "ytmusic:track:b"], offset: 1 },
     });
   });
 

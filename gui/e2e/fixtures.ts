@@ -7,9 +7,11 @@ import type { ServerMessage } from "../src/bindings/ServerMessage";
 import type { SettingRow } from "../src/bindings/SettingRow";
 import type { ShowInfo } from "../src/bindings/ShowInfo";
 import type { Source } from "../src/bindings/Source";
+import type { SourcePayload } from "../src/bindings/SourcePayload";
 import type { SourcePlaylists } from "../src/bindings/SourcePlaylists";
 import type { TrackInfo } from "../src/bindings/TrackInfo";
 import type { VisualizerLook } from "../src/bindings/VisualizerLook";
+import type { YouTubeMusicAccount } from "../src/bindings/YouTubeMusicAccount";
 
 const revisions = {
   pane_layout: 1,
@@ -40,6 +42,47 @@ const revisions = {
   show: 1,
   announcement: 1,
 };
+
+export const SIGNED_OUT: YouTubeMusicAccount = {
+  signed_in: false,
+  signing_in: false,
+  channels: [],
+};
+
+/** An account with a main channel, in use, and a brand channel. */
+export const SIGNED_IN: YouTubeMusicAccount = {
+  signed_in: true,
+  signing_in: false,
+  channels: [
+    {
+      id: null,
+      name: "Sam",
+      handle: "@sam",
+      image_url: "https://yt3.example/sam",
+      selected: true,
+    },
+    {
+      id: "brand",
+      name: "Sam Beats",
+      handle: null,
+      image_url: null,
+      selected: false,
+    },
+  ],
+};
+
+/** A source with no session in a build of its own; `rest` changes that. */
+export const sourcePayload = (
+  active: Source,
+  rest: Partial<SourcePayload> = {},
+): SourcePayload => ({
+  active,
+  library_epoch: 0,
+  compiled: [active],
+  spotify_connected: false,
+  youtube_music: SIGNED_OUT,
+  ...rest,
+});
 
 /** The Rust defaults of `VisualizerLook`, for pages and tests with no server. */
 export const DEFAULT_LOOK: VisualizerLook = {
@@ -103,6 +146,11 @@ export const hello: ServerMessage = {
 
 const sourceChoices: [Source, string, string][] = [
   ["Spotify", "Spotify", "needs login"],
+  [
+    "YouTubeMusic",
+    "YouTube Music",
+    "your library and fast streaming, logs in through the browser",
+  ],
   ["Local", "Local Files", "free"],
   ["Subsonic", "Subsonic", "free, needs a Subsonic/Navidrome server"],
   ["Radio", "Internet Radio", "free"],
@@ -278,10 +326,10 @@ export const library: ServerMessage[] = [
   {
     kind: "source",
     rev: 1,
-    payload: {
-      active: "Spotify",
+    payload: sourcePayload("Spotify", {
       compiled: ["Spotify", "YouTube", "Subsonic", "Radio", "Local", "Qobuz"],
-    },
+      spotify_connected: true,
+    }),
   },
   {
     kind: "library",
@@ -340,7 +388,7 @@ export const libraryUnavailable: ServerMessage[] = [
   {
     kind: "source",
     rev: 1,
-    payload: { active: "Local", compiled: ["Spotify", "Local"] },
+    payload: sourcePayload("Local", { compiled: ["Spotify", "Local"] }),
   },
   {
     kind: "library",
@@ -385,10 +433,92 @@ export const spotifyLoggedOut: ServerMessage[] = [
   {
     kind: "source",
     rev: 1,
-    payload: { active: "Spotify", compiled: ["Spotify"] },
+    payload: sourcePayload("Spotify"),
   },
   ...libraryUnavailable.filter((message) => message.kind !== "source"),
 ];
+
+/** YouTube Music as the source: its library after the sign-in, no lists without one. */
+export const youTubeMusic = (
+  account: YouTubeMusicAccount,
+  library_epoch = 0,
+): ServerMessage[] => [
+  {
+    kind: "source",
+    rev: 1,
+    payload: sourcePayload("YouTubeMusic", {
+      library_epoch,
+      compiled: ["Spotify", "YouTubeMusic", "Local"],
+      youtube_music: account,
+    }),
+  },
+  ...libraryUnavailable.flatMap((message): ServerMessage[] => {
+    if (message.kind === "library")
+      return [
+        account.signed_in
+          ? {
+              ...message,
+              payload: {
+                ...message.payload,
+                pinned: ["ytmusic:playlist:3"],
+                spotify: [
+                  playlist("Late night synths", "ytmusic:playlist:3", 61),
+                  playlist("Live sessions", "ytmusic:playlist:1", 24),
+                  playlist("Discovered covers", "ytmusic:playlist:2", 118),
+                ],
+                editable: ["ytmusic:playlist:1", "ytmusic:playlist:3"],
+              },
+            }
+          : message,
+      ];
+    if (message.kind === "liked")
+      return [
+        account.signed_in
+          ? {
+              ...message,
+              payload: {
+                tracks: [
+                  track("Midnight City", 244, "ytmusic:track:m83", "M83"),
+                  track("Nightcall", 258, "ytmusic:track:kavinsky", "Kavinsky"),
+                ],
+                total: 2,
+                has_more: false,
+                available: true,
+                loaded: true,
+              },
+            }
+          : message,
+      ];
+    return [];
+  }),
+];
+
+/** The YouTube Music home: an album is its playlist, a song is its radio. */
+export const youTubeMusicHome: ServerMessage = {
+  kind: "discover",
+  rev: 1,
+  payload: {
+    available: true,
+    loading: false,
+    shelves: [
+      {
+        title: "Listen again",
+        playlists: (
+          [
+            ["ytmusic:playlist:RDTMAK1", "My Supermix", null],
+            ["ytmusic:playlist:OLAK1", "Hurry Up, We're Dreaming", "M83"],
+            ["ytmusic:playlist:RDAMVM1", "Nightcall", "Kavinsky"],
+          ] as const
+        ).map(([uri, name, description]) => ({
+          uri,
+          name,
+          description,
+          image_url: null,
+        })),
+      },
+    ],
+  },
+};
 
 /** A booted app with nothing playing, no device and an empty queue. */
 export const idle: ServerMessage[] = [
@@ -569,7 +699,12 @@ export const partyNone: ServerMessage[] = [
   {
     kind: "party",
     rev: 1,
-    payload: { phase: "disconnected", room: null, available: true },
+    payload: {
+      phase: "disconnected",
+      room: null,
+      source: "Spotify",
+      available: true,
+    },
   },
 ];
 
@@ -580,6 +715,7 @@ export const partyHosting: ServerMessage[] = [
     rev: 2,
     payload: {
       phase: "hosting",
+      source: "Spotify",
       available: true,
       room: {
         host: true,

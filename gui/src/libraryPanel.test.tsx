@@ -6,11 +6,13 @@ import {
 } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SIGNED_IN, SIGNED_OUT, sourcePayload } from "../e2e/fixtures";
 import type { Action } from "./bindings/Action";
 import type { AlbumInfo } from "./bindings/AlbumInfo";
 import type { PlaylistInfo } from "./bindings/PlaylistInfo";
 import type { Source } from "./bindings/Source";
 import type { SourcePlaylists } from "./bindings/SourcePlaylists";
+import type { YouTubeMusicAccount } from "./bindings/YouTubeMusicAccount";
 import {
   LibraryPanel,
   SourceSelect,
@@ -162,7 +164,7 @@ const panel = (
     <LibraryPanel
       playlists={playlists}
       artists={[]}
-      source={{ active, compiled: [active] }}
+      source={sourcePayload(active, { spotify_connected: true })}
       sync={null}
       view={{ page: "home" }}
       open={() => {}}
@@ -264,7 +266,7 @@ const albumsPanel = (options: {
       s: options.s,
       playlists: { ...payload, saved_albums: options.saved_albums },
       artists: [],
-      source: { active: "Spotify", compiled: ["Spotify"] },
+      source: sourcePayload("Spotify", { spotify_connected: true }),
       sync: null,
       view: options.view ?? { page: "home" },
       open: vi.fn(),
@@ -339,7 +341,7 @@ describe("LibraryPanel header and filters", () => {
     expect(panel("Radio")).not.toContain('aria-label="Create playlist"');
   });
 
-  it("adds the Podcasts filter for Spotify only", () => {
+  it("adds the Podcasts filter for Spotify and leaves it out for YouTube", () => {
     expect(panel("Spotify")).toContain('aria-pressed="false">Podcasts<');
     expect(panel("YouTube")).not.toContain(">Podcasts<");
   });
@@ -362,6 +364,54 @@ describe("LibraryPanel header and filters", () => {
 
   it("labels the library search separately from the list page filter", () => {
     expect(panel("Local")).toContain('aria-label="Filter Your Library"');
+  });
+});
+
+describe("LibraryPanel of a YouTube Music account", () => {
+  afterEach(() => {
+    hooks.active = false;
+  });
+
+  it("starts at the playlists after each sign-in and channel change", () => {
+    hooks.active = true;
+    hooks.values = [];
+    const component = LibraryPanel as unknown as {
+      type: (props: ComponentProps<typeof LibraryPanel>) => ReactNode;
+    };
+    const filters = (account: YouTubeMusicAccount, library_epoch: number) => {
+      hooks.cursor = 0;
+      hooks.layout = [];
+      return elements(
+        component.type({
+          playlists: payload,
+          artists: [],
+          source: sourcePayload("YouTubeMusic", {
+            library_epoch,
+            youtube_music: account,
+          }),
+          sync: null,
+          view: { page: "home" },
+          open: vi.fn(),
+          send: vi.fn(),
+        }),
+      ).filter((node) => "aria-pressed" in node.props);
+    };
+    const shown = (account: YouTubeMusicAccount, library_epoch: number) =>
+      filters(account, library_epoch).find((node) => node.props["aria-pressed"])
+        ?.props.children;
+    const pickAlbums = (library_epoch: number) => {
+      const albums = filters(SIGNED_IN, library_epoch).find(
+        (node) => node.props.children === "Albums",
+      )!;
+      (albums.props.onClick as () => void)();
+      expect(shown(SIGNED_IN, library_epoch)).toBe("Albums");
+    };
+
+    pickAlbums(1);
+    expect(shown(SIGNED_OUT, 2)).toBe("Playlists");
+    expect(shown(SIGNED_IN, 3)).toBe("Playlists");
+    pickAlbums(3);
+    expect(shown(SIGNED_IN, 4)).toBe("Playlists");
   });
 });
 
@@ -408,7 +458,7 @@ describe("LibraryPanel focus after a library push", () => {
       const tree = component.type({
         playlists,
         artists: [],
-        source: { active: "Spotify", compiled: ["Spotify"] },
+        source: sourcePayload("Spotify", { spotify_connected: true }),
         sync: null,
         view: { page: "home" },
         open: vi.fn(),
@@ -650,6 +700,24 @@ describe("PlaylistRows", () => {
           SetPlaylistPinned: { uri: "spotify:playlist:jam", pinned: true },
         },
       },
+    ]);
+  });
+
+  it("offers a YouTube Music playlist the pin and the removal of a Spotify one", () => {
+    const { tree, onMenu } = rows("YouTubeMusic", {
+      playlists: {
+        ...payload,
+        spotify: [playlist("ytmusic:playlist:mine", "Mine")],
+        folders: null,
+        editable: ["ytmusic:playlist:mine"],
+      },
+    });
+    expect(rightClick(tree, "Mine")).toBe(true);
+    const [target] = onMenu.mock.calls[0];
+    expect(target.pinsEditable).toBe(true);
+    expect(playlistMenuItems(target, EN).map((entry) => entry.id)).toEqual([
+      "pin-playlist",
+      "remove-library",
     ]);
   });
 

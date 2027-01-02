@@ -191,12 +191,15 @@ describe("ListPage shuffle button", () => {
 });
 
 describe("ListPage playlist link", () => {
-  it("shows the playlist link button only on a Spotify playlist", () => {
+  it("shows the playlist link button only on a playlist with a web page", () => {
     expect(page(mix)).toContain('aria-label="Copy link"');
     expect(page({ page: "liked" })).not.toContain('aria-label="Copy link"');
-    expect(page({ ...mix, source: "Local" })).not.toContain(
+    expect(page({ ...mix, uri: "file:///mix", source: "Local" })).not.toContain(
       'aria-label="Copy link"',
     );
+    expect(
+      page({ ...mix, uri: "ytmusic:playlist:mix", source: "YouTubeMusic" }),
+    ).toContain('aria-label="Copy link"');
   });
 });
 

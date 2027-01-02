@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { sourcePayload } from "../e2e/fixtures";
 import { CommandMode } from "./CommandMode";
 
 const palette = (compiled: ("Spotify" | "YouTube")[]) =>
@@ -7,7 +8,7 @@ const palette = (compiled: ("Spotify" | "YouTube")[]) =>
     <CommandMode
       search={null}
       searchRev={1}
-      source={{ active: "Spotify", compiled }}
+      source={sourcePayload("Spotify", { compiled, spotify_connected: true })}
       devices={[]}
       storage={{
         getItem: () => '["search john powell","play album 21"]',

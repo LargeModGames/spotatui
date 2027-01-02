@@ -1,6 +1,7 @@
 import { EN, type GuiStrings, fmt } from "./i18n";
 import type { StatsMovement } from "./bindings/StatsMovement";
 import type { StatsRow } from "./bindings/StatsRow";
+import { isAccountSong } from "./format";
 
 /** The period ring of the app, in the order `[` and `]` step through it. */
 export const periods = (
@@ -92,7 +93,5 @@ export function groupThousands(value: number): string {
   return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00a0");
 }
 
-/** The terminal plays only Spotify tracks from Stats. */
-export function playable(uri: string | null): uri is string {
-  return uri?.startsWith("spotify:track:") ?? false;
-}
+/** Stats plays only the tracks of an account, as the terminal does. */
+export const playable = isAccountSong;

@@ -24,14 +24,18 @@ export interface Section {
   group: string;
   heading: string;
   rows: SettingRow[];
+  /** The YouTube Music account shows above the rows. */
+  account: boolean;
 }
 
-/** The sections with rows that hold every word of `query`; Updates shows with an updater and no query. */
+/** The sections with rows that hold every word of `query`; Updates shows with an updater and no query,
+ * Sources with an account whose `accountText` holds the words. */
 export function sections(
   rows: SettingRow[],
   updater: boolean,
   query = "",
   s: GuiStrings = EN,
+  accountText: string | null = null,
 ): Section[] {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   return groups(s)
@@ -39,18 +43,24 @@ export function sections(
       group,
       heading,
       rows: rows.filter(
-        (row) => row.group === group && matches(row, heading, terms),
+        (row) =>
+          row.group === group &&
+          matches(`${heading} ${row.name} ${row.description}`, terms),
       ),
+      account:
+        group === "sources" &&
+        accountText !== null &&
+        matches(`${heading} ${accountText}`, terms),
     }))
     .filter((section) =>
       section.group === "updates"
         ? updater && (terms.length === 0 || section.rows.length > 0)
-        : section.rows.length > 0,
+        : section.account || section.rows.length > 0,
     );
 }
 
-function matches(row: SettingRow, heading: string, terms: string[]): boolean {
-  const haystack = `${heading} ${row.name} ${row.description}`.toLowerCase();
+function matches(text: string, terms: string[]): boolean {
+  const haystack = text.toLowerCase();
   return terms.every((term) => haystack.includes(term));
 }
 

@@ -156,6 +156,7 @@ describe("shared browser strings", () => {
     const line = partyHeadline(
       {
         phase: "joined",
+        source: "Spotify",
         available: true,
         room: {
           host: false,

@@ -22,7 +22,7 @@ export interface RadioPageProps {
   name: string;
   /** The track table; its rows are this radio's only when `radio` is `id`. */
   table: TrackTablePayload | null;
-  /** A Spotify session exists; without one the radio cannot load. */
+  /** False while the seed needs a Spotify session that is missing. */
   available: boolean;
   /** The status revision and whether it is an error: a later error means the fetch failed. */
   statusRev: number | null;
@@ -33,7 +33,7 @@ export interface RadioPageProps {
   send: (action: Action) => void;
 }
 
-/** The tracks Spotify recommends from one song. */
+/** The tracks a provider recommends from one song. */
 export function RadioPage({
   s = EN,
   view,

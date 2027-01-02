@@ -6,7 +6,7 @@ import type { ShellCommand } from "./areas";
 import type { Action } from "./bindings/Action";
 import type { PlaybackPayload } from "./bindings/PlaybackPayload";
 import type { Position } from "./connection";
-import { sourceOf } from "./format";
+import { canLike, sourceOf } from "./format";
 import { Glyph } from "./Icon";
 import { SourceBadge } from "./SourceBadge";
 import { Progress, Transport } from "./Transport";
@@ -95,7 +95,7 @@ export function MiniCard({
                   {item.artists.join(", ")}
                 </span>
               </div>
-              {source === "Spotify" && (
+              {canLike(item.uri) && (
                 <button
                   type="button"
                   className="like"

@@ -16,7 +16,7 @@ loaded: boolean,
  */
 episodes: Array<EpisodeInfo>, 
 /**
- * The show's episode count as Spotify reports it.
+ * The reported episode count, or the number loaded so far.
  */
 total: number, 
 /**

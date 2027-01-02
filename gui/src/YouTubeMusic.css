@@ -1,0 +1,37 @@
+/* The longest source name takes the room of the header's icon. */
+.library-head:has(option[value="YouTubeMusic"]:checked) h2 svg {
+  display: none;
+}
+
+.library-tools:has(option[value="YouTubeMusic"]:checked) {
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+.library-source:has(option[value="YouTubeMusic"]:checked) {
+  max-width: none;
+  padding: 0 0 0 4px;
+  font-size: 12px;
+}
+
+.library-login button.quiet {
+  border: 1px solid var(--quiet);
+  background: transparent;
+  color: var(--text);
+}
+
+.library-login button.quiet:hover {
+  border-color: var(--text);
+}
+
+.setting-row.account-row {
+  column-gap: 12px;
+}
+
+.account-row .setting-about p {
+  margin: 0;
+}
+
+.account-row > .cover-art {
+  flex-shrink: 0;
+}
