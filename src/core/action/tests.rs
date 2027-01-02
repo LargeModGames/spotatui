@@ -1270,11 +1270,7 @@ fn playlist_items_page(has_next: bool) -> Paged<(u32, crate::core::plugin_api::P
 #[test]
 fn load_more_playlist_tracks_dispatches_the_next_page_fetch() {
   let (mut app, rx) = app_with_channel();
-  app.playlist_track_table_id = Some(
-    rspotify::model::idtypes::PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static(),
-  );
+  app.playlist_track_table_id = Some("37i9dQZF1DX4WYpdgoIcn6".to_string());
   let page = playlist_items_page(true);
   app.track_table.context = Some(crate::core::app::TrackTableContext::MyPlaylists);
   app.playlist_tracks = Some(page.clone());
@@ -1294,11 +1290,7 @@ fn load_more_playlist_tracks_dispatches_the_next_page_fetch() {
 #[test]
 fn load_more_playlist_tracks_is_a_noop_under_an_active_filter() {
   let (mut app, rx) = app_with_channel();
-  app.playlist_track_table_id = Some(
-    rspotify::model::idtypes::PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static(),
-  );
+  app.playlist_track_table_id = Some("37i9dQZF1DX4WYpdgoIcn6".to_string());
   let page = playlist_items_page(true);
   app.track_table.context = Some(crate::core::app::TrackTableContext::MyPlaylists);
   app.playlist_tracks = Some(page.clone());
@@ -1402,11 +1394,7 @@ fn load_more_saved_tracks_does_not_refetch_an_in_flight_page() {
 #[test]
 fn load_more_playlist_tracks_does_not_refetch_an_in_flight_page() {
   let (mut app, rx) = app_with_channel();
-  app.playlist_track_table_id = Some(
-    rspotify::model::idtypes::PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static(),
-  );
+  app.playlist_track_table_id = Some("37i9dQZF1DX4WYpdgoIcn6".to_string());
   app.track_table.context = Some(crate::core::app::TrackTableContext::MyPlaylists);
   let page = playlist_items_page(true);
   app.playlist_tracks = Some(page.clone());
@@ -1897,6 +1885,7 @@ fn recommend_from_track_id_seeds_the_song_context_without_a_context_row() {
   app.apply(Action::RecommendFromTrackId {
     id: "4uLU6hMCjMI75M1A2tKUQC".to_string(),
     name: "Song A".to_string(),
+    play: true,
   });
 
   assert_eq!(
@@ -2030,11 +2019,7 @@ fn open_add_track_dialog_for_a_track_without_an_id_reports_it() {
 fn open_remove_track_dialog_stages_the_spotify_removal_with_position() {
   let (mut app, rx) = app_with_channel();
   app.track_table.context = Some(crate::core::app::TrackTableContext::MyPlaylists);
-  app.playlist_track_table_id = Some(
-    rspotify::model::idtypes::PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static(),
-  );
+  app.playlist_track_table_id = Some("37i9dQZF1DX4WYpdgoIcn6".to_string());
   *app.all_playlists_mut() = vec![playlist_info(
     "37i9dQZF1DX4WYpdgoIcn6",
     "My List",
@@ -2065,11 +2050,7 @@ fn open_remove_track_dialog_stages_the_spotify_removal_with_position() {
 fn open_remove_track_dialog_without_a_position_reports_an_error() {
   let (mut app, rx) = app_with_channel();
   app.track_table.context = Some(crate::core::app::TrackTableContext::MyPlaylists);
-  app.playlist_track_table_id = Some(
-    rspotify::model::idtypes::PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static(),
-  );
+  app.playlist_track_table_id = Some("37i9dQZF1DX4WYpdgoIcn6".to_string());
   *app.all_playlists_mut() = vec![playlist_info(
     "37i9dQZF1DX4WYpdgoIcn6",
     "My List",
@@ -2561,7 +2542,7 @@ fn start_party_hosts_in_host_only_control() {
   app.apply(Action::StartParty);
 
   match rx.try_recv() {
-    Ok(IoEvent::StartParty(mode)) => assert_eq!(mode, ControlMode::HostOnly),
+    Ok(IoEvent::StartParty(mode, Source::Spotify)) => assert_eq!(mode, ControlMode::HostOnly),
     _other => panic!("expected a host-only StartParty"),
   }
 }
@@ -2576,7 +2557,11 @@ fn join_party_carries_the_code_and_the_guest_name() {
   });
 
   match rx.try_recv() {
-    Ok(IoEvent::JoinParty { code, name }) => {
+    Ok(IoEvent::JoinParty {
+      code,
+      name,
+      source: Source::Spotify,
+    }) => {
       assert_eq!(code, "ABC123");
       assert_eq!(name, "Guest");
     }
@@ -2597,6 +2582,7 @@ fn leave_party_dispatches_the_leave() {
 fn toggle_party_control_mode_flips_the_session_and_tells_the_relay() {
   let (mut app, rx) = app_with_channel();
   app.set_party_session(Some(PartySession {
+    source: Source::Spotify,
     role: PartyRole::Host,
     code: "ABC123".to_string(),
     guests: Vec::new(),
@@ -4267,4 +4253,24 @@ fn a_failed_pin_action_rolls_back_and_reports_the_error() {
   assert!(!app.is_playlist_pinned("spotify:playlist:p1"));
   assert!(app.api_error().contains("Failed to save state"));
   assert_eq!(app.get_current_route().id, RouteId::Error);
+}
+
+#[cfg(feature = "youtube-music")]
+#[tokio::test]
+async fn a_press_during_a_track_load_decides_how_the_track_starts() {
+  let test = crate::infra::progressive_playback::testing::session_app(&["Song"]).await;
+  let mut app = test.mock.app.lock().await;
+  let session = app.progressive_playback.as_mut().unwrap();
+  session.advancing = true;
+  session.tempfile = None;
+  session.fetch = Some(tokio::spawn(std::future::pending::<()>()).abort_handle());
+  for (press, paused) in [
+    (Action::Play, false),
+    (Action::Pause, true),
+    (Action::Play, false),
+  ] {
+    app.apply(press);
+    let session = app.progressive_playback.as_ref().unwrap();
+    assert_eq!(session.is_paused(), paused);
+  }
 }

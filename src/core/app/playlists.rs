@@ -1,3 +1,4 @@
+use super::provider::provider_of;
 use super::*;
 use crate::core::sort::Sorter;
 
@@ -144,6 +145,7 @@ impl App {
     self.pending_playlist_sync_master = None;
     self.pending_playlist_sync_remove = None;
     self.view.playlist_sync_picker_index = 0;
+    self.view.youtube_music_account_choice = None;
     self.clear_playlist_track_dialog_state();
   }
 
@@ -162,39 +164,75 @@ impl App {
     self.view.create_playlist_focus = CreatePlaylistFocus::SearchInput;
   }
 
-  pub fn playlist_is_editable(&self, playlist: &PlaylistInfo) -> bool {
-    let Some(user) = &self.user else {
-      return false;
-    };
-
-    playlist.owner_id.as_deref() == Some(user.id.as_str()) || playlist.collaborative
+  /// Offer `tracks` in the create-playlist form, with the cursor on the first one.
+  pub(crate) fn set_create_playlist_results(&mut self, tracks: Vec<TrackInfo>) {
+    self.create_playlist_search_results = tracks;
+    self.view.create_playlist_selected_result = 0;
   }
 
+  /// The signed-in user of the provider that has the playlist.
+  fn playlist_user(&self, playlist: &PlaylistInfo) -> Option<&UserInfo> {
+    let id = playlist.id.as_deref().unwrap_or(&playlist.uri);
+    self.user_of(provider_of(id))
+  }
+
+  pub(crate) fn playlist_is_own(&self, playlist: &PlaylistInfo) -> bool {
+    // A YouTube Music list names its owner itself, also before the user is known.
+    playlist.owner_id.as_deref().is_some_and(|owner| {
+      owner == YOUTUBE_MUSIC_USER
+        || self
+          .playlist_user(playlist)
+          .is_some_and(|user| user.id == owner)
+    })
+  }
+
+  pub fn playlist_is_editable(&self, playlist: &PlaylistInfo) -> bool {
+    self.playlist_is_own(playlist)
+      || (playlist.collaborative && self.playlist_user(playlist).is_some())
+  }
+
+  #[cfg_attr(not(feature = "gui"), allow(dead_code))]
   pub fn editable_playlists(&self) -> Vec<&PlaylistInfo> {
+    self.editable_playlists_of(self.library_source)
+  }
+
+  fn editable_playlists_of(&self, source: Source) -> Vec<&PlaylistInfo> {
     self
-      .all_playlists
+      .playlist_shelf(source)
+      .playlists
       .iter()
       .filter(|playlist| self.playlist_is_editable(playlist))
       .collect()
   }
 
-  /// The rows offered by the add-track picker dialog for the active source:
+  /// Whose playlists can take `track`. A provider takes only its own tracks.
+  fn playlist_source_for(&self, track: &str) -> Source {
+    match provider_of(track) {
+      Source::Spotify if self.active_source == Source::YouTube => Source::YouTube,
+      source => source,
+    }
+  }
+
+  /// The rows offered by the add-track picker dialog for the pending track:
   /// local YouTube playlists under YouTube (flat), otherwise the user's
-  /// editable Spotify playlists plus folder rows scoped to
+  /// editable playlists at the provider of the track plus folder rows scoped to
   /// `playlist_picker_folder_id`, mirroring the sidebar's folder navigation.
   /// A non-empty `playlist_picker_filter` replaces the folder view with a flat
   /// list of the matching destinations from every folder.
   pub fn playlist_picker_items(&self) -> Vec<PlaylistPickerRow<'_>> {
+    let pending = self.pending_playlist_track_add.as_ref();
+    let source = self.playlist_source_for(pending.map_or("", |pending| &pending.track_id));
+    let shelf = self.playlist_shelf(source);
     let query = self.view.playlist_picker_filter.trim();
-    let youtube = self.active_source == Source::YouTube;
-    // Search all folders. Without a filter the YouTube list and a Spotify
-    // library still waiting for its folders both use the same flat order.
-    if !query.is_empty() || youtube || self.playlist_folder_items.is_empty() {
+    let youtube = source == Source::YouTube;
+    // Search all folders. Without a filter the YouTube list and a library
+    // still waiting for its folders both use the same flat order.
+    if !query.is_empty() || youtube || shelf.folder_items.is_empty() {
       let mut matches = playlist_name_matcher(query);
       let candidates = if youtube {
         &self.youtube_playlists
       } else {
-        &self.all_playlists
+        shelf.playlists
       };
       return candidates
         .iter()
@@ -204,8 +242,8 @@ impl App {
         .collect();
     }
 
-    let mut rows: Vec<PlaylistPickerRow> = self
-      .playlist_folder_items
+    let mut rows: Vec<PlaylistPickerRow> = shelf
+      .folder_items
       .iter()
       .filter_map(|item| match item {
         PlaylistFolderItem::Folder(f) if f.current_id == self.view.playlist_picker_folder_id => {
@@ -214,8 +252,8 @@ impl App {
         PlaylistFolderItem::Playlist { index, current_id }
           if *current_id == self.view.playlist_picker_folder_id =>
         {
-          self
-            .all_playlists
+          shelf
+            .playlists
             .get(*index)
             .filter(|playlist| self.playlist_is_editable(playlist))
             .map(PlaylistPickerRow::Playlist)
@@ -238,7 +276,8 @@ impl App {
     // Under the YouTube source the destinations are the *local* playlists
     // (youtube_playlists.yml), not the Spotify ones — no user/playlist
     // fetches apply. The picker's Enter routes by source too.
-    if self.active_source == Source::YouTube {
+    let source = self.playlist_source_for(&track_id);
+    if source == Source::YouTube {
       if self.youtube_playlists.is_empty() {
         // Kick a (re)load in case the file changed on disk; if it is
         // genuinely empty the user needs to create a playlist first.
@@ -261,15 +300,23 @@ impl App {
       return;
     }
 
-    let mut requested_data = false;
-    if self.user.is_none() {
-      self.dispatch(IoEvent::GetUser);
-      requested_data = true;
+    if source == Source::YouTubeMusic && !self.youtube_music_account.signed_in {
+      self.set_status_message(self.strings().status.infra.ytmusic_needs_sign_in, 4);
+      return;
     }
-    if self.playlists.is_none() {
-      self.dispatch(IoEvent::GetPlaylists);
-      requested_data = true;
-    }
+
+    let requested_data = self.with_library(source, |app| {
+      let mut requested_data = false;
+      if app.user.is_none() {
+        app.dispatch(IoEvent::GetUser);
+        requested_data = true;
+      }
+      if app.playlists.is_none() {
+        app.dispatch(IoEvent::GetPlaylists);
+        requested_data = true;
+      }
+      requested_data
+    });
     if requested_data {
       self.set_status_message(
         self
@@ -283,7 +330,7 @@ impl App {
       return;
     }
 
-    if self.editable_playlists().is_empty() {
+    if self.editable_playlists_of(source).is_empty() {
       self.set_status_message(
         self.strings().status.app.no_editable_playlists.to_string(),
         4,
@@ -307,10 +354,23 @@ impl App {
   /// exactly like the `w` key that has always driven it.
   /// Add a track to a playlist, routed by the playlist URI's scheme.
   pub(crate) fn add_track_to_playlist(&mut self, playlist: String, track: String) {
-    if playlist.starts_with(YOUTUBE_PLAYLIST_PREFIX) {
+    if provider_of(&playlist) != provider_of(&track) {
+      self.set_error_status_message(self.strings().status.app.playlist_other_source, 6);
+    } else if playlist.starts_with(YOUTUBE_PLAYLIST_PREFIX) {
       self.dispatch(IoEvent::AddTrackToYouTubePlaylist(playlist, track));
     } else {
       self.dispatch(IoEvent::AddTrackToPlaylist(playlist, track));
+    }
+  }
+
+  /// Take a playlist out of the library of its provider.
+  pub(crate) fn unfollow_playlist(&mut self, playlist: String) {
+    let user = self.user_of(provider_of(&playlist));
+    match user.map(|user| user.id.clone()) {
+      Some(user) => self.dispatch(IoEvent::UserUnfollowPlaylist(user, playlist)),
+      None => {
+        self.set_error_status_message(self.strings().status.app.unfollow_profile_loading, 4);
+      }
     }
   }
 
@@ -360,9 +420,10 @@ impl App {
         let name = track.name.clone();
         self.begin_add_track_to_playlist_flow(track_id, name);
       }
-      PlayingItem::NotSpotify => {
-        self.set_status_message(self.strings().status.app.playlist_needs_spotify, 4);
-      }
+      PlayingItem::NotSpotify => match self.playing_youtube_music_track().cloned() {
+        Some(track) => self.begin_add_track_to_playlist_flow(track.uri, track.name),
+        None => self.set_status_message(self.strings().status.app.track_cannot_add, 4),
+      },
       PlayingItem::Nothing => {
         self.set_status_message(self.strings().status.app.no_current_track.to_string(), 4);
       }
@@ -483,12 +544,22 @@ impl App {
     );
   }
 
-  /// The active playlist's (base62 id, name) pair for the removal flow.
+  /// Whether the table shows `track` as the row at `position` of the playlist.
+  #[cfg_attr(not(feature = "youtube-music"), allow(dead_code))]
+  pub(crate) fn shows_playlist_row(&self, playlist: &str, track: &str, position: usize) -> bool {
+    let positions = self.playlist_track_positions.iter().flatten();
+    self.is_playlist_track_table_active_for(playlist)
+      && positions
+        .zip(self.track_table.tracks.iter())
+        .any(|(at, row)| *at == position && row.id.as_deref() == Some(track))
+  }
+
+  /// The active playlist's (id, name) pair for the removal flow.
   fn current_playlist_removal_target(&self) -> Option<(String, String)> {
     let playlist_id = self.current_playlist_track_table_id()?;
-    let playlist_id = playlist_id.id().to_string();
     let playlist_name = self
-      .all_playlists
+      .playlist_shelf(provider_of(&playlist_id))
+      .playlists
       .iter()
       .find(|playlist| playlist.id.as_deref() == Some(playlist_id.as_str()))
       .map(|playlist| playlist.name.clone())
@@ -529,10 +600,13 @@ impl App {
   pub fn selected_sidebar_playlist_endpoint(&self) -> Option<crate::core::playlist_sync::Endpoint> {
     let index = self.view.selected_playlist_index?;
     let playlist = match self.active_source {
-      Source::Spotify => {
+      Source::Spotify | Source::YouTubeMusic => {
         let display_index = index.checked_sub(1)?;
         match self.get_playlist_display_item_at(display_index)? {
-          PlaylistFolderItem::Playlist { index, .. } => self.all_playlists.get(*index)?,
+          PlaylistFolderItem::Playlist { index, .. } => self
+            .all_playlists
+            .get(*index)
+            .filter(|playlist| !crate::core::playlist_sync::is_personal_list(&playlist.uri))?,
           PlaylistFolderItem::Folder(_) | PlaylistFolderItem::CommunityPin => return None,
         }
       }
@@ -561,7 +635,7 @@ impl App {
 
   pub(crate) fn try_search_playlist_tracks_from_cached_pages(
     &mut self,
-    playlist_id: &PlaylistId<'_>,
+    playlist_id: &str,
     query: &str,
   ) -> bool {
     if !self.is_playlist_track_table_active_for(playlist_id)
@@ -590,10 +664,7 @@ impl App {
     self.apply_playlist_track_search_results(playlist_id, query.to_string(), matches)
   }
 
-  pub(crate) fn try_sort_playlist_tracks_from_cached_pages(
-    &mut self,
-    playlist_id: &PlaylistId<'_>,
-  ) -> bool {
+  pub(crate) fn try_sort_playlist_tracks_from_cached_pages(&mut self, playlist_id: &str) -> bool {
     if !self.is_playlist_track_table_active_for(playlist_id)
       || !self.playlist_track_pages.is_complete()
     {
@@ -640,6 +711,165 @@ pub(crate) fn playlist_track_matcher(terms: &[String]) -> impl FnMut(&TrackInfo)
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  const TUBE_SONG: &str = "ytmusic:track:song";
+
+  /// Spotify and YouTube Music each have one own playlist, and Spotify is on screen.
+  fn app_with_two_libraries() -> (App, std::sync::mpsc::Receiver<IoEvent>) {
+    let (tx, rx) = channel();
+    let mut app = App::new(tx, UserConfig::new(), Some(SystemTime::now()));
+    app.youtube_music_account.signed_in = true;
+    for (source, user, list) in [
+      (Source::Spotify, "ann", "37i9dQZF1DXcBWIGoYBM5M"),
+      (Source::YouTubeMusic, "ytmusic:me", "ytmusic:playlist:PL1"),
+    ] {
+      app.with_library(source, |app| {
+        app.user = Some(user_info(user));
+        app.playlists = Some(Paged::default());
+        app.all_playlists = vec![
+          playlist_info(list, source.label(), user, false),
+          playlist_info("other", "Theirs", "friend", false),
+        ];
+      });
+    }
+    (app, rx)
+  }
+
+  fn picker_names(app: &App) -> Vec<&str> {
+    let rows = app.playlist_picker_items();
+    let names = rows.iter().map(|row| match row {
+      PlaylistPickerRow::Playlist(playlist) => playlist.name.as_str(),
+      PlaylistPickerRow::Folder(folder) => folder.name.as_str(),
+    });
+    names.collect()
+  }
+
+  #[test]
+  fn the_picker_shows_the_playlists_of_the_provider_of_the_track() {
+    for shown in [Source::Spotify, Source::YouTubeMusic, Source::YouTube] {
+      let (mut app, _rx) = app_with_two_libraries();
+      app.active_source = shown;
+      app.show_library_of_source();
+      app.begin_add_track_to_playlist_flow(Some(TUBE_SONG.to_string()), "Song".to_string());
+      assert_eq!(picker_names(&app), ["YouTube Music"], "{shown:?}");
+      app.view.playlist_picker_filter = "music".to_string();
+      assert_eq!(picker_names(&app), ["YouTube Music"], "{shown:?}");
+    }
+    let (mut app, _rx) = app_with_two_libraries();
+    app.active_source = Source::YouTubeMusic;
+    app.show_library_of_source();
+    let song = "spotify:track:0000000000000000000001".to_string();
+    app.begin_add_track_to_playlist_flow(Some(song), "Song".to_string());
+    assert_eq!(picker_names(&app), ["Spotify"]);
+  }
+
+  #[test]
+  fn the_picker_loads_the_playlists_of_the_hidden_provider() {
+    let (mut app, rx) = app_with_two_libraries();
+    app.with_library(Source::YouTubeMusic, |app| app.playlists = None);
+    app.begin_add_track_to_playlist_flow(Some(TUBE_SONG.to_string()), "Song".to_string());
+    assert!(app.pending_playlist_track_add.is_none());
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(event))
+      if matches!(*event, IoEvent::GetPlaylists)));
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn a_track_never_goes_into_a_playlist_of_another_provider() {
+    let (mut app, rx) = app_with_two_libraries();
+    for (playlist, track) in [
+      ("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", TUBE_SONG),
+      ("youtube:playlist:y1", TUBE_SONG),
+      ("ytmusic:playlist:PL1", "0000000000000000000001"),
+    ] {
+      app.add_track_to_playlist(playlist.to_string(), track.to_string());
+      assert!(rx.try_recv().is_err(), "{playlist}");
+      assert!(app.status_message_is_error());
+    }
+    app.add_track_to_playlist("ytmusic:playlist:PL1".to_string(), TUBE_SONG.to_string());
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(_))));
+  }
+
+  #[cfg(feature = "queue-download")]
+  fn play_decoded(app: &mut App, uri: &str) {
+    let track = crate::core::app::test_support::queue_track(Some(uri), "Song");
+    crate::core::test_helpers::play_on_youtube_music(app, track);
+  }
+
+  #[cfg(feature = "queue-download")]
+  #[test]
+  fn a_playing_song_of_a_source_with_no_account_cannot_be_added() {
+    let (mut app, _rx) = app_with_two_libraries();
+    play_decoded(&mut app, "subsonic:track:1");
+    app.begin_add_playing_track_to_playlist_flow();
+    assert_eq!(
+      app.status_message(),
+      Some("Track cannot be added to playlist")
+    );
+    assert!(app.pending_playlist_track_add.is_none());
+  }
+
+  #[cfg(feature = "queue-download")]
+  #[test]
+  fn a_playing_youtube_music_song_can_be_liked_and_added() {
+    let (mut app, rx) = app_with_two_libraries();
+    play_decoded(&mut app, TUBE_SONG);
+
+    app.toggle_save_current_item();
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(event))
+      if matches!(&*event, IoEvent::ToggleSaveTrack(uri) if uri == TUBE_SONG)));
+
+    app.note_display_changes();
+    assert!(!app.playback_view.3);
+    app.liked_song_ids_set.insert(TUBE_SONG.to_string());
+    app.note_display_changes();
+    assert!(app.playback_view.3);
+
+    app.begin_add_playing_track_to_playlist_flow();
+    let pending = app.pending_playlist_track_add.as_ref().unwrap();
+    assert_eq!(pending.track_id, TUBE_SONG);
+    assert_eq!(pending.track_name, "Song");
+    assert_eq!(picker_names(&app), ["YouTube Music"]);
+  }
+
+  #[test]
+  fn a_playlist_of_the_hidden_provider_can_leave_the_library() {
+    let (mut app, rx) = app_with_two_libraries();
+    app.user = None;
+    app.unfollow_playlist("ytmusic:playlist:PL1".to_string());
+    assert!(matches!(rx.try_recv(), Ok(IoEvent::YtMusic(event))
+      if matches!(&*event, IoEvent::UserUnfollowPlaylist(user, _) if user == "ytmusic:me")));
+  }
+
+  #[test]
+  fn a_song_can_leave_an_open_playlist_of_the_hidden_provider() {
+    let (mut app, _rx) = app_with_two_libraries();
+    app.reset_playlist_tracks_view(
+      "ytmusic:playlist:PL1".to_string(),
+      TrackTableContext::MyPlaylists,
+    );
+    let mut song = crate::core::app::test_support::queue_track(Some(TUBE_SONG), "Song");
+    song.id = song.uri.clone();
+    app.track_table.tracks = vec![song].into();
+    app.playlist_track_positions = Some(vec![4]);
+    app.begin_remove_track_from_playlist_flow();
+    let pending = app.pending_playlist_track_removal.as_ref().unwrap();
+    assert_eq!(pending.playlist_name, "YouTube Music");
+    assert_eq!(pending.position, 4);
+  }
+
+  #[test]
+  fn a_youtube_music_song_needs_the_sign_in_for_a_playlist() {
+    let (mut app, rx) = app_with_two_libraries();
+    app.youtube_music_account.signed_in = false;
+    app.begin_add_track_to_playlist_flow(Some(TUBE_SONG.to_string()), "Song".to_string());
+    assert_eq!(
+      app.status_message(),
+      Some("YouTube Music: sign in to use this")
+    );
+    assert!(app.pending_playlist_track_add.is_none());
+    assert!(rx.try_recv().is_err());
+  }
 
   #[cfg(feature = "streaming")]
   #[test]
@@ -856,7 +1086,7 @@ mod tests {
   #[test]
   fn try_search_and_sort_return_false_when_pages_are_incomplete() {
     let mut app = App::default();
-    let playlist_id = PlaylistId::from_id("wifwifwifwifwfwif").unwrap();
+    let playlist_id = "wifwifwifwifwfwif".to_string();
 
     // App is neither active for this playlist nor has pages
     assert!(!app.try_search_playlist_tracks_from_cached_pages(&playlist_id, "rickroll"));
@@ -866,11 +1096,11 @@ mod tests {
   #[test]
   fn try_search_and_sort_succeed_when_pages_are_complete() {
     let mut app = App::default();
-    let playlist_id = PlaylistId::from_id("OwO").unwrap();
+    let playlist_id = "OwO".to_string();
 
     // Set the context and the active playlist id
     app.track_table.context = Some(TrackTableContext::MyPlaylists);
-    app.playlist_track_table_id = Some(playlist_id.clone().into_static());
+    app.playlist_track_table_id = Some(playlist_id.clone());
 
     // Insert a complete page with 2 tracks (terminal page: next is None)
     let track1 = TrackInfo {

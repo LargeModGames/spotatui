@@ -414,6 +414,27 @@ impl TerminalSession {
   }
 }
 
+/// Wait for a pause in scrolling before resolving the row in sidebar order. `focus`
+/// is a row and the time it became selected, with no time once the row was due.
+#[cfg(feature = "youtube-music")]
+fn playlist_focus_due(
+  focus: &mut Option<(usize, Option<Instant>)>,
+  selected: Option<usize>,
+  now: Instant,
+) -> bool {
+  const PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+  match (selected, *focus) {
+    (Some(row), Some((old, start))) if old == row => {
+      if start.is_some_and(|at| now.saturating_duration_since(at) >= PAUSE) {
+        *focus = Some((row, None));
+        return true;
+      }
+    }
+    _ => *focus = selected.map(|row| (row, Some(now))),
+  }
+  false
+}
+
 /// Runs the terminal loop; the returned session keeps the terminal alive until the exit path restores it.
 pub async fn start_ui(
   user_config: UserConfig,
@@ -463,6 +484,8 @@ pub async fn start_ui(
   let inspector = crate::tui::dev_inspect::Inspector::from_env(events.sender());
   let mut pending_snapshot = None;
 
+  #[cfg(feature = "youtube-music")]
+  let mut playlist_focus = None;
   let mut is_first_render = true;
   let mut cursor_may_be_visible = true;
 
@@ -602,6 +625,17 @@ pub async fn start_ui(
             video,
           },
         );
+        #[cfg(feature = "youtube-music")]
+        {
+          let focused = app.active_source == crate::core::source::Source::YouTubeMusic
+            && app.get_current_route().active_block == ActiveBlock::MyPlaylists;
+          let selected = app.view.selected_playlist_index.filter(|_| focused);
+          if playlist_focus_due(&mut playlist_focus, selected, Instant::now()) {
+            if let Some(uri) = app.selected_sidebar_playlist_id() {
+              app.prefetch_playlist(uri);
+            }
+          }
+        }
         #[cfg(feature = "milkdrop")]
         if app.view.milkdrop && !app.is_video_route() {
           if let Some(audio) = driver.recent_audio() {
@@ -627,7 +661,6 @@ mod tests {
   use crate::core::geometry::Viewport;
   use crate::core::plugin_api::PluginPopup;
   use crate::core::sort::SortContext;
-  use rspotify::model::idtypes::PlaylistId;
   use std::{sync::mpsc::channel, time::SystemTime};
 
   fn app() -> App {
@@ -645,6 +678,23 @@ mod tests {
     app.view.input_cursor_position = 7;
     app.view.input_scroll_offset.set(2);
     app
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_pause_in_sidebar_scrolling_prefetches_only_the_final_playlist_once() {
+    let now = Instant::now();
+    let mut focus = None;
+    let mut due =
+      |row, ms| playlist_focus_due(&mut focus, row, now + std::time::Duration::from_millis(ms));
+    assert!(!due(Some(1), 0));
+    assert!(!due(Some(2), 100));
+    assert!(!due(Some(2), 210));
+    assert!(due(Some(2), 301));
+    assert!(!due(Some(2), 2000));
+    assert!(!due(None, 2100));
+    assert!(!due(Some(2), 2500));
+    assert!(due(Some(2), 2700));
   }
 
   #[test]
@@ -760,11 +810,7 @@ mod tests {
   fn back_key_clears_playlist_filter_before_navigation_pop() {
     let mut app = app();
     app.track_table.context = Some(TrackTableContext::MyPlaylists);
-    app.playlist_track_table_id = Some(
-      PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-        .unwrap()
-        .into_static(),
-    );
+    app.playlist_track_table_id = Some("37i9dQZF1DX4WYpdgoIcn6".to_string());
     app.active_playlist_track_filter = Some("query".to_string());
     app.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
 
@@ -800,9 +846,7 @@ mod tests {
     use crate::core::plugin_api::{PlayableInfo, TrackInfo};
 
     let mut app = app();
-    let playlist_id = PlaylistId::from_id("37i9dQZF1DX4WYpdgoIcn6")
-      .unwrap()
-      .into_static();
+    let playlist_id = "37i9dQZF1DX4WYpdgoIcn6".to_string();
     app.playlist_track_table_id = Some(playlist_id);
     // A playlist search left over from before the user switched to Liked Songs,
     // with cached playlist rows that clearing the filter would otherwise

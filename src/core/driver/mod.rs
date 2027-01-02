@@ -63,8 +63,12 @@ fn track_identity(snapshot: &crate::infra::media_metadata::PlaybackSnapshot) -> 
   )
 }
 
-/// The base62 id that gets Spotify's own lyrics; `None` keeps the LRCLIB lookup.
-fn spotify_lyrics_id(item_uri: Option<&str>) -> Option<String> {
+/// What gets the own lyrics of a source: the base62 id of a Spotify track or the
+/// URI of a YouTube Music track. `None` keeps the LRCLIB lookup.
+fn source_lyrics_id(item_uri: Option<&str>) -> Option<String> {
+  if let Some(uri) = item_uri.filter(|uri| uri.starts_with("ytmusic:track:")) {
+    return Some(uri.to_string());
+  }
   let id = item_uri?.strip_prefix("spotify:track:")?;
   (id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| id.to_string())
 }
@@ -84,7 +88,7 @@ fn request_track_lyrics(
       title,
       artists,
       duration_secs,
-      spotify_lyrics_id(item_uri),
+      source_lyrics_id(item_uri),
     ));
   } else {
     app.set_lyrics(crate::core::app::LyricsStatus::NotFound, None, false);
@@ -196,7 +200,10 @@ pub struct Driver {
 /// The startup route's data fetch, gated on what the route needs.
 fn fetch_startup_route(app: &mut App) {
   let route = app.get_current_route().id.clone();
-  if !app.availability(route.startup_requirement()).is_available() {
+  if !app
+    .availability(route.startup_requirement(app.active_source))
+    .is_available()
+  {
     return;
   }
   match route {
@@ -321,7 +328,6 @@ impl Driver {
     }
 
     app.update_on_tick(elapsed);
-
     #[cfg(feature = "streaming")]
     app.flush_pending_native_seek();
     app.flush_pending_api_seek();
@@ -531,7 +537,7 @@ impl Driver {
     // track, never as events queued behind it.
     #[cfg(feature = "audio-decode-queue")]
     macro_rules! decoded_device_recovery {
-      ($app:ident, $playback:ident) => {
+      ($app:ident, $playback:ident $(, $pending:ident)?) => {
         // Not while the queue owns the sink: the session below is suspended, and
         // its player is the *same* handle the queue slot is using (see
         // `suspended_context_player`). The queue branch further down recovers it.
@@ -544,11 +550,11 @@ impl Driver {
           use crate::infra::audio::Reopen;
           // Read before the reopen: it swaps in a fresh sink that is paused,
           // empty, and reports no removal. A change already in flight stages a
-          // different track, so its position is the top.
+          // different track, so its position is where that one starts.
           let (position_ms, paused) = $app.$playback.as_ref().map_or((0, false), |s| {
             (
               if s.advancing {
-                0
+                s.resume_at.map_or(0, |start| start.position_ms)
               } else {
                 s.player.position().as_millis() as u64
               },
@@ -562,6 +568,7 @@ impl Driver {
               // as end-of-track and skip a song while the replay is in flight.
               if let Some(s) = $app.$playback.as_mut() {
                 s.advancing = true;
+                $(s.$pending = false;)?
                 s.resume_at = Some(crate::infra::queue::ResumePoint {
                   position_ms,
                   paused,
@@ -593,8 +600,8 @@ impl Driver {
     decoded_device_recovery!(app, local_playback);
     #[cfg(feature = "subsonic")]
     decoded_device_recovery!(app, subsonic_playback);
-    #[cfg(feature = "qobuz")]
-    decoded_device_recovery!(app, qobuz_playback);
+    #[cfg(feature = "progressive-playback")]
+    decoded_device_recovery!(app, progressive_playback, auto_next_pending);
     #[cfg(feature = "youtube")]
     decoded_device_recovery!(app, youtube_playback);
 
@@ -670,10 +677,14 @@ impl Driver {
     #[cfg(feature = "audio-decode-queue")]
     {
       use crate::infra::queue::QueueNowPlaying;
+      let stops = app.stops_after_youtube_music_song();
       let advance = match app.queue_now.as_mut() {
         Some(QueueNowPlaying::Decoded(d))
           if plan::native_queue_advance_due(d.player.is_finished(), d.advancing) =>
         {
+          if stops {
+            app.queue_slot_desired_playing = false;
+          }
           d.advancing = true; // atomic check-and-set: one dispatch only
           Some(d.fetch_id)
         }
@@ -753,7 +764,7 @@ impl Driver {
               $app.suspend_active_decoded_context_for_skip(
                 crate::infra::queue::SuspendCause::AutoAdvance,
               );
-              $app.queue_slot_desired_playing = true;
+              $app.queue_slot_desired_playing = !$app.stops_after_youtube_music_song();
               $app.dispatch_decoded_followup(IoEvent::AdvanceNativeQueue);
             }
             Some(plan::DecodedAdvance::Teardown) => {
@@ -775,14 +786,17 @@ impl Driver {
       IoEvent::AdvanceRemoteContext,
       auto_next_pending
     );
-    #[cfg(feature = "qobuz")]
-    decoded_auto_advance!(
-      app,
-      qobuz_playback,
-      tracks,
-      IoEvent::AdvanceRemoteContext,
-      auto_next_pending
-    );
+    #[cfg(feature = "progressive-playback")]
+    {
+      crate::infra::progressive_playback::on_tick(app);
+      decoded_auto_advance!(
+        app,
+        progressive_playback,
+        tracks,
+        IoEvent::AdvanceRemoteContext,
+        auto_next_pending
+      );
+    }
     #[cfg(feature = "youtube")]
     decoded_auto_advance!(app, youtube_playback, tracks, IoEvent::NextTrack);
 
@@ -810,56 +824,15 @@ impl Driver {
     // `Some`. Drive `song_progress_ms` from its live player, and do NOT let
     // the (paused) librespot position below clobber it. Music's position was
     // set by `update_on_tick`.
-    #[allow(unused_mut)]
-    let mut source_owns_playback = app.apple_music_owns_playback();
-    // The native queue slot owns the sink when playing a decoded track; read
-    // progress from its player first (it may share the suspended context's
-    // player, in which case a per-source block below reads the same value).
-    #[cfg(feature = "audio-decode-queue")]
-    if let Some(crate::infra::queue::QueueNowPlaying::Decoded(d)) = app.queue_now.as_ref() {
-      source_owns_playback = true;
-      app.song_progress_ms = d.player.position().as_millis();
-    }
-    #[allow(unused_variables)]
-    let spotify_queue_slot = app.queue_now_is_spotify();
-    #[cfg(feature = "local-files")]
-    if !spotify_queue_slot {
-      if let Some(local) = app.local_playback.as_ref() {
-        source_owns_playback = true;
-        let position_ms = local.player.position().as_millis();
-        app.song_progress_ms = position_ms;
-      }
-    }
-    #[cfg(feature = "subsonic")]
-    if !spotify_queue_slot {
-      if let Some(subsonic) = app.subsonic_playback.as_ref() {
-        source_owns_playback = true;
-        let position_ms = subsonic.player.position().as_millis();
-        app.song_progress_ms = position_ms;
-      }
-    }
-    #[cfg(feature = "qobuz")]
-    if !spotify_queue_slot {
-      if let Some(qobuz) = app.qobuz_playback.as_ref() {
-        source_owns_playback = true;
-        app.song_progress_ms = qobuz.player.position().as_millis();
-      }
-    }
+    let position_ms = app.active_source_position_ms();
     #[cfg(feature = "internet-radio")]
-    if !spotify_queue_slot {
-      if let Some(radio) = app.radio_playback.as_ref() {
-        source_owns_playback = true;
-        let position_ms = radio.player.position().as_millis();
-        app.song_progress_ms = position_ms;
-      }
-    }
-    #[cfg(feature = "youtube")]
-    if !spotify_queue_slot {
-      if let Some(youtube) = app.youtube_playback.as_ref() {
-        source_owns_playback = true;
-        let position_ms = youtube.player.position().as_millis();
-        app.song_progress_ms = position_ms;
-      }
+    let position_ms = position_ms.or_else(|| {
+      let radio = app.radio_playback.as_ref()?;
+      (!app.queue_owns_playback()).then(|| radio.player.position().as_millis())
+    });
+    let source_owns_playback = app.apple_music_owns_playback() || position_ms.is_some();
+    if let Some(position_ms) = position_ms {
+      app.song_progress_ms = position_ms;
     }
 
     // Persist the active non-Spotify session and the native queue with its playing
@@ -964,9 +937,11 @@ impl Driver {
     if app.spotify_connected {
       // Hand the sidebar to the Spotify worker before the pump waits for
       // Connect registration and the playing track's metadata.
-      app.dispatch(IoEvent::GetPlaylists);
-      app.dispatch(IoEvent::GetUser);
-      app.fetch_mobile_home();
+      app.with_library(crate::core::source::Source::Spotify, |app| {
+        app.dispatch(IoEvent::GetPlaylists);
+        app.dispatch(IoEvent::GetUser);
+        app.fetch_mobile_home();
+      });
       app.dispatch(IoEvent::GetCurrentPlayback);
     }
     // startup_route seeds the nav stack directly (App::new), bypassing the
@@ -1101,9 +1076,15 @@ mod tests {
   #[test]
   fn a_spotify_track_uri_gives_a_lyrics_id() {
     assert_eq!(
-      spotify_lyrics_id(Some("spotify:track:0DiWol3AO6WpXZgp0goxAV")).as_deref(),
+      source_lyrics_id(Some("spotify:track:0DiWol3AO6WpXZgp0goxAV")).as_deref(),
       Some("0DiWol3AO6WpXZgp0goxAV")
     );
+  }
+
+  #[test]
+  fn a_youtube_music_track_asks_for_its_lyrics_by_uri() {
+    let uri = Some("ytmusic:track:dQw4w9WgXcQ");
+    assert_eq!(source_lyrics_id(uri).as_deref(), uri);
   }
 
   #[test]
@@ -1117,7 +1098,7 @@ mod tests {
       Some("youtube:FGBhQbmPwH8"),
       None,
     ] {
-      assert_eq!(spotify_lyrics_id(uri), None, "{uri:?}");
+      assert_eq!(source_lyrics_id(uri), None, "{uri:?}");
     }
   }
 
@@ -1163,6 +1144,29 @@ mod tests {
     );
   }
 
+  #[cfg(feature = "tui")]
+  #[test]
+  fn youtube_music_startup_uses_its_own_login_and_discover_works_for_guests() {
+    use crate::core::test_helpers::{app_on_youtube_music, youtube_music_events};
+    for signed_in in [false, true] {
+      let (mut app, rx) = app_on_youtube_music(signed_in);
+      app.spotify_connected = !signed_in;
+      app.push_navigation_stack(RouteId::Podcasts, ActiveBlock::Podcasts);
+      fetch_startup_route(&mut app);
+      assert_eq!(
+        youtube_music_events(&rx)
+          .iter()
+          .any(|e| matches!(e, IoEvent::GetCurrentUserSavedShows(None))),
+        signed_in
+      );
+      app.push_navigation_stack(RouteId::Discover, ActiveBlock::Discover);
+      fetch_startup_route(&mut app);
+      assert!(youtube_music_events(&rx)
+        .iter()
+        .any(|e| matches!(e, IoEvent::GetMadeForYou)));
+    }
+  }
+
   #[test]
   fn a_spotify_startup_route_fetches_nothing_without_a_session() {
     let (mut app, rx) = app_on(RouteId::AlbumList, ActiveBlock::AlbumList, false);
@@ -1206,6 +1210,91 @@ mod tests {
     assert!(rx
       .try_iter()
       .any(|event| matches!(event, IoEvent::GetMadeForYou)));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  fn quiet_env(now: Instant) -> TickEnv {
+    TickEnv {
+      now,
+      #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
+      viz: None,
+      #[cfg(feature = "art-decode")]
+      cover_art_full_image_support: false,
+      #[cfg(feature = "youtube-video")]
+      video: None,
+    }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn stop_after_current_holds_the_queue_behind_a_youtube_music_song() {
+    for stops in [true, false] {
+      let test = crate::infra::progressive_playback::testing::finished_session(&["a", "b"]).await;
+      let mut app = test.mock.app.lock().await;
+      app.user_config.behavior.keepawake_enabled = false;
+      app.user_config.behavior.stop_after_current_track = stops;
+      app.push_test_native_queue_track(crate::core::test_helpers::queued_track(
+        "ytmusic:track:q",
+        "Queued",
+      ));
+      let now = Instant::now();
+      let mut driver = Driver::new(None, None);
+      // Suppress real last_session.yml persistence during the unit test.
+      driver.last_session_save = Some(now);
+      driver.tick(&mut app, Duration::from_millis(16), quiet_env(now));
+      assert!(app.queue_suspended.is_some());
+      assert_eq!(app.queue_slot_desired_playing, !stops);
+    }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_track_that_failed_to_open_stays_saved_and_does_not_advance() {
+    use crate::infra::audio::{tone, LocalPlayer};
+    use crate::infra::queue::{DecodedQueuePlayback, QueueNowPlaying};
+    let test = crate::infra::progressive_playback::testing::failed_session().await;
+    let mut app = test.mock.app.lock().await;
+    app.user_config.behavior.keepawake_enabled = false;
+    let now = Instant::now();
+    let mut driver = Driver::new(None, None);
+    // Suppress real last_session.yml persistence during the unit test.
+    driver.last_session_save = Some(now);
+    for _ in 0..3 {
+      driver.tick(&mut app, Duration::from_millis(16), quiet_env(now));
+    }
+    let is_playback = |event: &IoEvent| {
+      matches!(
+        event,
+        IoEvent::DecodedFollowup(..) | IoEvent::PrepareNextTrack
+      )
+    };
+    assert!(!test.mock.events.try_iter().any(|event| is_playback(&event)));
+    assert_eq!(app.progressive_playback.as_ref().unwrap().index, 1);
+    assert_eq!(app.song_progress_ms, 90_000);
+    assert_eq!(
+      plan::session_persist_action(app.has_persistable_session(), true, Some(now), now),
+      plan::SessionPersist::None
+    );
+
+    // A queued track plays over the failed one.
+    app.suspend_active_decoded_context_mid_track();
+    let (player, mixer) = LocalPlayer::on_mixer();
+    player.stage_prepared(tone(0.25, 44_100)).unwrap();
+    player.resume();
+    mixer.take(22_050).count();
+    let position_ms = player.position().as_millis();
+    assert!(position_ms > 0);
+    app.queue_now = Some(QueueNowPlaying::Decoded(DecodedQueuePlayback {
+      player: std::sync::Arc::new(player),
+      track: crate::core::test_helpers::queued_track("ytmusic:track:q", "Queued"),
+      advancing: false,
+      fetch_id: 0,
+      tempfile: None,
+      abort_handle: None,
+      quality: None,
+    }));
+    driver.tick(&mut app, Duration::from_millis(16), quiet_env(now));
+    assert_eq!(app.song_progress_ms, position_ms);
   }
 
   #[cfg(feature = "youtube-video")]

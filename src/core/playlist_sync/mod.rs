@@ -168,6 +168,15 @@ impl Unmatched {
   }
 }
 
+/// Whether each account sees its own content under this URI, such as the liked
+/// songs or a mix. After a switch of the channel, a sync would replace all of it.
+pub fn is_personal_list(playlist_uri: &str) -> bool {
+  let Some(id) = playlist_uri.strip_prefix("ytmusic:playlist:") else {
+    return false;
+  };
+  matches!(id, "LM" | "SE") || (id.starts_with("RD") && !id.starts_with("RDCLAK"))
+}
+
 /// Diff one mirror against its master: what to search, add, remove and forget.
 pub fn plan(
   master: &[SyncTrack],
@@ -742,6 +751,18 @@ mod tests {
 
   fn pick_candidate(target: &SyncTrack, candidates: &[SyncTrack]) -> Option<usize> {
     pick_candidate_within(target, candidates, DURATION_TOLERANCE_MS)
+  }
+
+  #[test]
+  fn a_list_that_follows_the_account_is_no_endpoint() {
+    let is_personal = |id: &str| is_personal_list(&format!("ytmusic:playlist:{id}"));
+    for id in ["LM", "SE", "RDPN", "RDMM", "RDTMAK5uy_a"] {
+      assert!(is_personal(id), "{id}");
+    }
+    for id in ["PLgym", "RDCLAK5uy_a", "OLAK5uy_a"] {
+      assert!(!is_personal(id), "{id}");
+    }
+    assert!(!is_personal_list("youtube:playlist:LM"));
   }
 
   #[test]

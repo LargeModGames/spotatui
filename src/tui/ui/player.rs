@@ -408,19 +408,19 @@ fn playbar_supported_controls(app: &App) -> Vec<PlaybarControl> {
     non_spotify_source_playback_active(app),
     app.active_queueable_decoded_source(),
   );
-  if !app.apple_music_owns_playback() {
+  let extra: &[PlaybarControl] = if app.apple_music_owns_playback() {
+    // Music keeps Prev/Next: `App::next_track` and `previous_track` step through
+    // the list a track was started from. Shuffle and repeat stay Music's own.
+    &[PlaybarControl::Prev, PlaybarControl::Next]
+  } else if app.playing_youtube_music_track().is_some() {
+    &[PlaybarControl::Like]
+  } else {
     return controls;
-  }
-  apple_music_controls(controls)
-}
-
-/// Music keeps Prev/Next: `App::next_track` and `previous_track` step through
-/// the list a track was started from. Shuffle and repeat stay Music's own.
-fn apple_music_controls(controls: Vec<PlaybarControl>) -> Vec<PlaybarControl> {
+  };
   PLAYBAR_CONTROLS
     .iter()
     .copied()
-    .filter(|c| controls.contains(c) || matches!(c, PlaybarControl::Prev | PlaybarControl::Next))
+    .filter(|control| controls.contains(control) || extra.contains(control))
     .collect()
 }
 
@@ -472,7 +472,7 @@ fn playbar_supported_controls_for(
   // than the paused librespot (see `App::toggle_playback` / `App::increase_volume`).
   // Prev/Next/Shuffle/Repeat additionally need a finite track queue to act on,
   // which internet radio (an endless stream) and the native queue slot don't
-  // have. Liking needs a Spotify item id, which no decoded source has.
+  // have. Liking needs an account: `playbar_supported_controls` adds it.
   controls.retain(|control| match control {
     PlaybarControl::PlayPause | PlaybarControl::VolumeDown | PlaybarControl::VolumeUp => true,
     PlaybarControl::Prev
@@ -602,8 +602,8 @@ fn non_spotify_source_playback_active(app: &App) -> bool {
     return true;
   }
 
-  #[cfg(feature = "qobuz")]
-  if app.qobuz_playback.is_some() {
+  #[cfg(feature = "progressive-playback")]
+  if app.progressive_playback.is_some() {
     return true;
   }
 
@@ -1025,31 +1025,45 @@ fn draw_subsonic_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
   render_local_playbar(f, app, layout_chunk, &view);
 }
 
-/// Render the playbar for an active Qobuz playback session; the download
+/// The liked icon before the name of a liked song, as in the Spotify playbar.
+#[cfg(feature = "audio-decode-queue")]
+fn name_with_liked_icon(app: &App, uri: Option<&str>, name: String) -> String {
+  if uri.is_some_and(|uri| app.liked_song_ids_set().contains(uri)) {
+    format!("{}{name}", app.user_config.padded_liked_icon())
+  } else {
+    name
+  }
+}
+
+/// Render the playbar for an active progressive session; the download
 /// window (`advancing`) shows as a loading suffix, like the queue slot.
-#[cfg(feature = "qobuz")]
-fn draw_qobuz_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
-  let Some(qobuz) = app.qobuz_playback.as_ref() else {
+#[cfg(feature = "progressive-playback")]
+fn draw_progressive_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
+  let Some(session) = app.progressive_playback.as_ref() else {
     return;
   };
-  let track = qobuz.current();
+  let track = session.current();
   let name = track.map(|t| t.name.clone()).unwrap_or_default();
+  let uri = track.and_then(|t| t.uri.as_deref());
   let view = LocalPlaybarView {
-    source_label: "Qobuz",
-    name: if qobuz.advancing {
+    source_label: app
+      .strings()
+      .sidebar
+      .source_label(session.provider.source()),
+    name: if session.advancing && !session.has_failed() {
       app.strings().screens.loading_track(&name)
     } else {
-      name
+      name_with_liked_icon(app, uri, name)
     },
     artists: track.map(|t| t.artists.join(", ")).unwrap_or_default(),
-    is_playing: !qobuz.player.is_paused(),
-    position_ms: qobuz.player.position().as_millis(),
+    is_playing: !session.is_paused(),
+    position_ms: session.restore_point().position_ms.into(),
     duration_ms: track.map(|t| t.duration_ms).unwrap_or(0),
     volume_percent: app.runtime_state.volume_percent,
-    queue_position: (qobuz.tracks.len() > 1).then(|| (qobuz.index + 1, qobuz.tracks.len())),
+    queue_position: (session.tracks.len() > 1).then(|| (session.index + 1, session.tracks.len())),
     live: false,
     show_modes: true,
-    quality: qobuz.quality.map(|q| q.label()),
+    quality: session.quality.clone(),
   };
   render_local_playbar(f, app, layout_chunk, &view);
 }
@@ -1145,7 +1159,7 @@ fn render_local_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect, view: 
     Some((current, total)) => format!(" | {current}/{total}"),
     None => String::new(),
   };
-  // Decoded (Local / Subsonic / YouTube) shuffle + repeat, worded like the
+  // Decoded (all but Internet Radio) shuffle + repeat, worded like the
   // Spotify playbar (Off / Track / All). Each carries its own ` | Label: value`
   // prefix (values pre-padded to the `{:-3}` / `{:-5}` widths so the default
   // template reproduces today's output byte-for-byte); contexts without the
@@ -1357,7 +1371,8 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
         .screens
         .loading_track(d.track.display_name(app.strings()))
     } else {
-      d.track.display_name(app.strings()).to_owned()
+      let name = d.track.display_name(app.strings()).to_owned();
+      name_with_liked_icon(app, d.track.uri.as_deref(), name)
     };
     let view = LocalPlaybarView {
       source_label,
@@ -1414,10 +1429,10 @@ pub fn draw_playbar(f: &mut Frame<'_>, app: &App, layout_chunk: Rect) {
     return;
   }
 
-  // Qobuz playback likewise renders from its own session state.
-  #[cfg(feature = "qobuz")]
-  if app.qobuz_playback.is_some() {
-    draw_qobuz_playbar(f, app, layout_chunk);
+  // A progressive session (Qobuz, YouTube Music) likewise renders from its own state.
+  #[cfg(feature = "progressive-playback")]
+  if app.progressive_playback.is_some() {
+    draw_progressive_playbar(f, app, layout_chunk);
     return;
   }
 
@@ -2072,6 +2087,24 @@ mod tests {
     ] {
       assert!(!controls.contains(&absent), "{absent:?} offered");
     }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_queued_track_has_the_like_button_only_on_youtube_music() {
+    use crate::core::test_helpers::{play_on_youtube_music, youtube_music_track};
+    let mut app = App::default();
+    play_on_youtube_music(&mut app, youtube_music_track("song1", "Song One"));
+    let controls = playbar_supported_controls(&app);
+    assert!(controls.contains(&PlaybarControl::Like));
+    assert!(!controls.contains(&PlaybarControl::Shuffle));
+
+    let local = crate::core::plugin_api::TrackInfo {
+      uri: Some("file:///music/song.flac".to_string()),
+      ..youtube_music_track("song1", "Song One")
+    };
+    play_on_youtube_music(&mut app, local);
+    assert!(!playbar_supported_controls(&app).contains(&PlaybarControl::Like));
   }
 
   #[test]
@@ -2794,6 +2827,21 @@ mod tests {
     let party = render_playbar_template(&app, false, &party_values);
     assert!(party.ends_with(" | HostNameXY"));
     assert!(!party.contains(['\n', '\r', '\t']));
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_track_that_failed_to_open_shows_its_start_and_no_loading_text() {
+    use ratatui::{backend::TestBackend, Terminal};
+    let test = crate::infra::progressive_playback::testing::failed_session().await;
+    let app = test.mock.app.lock().await;
+    let mut terminal = Terminal::new(TestBackend::new(100, 6)).unwrap();
+    terminal
+      .draw(|frame| draw_progressive_playbar(frame, &app, frame.area()))
+      .unwrap();
+    let screen = format!("{}", terminal.backend());
+    assert!(screen.contains("1:30/3:00"), "{screen}");
+    assert!(!screen.contains("loading"), "{screen}");
   }
 
   #[test]

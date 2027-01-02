@@ -10,17 +10,24 @@
 // `subsonic` and `qobuz` pull in, so the player is reachable from each source.
 #[cfg(feature = "audio-decode")]
 mod player;
+#[cfg(all(test, feature = "youtube-music"))]
+pub(crate) use player::stream_tests::tone;
 #[cfg(all(test, feature = "local-files", feature = "internet-radio"))]
 pub(crate) use player::tests::write_wav;
 #[cfg(feature = "audio-decode")]
 pub use player::LocalPlayer;
-#[cfg(any(feature = "internet-radio", feature = "qobuz"))]
+#[cfg(any(feature = "internet-radio", feature = "progressive-playback"))]
 pub use player::PreparedStream;
+#[cfg(feature = "progressive-playback")]
+pub use player::QueuedTrack;
 #[cfg(feature = "audio-decode-queue")]
 pub use player::Reopen;
 
 #[cfg(any(feature = "local-files", feature = "internet-radio"))]
 pub(crate) mod handoff;
+
+#[cfg(feature = "progressive-playback")]
+pub mod progressive;
 
 #[cfg(any(feature = "audio-viz", feature = "audio-viz-cpal"))]
 mod analyzer;
@@ -40,6 +47,7 @@ pub use winamp::{scope, WinampSpectrum};
 /// The gain for a volume percent: librespot's `VolumeCtrl::Log` mapping over
 /// a 60 dB range (`1000^(p/100 - 1)`), which the native player uses by default.
 /// 0% is silence, 100% is the file level, and 80% is about -12 dB.
+/// A phone always plays at the file level: its volume buttons are the control.
 #[cfg(any(
   feature = "audio-decode",
   all(
@@ -50,6 +58,7 @@ pub use winamp::{scope, WinampSpectrum};
 pub fn volume_gain(percent: u8) -> f32 {
   const DB_RATIO: f64 = 1000.0;
   match percent {
+    _ if crate::core::user_config::IS_PHONE => 1.0,
     0 => 0.0,
     p if p >= 100 => 1.0,
     p => ((f64::from(p) / 100.0 - 1.0) * DB_RATIO.ln()).exp() as f32,

@@ -6,7 +6,7 @@ import type { BrowseShelf } from "./BrowseShelf";
  */
 export type BrowsePage = { 
 /**
- * `spotify:page:<id>`.
+ * `spotify:page:<id>` or `ytmusic:page:<id>`.
  */
 uri: string, title: string, 
 /**

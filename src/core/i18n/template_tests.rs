@@ -351,6 +351,18 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
       ["SENTINEL_QUERY_中"]
     );
     check!(
+      "popups.ytmusic_signed_in_as",
+      strings.popups.ytmusic_signed_in_as("SENTINEL_NAME_中"),
+      ["SENTINEL_NAME_中"]
+    );
+    check!(
+      "popups.ytmusic_channel_controls",
+      strings
+        .popups
+        .ytmusic_channel_controls("SENTINEL_DOWN_中", "SENTINEL_UP_中"),
+      ["SENTINEL_DOWN_中", "SENTINEL_UP_中"]
+    );
+    check!(
       "popups.mirror_onto",
       strings.popups.mirror_onto("SENTINEL_NAME_中"),
       ["SENTINEL_NAME_中"]
@@ -824,6 +836,11 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
       ["SENTINEL_KEY_中"]
     );
     check!(
+      "sidebar.empty_youtube_music",
+      strings.sidebar.empty_youtube_music("SENTINEL_KEY_中"),
+      ["SENTINEL_KEY_中"]
+    );
+    check!(
       "status_app.audio_backend_failed",
       strings.status.app.audio_backend_failed("SENTINEL_ERROR_中"),
       ["SENTINEL_ERROR_中"]
@@ -1105,11 +1122,66 @@ fn every_typed_message_fills_its_placeholders_and_preserves_all_arguments() {
       ["SENTINEL_ERROR_中"]
     );
     check!(
-      "status_infra.qobuz_audio_unavailable",
+      "status_infra.stream_audio_unavailable",
       strings
         .status
         .infra
-        .qobuz_audio_unavailable("SENTINEL_ERROR_中"),
+        .stream_audio_unavailable("SENTINEL_SOURCE_中", "SENTINEL_ERROR_中"),
+      ["SENTINEL_SOURCE_中", "SENTINEL_ERROR_中"]
+    );
+    check!(
+      "status_infra.stream_no_tracks",
+      strings.status.infra.stream_no_tracks("SENTINEL_SOURCE_中"),
+      ["SENTINEL_SOURCE_中"]
+    );
+    check!(
+      "status_infra.stream_uri_invalid",
+      strings
+        .status
+        .infra
+        .stream_uri_invalid("SENTINEL_SOURCE_中"),
+      ["SENTINEL_SOURCE_中"]
+    );
+    check!(
+      "status_infra.stream_replay_failed",
+      strings
+        .status
+        .infra
+        .stream_replay_failed("SENTINEL_SOURCE_中"),
+      ["SENTINEL_SOURCE_中"]
+    );
+    check!(
+      "status_infra.ytmusic_failed",
+      strings.status.infra.ytmusic_failed("SENTINEL_ERROR_中"),
+      ["SENTINEL_ERROR_中"]
+    );
+    check!(
+      "status_infra.ytmusic_sign_in_open",
+      strings
+        .status
+        .infra
+        .ytmusic_sign_in_open("SENTINEL_BROWSER_中"),
+      ["SENTINEL_BROWSER_中"]
+    );
+    check!(
+      "status_infra.ytmusic_signed_in",
+      strings.status.infra.ytmusic_signed_in("SENTINEL_NAME_中"),
+      ["SENTINEL_NAME_中"]
+    );
+    check!(
+      "status_infra.ytmusic_sign_in_failed",
+      strings
+        .status
+        .infra
+        .ytmusic_sign_in_failed("SENTINEL_ERROR_中"),
+      ["SENTINEL_ERROR_中"]
+    );
+    check!(
+      "status_infra.ytmusic_sign_out_failed",
+      strings
+        .status
+        .infra
+        .ytmusic_sign_out_failed("SENTINEL_ERROR_中"),
       ["SENTINEL_ERROR_中"]
     );
     check!(

@@ -69,13 +69,13 @@ impl Default for App {
       last_played_album: None,
       selected_album_simplified: None,
       selected_album_full: None,
-      library: Library {
-        saved_tracks: ScrollableResultPages::new(),
-        saved_albums: ScrollableResultPages::new(),
-        saved_shows: ScrollableResultPages::new(),
-        saved_artists: ScrollableResultPages::new(),
-        show_episodes: ScrollableResultPages::new(),
-      },
+      library: Library::default(),
+      library_source: Source::Spotify,
+      parked_library: ParkedLibrary::default(),
+      youtube_music_account: YouTubeMusicAccount::default(),
+      youtube_music_library_epoch: 0,
+      #[cfg(feature = "youtube-music")]
+      youtube_music: None,
       liked_song_ids_set: HashSet::new(),
       liked_lookup_pending: HashSet::new(),
       liked_lookup_worker_running: false,
@@ -122,7 +122,8 @@ impl Default for App {
       recommendations_seed: "".to_string(),
       radio_seed_id: None,
       track_table_epoch: 0,
-      radio_epoch: None,
+      radio_request: None,
+      page_request: None,
       source_track_table_load_epoch: None,
       search_results: SearchResult::default(),
       song_progress_ms: 0,
@@ -251,8 +252,8 @@ impl Default for App {
       local_playback: None,
       #[cfg(feature = "subsonic")]
       subsonic_playback: None,
-      #[cfg(feature = "qobuz")]
-      qobuz_playback: None,
+      #[cfg(feature = "progressive-playback")]
+      progressive_playback: None,
       #[cfg(feature = "internet-radio")]
       radio_playback: None,
       #[cfg(feature = "internet-radio")]
@@ -271,6 +272,7 @@ impl Default for App {
       decoded_sink_claim: None,
       #[cfg(any(feature = "local-files", feature = "internet-radio"))]
       decoded_start_generation: 0,
+      requested_starts: 0,
       #[cfg(feature = "streaming")]
       streaming_recovery_tx: None,
       #[cfg(feature = "streaming")]
@@ -322,6 +324,7 @@ impl Default for App {
       display_revisions: DisplayRevisions::default(),
       playback_view: (None, 0, None, false, None, None),
       queue_track_view: None,
+      youtube_music_queue_view: None,
       plugin_screens: std::collections::BTreeMap::new(),
       pending_plugin_screen_keys: Vec::new(),
       plugin_playbar_segments: std::collections::BTreeMap::new(),
@@ -348,6 +351,7 @@ impl App {
   #[cfg(all(test, feature = "tui"))]
   pub(crate) fn under_source(mut self, source: Source) -> App {
     self.active_source = source;
+    self.show_library_of_source();
     self
   }
 
@@ -481,6 +485,7 @@ impl App {
       state_path,
       spotify_connected,
       active_source,
+      library_source: library_of(active_source),
       navigation_stack: vec![startup_route],
       playlist_sort,
       album_sort,

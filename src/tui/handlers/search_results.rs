@@ -321,7 +321,7 @@ fn selected_search_show_row(app: &App) -> Option<&ShowInfo> {
   app.search_results().shows.as_ref()?.items.get(index)
 }
 
-/// The highlighted show's Spotify id, for the save/unsave keys.
+/// The highlighted show's id, for the save/unsave keys.
 fn selected_search_show_id(app: &App) -> Option<String> {
   selected_search_show_row(app)?.id.clone()
 }
@@ -412,7 +412,11 @@ fn handle_recommended_tracks(app: &mut App) {
           .and_then(|paged| paged.items.get(index))
           .and_then(|track| Some((track.id.clone()?, track.name.clone())));
         if let Some((id, name)) = identity {
-          app.apply(Action::RecommendFromTrackId { id, name });
+          app.apply(Action::RecommendFromTrackId {
+            id,
+            name,
+            play: true,
+          });
         }
       };
     }
@@ -1103,6 +1107,84 @@ mod youtube_tests {
     });
     app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
     (app, rx, dir)
+  }
+
+  #[test]
+  fn the_keys_of_the_search_results_reach_youtube_music_including_podcasts() {
+    use crate::core::plugin_api::{AlbumInfo, ArtistInfo};
+    use crate::core::test_helpers::{
+      app_on_youtube_music, youtube_music_events, youtube_music_track,
+    };
+    let (mut app, rx) = app_on_youtube_music(true);
+    app.set_search_results(crate::core::app::SearchResult {
+      tracks: Some(Paged {
+        items: vec![youtube_music_track("song1", "Song One")],
+        total: 1,
+        ..Default::default()
+      }),
+      albums: Some(Paged {
+        items: vec![AlbumInfo {
+          id: Some("ytmusic:album:MPREb_1".to_string()),
+          ..Default::default()
+        }],
+        total: 1,
+        ..Default::default()
+      }),
+      artists: Some(Paged {
+        items: vec![ArtistInfo {
+          id: Some("ytmusic:artist:UC1".to_string()),
+          ..Default::default()
+        }],
+        total: 1,
+        ..Default::default()
+      }),
+      shows: Some(Paged {
+        items: vec![ShowInfo {
+          id: Some("ytmusic:show:PLtalk".to_string()),
+          ..Default::default()
+        }],
+        total: 1,
+        ..Default::default()
+      }),
+      ..Default::default()
+    });
+    app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
+
+    app.view.search_hovered_block = SearchResultBlock::SongSearch;
+    for (key, block) in [
+      (Key::Down, SearchResultBlock::AlbumSearch),
+      (Key::Down, SearchResultBlock::ShowSearch),
+      (Key::Down, SearchResultBlock::SongSearch),
+      (Key::Up, SearchResultBlock::ShowSearch),
+      (Key::Up, SearchResultBlock::AlbumSearch),
+      (Key::Right, SearchResultBlock::PlaylistSearch),
+      (Key::Down, SearchResultBlock::ShowSearch),
+    ] {
+      handler(key, &mut app);
+      assert_eq!(app.view.search_hovered_block, block, "{key:?}");
+    }
+
+    for (block, keys) in [
+      (SearchResultBlock::SongSearch, "sr"),
+      (SearchResultBlock::AlbumSearch, "\nwD"),
+      (SearchResultBlock::ArtistSearch, "\nwDr"),
+      (SearchResultBlock::ShowSearch, "\nwD"),
+    ] {
+      app.view.search_hovered_block = block;
+      app.view.search_selected_block = SearchResultBlock::Empty;
+      handler(Key::Enter, &mut app);
+      assert!(youtube_music_events(&rx).is_empty());
+      for key in keys.chars() {
+        let key = if key == '\n' {
+          Key::Enter
+        } else {
+          Key::Char(key)
+        };
+        handler(key, &mut app);
+        let block = &app.view.search_selected_block;
+        assert_eq!(youtube_music_events(&rx).len(), 1, "{block:?} {key:?}");
+      }
+    }
   }
 
   fn uris(ids: &[&str]) -> Vec<String> {

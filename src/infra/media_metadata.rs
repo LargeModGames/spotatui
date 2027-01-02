@@ -306,21 +306,23 @@ fn source_playback_snapshot(
     ));
   }
 
-  #[cfg(feature = "qobuz")]
-  if let Some(qobuz) = app.qobuz_playback.as_ref() {
-    let track = qobuz.tracks.get(qobuz.index)?;
-    return Some(source_snapshot(
+  #[cfg(feature = "progressive-playback")]
+  if let Some(session) = app.progressive_playback.as_ref() {
+    let track = session.tracks.get(session.index)?;
+    let mut snapshot = source_snapshot(
       track.name.clone(),
       track.artists.clone(),
       track.album.clone(),
       track.duration_ms as u32,
       track.uri.clone(),
       track.image_url.clone(),
-      qobuz.player.position().as_millis(),
+      session.restore_point().position_ms.into(),
       // Until the new stream commits, the sink still holds the old track.
-      !qobuz.player.is_paused() && !qobuz.advancing,
+      !session.is_paused() && !session.advancing,
       app,
-    ));
+    );
+    snapshot.context_uri = session.context.clone();
+    return Some(snapshot);
   }
 
   #[cfg(feature = "youtube")]
@@ -443,8 +445,18 @@ fn source_snapshot(
       image_url,
       duration_ms,
     },
-    item_kind: PlaybackItemKind::Track,
-    item_id: None,
+    item_kind: if item_uri
+      .as_deref()
+      .is_some_and(|uri| uri.starts_with("ytmusic:episode:"))
+    {
+      PlaybackItemKind::Episode
+    } else {
+      PlaybackItemKind::Track
+    },
+    // Only a source with an account library has ids that can be liked.
+    item_id: item_uri
+      .clone()
+      .filter(|uri| uri.starts_with("ytmusic:track:")),
     item_uri,
     context_uri: None,
     source: PlaybackSource::ExternalDevice,
@@ -657,6 +669,15 @@ pub(crate) mod tests {
     for param in ["u=", "t=", "s="] {
       assert!(!url.contains(param), "{url}");
     }
+  }
+
+  #[cfg(feature = "youtube-music")]
+  #[tokio::test]
+  async fn a_track_that_failed_to_open_is_paused_at_its_start() {
+    let test = crate::infra::progressive_playback::testing::failed_session().await;
+    let app = test.mock.app.lock().await;
+    let snapshot = current_playback_snapshot(&app).unwrap();
+    assert_eq!((snapshot.progress_ms, snapshot.is_playing), (90_000, false));
   }
 
   #[cfg(feature = "audio-decode")]

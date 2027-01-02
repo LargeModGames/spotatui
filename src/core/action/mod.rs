@@ -37,6 +37,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::app::YouTubeMusicRequest;
 use crate::core::plugin_api::{PluginPopup, PluginScreenContent, ShowInfo, TrackInfo};
 use crate::core::sort::{SortContext, SortField};
 use crate::core::source::Source;
@@ -262,6 +263,8 @@ pub enum Action {
   /// Open a resource page (album/artist/show/playlist) by id. Never starts
   /// playback; Open and Play stay disjoint.
   Open(OpenTarget),
+  /// A sidebar playlist held under the pointer or cursor. Never navigates.
+  PrefetchPlaylist(String),
   /// Open a show's episode list from a snapshot the producer holds
   /// ([`OpenTarget::Show`] only knows an id). Top-level because `ShowInfo`
   /// has no `Eq`.
@@ -271,7 +274,7 @@ pub enum Action {
   OpenLibrary(LibraryTarget),
   /// Fetch Spotify's "Browse all" tiles; a no-op while they load and after they landed.
   FetchBrowseCategories,
-  /// Fetch a browse page by its `spotify:page:` URI; any other URI is ignored.
+  /// Fetch a browse page by its `spotify:page:` or `ytmusic:page:` URI; any other URI is ignored.
   OpenBrowsePage {
     uri: String,
   },
@@ -279,6 +282,8 @@ pub enum Action {
   /// the sidebar data that source needs. Browse scope only: never
   /// interrupts playback.
   SelectSource(Source),
+  /// Sign in to YouTube Music, sign out, or change the channel.
+  YouTubeMusic(YouTubeMusicRequest),
   /// Open the add-to-playlist picker for the track table's current
   /// selection; resolved from the selection at apply time.
   OpenAddTrackDialog,
@@ -326,10 +331,13 @@ pub enum Action {
     id: String,
     name: String,
   },
-  /// Like [`Action::RecommendFromTrack`] but prepends no context row.
+  /// Like [`Action::RecommendFromTrack`] but prepends no context row. A
+  /// frontend that shows the page again sends `play: false`; only a YouTube
+  /// Music radio starts to play at all.
   RecommendFromTrackId {
     id: String,
     name: String,
+    play: bool,
   },
   /// Always starts in host-only control; [`Action::TogglePartyControlMode`]
   /// is the only mode change.

@@ -8,6 +8,17 @@ pub struct QueueState {
   pub queue: Vec<PlayableInfo>,
 }
 
+/// The queue as of the most recent display revision. Only the native rows
+/// support reordering and removal.
+#[cfg(feature = "gui")]
+pub(crate) struct QueueView<'a> {
+  pub spotify: Option<&'a QueueState>,
+  pub native: &'a Arc<Vec<TrackInfo>>,
+  pub now: Option<&'a TrackInfo>,
+  #[allow(dead_code)]
+  pub youtube_music: Option<&'a [TrackInfo]>,
+}
+
 /// Reloads of a queue slot that Spirc moved away from, before it is left alone.
 #[cfg(feature = "streaming")]
 const MAX_RELOADS: u8 = 2;
@@ -26,6 +37,50 @@ pub(crate) enum SlotLoad {
 }
 
 impl App {
+  /// The next 20 rows, like the Spotify mirror. A suspended list resumes at
+  /// its parked index. An empty slice means that this list has no more rows.
+  pub(crate) fn youtube_music_up_next(&self) -> Option<&[TrackInfo]> {
+    #[cfg(feature = "youtube-music")]
+    if let Some(session) = self.progressive_playback.as_ref() {
+      use crate::core::queue::SuspendedContext;
+      use crate::infra::queue::SuspendCause;
+      if session.provider.source() != Source::YouTubeMusic || self.apple_music_owns_playback() {
+        return None;
+      }
+      let start = match &self.queue_suspended {
+        Some(SuspendedContext::Progressive { resume_index, .. }) => *resume_index,
+        None if !self.queue_owns_playback() && !session.suspended => {
+          session.row_after_queue(self.decoded_repeat, SuspendCause::AutoAdvance)
+        }
+        _ => return None,
+      };
+      let remaining = start
+        .and_then(|i| session.tracks.get(i..))
+        .unwrap_or_default();
+      let limit = if self.decoded_repeat == RepeatMode::Track {
+        1
+      } else {
+        20
+      };
+      return Some(&remaining[..remaining.len().min(limit)]);
+    }
+    None
+  }
+
+  /// Stop After Current Track holds all that comes after a YouTube Music song.
+  #[cfg(feature = "audio-decode-queue")]
+  pub(crate) fn stops_after_youtube_music_song(&self) -> bool {
+    self.user_config.behavior.stop_after_current_track
+      && self.playing_youtube_music_item().is_some()
+  }
+
+  /// A locally known YouTube Music queue needs no Spotify request.
+  pub(crate) fn uses_youtube_music_queue(&self) -> bool {
+    self.youtube_music_up_next().is_some()
+      || self.playing_youtube_music_item().is_some()
+      || (!self.spotify_connected && self.active_source == Source::YouTubeMusic)
+  }
+
   pub(crate) fn spotify_queue(&self) -> Option<&QueueState> {
     self.queue.as_ref()
   }
@@ -50,11 +105,19 @@ impl App {
 
   /// Edit the rows from `first` on. The saved song is row 0, so later rows leave its restore alone.
   pub(super) fn native_queue_mut_from(&mut self, first: usize) -> &mut Vec<TrackInfo> {
-    self.display_revisions.bump(DisplayDomain::Queue);
+    self.note_native_queue_edit();
     if first == 0 {
       self.cancel_queue_restore();
     }
     Arc::make_mut(&mut self.native_queue)
+  }
+
+  /// The plugins see the native rows only together with a YouTube Music list.
+  fn note_native_queue_edit(&mut self) {
+    self.display_revisions.bump(DisplayDomain::Queue);
+    if self.uses_youtube_music_queue() {
+      self.plugin_data_generations.bump(PluginDataKind::Queue);
+    }
   }
 
   #[cfg(any(test, feature = "tui", feature = "gui"))]
@@ -62,7 +125,7 @@ impl App {
     &mut self,
     queue: crate::core::persisted_playback::SessionQueue,
   ) {
-    self.display_revisions.bump(DisplayDomain::Queue);
+    self.note_native_queue_edit();
     self.native_queue = queue.waiting;
     self.pending_queue_resume = queue.resume;
   }
@@ -308,14 +371,15 @@ impl App {
     Some(self.native_queue_mut().remove(0))
   }
 
-  /// Add an item to the Spotify Web API queue of the active device.
+  /// Add an item to the Spotify Web API queue of the active device. A YouTube
+  /// Music track goes to the queue of spotatui, once its title is known.
   pub(crate) fn add_to_spotify_queue(&mut self, uri: String) {
     if self.apple_music_owns_playback() || uri.starts_with("applemusic:") {
       self.set_status_message(self.strings().status.app.music_cannot_queue, 4);
       return;
     }
     // No device holds a Spotify queue while the native backend is parked.
-    if self.native_parked_owns_context() {
+    if provider_of(&uri) == Source::Spotify && self.native_parked_owns_context() {
       self.refuse_parked_gesture();
     } else {
       self.dispatch(IoEvent::AddItemToQueue(uri));
@@ -471,7 +535,7 @@ impl App {
   /// Empty the native queue; the playing slot and a suspended context stay.
   pub(crate) fn clear_native_queue(&mut self) {
     if !self.native_queue.is_empty() {
-      self.display_revisions.bump(DisplayDomain::Queue);
+      self.note_native_queue_edit();
       self.native_queue = Arc::default();
       self.cancel_queue_restore();
     }
@@ -664,8 +728,8 @@ impl App {
   }
 
   /// The queue slot's player when it is playing a *decoded* queued track (local /
-  /// Subsonic / Qobuz / YouTube). `None` for a Spotify slot or an empty slot. Gated
-  /// on exactly those four sources: they are the decoded ones a queue item can
+  /// Subsonic / Qobuz / YouTube / YouTube Music). `None` for a Spotify slot or an empty slot. Gated
+  /// on exactly those five sources: they are the decoded ones a queue item can
   /// name, so a build whose only decoded source is internet radio has no
   /// decoded slot to look up.
   #[cfg(feature = "audio-decode-queue")]
@@ -709,10 +773,11 @@ impl App {
     }
   }
 
-  /// A `"{name} - {artists}"` label for the track playing through the queue slot,
-  /// for the Queue screen's "Now playing" row. `None` when the slot is empty.
+  /// The queue screen's current item from a native slot or a YouTube Music list.
   pub fn queue_now_display(&self) -> Option<String> {
-    let track = self.queue_now_track()?;
+    let track = self
+      .queue_now_track()
+      .or_else(|| self.playing_youtube_music_item())?;
     Some(format!(
       "{} - {}",
       track.display_name(self.strings()),

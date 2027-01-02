@@ -219,6 +219,12 @@ impl App {
               crate::core::user_config::qobuz_quality_from_label(v);
           }
         }
+        #[cfg(feature = "youtube-music")]
+        "behavior.ytmusic_history" => {
+          if let SettingValue::Bool(v) = &setting.value {
+            self.user_config.behavior.ytmusic_history = *v;
+          }
+        }
         "behavior.playback_poll_seconds" => {
           if let SettingValue::Number(v) = &setting.value {
             self.user_config.behavior.playback_poll_seconds = (*v).max(1) as u64;

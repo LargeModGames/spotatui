@@ -1,7 +1,10 @@
 use super::requests::is_rate_limited_error;
-use super::{ids, IoEvent, Network};
-use crate::core::app::{ActiveBlock, BrowseCategory, BrowsePage, DiscoverShelf, RouteId, UserInfo};
+use super::Network;
+use crate::core::app::{
+  ActiveBlock, BrowseCategory, BrowsePage, DiscoverShelf, LockLibrary, RouteId, UserInfo,
+};
 use crate::core::plugin_api::TrackInfo;
+use crate::core::source::Source;
 use anyhow::anyhow;
 
 use crate::infra::network::mapping::map_cursor_page;
@@ -41,11 +44,11 @@ impl Network {
   /// session before it gets here) and keeps only the shared funnel. A
   /// frontend loads the profile through `IoEvent::GetUser` instead.
   pub(super) async fn ensure_user_loaded(&self) {
-    if self.app.lock().await.user().is_some() {
+    if self.app.lock().await.user_of(Source::Spotify).is_some() {
       return;
     }
     match self.spotify_get_typed::<PrivateUser>("me", &[]).await {
-      Ok(user) => *self.app.lock().await.user_mut() = Some(user_info(user)),
+      Ok(user) => *self.app.lock_library(Source::Spotify).await.user_mut() = Some(user_info(user)),
       Err(error) => log::debug!("profile unavailable for playlist access checks: {error}"),
     }
   }
@@ -148,12 +151,12 @@ impl UserNetwork for Network {
   async fn get_user(&mut self) {
     match self.spotify_get_typed::<PrivateUser>("me", &[]).await {
       Ok(user) => {
-        *self.app.lock().await.user_mut() = Some(user_info(user));
+        *self.app.lock_library(Source::Spotify).await.user_mut() = Some(user_info(user));
       }
       Err(e) => {
         let err = anyhow!(e);
         if is_rate_limited_error(&err) {
-          let mut app = self.app.lock().await;
+          let mut app = self.app.lock_library(Source::Spotify).await;
           let strings = app.strings();
           app.set_status_message(strings.status.infra.spotify_profile_retry, 6);
           return;
@@ -218,7 +221,7 @@ impl UserNetwork for Network {
     let result = self
       .spotify_get_typed::<BrowseCategories>("browse/categories", &[])
       .await;
-    let mut app = self.app.lock().await;
+    let mut app = self.app.lock_library(Source::Spotify).await;
     match result {
       Ok(answer) => app.end_browse_categories_fetch(Some(answer.categories)),
       Err(error) => {
@@ -231,14 +234,19 @@ impl UserNetwork for Network {
   async fn get_browse_page(&mut self, uri: String, generation: u64) {
     // Rapid navigation can replace a page while it waits on the worker.
     // Skip the request entirely, and still check again when it lands.
-    if !self.app.lock().await.browse_page_is_current(generation) {
+    if !self
+      .app
+      .lock_library(Source::Spotify)
+      .await
+      .browse_page_is_current(generation)
+    {
       return;
     }
     let id = uri.strip_prefix("spotify:page:").unwrap_or(&uri);
     let result = self
       .spotify_get_typed::<BrowsePage>(&format!("browse/pages/{id}"), &[])
       .await;
-    let mut app = self.app.lock().await;
+    let mut app = self.app.lock_library(Source::Spotify).await;
     match result {
       Ok(page) => {
         app.end_browse_page_fetch(generation, Some(page));
@@ -253,7 +261,11 @@ impl UserNetwork for Network {
 
   async fn get_recently_played(&mut self, navigate: bool) {
     let limit = self.large_search_limit;
-    let read = self.app.lock().await.begin_recently_played_read();
+    let read = self
+      .app
+      .lock_library(Source::Spotify)
+      .await
+      .begin_recently_played_read();
     match self
       .spotify_get_typed::<CursorBasedPage<PlayHistory>>(
         "me/player/recently-played",
@@ -263,46 +275,21 @@ impl UserNetwork for Network {
     {
       Ok(recently_played) => {
         let domain_page = map_cursor_page(&recently_played, |ph| TrackInfo::from(&ph.track));
-        let mut app = self.app.lock().await;
-        // A newer read already wrote the history; an opened page still opens.
-        if !app.land_recently_played_read(read) {
-          if navigate {
-            app.push_navigation_stack(RouteId::RecentlyPlayed, ActiveBlock::RecentlyPlayed);
-          }
-          return;
-        }
-        // Check if these tracks are liked.
-        let track_check =
-          ids::track_check_ids(recently_played.items.iter().map(|ph| ph.track.id.as_ref()));
-        if !track_check.is_empty() {
-          app.dispatch(IoEvent::CurrentUserSavedTracksContains(track_check));
-        }
-        app.recently_played = Some(domain_page);
-        app.set_last_played_context(
-          recently_played
-            .items
-            .first()
-            .and_then(|played| played.context.as_ref())
-            .map(|context| context.uri.clone()),
-        );
-        app.set_last_played_album(
-          recently_played
-            .items
-            .first()
-            .and_then(|played| played.track.album.id.as_ref())
-            .map(|id| id.uri()),
-        );
-        app.sort_recently_played_items();
-        app.bump_display(crate::core::app::DisplayDomain::RecentlyPlayed);
-        app
-          .plugin_data_generations
-          .bump(crate::core::app::PluginDataKind::RecentlyPlayed);
-        if navigate {
-          app.push_navigation_stack(RouteId::RecentlyPlayed, ActiveBlock::RecentlyPlayed);
-        }
+        let newest = recently_played.items.first();
+        let context = newest
+          .and_then(|played| played.context.as_ref())
+          .map(|context| context.uri.clone());
+        let album = newest
+          .and_then(|played| played.track.album.id.as_ref())
+          .map(|id| id.uri());
+        self
+          .app
+          .lock_library(Source::Spotify)
+          .await
+          .store_recently_played(read, domain_page, context, album, navigate);
       }
       Err(e) => {
-        let mut app = self.app.lock().await;
+        let mut app = self.app.lock_library(Source::Spotify).await;
         if !app.recently_played_read_is_stale(read) {
           self.handle_error_with_app(&mut app, anyhow!(e));
         }
@@ -374,9 +361,17 @@ impl Network {
   /// Complete the fetch through the same pump/CLI error policy as other requests.
   pub(super) async fn finish_made_for_you(&mut self, result: anyhow::Result<Vec<DiscoverShelf>>) {
     match result {
-      Ok(shelves) => self.app.lock().await.end_discover_fetch(Some(shelves)),
+      Ok(shelves) => self
+        .app
+        .lock_library(Source::Spotify)
+        .await
+        .end_discover_fetch(Some(shelves)),
       Err(error) => {
-        self.app.lock().await.end_discover_fetch(None);
+        self
+          .app
+          .lock_library(Source::Spotify)
+          .await
+          .end_discover_fetch(None);
         self.handle_error(error).await;
       }
     }

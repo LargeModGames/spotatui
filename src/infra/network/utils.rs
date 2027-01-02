@@ -6,7 +6,9 @@ use reqwest::Method;
 use serde::{de::Error as _, Deserialize, Deserializer};
 use std::collections::HashSet;
 use std::env;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 #[derive(Deserialize, Debug)]
 #[allow(non_snake_case)]
@@ -81,7 +83,7 @@ pub trait UtilsNetwork {
     track: String,
     artists: Vec<String>,
     duration: f64,
-    spotify_id: Option<String>,
+    source_id: Option<String>,
   );
   async fn increment_global_song_count(&mut self);
   async fn fetch_global_song_count(&mut self);
@@ -120,7 +122,43 @@ fn publish_lyrics(app: &mut App, found: Option<(Vec<(u128, String)>, bool)>) {
     .bump(crate::core::app::PluginDataKind::Lyrics);
 }
 
-/// Spotify's lyrics for a Spotify track; `None` sends the lookup to LRCLIB.
+/// The lyrics that the source of the track has itself; `None` sends the lookup to LRCLIB.
+async fn source_lyrics(
+  app: &Arc<Mutex<App>>,
+  source_id: Option<&str>,
+  duration: f64,
+) -> Option<(Vec<(u128, String)>, bool)> {
+  #[cfg(feature = "youtube-music")]
+  if let Some(uri) = source_id.filter(|id| id.starts_with(crate::infra::ytmusic::SCHEME)) {
+    let lyrics = crate::infra::ytmusic::lyrics(app, uri).await?;
+    let synced = lyrics.is_synced();
+    let lines = lyrics
+      .lines
+      .into_iter()
+      .map(|line| (line.start.unwrap_or_default().as_millis(), line.text))
+      .collect();
+    return Some(shown_lyrics(lines, synced, duration));
+  }
+  #[cfg(not(feature = "youtube-music"))]
+  let _ = app;
+  spotify_lyrics(source_id, duration).await
+}
+
+/// The lines with their own times, or with even ones when the lyrics have none.
+#[cfg(any(feature = "youtube-music", feature = "spotify-session"))]
+fn shown_lyrics(
+  lines: Vec<(u128, String)>,
+  synced: bool,
+  duration: f64,
+) -> (Vec<(u128, String)>, bool) {
+  if synced {
+    return (lines, true);
+  }
+  let text: Vec<String> = lines.into_iter().map(|(_, line)| line).collect();
+  (synthesize_plain_lyrics(&text.join("\n"), duration), false)
+}
+
+/// Spotify's lyrics for a Spotify track.
 async fn spotify_lyrics(
   spotify_id: Option<&str>,
   duration: f64,
@@ -134,11 +172,7 @@ async fn spotify_lyrics(
       .ok()
       .and_then(crate::infra::spotify::lyrics::parse_lyrics)
     {
-      Some(lyrics) if lyrics.synced => return Some((lyrics.lines, true)),
-      Some(lyrics) => {
-        let text: Vec<String> = lyrics.lines.into_iter().map(|(_, line)| line).collect();
-        return Some((synthesize_plain_lyrics(&text.join("\n"), duration), false));
-      }
+      Some(lyrics) => return Some(shown_lyrics(lyrics.lines, lyrics.synced, duration)),
       None => log::debug!("No Spotify lyrics for {id}; trying LRCLIB"),
     }
   }
@@ -153,7 +187,7 @@ impl UtilsNetwork for Network {
     track: String,
     artists: Vec<String>,
     duration: f64,
-    spotify_id: Option<String>,
+    source_id: Option<String>,
   ) {
     // The identity latch and the plugin-facing `lyrics_state_is_current` gate
     // both key on the joined display credit (`primary_artist()`), so build the
@@ -170,7 +204,7 @@ impl UtilsNetwork for Network {
       app.set_lyrics(LyricsStatus::Loading, None, false);
     }
 
-    if let Some(found) = spotify_lyrics(spotify_id.as_deref(), duration).await {
+    if let Some(found) = source_lyrics(&self.app, source_id.as_deref(), duration).await {
       let mut app = self.app.lock().await;
       if app.desired_lyrics_identity.as_ref() == Some(&request_identity) {
         publish_lyrics(&mut app, Some(found));

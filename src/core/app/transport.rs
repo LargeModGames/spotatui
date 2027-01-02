@@ -176,13 +176,13 @@ impl App {
       return;
     }
 
-    // Qobuz playback owns the session the same way: toggle its sink directly.
-    #[cfg(feature = "qobuz")]
-    if let Some(qobuz) = &self.qobuz_playback {
-      if qobuz.player.is_paused() {
-        qobuz.player.resume();
+    // A progressive session (Qobuz, YouTube Music) works the same way.
+    #[cfg(feature = "progressive-playback")]
+    if let Some(session) = self.progressive_playback.as_mut() {
+      if session.has_failed() {
+        self.dispatch(IoEvent::StartPlayback(None, None, None));
       } else {
-        qobuz.player.pause();
+        session.set_paused(!session.is_paused());
       }
       return;
     }
@@ -276,19 +276,17 @@ impl App {
     }
   }
 
-  /// A YouTube track change downloads: the playing track is about to go.
-  fn youtube_change_pending(&self) -> bool {
+  /// The current track is not in the sink: it still loads, or it did not open.
+  fn track_is_missing(&self) -> bool {
+    #[cfg(feature = "progressive-playback")]
+    if let Some(s) = &self.progressive_playback {
+      return s.tempfile.is_none();
+    }
     #[cfg(feature = "youtube")]
-    {
-      self
-        .youtube_playback
-        .as_ref()
-        .is_some_and(|s| !s.file_is_current())
+    if let Some(s) = &self.youtube_playback {
+      return !s.file_is_current();
     }
-    #[cfg(not(feature = "youtube"))]
-    {
-      false
-    }
+    false
   }
 
   pub fn previous_track(&mut self) {
@@ -327,7 +325,7 @@ impl App {
     // paused librespot. Preserve the ">= 3s restarts current, else previous"
     // semantics (radio no-ops both Seek and PreviousTrack).
     if self.active_decoded_source() {
-      if self.song_progress_ms >= 3_000 && !self.youtube_change_pending() {
+      if self.song_progress_ms >= 3_000 && !self.track_is_missing() {
         self.dispatch(IoEvent::Seek(0));
       } else {
         self.dispatch(IoEvent::PreviousTrack);
@@ -546,12 +544,77 @@ impl App {
     self.dispatch(IoEvent::TransferPlaybackToDevice(device_id, persist));
   }
 
-  pub fn copy_song_url(&mut self) {
-    info!("copying song url to clipboard");
+  /// The song that can be rated or added to a playlist.
+  pub(crate) fn playing_youtube_music_track(&self) -> Option<&TrackInfo> {
+    self.playing_youtube_music_item().filter(|track| {
+      track
+        .uri
+        .as_deref()
+        .is_some_and(|uri| uri.starts_with("ytmusic:track:"))
+    })
+  }
+
+  /// The song or episode that plays now.
+  pub(crate) fn playing_youtube_music_item(&self) -> Option<&TrackInfo> {
+    let track = match self.playback_owner() {
+      PlaybackOwner::Queue => self.queue_now_track(),
+      #[cfg(feature = "progressive-playback")]
+      PlaybackOwner::Decoded => self
+        .progressive_playback
+        .as_ref()
+        .and_then(|session| session.tracks.get(session.index)),
+      _ => None,
+    }?;
+    let uri = track.uri.as_deref()?;
+    uri.starts_with("ytmusic:").then_some(track)
+  }
+
+  /// A queue entry need not belong to the show that resumes underneath it.
+  pub(super) fn playing_youtube_music_show(&self) -> Option<&str> {
+    #[cfg(feature = "youtube-music")]
+    if self.playback_owner() == PlaybackOwner::Decoded {
+      let session = self.progressive_playback.as_ref()?;
+      let episode = session.current()?.uri.as_deref()?;
+      let uri = session.context.as_deref()?;
+      if episode.starts_with("ytmusic:episode:") && uri.starts_with("ytmusic:show:") {
+        return Some(uri);
+      }
+    }
+    None
+  }
+
+  fn copy_link(&mut self, url: String) {
     let Some(clipboard) = &mut self.clipboard else {
-      self.set_status_message(self.strings().status.app.clipboard_unavailable, 3);
       return;
     };
+    match clipboard.set_text(url.clone()) {
+      Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
+      Err(e) => {
+        self.handle_error_with_message(
+          anyhow!("failed to set clipboard content: {}", e),
+          self
+            .strings()
+            .status
+            .app
+            .clipboard_set_failed(&e.to_string()),
+        );
+      }
+    }
+  }
+
+  pub fn copy_song_url(&mut self) {
+    info!("copying song url to clipboard");
+    if self.clipboard.is_none() {
+      self.set_status_message(self.strings().status.app.clipboard_unavailable, 3);
+      return;
+    }
+    if let Some(track) = self.playing_youtube_music_item() {
+      match track.uri.as_deref().and_then(youtube_music_link) {
+        Some(link) => self.copy_link(link),
+        None => self.set_status_message(self.strings().status.app.track_no_id, 4),
+      }
+      return;
+    }
 
     if let Some(CurrentPlaybackContext {
       item: Some(item), ..
@@ -564,19 +627,7 @@ impl App {
           match track_id {
             Some(id) if !id.is_empty() => {
               let url = format!("https://open.spotify.com/track/{}", id);
-              match clipboard.set_text(url.clone()) {
-                Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
-                Err(e) => {
-                  self.handle_error_with_message(
-                    anyhow!("failed to set clipboard content: {}", e),
-                    self
-                      .strings()
-                      .status
-                      .app
-                      .clipboard_set_failed(&e.to_string()),
-                  );
-                }
-              }
+              self.copy_link(url);
             }
             _ => {
               self.handle_error_with_message(
@@ -589,19 +640,7 @@ impl App {
         PlayableItem::Episode(episode) => {
           let episode_id = episode.id.id().to_string();
           let url = format!("https://open.spotify.com/episode/{}", episode_id);
-          match clipboard.set_text(url.clone()) {
-            Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
-            Err(e) => {
-              self.handle_error_with_message(
-                anyhow!("failed to set clipboard content: {}", e),
-                self
-                  .strings()
-                  .status
-                  .app
-                  .clipboard_set_failed(&e.to_string()),
-              );
-            }
-          }
+          self.copy_link(url);
         }
         _ => {}
       }
@@ -610,10 +649,21 @@ impl App {
 
   pub fn copy_album_url(&mut self) {
     info!("copying album url to clipboard");
-    let Some(clipboard) = &mut self.clipboard else {
+    if self.clipboard.is_none() {
       self.set_status_message(self.strings().status.app.clipboard_unavailable, 3);
       return;
-    };
+    }
+    if let Some(track) = self.playing_youtube_music_item() {
+      match self
+        .playing_youtube_music_show()
+        .or(track.album_id.as_deref())
+        .and_then(youtube_music_link)
+      {
+        Some(link) => self.copy_link(link),
+        None => self.set_status_message(self.strings().status.app.album_no_id, 4),
+      }
+      return;
+    }
 
     if let Some(CurrentPlaybackContext {
       item: Some(item), ..
@@ -626,19 +676,7 @@ impl App {
           match album_id {
             Some(id) if !id.is_empty() => {
               let url = format!("https://open.spotify.com/album/{}", id);
-              match clipboard.set_text(url.clone()) {
-                Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
-                Err(e) => {
-                  self.handle_error_with_message(
-                    anyhow!("failed to set clipboard content: {}", e),
-                    self
-                      .strings()
-                      .status
-                      .app
-                      .clipboard_set_failed(&e.to_string()),
-                  );
-                }
-              }
+              self.copy_link(url);
             }
             _ => {
               self.handle_error_with_message(
@@ -651,23 +689,30 @@ impl App {
         PlayableItem::Episode(episode) => {
           let show_id = episode.show.id.id().to_string();
           let url = format!("https://open.spotify.com/show/{}", show_id);
-          match clipboard.set_text(url.clone()) {
-            Ok(()) => self.set_status_message(self.strings().status.app.link_copied(&url), 3),
-            Err(e) => {
-              self.handle_error_with_message(
-                anyhow!("failed to set clipboard content: {}", e),
-                self
-                  .strings()
-                  .status
-                  .app
-                  .clipboard_set_failed(&e.to_string()),
-              );
-            }
-          }
+          self.copy_link(url);
         }
         _ => {}
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod link_tests {
+  use super::youtube_music_link;
+
+  #[test]
+  fn a_youtube_music_song_and_its_album_copy_as_music_youtube_com_addresses() {
+    let link = youtube_music_link;
+    assert_eq!(
+      link("ytmusic:track:dQw4w9WgXcQ").as_deref(),
+      Some("https://music.youtube.com/watch?v=dQw4w9WgXcQ")
+    );
+    assert_eq!(
+      link("ytmusic:album:MPREb_1").as_deref(),
+      Some("https://music.youtube.com/browse/MPREb_1")
+    );
+    assert_eq!(link("spotify:track:0DiWol3AO6WpXZgp0goxAV"), None);
   }
 }
 

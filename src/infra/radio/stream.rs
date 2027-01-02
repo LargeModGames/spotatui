@@ -176,6 +176,8 @@ async fn open_until(url: &str, deadline: Instant) -> Result<OpenedStream> {
     // infinite stream, and a request timeout would kill playback mid-song. Only
     // the connect + header phase is bounded (via `HEADER_TIMEOUT` below).
     .connect_timeout(CONNECT_TIMEOUT)
+    // Another crate can turn the `gzip` feature on for this one too.
+    .no_gzip()
     .build()
     .context("building radio stream HTTP client")?;
 

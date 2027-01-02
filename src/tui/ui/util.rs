@@ -1,4 +1,4 @@
-use crate::core::app::{ActiveBlock, App, ArtistBlock, SearchResultBlock};
+use crate::core::app::{ActiveBlock, App, ArtistBlock, SearchResultBlock, YouTubeMusicRequest};
 use crate::core::user_config::Theme;
 use crate::tui::theme::{EmphasisExt, ThemeExt};
 use ratatui::{
@@ -8,7 +8,8 @@ use ratatui::{
   widgets::{Block, BorderType, Borders, List, ListItem, ListState},
   Frame,
 };
-use rspotify::model::artist::SimplifiedArtist;
+use rspotify::model::{artist::SimplifiedArtist, PlayableItem};
+use rspotify::prelude::Id;
 use std::cell::Cell;
 use std::time::Duration;
 
@@ -18,6 +19,30 @@ pub fn main_highlight_state(app: &App, highlight_state: (bool, bool)) -> (bool, 
     (false, false)
   } else {
     highlight_state
+  }
+}
+
+/// The rows of the YouTube Music account dialog: the channels, then the sign-out.
+pub fn youtube_music_account_rows(app: &App) -> Vec<YouTubeMusicRequest> {
+  let channels = app.youtube_music_account().channels.iter();
+  channels
+    .map(|channel| YouTubeMusicRequest::UseChannel {
+      id: channel.id.clone(),
+    })
+    .chain([YouTubeMusicRequest::SignOut])
+    .collect()
+}
+
+/// The id of the item that plays now, as the rows of an account provider have it.
+#[allow(dead_code)]
+pub fn playing_row_id(app: &App) -> Option<String> {
+  if let Some(track) = app.playing_youtube_music_item() {
+    return track.uri.clone();
+  }
+  match app.current_playback_context.as_ref()?.item.as_ref()? {
+    PlayableItem::Track(track) => track.id.as_ref().map(|id| id.id().to_string()),
+    PlayableItem::Episode(episode) => Some(episode.id.id().to_string()),
+    _ => None,
   }
 }
 
@@ -255,6 +280,19 @@ pub fn get_track_progress_percentage(song_progress_ms: u128, track_duration: Dur
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(feature = "youtube-music")]
+  #[test]
+  fn a_playing_youtube_music_episode_marks_its_row_over_the_last_spotify_item() {
+    use crate::core::test_helpers::{play_on_youtube_music, playing_with_art, youtube_music_track};
+    let mut app = App::default();
+    app.current_playback_context = Some(playing_with_art("a", "u"));
+    let mut episode = youtube_music_track("one", "Episode");
+    episode.uri = Some("ytmusic:episode:one".to_string());
+    play_on_youtube_music(&mut app, episode);
+
+    assert_eq!(playing_row_id(&app).as_deref(), Some("ytmusic:episode:one"));
+  }
 
   #[test]
   fn only_the_visible_list_labels_are_built_and_scroll_remains_global() {
