@@ -64,6 +64,22 @@ fn jump_to_end(app: &mut App) {
 
 fn on_enter(app: &mut App) {
   let selected_index = app.view.episode_list_index;
+  if let Some(context) = app
+    .selected_episode_show_id()
+    .filter(|id| id.starts_with("ytmusic:show:"))
+  {
+    if let Some(track) = app
+      .library()
+      .show_episodes
+      .get_results(None)
+      .and_then(|page| page.items.get(selected_index))
+      .filter(|episode| episode.is_playable)
+      .and_then(|episode| episode.uri.clone())
+    {
+      app.apply(Action::PlayTrackInContext { context, track });
+    }
+    return;
+  }
   let request = app
     .library()
     .show_episodes
