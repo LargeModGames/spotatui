@@ -70,7 +70,7 @@ describe("roomModel", () => {
     ).toBe(1);
     expect(
       playingIndex(tracks, item({ uri: "ytmusic:track:other-cut" }), "21"),
-    ).toBe(1);
+    ).toBe(-1);
     expect(playingIndex(tracks, null, "21")).toBe(-1);
     expect(
       playingIndex(

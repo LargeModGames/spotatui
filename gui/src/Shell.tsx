@@ -265,11 +265,11 @@ export function Shell({
     [history, show],
   );
   // Another library starts empty, so an open page of the old one asks for its rows again.
-  const libraryWas = useRef({ shown: shownLibrary, tube: shownLibrary });
+  const tube = source?.library_epoch ?? null;
+  const libraryWas = useRef({ shown: shownLibrary, tube });
   useEffect(() => {
     const was = libraryWas.current;
     // The server keeps a YouTube Music playlist while another source shows.
-    const tube = shownLibrary ?? was.tube;
     const reload =
       view.page === "playlist" && view.source === "YouTubeMusic"
         ? tube !== was.tube
@@ -281,7 +281,7 @@ export function Shell({
       if (action) send(action);
     }
     libraryWas.current = { shown: shownLibrary, tube };
-  }, [shownLibrary, activeSource, spotify, library, page, view, send]);
+  }, [shownLibrary, tube, activeSource, spotify, library, page, view, send]);
   const playback = channels.playback?.payload ?? null;
   const item = playback?.item ?? null;
   const playingUri = item?.uri ?? null;

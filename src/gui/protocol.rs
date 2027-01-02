@@ -566,11 +566,9 @@ pub(crate) struct SoloistPairingGuide {
 #[cfg_attr(all(test, feature = "gui"), derive(ts_rs::TS))]
 pub(crate) struct SourcePayload {
   active: Source,
-  /// The number of the shown YouTube Music library: another one after each sign-in,
-  /// sign-out and channel change. Absent while the Spotify library shows.
-  #[serde(skip_serializing_if = "Option::is_none")]
-  #[cfg_attr(all(test, feature = "gui"), ts(optional))]
-  library_epoch: Option<u64>,
+  /// The number of the YouTube Music library: another one after each sign-in,
+  /// sign-out and channel change, also while another source shows.
+  library_epoch: u64,
   /// The sources compiled into this build, in display order.
   compiled: Vec<Source>,
   spotify_connected: bool,
@@ -1443,7 +1441,7 @@ fn channel_update(
       rev,
       payload: SourcePayload {
         active: app.active_source,
-        library_epoch: app.shown_youtube_music_library(),
+        library_epoch: app.youtube_music_library(),
         compiled: compiled_in_sources(),
         spotify_connected: app.spotify_connected,
         youtube_music: app.youtube_music_account().clone(),
@@ -3790,17 +3788,16 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     app.state_path = Some(dir.path().join("state.yml"));
     let source = |messages: &[ServerMessage]| pushed(messages, "source")["payload"].clone();
-    app.clear_youtube_music_library();
-    assert!(source(&resync(&app, None)).get("library_epoch").is_none());
+    for shown in [Source::Spotify, Source::YouTubeMusic] {
+      app.set_active_source(shown);
+      let first = source(&resync(&app, None))["library_epoch"].clone();
+      assert!(first.is_u64());
+      let before = app.display_revisions();
+      app.clear_youtube_music_library();
 
-    app.set_active_source(Source::YouTubeMusic);
-    let first = source(&resync(&app, None))["library_epoch"].clone();
-    assert!(first.is_u64());
-    let before = app.display_revisions();
-    app.clear_youtube_music_library();
-
-    let messages = diff(&before, &app, Language::En);
-    assert_ne!(source(&messages)["library_epoch"], first);
+      let messages = diff(&before, &app, Language::En);
+      assert_ne!(source(&messages)["library_epoch"], first);
+    }
   }
 
   #[test]

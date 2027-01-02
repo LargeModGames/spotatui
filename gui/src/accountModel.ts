@@ -24,7 +24,7 @@ export function settingsAccount(
 
 /** Names the library the page shows: a number for each one of YouTube Music, null for Spotify's. */
 export function libraryKey(source: SourcePayload | null): number | null {
-  return source?.library_epoch ?? null;
+  return source?.active === "YouTubeMusic" ? source.library_epoch : null;
 }
 
 /** YouTube Music is the source and has no sign-in, so it has no library to show. */

@@ -77,6 +77,7 @@ export const sourcePayload = (
   rest: Partial<SourcePayload> = {},
 ): SourcePayload => ({
   active,
+  library_epoch: 0,
   compiled: [active],
   spotify_connected: false,
   youtube_music: SIGNED_OUT,

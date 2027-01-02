@@ -364,7 +364,13 @@ test("another library of the account loads the open playlist again, and a source
   await expect.poll(opened).toBe(1);
   await push(youTubeMusic(SIGNED_OUT, 1));
   await expect.poll(opened).toBe(2);
-  for (const source of [library, youTubeMusic(SIGNED_OUT, 1)]) {
+  const parked = (library_epoch: number) =>
+    library.map((message) =>
+      message.kind === "source"
+        ? { ...message, payload: { ...message.payload, library_epoch } }
+        : message,
+    );
+  for (const source of [parked(1), youTubeMusic(SIGNED_OUT, 1)]) {
     await push(source);
     await settled();
     expect(opened()).toBe(2);
@@ -372,6 +378,25 @@ test("another library of the account loads the open playlist again, and a source
       page.getByRole("heading", { name: "Live sessions" }),
     ).toBeVisible();
   }
+  await push(parked(1));
+  await push(parked(2));
+  await expect.poll(opened).toBe(3);
+});
+
+test("another channel closes the question about a playlist of the old one", async ({
+  page,
+}) => {
+  const { push } = await openLive(page, [
+    ...playing,
+    ...youTubeMusic(SIGNED_IN),
+  ]);
+  await libraryPanel(page)
+    .getByRole("button", { name: /Live sessions/ })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: /Your Library|Delete/ }).click();
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await push(youTubeMusic(SIGNED_IN, 1));
+  await expect(page.getByRole("alertdialog")).toBeHidden();
 });
 
 test("an open show loads again with its library, and a source switch leaves it", async ({

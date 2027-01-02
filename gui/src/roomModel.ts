@@ -19,7 +19,10 @@ export function playingIndex(
   const byUri = tracks.findIndex((track) => track.uri === item.uri);
   if (byUri >= 0 || !isAccountSource(sourceOf(item.uri))) return byUri;
   if (albumName === null || albumName !== item.album) return -1;
-  return tracks.findIndex((track) => track.name === item.title);
+  const source = sourceOf(item.uri);
+  return tracks.findIndex(
+    (track) => track.name === item.title && sourceOf(track.uri) === source,
+  );
 }
 
 /**

@@ -157,6 +157,13 @@ export const LibraryPanel = memo(function LibraryPanel({
     removal: PlaylistRemovalTarget;
     opener: HTMLElement;
   } | null>(null);
+  // A question about a playlist of one library must not act on the next one.
+  const [askedIn, setAskedIn] = useState(library);
+  if (askedIn !== library) {
+    setAskedIn(library);
+    setMenu(null);
+    setAsking(null);
+  }
   const createButton = useRef<HTMLButtonElement>(null);
   const rowsBox = useRef<HTMLDivElement>(null);
   // One first-page read after the pointer or keyboard settles. Another list
