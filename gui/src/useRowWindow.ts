@@ -38,7 +38,13 @@ export function useRowWindow(
     screen.addEventListener("scroll", update, { passive: true });
     const observer = new ResizeObserver(update);
     observer.observe(screen);
-    observer.observe(rows);
+    // A neighbor that grows moves the rows. Only a shared parent changes its size then.
+    for (
+      let box: HTMLElement | null = rows;
+      box && box !== screen;
+      box = box.parentElement
+    )
+      observer.observe(box);
     return () => {
       screen.removeEventListener("scroll", update);
       observer.disconnect();

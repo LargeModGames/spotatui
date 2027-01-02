@@ -8,6 +8,7 @@ import {
   partyHosting,
   playing,
   screenFrame,
+  session,
   visualizerSetting,
 } from "./fixtures";
 
@@ -191,6 +192,53 @@ for (const [view, key] of [
     await expect(current).toBeInViewport();
   });
 }
+
+test("the session queue stays on the screen when Earlier grows above it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 640 });
+  const native = Array.from({ length: 200 }, (_, i) =>
+    lateTrack(`Queued ${i}`, String(i), "Artist"),
+  );
+  const send = await openLive(page, [
+    ...playing,
+    ...library,
+    ...session,
+    queue(2, native),
+  ]);
+  await page.locator(".playerbar .progress").waitFor();
+  await page.keyboard.press("4");
+  const screen = page.locator(".session");
+  // WebKit has no scroll anchoring, so there the rows move and the offset stays.
+  await screen.evaluate((node) => {
+    node.style.setProperty("overflow-anchor", "none");
+    node.scrollTop = 6_000;
+  });
+  const middleRow = () =>
+    screen.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return document
+        .elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+        ?.closest('[id^="session-q-"]')?.id;
+    });
+  await expect.poll(middleRow).toBeTruthy();
+  const before = await middleRow();
+  const [earlier] = session;
+  if (earlier.kind !== "session") throw new Error("session fixture");
+  const play = earlier.payload[0];
+  send([
+    {
+      ...earlier,
+      rev: 2,
+      payload: Array.from({ length: 40 }, (_, i) => ({
+        ...play,
+        started_at_ms: play.started_at_ms + i,
+      })),
+    },
+  ]);
+  await expect.poll(middleRow).not.toBe(before);
+  await expect.poll(middleRow).toBeTruthy();
+});
 
 test("large lists mount a bounded set of rows and keep the keyboard cursor", async ({
   page,
