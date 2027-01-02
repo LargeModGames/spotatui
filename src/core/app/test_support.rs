@@ -237,7 +237,11 @@ impl App {
   }
 
   pub(crate) fn took_advance_native_queue(rx: &std::sync::mpsc::Receiver<IoEvent>) -> bool {
-    rx.try_iter()
-      .any(|event| matches!(event, IoEvent::AdvanceNativeQueue))
+    rx.try_iter().any(|event| {
+      matches!(
+        event,
+        IoEvent::AdvanceNativeQueue | IoEvent::SkipToNativeQueue(_)
+      )
+    })
   }
 }
