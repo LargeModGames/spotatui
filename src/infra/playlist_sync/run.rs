@@ -12,8 +12,8 @@ use super::{PlaylistRead, SyncClient, SyncClients};
 use crate::core::app::App;
 use crate::core::playlist_sync::store;
 use crate::core::playlist_sync::{
-  pick_held, plan, Endpoint, Link, LinkOutcome, LinkReport, Mirror, MirrorRun, SyncPlan,
-  SyncReason, SyncReport, SyncTrack, UnmatchReason, Unmatched, DURATION_TOLERANCE_MS,
+  duration_tolerance_ms, pick_held, plan, Endpoint, Link, LinkOutcome, LinkReport, Mirror,
+  MirrorRun, SyncPlan, SyncReason, SyncReport, SyncTrack, UnmatchReason, Unmatched,
 };
 use crate::core::source::Source;
 use crate::infra::network::requests;
@@ -614,7 +614,8 @@ async fn sync_mirror<C: SyncClient>(
   };
 
   // Pair what the mirror already holds before any search is paid for.
-  let tolerance = DURATION_TOLERANCE_MS;
+  let tolerance = duration_tolerance_ms(link.master.source)
+    .max(duration_tolerance_ms(link.mirrors[index].endpoint.source));
   let mut to_resolve = Vec::new();
   for track in plan(&master, &work.on_mirror, &work.pairs).to_resolve {
     match pick_held(&track, &read.tracks, tolerance) {
@@ -788,6 +789,12 @@ fn add_rows(
 
 /// Whether every later call of this run to the same source fails too.
 fn ends_the_mirror(e: &anyhow::Error) -> bool {
+  #[cfg(feature = "youtube-music")]
+  if let Some(SyncReason::YouTubeMusicSignInEnded | SyncReason::YouTubeMusicAccountChanged) =
+    e.downcast_ref()
+  {
+    return true;
+  }
   requests::is_rate_limited_error(e)
 }
 
@@ -1985,6 +1992,36 @@ mod tests {
       assert_eq!(mirror.searched_keys(), ["m1"], "{wanted}");
       assert_eq!(mirror.added_keys(), vec![vec!["x2"]], "{wanted}");
       assert_eq!(saved_mirror(&path, 0, 0).matches["m1"], "x2");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_youtube_music_master_widens_the_search_on_the_mirror() {
+    for (source, added) in [(Source::YouTubeMusic, 1), (Source::Qobuz, 0)] {
+      let dir = tempfile::tempdir().unwrap();
+      let (app, _rx) = test_app();
+      let mut link = link_at("aaa", "Road Trip", QOBUZ, vec![mirror_at(SPOTIFY, &[])]);
+      link.master.source = source;
+      link.mirrors[0].endpoint.source = Source::Spotify;
+      let path = seeded_store(&dir, vec![link]);
+      let longer = SyncTrack {
+        duration_ms: Some(241_000),
+        ..track("m1", "Alpha")
+      };
+      let clients = fake_clients(vec![
+        (QOBUZ, fake(vec![longer])),
+        (
+          SPOTIFY,
+          FakeClient {
+            hits: hits(vec![("m1", track("x1", "Alpha"))]),
+            ..Default::default()
+          },
+        ),
+      ]);
+
+      let report = run_all(&clients, &app, &path, None, false, true).await;
+
+      assert_eq!((report.added(), report.unmatched()), (added, 1 - added));
     }
   }
 

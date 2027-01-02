@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 
 /// Duration window for a title match, widened by the sources that report whole seconds.
-pub const DURATION_TOLERANCE_MS: u64 = 2_000;
+const DURATION_TOLERANCE_MS: u64 = 2_000;
+/// YouTube Music tells whole seconds, and its files are often some seconds longer.
+const YOUTUBE_MUSIC_TOLERANCE_MS: u64 = 4_000;
 
 /// One track as a source reports it, reduced to what matching needs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -224,6 +226,14 @@ pub fn plan(
   out
 }
 
+/// How far two lengths of one recording can differ when `source` tells one of them.
+pub fn duration_tolerance_ms(source: Source) -> u64 {
+  match source {
+    Source::YouTubeMusic => YOUTUBE_MUSIC_TOLERANCE_MS,
+    _ => DURATION_TOLERANCE_MS,
+  }
+}
+
 /// Index of the candidate that is the same recording as `target`, if any. The same
 /// first artist wins, then the same title over one that is the same without its
 /// suffix, and then the closest length.
@@ -384,7 +394,13 @@ fn compact_name(name: &str) -> String {
 }
 
 /// The title without trailing annotations, except labels for a different recording.
-#[cfg(any(test, feature = "qobuz", feature = "subsonic", feature = "youtube"))]
+#[cfg(any(
+  test,
+  feature = "qobuz",
+  feature = "subsonic",
+  feature = "youtube",
+  feature = "youtube-music"
+))]
 pub fn strip_title_suffix(title: &str) -> String {
   split_title_suffix(title).0
 }
@@ -560,6 +576,16 @@ pub enum SyncReason {
   QobuzNotLoggedIn,
   #[cfg(feature = "subsonic")]
   SubsonicNotConfigured,
+  #[cfg(feature = "youtube-music")]
+  YouTubeMusicNotSignedIn,
+  #[cfg(feature = "youtube-music")]
+  YouTubeMusicSignInEnded,
+  /// The user switched the account or the channel during the run.
+  #[cfg(feature = "youtube-music")]
+  YouTubeMusicAccountChanged,
+  /// See [`is_personal_list`].
+  #[cfg(feature = "youtube-music")]
+  PersonalList,
   SourceNotCompiled {
     source: Source,
     feature: &'static str,
@@ -584,6 +610,14 @@ impl SyncReason {
       Self::QobuzNotLoggedIn => status.sync_qobuz_not_logged_in.to_string(),
       #[cfg(feature = "subsonic")]
       Self::SubsonicNotConfigured => status.sync_subsonic_not_configured.to_string(),
+      #[cfg(feature = "youtube-music")]
+      Self::YouTubeMusicNotSignedIn => status.sync_ytmusic_not_signed_in.to_string(),
+      #[cfg(feature = "youtube-music")]
+      Self::YouTubeMusicSignInEnded => status.ytmusic_session_ended.to_string(),
+      #[cfg(feature = "youtube-music")]
+      Self::YouTubeMusicAccountChanged => status.sync_ytmusic_account_changed.to_string(),
+      #[cfg(feature = "youtube-music")]
+      Self::PersonalList => status.sync_ytmusic_personal_list.to_string(),
       Self::SourceNotCompiled { source, feature } => {
         status.sync_source_not_compiled(strings.sidebar.source_label(*source), feature)
       }
@@ -788,6 +822,16 @@ mod tests {
       (
         SyncReason::UnsupportedSource(Source::Local),
         "Local Files playlists cannot be synced",
+      ),
+      #[cfg(feature = "youtube-music")]
+      (
+        SyncReason::YouTubeMusicNotSignedIn,
+        "YouTube Music is not signed in",
+      ),
+      #[cfg(feature = "youtube-music")]
+      (
+        SyncReason::PersonalList,
+        "this YouTube Music list belongs to the account and cannot be synced",
       ),
       (
         SyncReason::MasterChanged,
@@ -1518,6 +1562,15 @@ mod tests {
     );
     assert_eq!(pick_candidate(&target, &[same]), Some(0));
     assert_eq!(normalize_text("&Me + You"), "and me and you");
+  }
+
+  #[test]
+  fn a_youtube_music_length_can_differ_more() {
+    let target = track("m1", "Highway to Hell", "AC/DC", 206_000);
+    let found = [track("x1", "Highway to Hell", "AC/DC", 209_000)];
+    let pick = |source| pick_candidate_within(&target, &found, duration_tolerance_ms(source));
+    assert_eq!(pick(Source::YouTubeMusic), Some(0));
+    assert_eq!(pick(Source::Qobuz), None);
   }
 
   #[test]
